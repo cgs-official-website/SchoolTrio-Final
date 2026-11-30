@@ -86,20 +86,24 @@ export default function Attendance() {
 
   const mountedRef = useRef(true);
   const currentClassRef = useRef(classId);
+  const currentSectionRef = useRef(sectionId);
   const currentDateRef = useRef(selectedDate);
   const currentSessionRef = useRef(selectedSession);
 
   // Synchronize ref states
   useEffect(() => {
     currentClassRef.current = classId;
+    currentSectionRef.current = sectionId;
     currentDateRef.current = selectedDate;
     currentSessionRef.current = selectedSession;
   });
 
-  // Reset student selection when date, session, or class changes
+  // Reset student selection and bound session when date, session, class, or section changes
   useEffect(() => {
     setSelectedStudentIds([]);
-  }, [selectedDate, selectedSession, classId]);
+    setExistingSessionId(null);
+    setHasExistingRecord(false);
+  }, [selectedDate, selectedSession, classId, sectionId]);
 
   // Fetch Attendance Settings (REST)
   const fetchAttendanceConfig = useCallback(async () => {
@@ -220,11 +224,12 @@ export default function Attendance() {
       return;
     }
 
+    const targetSectionId = sectionId || null;
     if (!silent) setLoading(true);
     try {
       const res = await listAttendanceSessions({
         classId: targetClassId,
-        ...(sectionId ? { sectionId } : {}),
+        ...(targetSectionId ? { sectionId: targetSectionId } : {}),
         date: targetDate,
         includeRecords: true,
         limit: 20
@@ -233,13 +238,17 @@ export default function Attendance() {
       if (
         !mountedRef.current ||
         currentClassRef.current !== targetClassId ||
+        currentSectionRef.current !== targetSectionId ||
         currentDateRef.current !== targetDate ||
         currentSessionRef.current !== targetSession
       ) {
         return;
       }
 
-      const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const rawSessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      // Strictly isolate sessions for the active section (or class-level when whole-class)
+      // Never allow a session from a sibling section (e.g. XI-A) to match when viewing XI-B
+      const sessions = rawSessions.filter(s => targetSectionId ? s.sectionId === targetSectionId : !s.sectionId);
       const fnSession = sessions.find(s => s.date === targetDate && (s.session === 'FN' || s.session === 'STANDARD'));
       const anSession = sessions.find(s => s.date === targetDate && s.session === 'AN');
 
@@ -266,6 +275,7 @@ export default function Attendance() {
         if (
           !mountedRef.current ||
           currentClassRef.current !== targetClassId ||
+          currentSectionRef.current !== targetSectionId ||
           currentDateRef.current !== targetDate ||
           currentSessionRef.current !== targetSession
         ) {
