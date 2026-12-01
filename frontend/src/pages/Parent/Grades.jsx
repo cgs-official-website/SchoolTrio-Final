@@ -5,8 +5,9 @@ import { getStudentReportCards } from '../../api/reportCards';
 import { getReportCardTemplate } from '../../api/reportCardTemplates';
 import { adaptReportCards, normalizeReportCardTemplate } from '../../utils/reportCardAdapter';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
-import { LuFileSpreadsheet as FileIcon, LuPrinter as Printer, LuArrowLeft as ArrowLeft, LuCalendar as Calendar, LuAward as Award } from 'react-icons/lu';
+import { LuFileSpreadsheet as FileIcon, LuPrinter as Printer, LuArrowLeft as ArrowLeft, LuCalendar as Calendar, LuAward as Award, LuLoaderCircle as Loader2 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
+import { downloadReportCardsPdf } from '../../utils/reportCardPdf';
 
 export default function ParentGrades() {
   const { userProfile } = useAuth();
@@ -24,6 +25,28 @@ export default function ParentGrades() {
 
   const mountedRef = useRef(true);
   const currentStudentRef = useRef(studentId);
+
+  const cardRef = useRef(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const handleDownloadPdf = async () => {
+    if (!cardRef.current) return;
+    setDownloadingPdf(true);
+    const t = toast.loading('Preparing PDF...');
+    try {
+      const safe = (s) => String(s || '').replace(/[^\w-]+/g, '_');
+      await downloadReportCardsPdf(
+        [cardRef.current],
+        `${safe(selectedReport?.studentName)}_${safe(selectedReport?.examName)}_report_card.pdf`
+      );
+      toast.success('PDF downloaded', { id: t });
+    } catch (err) {
+      console.error(err);
+      toast.error(err?.message || 'Failed to create PDF', { id: t });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   useEffect(() => {
     setSelectedReport(null);
@@ -182,9 +205,22 @@ export default function ParentGrades() {
       }
     };
 
+
     // Sort assessments/subjects keys
     const assessmentIds = Object.keys(selectedReport.marks || {});
     const hasCustomColumns = Array.isArray(template.grading?.columns) && template.grading.columns.length > 0;
+
+    const subjectLabel = (item, id) => {
+    const raw = String(item?.title || id || '');
+    const prefixes = [selectedReport.examName, selectedReport.title]
+      .filter(Boolean)
+      .map((p) => `${p} - `);
+    for (const p of prefixes) {
+      if (raw.startsWith(p)) return raw.slice(p.length);
+    }
+    return raw;
+    };
+    const logoUrl = userProfile?.schoolLogoUrl || '';
 
     return (
       <div className="p-4 sm:p-8 max-w-4xl mx-auto pb-24 min-w-0 w-full">
@@ -197,32 +233,39 @@ export default function ParentGrades() {
             <ArrowLeft size={16} /> Back to List
           </button>
           <button
-            onClick={() => window.print()}
-            className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition-colors shadow-sm"
+            onClick={handleDownloadPdf}
+            disabled={downloadingPdf}
+            className="flex items-center gap-2 px-5 py-2.5 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition-colors shadow-sm disabled:opacity-50"
           >
-            <Printer size={16} /> Print Report Card
+            {downloadingPdf ? <Loader2 size={16} className="animate-spin" /> : <Printer size={16} />}
+            {downloadingPdf ? 'Preparing...' : 'Download Report Card'}
           </button>
         </div>
 
         {/* Paper Report Card Layout */}
-        <div className="bg-white dark:bg-slate-900 shadow-xl max-w-[794px] min-h-[1050px] mx-auto flex flex-col p-8 print:shadow-none border border-slate-100 dark:border-slate-800 rounded-3xl print:border-none print:p-0" style={{ fontFamily: "'Times New Roman', serif" }}>
+        <div ref={cardRef} data-report-card className="bg-white dark:bg-slate-900 shadow-xl max-w-[794px] min-h-[1050px] mx-auto flex flex-col p-8 print:shadow-none border border-slate-100 dark:border-slate-800 rounded-3xl print:border-none print:p-0" style={{ fontFamily: "'Times New Roman', serif" }}>
           {/* Header */}
           <div className="pb-4 flex items-center border-b-[3px]" style={{ borderColor: template.themeColor }}>
-            {template.header.showLogo && (
-              <div className="w-20 h-20 bg-slate-50 dark:bg-slate-800 rounded-full flex items-center justify-center border-2 shrink-0 mr-6" style={{ borderColor: template.themeColor }}>
-                <span className="text-[10px] text-slate-400 dark:text-slate-300 font-sans font-extrabold">LOGO</span>
-              </div>
+            {template.header.showLogo && logoUrl && (
+              <img
+                src={logoUrl}
+                alt="School logo"
+                crossOrigin="anonymous"
+                className="w-20 h-20 rounded-full object-contain shrink-0 mr-6"
+              />
             )}
-            <div className={`flex-1 ${template.header.showLogo ? 'text-center' : 'text-left'}`}>
+            <div className="flex-1 text-center">
               <h1 className="text-2xl font-black uppercase text-slate-900 dark:text-white" style={{ color: template.themeColor }}>
                 {template.header.schoolName || userProfile?.schoolName || 'YOUR SCHOOL NAME'}
               </h1>
               <div className="text-xs mt-1.5 text-slate-600 dark:text-slate-300 font-sans">
-                {template.header.showAddress && <span>123 Education Street, Learning City, 10001<br /></span>}
+                {template.header.showAddress && userProfile?.schoolAddress && (
+                  <span>{userProfile.schoolAddress}<br /></span>
+                )}
                 <span className="font-semibold">
-                  {template.header.showPhone && <span>Tel: +1 234 567 8900 </span>}
-                  {template.header.showPhone && template.header.showEmail && <span> | </span>}
-                  {template.header.showEmail && <span>Email: info@yourschool.edu</span>}
+                  {template.header.showPhone && userProfile?.schoolPhone && <span>Contact Number: {userProfile.schoolPhone}</span>}
+                  {template.header.showPhone && template.header.showEmail && userProfile?.schoolPhone && userProfile?.schoolEmail && <span> | </span>}
+                  {template.header.showEmail && userProfile?.schoolEmail && <span>Email: {userProfile.schoolEmail}</span>}
                 </span>
               </div>
             </div>
@@ -266,14 +309,8 @@ export default function ParentGrades() {
               )}
               {template.studentFields?.fatherName && (
                 <div className="flex justify-between border-b border-slate-150 dark:border-slate-700 pb-1">
-                  <span className="font-bold text-slate-500 dark:text-slate-400 text-xs uppercase">Father's Name:</span>
-                  <span className="font-bold text-slate-900 dark:text-white text-xs">{selectedReport.fatherName || '-'}</span>
-                </div>
-              )}
-              {template.studentFields?.motherName && (
-                <div className="flex justify-between border-b border-slate-150 dark:border-slate-700 pb-1">
-                  <span className="font-bold text-slate-500 dark:text-slate-400 text-xs uppercase">Mother's Name:</span>
-                  <span className="font-bold text-slate-900 dark:text-white text-xs">{selectedReport.motherName || '-'}</span>
+                  <span className="font-bold text-slate-500 dark:text-slate-400 text-xs uppercase">Parent Name:</span>
+                  <span className="font-bold text-slate-900 dark:text-white text-xs">{selectedReport.parentName || '-'}</span>
                 </div>
               )}
               {template.studentFields?.attendance && (
@@ -413,7 +450,7 @@ export default function ParentGrades() {
                                   if (cIdx === 0) {
                                     return (
                                       <td key={cIdx} className="p-3 border border-slate-300 dark:border-slate-600 font-semibold text-slate-900 dark:text-white">
-                                        {item.title || id}
+                                        {subjectLabel(item, id)}
                                       </td>
                                     );
                                   }
@@ -427,7 +464,7 @@ export default function ParentGrades() {
                                 })
                               ) : (
                                 <>
-                                  <td className="p-3 border border-slate-300 dark:border-slate-600 font-semibold text-slate-900 dark:text-white">{item.title || id}</td>
+                                  <td className="p-3 border border-slate-300 dark:border-slate-600 font-semibold text-slate-900 dark:text-white">{subjectLabel(item, id)}</td>
                                   <td className="p-3 border border-slate-300 dark:border-slate-600 text-center text-slate-500 dark:text-slate-400">{maxMark}</td>
                                   {['marks', 'marks_and_grades'].includes(template.grading?.style) && (
                                     <td className="p-3 border border-slate-300 dark:border-slate-600 text-center font-bold text-slate-800 dark:text-slate-100">{mark}</td>
@@ -578,11 +615,11 @@ export default function ParentGrades() {
           </div>
 
           {/* Remarks Area */}
-          {template.footer?.remarks && (
+          {template.footer?.remarks && selectedReport.remarks && (
             <div className="mt-8">
               <div className="border-2 border-slate-200 dark:border-slate-700 p-4 rounded-xl min-h-[70px] bg-slate-50/50 dark:bg-slate-800/40">
                 <span className="font-bold text-xs text-slate-700 dark:text-slate-200 block mb-1">Class Teacher's Remarks:</span>
-                <span className="text-xs font-medium italic text-slate-500 dark:text-slate-400">Student demonstrated consistent academic engagement throughout this term.</span>
+                <span className="text-xs font-medium italic text-slate-500 dark:text-slate-400">{selectedReport.remarks}</span>
               </div>
             </div>
           )}
