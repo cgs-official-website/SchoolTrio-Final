@@ -33,6 +33,7 @@ import toast from 'react-hot-toast';
 import ReportTemplateBuilder from './ReportTemplateBuilder';
 import CustomFieldsRenderer from '../../components/CustomFieldsRenderer';
 import { sortClassesAscending, formatClassSection, flattenClassesWithSections } from '../../utils/classSorting';
+import { downloadReportCardsPdf } from '../../utils/reportCardPdf';
 
 /**
  * Dropdown with checkboxes so several options can be ticked at once.
@@ -738,6 +739,31 @@ export default function ExamManagement() {
 
   const [publishing, setPublishing] = useState(false);
 
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const handleDownloadPdf = async () => {
+    const cards = document.querySelectorAll('[data-report-card]');
+    if (cards.length === 0) {
+      toast.error('Nothing to download yet. Click Generate View first.');
+      return;
+    }
+    setDownloadingPdf(true);
+    const t = toast.loading('Preparing PDF...');
+    try {
+      const safe = (s) => String(s || '').replace(/[^\w-]+/g, '_');
+      await downloadReportCardsPdf(
+        cards,
+        `${safe(reportData?.className)}_${safe(reportData?.examName)}_report_cards.pdf`
+      );
+      toast.success('PDF downloaded', { id: t });
+    } catch (err) {
+      console.error(err);
+      toast.error(err?.message || 'Failed to create PDF', { id: t });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const handlePublishReportCards = async () => {
     const classId = selectedReportUnit?.classId || selectedClassId;
     const sectionId = selectedReportUnit?.sectionId || null;
@@ -787,6 +813,8 @@ export default function ExamManagement() {
       fetchTemplate(); // Refetch template in case they saved it
     }} />;
   }
+
+  const logoUrl = userProfile?.schoolLogoUrl || '';
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto pb-24">
@@ -1041,10 +1069,12 @@ export default function ExamManagement() {
                           <FileText size={18} /> {publishing ? 'Publishing...' : 'Publish Report Cards'}
                         </button>
                         <button
-                          onClick={() => window.print()}
-                          className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition-colors flex items-center gap-2"
+                          onClick={handleDownloadPdf}
+                          disabled={downloadingPdf}
+                          className="px-4 py-2 bg-slate-900 text-white font-bold rounded-xl hover:bg-slate-800 transition-colors flex items-center gap-2 disabled:opacity-50"
                         >
-                          <Printer size={18} /> Print Record
+                          {downloadingPdf ? <Loader2 size={18} className="animate-spin" /> : <Printer size={18} />}
+                          {downloadingPdf ? 'Preparing...' : 'Download Report Card'}
                         </button>
                       </div>
                     </div>
@@ -1066,24 +1096,29 @@ export default function ExamManagement() {
                         ) : (
                           <div className="space-y-12">
                             {reportData.students.map((row) => (
-                              <div key={row.student.id} className="bg-white dark:bg-slate-900 shadow-xl max-w-[794px] min-h-[1123px] mx-auto flex flex-col print:shadow-none print:break-after-page" style={{ fontFamily: "'Times New Roman', serif" }}>
+                              <div key={row.student.id} data-report-card className="bg-white dark:bg-slate-900 shadow-xl max-w-[794px] min-h-[1123px] mx-auto flex flex-col print:shadow-none print:break-after-page" style={{ fontFamily: "'Times New Roman', serif" }}>
                                 {/* Report Card Header */}
                                 <div className="p-8 pb-4 flex items-center border-b-[3px]" style={{ borderColor: reportTemplate.themeColor }}>
-                                  {reportTemplate.header.showLogo && (
-                                    <div className="w-24 h-24 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center border-2 shrink-0" style={{ borderColor: reportTemplate.themeColor }}>
-                                      <span className="text-xs text-slate-400 dark:text-slate-300 font-sans font-bold">LOGO</span>
-                                    </div>
+                                  {reportTemplate.header.showLogo && logoUrl && (
+                                    <img
+                                      src={logoUrl}
+                                      alt="School logo"
+                                      crossOrigin="anonymous"
+                                      className="w-24 h-24 rounded-full object-contain shrink-0"
+                                    />
                                   )}
-                                  <div className={`flex-1 ${reportTemplate.header.showLogo ? 'text-center' : 'text-left'}`}>
+                                  <div className="flex-1 text-center">
                                     <h1 className="text-3xl font-black uppercase text-slate-900 dark:text-white" style={{ color: reportTemplate.themeColor }}>
                                       {reportTemplate.header.schoolName || userProfile?.schoolName || 'YOUR SCHOOL NAME'}
                                     </h1>
                                     <div className="text-sm mt-2 text-slate-700 dark:text-slate-200">
-                                      {reportTemplate.header.showAddress && <span>123 Education Street, Learning City, 10001<br /></span>}
+                                      {reportTemplate.header.showAddress && userProfile?.schoolAddress && (
+                                        <span>{userProfile.schoolAddress}<br /></span>
+                                      )}
                                       <span className="font-medium">
-                                        {reportTemplate.header.showPhone && <span>Tel: +1 234 567 8900 </span>}
-                                        {reportTemplate.header.showPhone && reportTemplate.header.showEmail && <span> | </span>}
-                                        {reportTemplate.header.showEmail && <span>Email: info@yourschool.edu</span>}
+                                        {reportTemplate.header.showPhone && userProfile?.schoolPhone && <span>Contact Number: {userProfile.schoolPhone}</span>}
+                                        {reportTemplate.header.showPhone && reportTemplate.header.showEmail && userProfile?.schoolPhone && userProfile?.schoolEmail && <span> | </span>}
+                                        {reportTemplate.header.showEmail && userProfile?.schoolEmail && <span>Email: {userProfile.schoolEmail}</span>}
                                       </span>
                                     </div>
                                   </div>
@@ -1106,7 +1141,7 @@ export default function ExamManagement() {
                                     </div>
                                     <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
                                       <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Class & Section:</span>
-                                      <span className="font-bold text-slate-900 dark:text-white text-sm">{reportData.className}</span>
+                                      <span className="font-bold text-slate-900 dark:text-white text-sm">{row.className || reportData.className}</span>
                                     </div>
 
                                     {reportTemplate.studentFields.admissionNo && (
@@ -1123,14 +1158,8 @@ export default function ExamManagement() {
                                     )}
                                     {reportTemplate.studentFields.fatherName && (
                                       <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Father's Name:</span>
+                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Parent Name:</span>
                                         <span className="font-bold text-slate-900 dark:text-white text-sm">{row.student.parentName || '-'}</span>
-                                      </div>
-                                    )}
-                                    {reportTemplate.studentFields.motherName && (
-                                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Mother's Name:</span>
-                                        <span className="font-bold text-slate-900 dark:text-white text-sm">-</span>
                                       </div>
                                     )}
                                     {reportTemplate.studentFields.attendance && (
@@ -1240,6 +1269,7 @@ export default function ExamManagement() {
                                                     <div className="flex items-center justify-center gap-1.5 group">
                                                       <span className={displayMark === 'AB' ? 'text-red-600 font-black' : ''}>{displayMark}</span>
                                                       <button
+                                                        data-html2canvas-ignore
                                                         onClick={() => setOverrideModal({
                                                           isOpen: true,
                                                           student: row.student,
@@ -1266,6 +1296,7 @@ export default function ExamManagement() {
                                                     <div className="flex items-center justify-center gap-1.5 group">
                                                       <span className={mark === 'AB' ? 'text-red-600 font-black' : ''}>{mark}</span>
                                                       <button
+                                                        data-html2canvas-ignore
                                                         onClick={() => setOverrideModal({
                                                           isOpen: true,
                                                           student: row.student,

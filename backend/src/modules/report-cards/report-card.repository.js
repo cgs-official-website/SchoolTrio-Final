@@ -18,6 +18,7 @@ const REPORT_CARD_INCLUDE = {
       lastName: true,
       admissionNumber: true,
       rollNumber: true,
+      dob: true,
       classId: true,
       sectionId: true,
       class: {
@@ -30,6 +31,15 @@ const REPORT_CARD_INCLUDE = {
         select: {
           id: true,
           name: true
+        }
+      },
+      parents: {
+        select: { 
+          parent: { 
+            select: { 
+              name: true 
+            } 
+          } 
         }
       }
     }

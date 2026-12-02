@@ -24,6 +24,7 @@
         "firebase": "^12.16.0",
         "firebase-admin": "^10.3.0",
         "framer-motion": "^12.42.2",
+        "html2canvas-pro": "^2.6.6",
         "jspdf": "^4.2.1",
         "jspdf-autotable": "^5.0.9",
         "lucide-react": "^1.23.0",
