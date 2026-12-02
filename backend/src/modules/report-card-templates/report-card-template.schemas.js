@@ -119,18 +119,18 @@ export const templateConfigSchema = z
   .passthrough();
 
 // Request body schema for creating / updating a template
+const scopeId = z.string().uuid().optional().nullable();
+
 export const saveReportCardTemplateSchema = {
-  params: z.object({
-    templateType: templateTypeSchema.optional()
-  }),
+  params: z.object({ templateType: templateTypeSchema.optional() }),
   body: z.object({
-    config: templateConfigSchema
+    config: templateConfigSchema,
+    classId: scopeId,
+    examId: scopeId
   })
 };
 
-// Request params schema for fetching a template
 export const getReportCardTemplateSchema = {
-  params: z.object({
-    templateType: templateTypeSchema.optional()
-  })
+  params: z.object({ templateType: templateTypeSchema.optional() }),
+  query: z.object({ classId: scopeId, examId: scopeId })
 };

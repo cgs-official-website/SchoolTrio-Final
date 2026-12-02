@@ -175,14 +175,56 @@ export function serializeTemplate(template, isDefault = false) {
     ];
   }
 
-  return {
+    return {
     id: template.id || null,
     schoolId: template.schoolId,
     templateType: template.templateType || 'report_card',
+    classId: template.classId || null,
+    examId: template.examId || null,
     config,
     isDefault,
     createdAt: template.createdAt || null,
     updatedAt: template.updatedAt || null
+  };
+}
+
+/**
+ * Keys that make up the "marks table" part of a template.
+ * A class/exam override stores ONLY these; everything else comes from the default template.
+ */
+function pickTableOverride(config = {}) {
+  const out = {
+    tableLayout: config.tableLayout,
+    assessmentComponents: config.assessmentComponents,
+    subjects: config.subjects,
+    sections: config.sections,
+    rawHtmlTemplate: config.rawHtmlTemplate ?? null,
+    originalDocxName: config.originalDocxName ?? null
+  };
+  if (Array.isArray(config.grading?.columns) && config.grading.columns.length > 0) {
+    out.grading = { columns: config.grading.columns };
+  }
+  return out;
+}
+
+/**
+ * Lays the override's marks table on top of the default config.
+ * Header, studentFields, footer, theme and grading flags always come from the base.
+ */
+function mergeTableOverride(baseConfig, overrideConfig) {
+  const base = baseConfig || DEFAULT_REPORT_CARD_CONFIG;
+  return {
+    ...base,
+    tableLayout: overrideConfig.tableLayout,
+    assessmentComponents: overrideConfig.assessmentComponents || base.assessmentComponents,
+    subjects: overrideConfig.subjects || base.subjects,
+    sections: overrideConfig.sections || base.sections,
+    rawHtmlTemplate: overrideConfig.rawHtmlTemplate ?? null,
+    originalDocxName: overrideConfig.originalDocxName ?? null,
+    grading: {
+      ...(base.grading || {}),
+      ...(overrideConfig.grading?.columns ? { columns: overrideConfig.grading.columns } : {})
+    }
   };
 }
 
@@ -209,29 +251,40 @@ function normalizeTemplateType(templateType = 'report_card') {
  * @param {Object} [actor=null] - Authenticated user identity
  * @returns {Promise<Object>}
  */
-export async function getReportCardTemplate(schoolId, templateType = 'report_card', _actor = null) {
+export async function getReportCardTemplate(schoolId, templateType = 'report_card', _actor = null, scope = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve template');
   }
-
   const normalizedType = normalizeTemplateType(templateType);
-  const template = await reportCardTemplateRepository.findTemplateByType(schoolId, normalizedType);
+  const classId = scope?.classId || null;
+  const examId = scope?.examId || null;
+
+  const template = await reportCardTemplateRepository.findBestTemplate(schoolId, normalizedType, { classId, examId });
 
   if (!template) {
-    return serializeTemplate(
-      {
-        id: null,
-        schoolId,
-        templateType: normalizedType,
-        config: DEFAULT_REPORT_CARD_CONFIG,
-        createdAt: null,
-        updatedAt: null
-      },
-      true
-    );
+    return {
+      ...serializeTemplate(
+        { id: null, schoolId, templateType: normalizedType, config: DEFAULT_REPORT_CARD_CONFIG, createdAt: null, updatedAt: null },
+        true
+      ),
+      inherited: Boolean(classId || examId)
+    };
   }
 
-  return serializeTemplate(template, false);
+  const inherited = Boolean(classId || examId) &&
+    ((template.classId || null) !== classId || (template.examId || null) !== examId);
+
+  // Scoped override that carries an uploaded marks table: layer it on the live default template
+  let effective = template;
+  const isScoped = Boolean(template.classId || template.examId);
+  if (isScoped && template.config?.tableLayout) {
+    const baseRow = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, null, null);
+    effective = {
+      ...template,
+      config: mergeTableOverride(baseRow?.config || DEFAULT_REPORT_CARD_CONFIG, template.config)
+    };
+  }
+  return { ...serializeTemplate(effective, false), inherited };
 }
 
 /**
@@ -244,49 +297,45 @@ export async function getReportCardTemplate(schoolId, templateType = 'report_car
  * @param {Object} [actor=null] - Authenticated user identity
  * @returns {Promise<Object>}
  */
-export async function saveReportCardTemplate(schoolId, templateType = 'report_card', configData = {}, actor = null) {
+export async function saveReportCardTemplate(schoolId, templateType = 'report_card', configData = {}, actor = null, scope = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to save template');
   }
-
   const normalizedType = normalizeTemplateType(templateType);
+  const classId = scope?.classId || null;
+  const examId = scope?.examId || null;
 
-  // Validate configuration shape
   const validationResult = templateConfigSchema.safeParse(configData);
   if (!validationResult.success) {
     throw new ValidationError('Invalid template configuration', validationResult.error.errors);
   }
+
   const validatedConfig = validationResult.data;
 
-  // Check if updating or creating for accurate audit log action
-  const existingTemplate = await reportCardTemplateRepository.findTemplateByType(schoolId, normalizedType);
+  // A class/exam override with an uploaded table stores only the table part.
+  // Header, student fields, footer etc. are inherited from the default template.
+  const configToStore = (classId || examId) && validatedConfig.tableLayout
+    ? pickTableOverride(validatedConfig)
+    : validatedConfig;
+
+  const existingTemplate = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, classId, examId);
   const isExisting = Boolean(existingTemplate);
 
-  // Execute atomic upsert
   const savedTemplate = await reportCardTemplateRepository.upsertTemplate(
-    schoolId,
-    normalizedType,
-    validatedConfig
+    schoolId, normalizedType, configToStore, { classId, examId }
   );
 
-  // Non-blocking Audit Logging
   try {
     const userId = actor ? (actor.id || actor.userId) : null;
-    const userName = actor?.name || actor?.email || 'Administrator';
-    const userRole = actor?.systemRole || actor?.role || null;
-
     await createAuditLog({
       schoolId,
       userId,
       entityType: 'ReportCardTemplate',
       entityId: savedTemplate.id,
       actionPerformed: isExisting ? 'UPDATE_REPORT_CARD_TEMPLATE' : 'CREATE_REPORT_CARD_TEMPLATE',
-      userName,
-      userRole,
-      modifiedFields: {
-        templateType: normalizedType,
-        themeColor: validatedConfig.themeColor || null
-      }
+      userName: actor?.name || actor?.email || 'Administrator',
+      userRole: actor?.systemRole || actor?.role || null,
+      modifiedFields: { templateType: normalizedType, classId, examId, themeColor: validatedConfig.themeColor || null }
     });
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record template audit log', error: auditErr.message });
@@ -303,16 +352,16 @@ export async function saveReportCardTemplate(schoolId, templateType = 'report_ca
  * @param {Object} [actor=null] - Authenticated user identity
  * @returns {Promise<{ message: string, templateType: string }>}
  */
-export async function deleteReportCardTemplate(schoolId, templateType = 'report_card', actor = null) {
+export async function deleteReportCardTemplate(schoolId, templateType = 'report_card', actor = null, scope = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete template');
   }
 
   const normalizedType = normalizeTemplateType(templateType);
-  const existingTemplate = await reportCardTemplateRepository.findTemplateByType(schoolId, normalizedType);
+  const existingTemplate = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, scope?.classId || null, scope?.examId || null);
 
   if (existingTemplate) {
-    await reportCardTemplateRepository.deleteTemplate(schoolId, normalizedType);
+    await reportCardTemplateRepository.deleteTemplate(schoolId, normalizedType, scope || {});
 
     // Non-blocking Audit Logging
     try {

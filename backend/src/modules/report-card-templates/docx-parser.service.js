@@ -2,6 +2,7 @@ import mammoth from 'mammoth';
 import { generateStructuredJson } from '../../services/openrouter.service.js';
 import { ValidationError } from '../../utils/app-error.js';
 import { logger } from '../../utils/logger.js';
+import { parseTableLayout } from './table-layout.parser.js';
 
 /**
  * Deterministically parses HTML tables extracted by mammoth to recover
@@ -271,20 +272,54 @@ ${rawText.substring(0, 8000)}
 
 Analyze the structure and return the complete extracted report card template configuration JSON according to the schema.`;
 
-  logger.info('Sending Word document structure to OpenRouter for template extraction');
+  const tableLayout = parseTableLayout(htmlContent);
+  logger.info({ msg: 'tableLayout result', found: Boolean(tableLayout), cols: tableLayout?.columns?.length, rows: tableLayout?.rows?.length });
+
   let aiResult = {};
-  try {
-    aiResult = await generateStructuredJson({
-      prompt: userPrompt,
-      systemPrompt
-    });
-  } catch (aiErr) {
-    logger.warn({ msg: 'OpenRouter extraction failed or was unavailable, using deterministic HTML fallback', error: aiErr.message });
-    aiResult = {};
+  if (!tableLayout) {
+    try {
+      aiResult = await generateStructuredJson({ prompt: userPrompt, systemPrompt });
+    } catch (aiErr) {
+      logger.warn({ msg: 'OpenRouter extraction failed', error: aiErr.message });
+    }
   }
 
   // Deterministic HTML table structure fallback extraction
   const htmlTableStructure = parseTableStructureFromHtml(htmlContent);
+
+  if (!tableLayout && Object.keys(aiResult).length === 0 && htmlTableStructure.subjects.length === 0) {
+    throw new ValidationError('Could not read the marks table from this Word document. Make sure it has a header row starting with "SUBJECTS".');
+  }
+
+  // Table-only result: the docx supplies ONLY the marks table (columns + rows).
+  // Header, student fields, footer, signatures, theme all stay as in the default template.
+  if (tableLayout) {
+    const rowSubjects = tableLayout.rows
+      .filter((r) => r.type === 'subject' || r.type === 'text')
+      .map((r, i) => ({ id: `row_${i + 1}`, name: r.label }));
+
+    return {
+      config: {
+        tableLayout,
+        grading: {
+          columns: [tableLayout.subjectHeader, ...tableLayout.columns.map((c) => c.text)]
+        },
+        assessmentComponents: tableLayout.columns.map((c) => ({
+          key: c.key,
+          name: c.label,
+          label: c.text,
+          maxMarks: c.maxMarks || 100,
+          type: c.type === 'total' ? 'calculated_total' : c.type,
+          weightage: Math.min(c.maxMarks || 100, 100),
+          isCalculated: c.type !== 'mark'
+        })),
+        subjects: rowSubjects,
+        sections: [{ id: 'scholastic', name: 'Subjects', subjects: rowSubjects }]
+      },
+      htmlPreview: htmlContent,
+      rawText
+    };
+  }
 
   // Merge columns
   const finalColumns = Array.isArray(aiResult.grading?.columns) && aiResult.grading.columns.length > 0

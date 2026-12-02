@@ -268,7 +268,7 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
   }
 
   // 4. Resolve Template
-  const template = await getReportCardTemplate(schoolId, 'report_card');
+  const template = await getReportCardTemplate(schoolId, 'report_card', null, { classId, examId: examId || null });
 
   // 5. Resolve Academic Year & Attendance Date Range
   const academicYear = exam?.academicYear || await resolveAcademicYear(schoolId);
@@ -330,6 +330,9 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
     }
     gradeMap.get(g.studentId).set(g.assessmentId, g);
   }
+
+  const subjectRows = await prisma.subject.findMany({ where: { schoolId }, select: { id: true, name: true } });
+  const subjectNameById = new Map(subjectRows.map((s) => [s.id, s.name]));
 
   // 8. Process each student
   const studentCards = [];
@@ -431,6 +434,26 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
       }
     }
 
+    // attach subject names, and apply the template layout (scaled totals, text rows)
+    for (const k of Object.keys(marksBreakdown)) {
+      marksBreakdown[k].subjectName = subjectNameById.get(marksBreakdown[k].subjectId) || null;
+    }
+    const layout = template.config?.tableLayout;
+    const textValues = {};
+    if (layout) {
+      const gradeOnlyIds = new Set(
+        layout.rows.filter((r) => r.type === 'text' && r.subjectId).map((r) => r.subjectId)
+      );
+      totalObtained = 0;
+      totalMax = 0;
+      for (const a of examAssessments) {
+        const e = marksBreakdown[a.id];
+        if (gradeOnlyIds.has(a.subjectId) || e.isExempt) continue;
+        totalMax += e.max;
+        if (typeof e.obtained === 'number') totalObtained += e.obtained;
+      }
+    }
+
     const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(1)) : 0.0;
     const overallGrade = calculateLetterGrade(percentage);
 
@@ -466,6 +489,8 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
       admissionNumber: student.admissionNumber,
       rollNumber: student.rollNumber || null,
       marks: marksBreakdown,
+      academicYear,
+      textValues,
       totalObtained,
       totalMax,
       percentage: percentage.toFixed(1),
@@ -549,11 +574,13 @@ export async function generateReportCardPreview(schoolId, input = {}, actor = nu
       title: c.title,
       term: c.term,
       marks: c.marksData.marks,
+      marksBreakdown: c.marksData.marks,
       totalObtained: c.marksData.totalObtained,
       totalMax: c.marksData.totalMax,
       percentage: c.marksData.percentage,
       overallGrade: c.marksData.overallGrade,
-      attendanceSummary: c.attendanceSummary
+      attendanceSummary: c.attendanceSummary,
+      textValues: c.marksData.textValues
     }))
   };
 }

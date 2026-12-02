@@ -148,6 +148,9 @@ const parentName =
     ''
   ).trim();
 
+  const textValues = dto.marksData?.textValues || {};
+  const academicYear = dto.marksData?.academicYear || '';
+
   return {
     id: dto.id || '',
     examId: dto.examId !== undefined ? dto.examId : null,
@@ -174,7 +177,9 @@ const parentName =
     attendanceSummary,
     grades: dto.grades || null,
     term: dto.term || null,
-    title: dto.title || examName
+    title: dto.title || examName,
+    textValues,
+    academicYear
   };
 }
 
@@ -202,6 +207,7 @@ export function normalizeReportCardTemplate(config) {
     return null;
   }
   return {
+    tableLayout: config.tableLayout || null,
     themeColor: config.themeColor || '#c99bc1',
     rawHtmlTemplate: config.rawHtmlTemplate || null,
     originalDocxName: config.originalDocxName || null,

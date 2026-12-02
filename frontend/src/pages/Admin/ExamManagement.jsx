@@ -34,6 +34,7 @@ import ReportTemplateBuilder from './ReportTemplateBuilder';
 import CustomFieldsRenderer from '../../components/CustomFieldsRenderer';
 import { sortClassesAscending, formatClassSection, flattenClassesWithSections } from '../../utils/classSorting';
 import { downloadReportCardsPdf } from '../../utils/reportCardPdf';
+import ReportCardView from '../../components/ReportCardView';
 
 /**
  * Dropdown with checkboxes so several options can be ticked at once.
@@ -727,7 +728,8 @@ export default function ExamManagement() {
         students,
         assessments,
         className: previewData.className || selectedReportUnit?.label || classes.find(c => c.id === classId)?.name || '',
-        examName: previewData.examName || exams.find(e => e.id === selectedExamId)?.name || ''
+        examName: previewData.examName || exams.find(e => e.id === selectedExamId)?.name || '',
+        academicYear: previewData.academicYear || ''
       });
     } catch (error) {
       console.error("Error generating report:", error);
@@ -799,6 +801,8 @@ export default function ExamManagement() {
     }
   };
 
+  const logoUrl = reportTemplate?.header?.logoUrl || userProfile?.schoolLogoUrl || '';
+
   if (loading) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
@@ -808,13 +812,12 @@ export default function ExamManagement() {
   }
 
   if (isBuildingTemplate) {
-    return <ReportTemplateBuilder onBack={() => {
-      setIsBuildingTemplate(false);
-      fetchTemplate(); // Refetch template in case they saved it
-    }} />;
+      return <ReportTemplateBuilder
+      initialClassId={selectedReportUnit?.classId || ''}
+      initialExamId={selectedExamId || ''}
+      onBack={() => { setIsBuildingTemplate(false); fetchTemplate(); }}
+    />;
   }
-
-  const logoUrl = userProfile?.schoolLogoUrl || '';
 
   return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto pb-24">
@@ -1096,390 +1099,35 @@ export default function ExamManagement() {
                         ) : (
                           <div className="space-y-12">
                             {reportData.students.map((row) => (
-                              <div key={row.student.id} data-report-card className="bg-white dark:bg-slate-900 shadow-xl max-w-[794px] min-h-[1123px] mx-auto flex flex-col print:shadow-none print:break-after-page" style={{ fontFamily: "'Times New Roman', serif" }}>
-                                {/* Report Card Header */}
-                                <div className="p-8 pb-4 flex items-center border-b-[3px]" style={{ borderColor: reportTemplate.themeColor }}>
-                                  {reportTemplate.header.showLogo && logoUrl && (
-                                    <img
-                                      src={logoUrl}
-                                      alt="School logo"
-                                      crossOrigin="anonymous"
-                                      className="w-24 h-24 rounded-full object-contain shrink-0"
-                                    />
-                                  )}
-                                  <div className="flex-1 text-center">
-                                    <h1 className="text-3xl font-black uppercase text-slate-900 dark:text-white" style={{ color: reportTemplate.themeColor }}>
-                                      {reportTemplate.header.schoolName || userProfile?.schoolName || 'YOUR SCHOOL NAME'}
-                                    </h1>
-                                    <div className="text-sm mt-2 text-slate-700 dark:text-slate-200">
-                                      {reportTemplate.header.showAddress && userProfile?.schoolAddress && (
-                                        <span>{userProfile.schoolAddress}<br /></span>
-                                      )}
-                                      <span className="font-medium">
-                                        {reportTemplate.header.showPhone && userProfile?.schoolPhone && <span>Contact Number: {userProfile.schoolPhone}</span>}
-                                        {reportTemplate.header.showPhone && reportTemplate.header.showEmail && userProfile?.schoolPhone && userProfile?.schoolEmail && <span> | </span>}
-                                        {reportTemplate.header.showEmail && userProfile?.schoolEmail && <span>Email: {userProfile.schoolEmail}</span>}
-                                      </span>
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Title Section */}
-                                <div className="py-6 text-center">
-                                  <h2 className="text-2xl font-bold uppercase underline decoration-2 underline-offset-4" style={{ decorationColor: reportTemplate.themeColor }}>
-                                    {reportTemplate.header.title}
-                                  </h2>
-                                  <p className="text-md font-semibold text-slate-600 dark:text-slate-300 mt-2">{reportTemplate.header.subtitle}</p>
-                                </div>
-
-                                {/* Student Details Grid */}
-                                <div className="px-10 pb-8">
-                                  <div className="grid grid-cols-2 gap-x-12 gap-y-3 p-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-sans">
-                                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Student Name:</span>
-                                      <span className="font-bold text-slate-900 dark:text-white text-sm">{row.student.firstName} {row.student.lastName}</span>
-                                    </div>
-                                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Class & Section:</span>
-                                      <span className="font-bold text-slate-900 dark:text-white text-sm">{row.className || reportData.className}</span>
-                                    </div>
-
-                                    {reportTemplate.studentFields.admissionNo && (
-                                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Admission No:</span>
-                                        <span className="font-bold text-slate-900 dark:text-white text-sm">{row.student.admissionNumber || '-'}</span>
-                                      </div>
-                                    )}
-                                    {reportTemplate.studentFields.dob && (
-                                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Date of Birth:</span>
-                                        <span className="font-bold text-slate-900 dark:text-white text-sm">{row.student.dateOfBirth || '-'}</span>
-                                      </div>
-                                    )}
-                                    {reportTemplate.studentFields.fatherName && (
-                                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Parent Name:</span>
-                                        <span className="font-bold text-slate-900 dark:text-white text-sm">{row.student.parentName || '-'}</span>
-                                      </div>
-                                    )}
-                                    {reportTemplate.studentFields.attendance && (
-                                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Attendance:</span>
-                                        <span className="font-bold text-slate-900 dark:text-white text-sm">
-                                          {row.attendanceSummary ? `${row.attendanceSummary.present} / ${row.attendanceSummary.totalSessions}` : '- / -'}
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Marks Table */}
-                                <div className="px-10 flex-1">
-                                  <table className="w-full border-collapse font-sans text-sm">
-                                    <thead>
-                                      <tr className="text-white" style={{ backgroundColor: reportTemplate.themeColor }}>
-                                        {(reportTemplate.grading?.columns && reportTemplate.grading.columns.length > 0) ? (
-                                          reportTemplate.grading.columns.map((col, idx) => (
-                                            <th key={idx} className={`border border-slate-400 p-2 ${idx === 0 ? 'text-left' : 'text-center'}`}>
-                                              {col}
-                                            </th>
-                                          ))
-                                        ) : (
-                                          <>
-                                            <th className="border border-slate-400 p-2 text-left">Assessment</th>
-                                            <th className="border border-slate-400 p-2 text-center w-24">Max Marks</th>
-                                            {['marks', 'marks_and_grades'].includes(reportTemplate.grading.style) && <th className="border border-slate-400 p-2 text-center">Marks Obt.</th>}
-                                            {['grades', 'marks_and_grades'].includes(reportTemplate.grading.style) && <th className="border border-slate-400 p-2 text-center">Grade</th>}
-                                          </>
-                                        )}
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {reportData.assessments.map((a, i) => {
-                                        const rawMarkObj = row.marks?.[a.id];
-                                        // Absent / exempt rows must ignore any stale component marks
-                                        const markObj = (rawMarkObj?.isAbsent || rawMarkObj?.isExempt) ? { ...rawMarkObj, componentMarks: null } : rawMarkObj;
-                                        const mark = markObj?.obtained !== undefined ? markObj.obtained : '-';
-                                        const grade = markObj?.grade || '-';
-                                        const cols = reportTemplate.grading?.columns && reportTemplate.grading.columns.length > 0
-                                          ? reportTemplate.grading.columns
-                                          : null;
-
-                                        return (
-                                          <tr key={a.id} className={i % 2 === 0 ? 'bg-white dark:bg-slate-900' : 'bg-slate-50 dark:bg-slate-800'}>
-                                            {cols ? (
-                                              cols.map((colName, cIdx) => {
-                                                if (cIdx === 0) {
-                                                  return <td key={cIdx} className="border border-slate-400 p-2 font-medium">{a.title}</td>;
-                                                }
-                                                const lower = colName.toLowerCase();
-                                                if (lower.includes('max')) {
-                                                  return <td key={cIdx} className="border border-slate-400 p-2 text-center">{a.totalMarks}</td>;
-                                                }
-                                                if (lower.includes('grade')) {
-                                                  return <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100"><span className={grade === 'AB' ? 'text-red-600 font-black' : ''}>{grade}</span></td>;
-                                                }
-                                                // Total column check
-                                                const isTotalCol = lower.startsWith('total') || lower === 'total' || lower.includes('total/') || lower.includes('/total') || lower.includes('aggregate');
-                                                let displayMark = mark;
-                                                if (isTotalCol) {
-                                                  if (markObj?.componentMarks && typeof markObj.componentMarks === 'object') {
-                                                    const realComps = (reportTemplate.assessmentComponents || []).filter(c => {
-                                                      const cLower = (c.label || c.key || '').toLowerCase();
-                                                      return !c.isCalculated && c.type !== 'calculated_total' && c.type !== 'grade' && !cLower.includes('total') && !cLower.includes('grade');
-                                                    });
-                                                    if (realComps.length > 0) {
-                                                      let s = 0;
-                                                      let h = false;
-                                                      realComps.forEach(c => {
-                                                        const v = markObj.componentMarks[c.key];
-                                                        if (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) {
-                                                          s += Number(v);
-                                                          h = true;
-                                                        }
-                                                      });
-                                                      if (h) displayMark = s;
-                                                    }
-                                                  }
-                                                } else {
-                                                  // Resolve component mark for column if componentMarks exists
-                                                  const matchedComponent = (reportTemplate.assessmentComponents || []).find(comp => {
-                                                    const cKey = (comp.key || '').toLowerCase();
-                                                    const cLabel = (comp.label || '').toLowerCase();
-                                                    if (cKey.includes('total') || cKey.includes('grade') || cLabel.includes('total') || cLabel.includes('grade')) return false;
-                                                    return (cLabel && lower.includes(cLabel)) || (cKey && lower.includes(cKey));
-                                                  });
-                                                  const compKey = matchedComponent?.key;
-                                                  if (compKey && markObj?.componentMarks?.[compKey] !== undefined) {
-                                                    displayMark = markObj.componentMarks[compKey];
-                                                  } else if (markObj?.componentMarks && typeof markObj.componentMarks === 'object') {
-                                                    const cleanKey = lower.split('/')[0].trim().replace(/[^a-z0-9]/g, '_');
-                                                    for (const [k, v] of Object.entries(markObj.componentMarks)) {
-                                                      const kLower = k.toLowerCase();
-                                                      if (kLower === cleanKey || kLower.startsWith(cleanKey)) {
-                                                        displayMark = v;
-                                                        break;
-                                                      }
-                                                    }
-                                                  }
-                                                }
-
-                                                return (
-                                                  <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">
-                                                    <div className="flex items-center justify-center gap-1.5 group">
-                                                      <span className={displayMark === 'AB' ? 'text-red-600 font-black' : ''}>{displayMark}</span>
-                                                      <button
-                                                        data-html2canvas-ignore
-                                                        onClick={() => setOverrideModal({
-                                                          isOpen: true,
-                                                          student: row.student,
-                                                          assessment: a,
-                                                          currentMarks: isNaN(Number(displayMark)) ? '' : displayMark,
-                                                          newMarks: isNaN(Number(displayMark)) ? '' : displayMark,
-                                                          reason: ''
-                                                        })}
-                                                        className="opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-slate-500 hover:text-primary-600 transition-all text-xs print:hidden"
-                                                        title="Admin Override Marks"
-                                                      >
-                                                        <Edit3 size={13} />
-                                                      </button>
-                                                    </div>
-                                                  </td>
-                                                );
-                                              })
-                                            ) : (
-                                              <>
-                                                <td className="border border-slate-400 p-2 font-medium">{a.title}</td>
-                                                <td className="border border-slate-400 p-2 text-center">{a.totalMarks}</td>
-                                                {['marks', 'marks_and_grades'].includes(reportTemplate.grading.style) && (
-                                                  <td className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">
-                                                    <div className="flex items-center justify-center gap-1.5 group">
-                                                      <span className={mark === 'AB' ? 'text-red-600 font-black' : ''}>{mark}</span>
-                                                      <button
-                                                        data-html2canvas-ignore
-                                                        onClick={() => setOverrideModal({
-                                                          isOpen: true,
-                                                          student: row.student,
-                                                          assessment: a,
-                                                          currentMarks: isNaN(Number(mark)) ? '' : mark,
-                                                          newMarks: isNaN(Number(mark)) ? '' : mark,
-                                                          reason: ''
-                                                        })}
-                                                        className="opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-200 dark:hover:bg-slate-700 rounded text-slate-500 hover:text-primary-600 transition-all text-xs print:hidden"
-                                                        title="Admin Override Marks"
-                                                      >
-                                                        <Edit3 size={13} />
-                                                      </button>
-                                                    </div>
-                                                  </td>
-                                                )}
-                                                {['grades', 'marks_and_grades'].includes(reportTemplate.grading.style) && <td className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100"><span className={grade === 'AB' ? 'text-red-600 font-black' : ''}>{grade}</span></td>}
-                                              </>
-                                            )}
-                                          </tr>
-                                        );
-                                      })}
-                                      {/* Totals */}
-                                      {(reportTemplate.grading.showTotal || reportTemplate.grading.showPercentage) && (
-                                        <tr className="bg-slate-100 dark:bg-slate-700 font-bold">
-                                          {(reportTemplate.grading?.columns && reportTemplate.grading.columns.length > 0) ? (
-                                            reportTemplate.grading.columns.map((colName, cIdx) => {
-                                              if (cIdx === 0) {
-                                                return <td key={cIdx} className="border border-slate-400 p-2 text-right">TOTAL</td>;
-                                              }
-                                              const lower = colName.toLowerCase();
-                                              if (lower.includes('grade')) {
-                                                return <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: reportTemplate.themeColor }}>{row.overallGrade || '-'}</td>;
-                                              }
-                                              if (lower.includes('max')) {
-                                                let maxColSum = 0;
-                                                reportData.assessments.forEach(a => {
-                                                  if (row.marks?.[a.id]?.isExempt) return;
-                                                  if (a.totalMarks !== undefined && !isNaN(Number(a.totalMarks))) {
-                                                    maxColSum += Number(a.totalMarks);
-                                                  }
-                                                });
-                                                return <td key={cIdx} className="border border-slate-400 p-2 text-center">{maxColSum || row.totalMax}</td>;
-                                              }
-
-                                              // Calculate column total strictly from each cell above it in this column
-                                              let colSum = 0;
-                                              let hasValidVal = false;
-                                              const isTotalCol = lower.startsWith('total') || lower === 'total' || lower.includes('total/') || lower.includes('/total') || lower.includes('aggregate');
-                                              const matchedComp = (reportTemplate.assessmentComponents || []).find(comp => {
-                                                const cKey = (comp.key || '').toLowerCase();
-                                                const cLabel = (comp.label || '').toLowerCase();
-                                                if (cKey.includes('total') || cKey.includes('grade') || cLabel.includes('total') || cLabel.includes('grade')) return false;
-                                                return (cLabel && lower.includes(cLabel)) || (cKey && lower.includes(cKey));
-                                              });
-                                              const compKey = matchedComp?.key;
-                                              const cleanKey = lower.split('/')[0].trim().replace(/[^a-z0-9]/g, '_');
-
-                                              reportData.assessments.forEach(a => {
-                                                const rawMarkObj = row.marks?.[a.id];
-                                                const markObj = (rawMarkObj?.isAbsent || rawMarkObj?.isExempt) ? { ...rawMarkObj, componentMarks: null } : rawMarkObj;
-                                                const rawMark = markObj?.obtained !== undefined ? markObj.obtained : '-';
-                                                let cellVal = rawMark;
-                                                if (isTotalCol) {
-                                                  if (markObj?.componentMarks && typeof markObj.componentMarks === 'object') {
-                                                    const realComps = (reportTemplate.assessmentComponents || []).filter(c => {
-                                                      const cLower = (c.label || c.key || '').toLowerCase();
-                                                      return !c.isCalculated && c.type !== 'calculated_total' && c.type !== 'grade' && !cLower.includes('total') && !cLower.includes('grade');
-                                                    });
-                                                    if (realComps.length > 0) {
-                                                      let s = 0;
-                                                      let h = false;
-                                                      realComps.forEach(c => {
-                                                        const v = markObj.componentMarks[c.key];
-                                                        if (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) {
-                                                          s += Number(v);
-                                                          h = true;
-                                                        }
-                                                      });
-                                                      if (h) cellVal = s;
-                                                    }
-                                                  }
-                                                } else if (compKey && markObj?.componentMarks?.[compKey] !== undefined) {
-                                                  cellVal = markObj.componentMarks[compKey];
-                                                } else if (markObj?.componentMarks && typeof markObj.componentMarks === 'object') {
-                                                  for (const [k, v] of Object.entries(markObj.componentMarks)) {
-                                                    const kLower = k.toLowerCase();
-                                                    if (kLower === cleanKey || kLower.startsWith(cleanKey)) {
-                                                      cellVal = v;
-                                                      break;
-                                                    }
-                                                  }
-                                                }
-
-                                                if (cellVal !== '-' && cellVal !== '' && cellVal !== null && cellVal !== undefined && !isNaN(Number(cellVal))) {
-                                                  colSum += Number(cellVal);
-                                                  hasValidVal = true;
-                                                }
-                                              });
-
-                                              return (
-                                                <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: reportTemplate.themeColor }}>
-                                                  {hasValidVal ? colSum : '-'}
-                                                </td>
-                                              );
-                                            })
-                                          ) : (
-                                            <>
-                                              <td className="border border-slate-400 p-2 text-right">TOTAL</td>
-                                              <td className="border border-slate-400 p-2 text-center">{row.totalMax}</td>
-                                              {['marks', 'marks_and_grades'].includes(reportTemplate.grading.style) && <td className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: reportTemplate.themeColor }}>{row.totalObtained}</td>}
-                                              {['grades', 'marks_and_grades'].includes(reportTemplate.grading.style) && <td className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: reportTemplate.themeColor }}>{row.overallGrade || '-'}</td>}
-                                            </>
-                                          )}
-                                        </tr>
-                                      )}
-                                    </tbody>
-                                  </table>
-
-                                  <div className="mt-6 flex justify-between items-center p-4 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl font-sans print:bg-white print:border-slate-300">
-                                    <div className="flex items-center gap-6">
-                                      <div>
-                                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Total Marks:</span>
-                                        <p className="text-lg font-black text-slate-900 dark:text-white">{row.totalObtained} / {row.totalMax}</p>
-                                      </div>
-                                      <div className="border-l border-slate-300 dark:border-slate-600 pl-6">
-                                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Grade:</span>
-                                        <p className="text-lg font-black" style={{ color: reportTemplate.themeColor }}>
-                                          {row.overallGrade || (
-                                            Number(row.percentage) >= 91 ? 'A1' :
-                                              Number(row.percentage) >= 81 ? 'A2' :
-                                                Number(row.percentage) >= 71 ? 'B1' :
-                                                  Number(row.percentage) >= 61 ? 'B2' :
-                                                    Number(row.percentage) >= 51 ? 'C1' :
-                                                      Number(row.percentage) >= 41 ? 'C2' :
-                                                        Number(row.percentage) >= 33 ? 'D' : 'E'
-                                          )}
-                                        </p>
-                                      </div>
-                                    </div>
-                                    {reportTemplate.grading.showPercentage && (
-                                      <div className="text-right">
-                                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Percentage:</span>
-                                        <p className="text-2xl font-black" style={{ color: reportTemplate.themeColor }}>{row.percentage}%</p>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Remarks Area */}
-                                {reportTemplate.footer.remarks && (
-                                  <div className="px-10 mt-8">
-                                    <div className="border-2 border-slate-300 dark:border-slate-600 p-4 rounded-xl min-h-[80px]">
-                                      <span className="font-bold text-sm text-slate-700 dark:text-slate-200 block mb-1">Class Teacher's Remarks:</span>
-                                      <span className="text-sm font-medium italic text-slate-500 dark:text-slate-400 block h-8 border-b border-dashed border-slate-300 dark:border-slate-600"></span>
-                                      <span className="text-sm font-medium italic text-slate-500 dark:text-slate-400 block h-8 border-b border-dashed border-slate-300 dark:border-slate-600 mt-2"></span>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* Footer Section */}
-                                <div className="px-10 pt-16 pb-8 mt-auto flex flex-col font-sans">
-                                  {/* Signatures */}
-                                  <div className="flex justify-between w-full mb-8">
-                                    {reportTemplate.footer.signatures.map((sig, index) => (
-                                      <div key={index} className="flex flex-col items-center">
-                                        <div className="w-32 border-b-2 border-slate-900 mb-2"></div>
-                                        <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase">{sig}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-
-                                  {/* Grading Scale */}
-                                  {reportTemplate.footer.gradingScaleText && (
-                                    <div className="border-t border-slate-300 dark:border-slate-600 pt-4 text-center">
-                                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block mb-1">Grading Scale</span>
-                                      <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                                        {reportTemplate.footer.gradingScaleText}
-                                      </p>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
+                              <ReportCardView
+                                key={row.student.id}
+                                data-report-card
+                                template={reportTemplate}
+                                profile={userProfile}
+                                logoUrl={logoUrl}
+                                examName={reportData.examName}
+                                student={{
+                                  name: `${row.student.firstName} ${row.student.lastName || ''}`.trim(),
+                                  className: row.className || reportData.className,
+                                  admissionNumber: row.student.admissionNumber,
+                                  dateOfBirth: row.student.dateOfBirth,
+                                  parentName: row.student.parentName
+                                }}
+                                marks={row.marks}
+                                totalObtained={row.totalObtained}
+                                totalMax={row.totalMax}
+                                percentage={row.percentage}
+                                overallGrade={row.overallGrade}
+                                attendanceSummary={row.attendanceSummary}
+                                onEditMark={({ assessment, currentMarks }) => setOverrideModal({
+                                  isOpen: true,
+                                  student: row.student,
+                                  assessment,
+                                  currentMarks,
+                                  newMarks: currentMarks,
+                                  reason: ''
+                                })}
+                              />
                             ))}
                           </div>
                         )}
