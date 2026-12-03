@@ -113,6 +113,7 @@ const ReportCardView = React.forwardRef(function ReportCardView(
       }
     });
     if (!extrasDone) body.push(...extras);
+    body = body.filter((r) => !(r.type === 'attendance' && t.studentFields?.attendance === false));
     body = body.filter((r, i) =>
       r.type !== 'heading' || body.slice(i + 1).some((x) => x.type === 'text' || x.type === 'attendance')
     );

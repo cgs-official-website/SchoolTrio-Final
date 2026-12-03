@@ -367,7 +367,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 <LuType /> Student Information
               </h3>
               <div className="grid grid-cols-2 gap-3">
-                {Object.keys(template.studentFields).map(key => (
+                {Object.keys(template.studentFields).filter(key => key !== 'motherName').map(key => (
                   <label key={key} className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input type="checkbox" checked={template.studentFields[key]} onChange={e => updateStudentFields(key, e.target.checked)} className="rounded text-primary-600 focus:ring-primary-500 w-4 h-4" />
                     {key.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase())}
@@ -709,12 +709,6 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                     <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
                       <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Father's Name:</span>
                       <span className="font-bold text-slate-900 dark:text-white text-sm">Richard Doe</span>
-                    </div>
-                  )}
-                  {template.studentFields.motherName && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Mother's Name:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">Jane Doe</span>
                     </div>
                   )}
                   {template.studentFields.attendance && (
