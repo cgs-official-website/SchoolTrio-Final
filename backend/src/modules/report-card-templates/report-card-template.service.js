@@ -207,6 +207,39 @@ function pickTableOverride(config = {}) {
   return out;
 }
 
+const blankToUndef = (v) => (v === '' ? undefined : v);
+const sameValue = (a, b) =>
+  JSON.stringify(blankToUndef(a) ?? null) === JSON.stringify(blankToUndef(b) ?? null);
+
+
+function buildScopedOverride(config = {}, baseConfig = DEFAULT_REPORT_CARD_CONFIG) {
+  const out = pickTableOverride(config);
+
+  if (config.themeColor && config.themeColor !== baseConfig.themeColor) {
+    out.themeColor = config.themeColor;
+  }
+
+  for (const section of ['header', 'studentFields', 'footer']) {
+    const diff = {};
+    for (const [k, v] of Object.entries(config[section] || {})) {
+      if (!sameValue(v, baseConfig[section]?.[k])) diff[k] = v;
+    }
+    if (Object.keys(diff).length > 0) out[section] = diff;
+  }
+
+  const gradingDiff = {};
+  for (const k of ['style', 'showTotal', 'showPercentage', 'showRank']) {
+    if (config.grading?.[k] !== undefined && !sameValue(config.grading[k], baseConfig.grading?.[k])) {
+      gradingDiff[k] = config.grading[k];
+    }
+  }
+  if (Object.keys(gradingDiff).length > 0) {
+    out.grading = { ...(out.grading || {}), ...gradingDiff };
+  }
+
+  return out;
+}
+
 /**
  * The default (All classes / All exams) template never carries an uploaded docx table.
  * Strips the docx table and restores the standard Subject / Max Marks / Marks Obtained / Grade table.
@@ -231,18 +264,20 @@ function resetTableToDefault(config = {}) {
  */
 function mergeTableOverride(baseConfig, overrideConfig) {
   const base = baseConfig || DEFAULT_REPORT_CARD_CONFIG;
+  const o = overrideConfig || {};
   return {
     ...base,
-    tableLayout: overrideConfig.tableLayout,
-    assessmentComponents: overrideConfig.assessmentComponents || base.assessmentComponents,
-    subjects: overrideConfig.subjects || base.subjects,
-    sections: overrideConfig.sections || base.sections,
-    rawHtmlTemplate: overrideConfig.rawHtmlTemplate ?? null,
-    originalDocxName: overrideConfig.originalDocxName ?? null,
-    grading: {
-      ...(base.grading || {}),
-      ...(overrideConfig.grading?.columns ? { columns: overrideConfig.grading.columns } : {})
-    }
+    themeColor: o.themeColor || base.themeColor,
+    header: { ...(base.header || {}), ...(o.header || {}) },
+    studentFields: { ...(base.studentFields || {}), ...(o.studentFields || {}) },
+    footer: { ...(base.footer || {}), ...(o.footer || {}) },
+    tableLayout: o.tableLayout,
+    assessmentComponents: o.assessmentComponents || base.assessmentComponents,
+    subjects: o.subjects || base.subjects,
+    sections: o.sections || base.sections,
+    rawHtmlTemplate: o.rawHtmlTemplate ?? null,
+    originalDocxName: o.originalDocxName ?? null,
+    grading: { ...(base.grading || {}), ...(o.grading || {}) }
   };
 }
 
@@ -337,9 +372,20 @@ export async function saveReportCardTemplate(schoolId, templateType = 'report_ca
   // A class/exam override with an uploaded table stores only the table part.
   // Header, student fields, footer etc. are inherited from the default template.
   const isDefaultScope = !classId && !examId;
-  const configToStore = isDefaultScope
-    ? ((validatedConfig.tableLayout || validatedConfig.rawHtmlTemplate) ? resetTableToDefault(validatedConfig) : validatedConfig)
-    : (validatedConfig.tableLayout ? pickTableOverride(validatedConfig) : validatedConfig);
+  let configToStore;
+  if (isDefaultScope) {
+    configToStore = (validatedConfig.tableLayout || validatedConfig.rawHtmlTemplate)
+      ? resetTableToDefault(validatedConfig)
+      : validatedConfig;
+  } else if (validatedConfig.tableLayout) {
+    const baseRow = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, null, null);
+    const baseConfig = (baseRow?.config?.tableLayout || baseRow?.config?.rawHtmlTemplate)
+      ? resetTableToDefault(baseRow.config)
+      : (baseRow?.config || DEFAULT_REPORT_CARD_CONFIG);
+    configToStore = buildScopedOverride(validatedConfig, baseConfig);
+  } else {
+    configToStore = validatedConfig;
+  }
 
   const existingTemplate = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, classId, examId);
   const isExisting = Boolean(existingTemplate);
