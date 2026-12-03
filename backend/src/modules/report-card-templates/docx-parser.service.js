@@ -311,7 +311,7 @@ Analyze the structure and return the complete extracted report card template con
           maxMarks: c.maxMarks || 100,
           type: c.type === 'total' ? 'calculated_total' : c.type,
           weightage: Math.min(c.maxMarks || 100, 100),
-          isCalculated: c.type !== 'mark'
+          isCalculated: c.type !== 'mark' && c.type !== 'highest'
         })),
         subjects: rowSubjects,
         sections: [{ id: 'scholastic', name: 'Subjects', subjects: rowSubjects }]

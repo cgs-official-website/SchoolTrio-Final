@@ -229,7 +229,9 @@ export default function Grades() {
     [reportTemplate, activeAssessment?.subjectId]
   );
   const textMode = layoutRow?.type === 'text';
-  const markSum = layoutMarkColumns(reportTemplate).reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
+  const markSum = layoutMarkColumns(reportTemplate)
+    .filter((c) => !c.excludeFromTotal)
+    .reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
   const scaleFactor = layoutRow?.type === 'subject' && markSum > 0
     ? (Number(activeAssessment?.totalMarks) || 100) / markSum
     : 1;
@@ -238,7 +240,12 @@ export default function Grades() {
   const activeComponents = useMemo(() => {
     let list = [];
     if (layoutRow?.type === 'text') return [];
-    if (layoutRow?.type === 'subject') return layoutMarkColumns(reportTemplate);
+    if (layoutRow?.type === 'subject') {
+      const subjectMax = Number(activeAssessment?.totalMarks) || 100;
+      return layoutMarkColumns(reportTemplate).map((c) =>
+        c.excludeFromTotal ? { ...c, maxMarks: subjectMax } : c
+      );
+    }
     if (Array.isArray(activeAssessment?.components) && activeAssessment.components.length > 0) {
       list = activeAssessment.components;
     } else if (Array.isArray(reportTemplate?.assessmentComponents) && reportTemplate.assessmentComponents.length > 0) {
@@ -461,7 +468,7 @@ export default function Grades() {
       // Auto-compute student total marks from ONLY activeComponents
       let sum = 0;
       let hasAnyValue = false;
-      activeComponents.forEach(c => {
+      activeComponents.filter(c => !c.excludeFromTotal).forEach(c => {
         const v = studentComps[c.key];
         if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
           sum += Number(v);
@@ -495,7 +502,10 @@ export default function Grades() {
     const v = grades[sId];
     if (v !== '' && v !== undefined && v !== null) return true;
     const comp = componentGrades[sId];
-    return !!comp && Object.values(comp).some((x) => x !== '' && x !== undefined && x !== null);
+    const skip = new Set(activeComponents.filter((c) => c.excludeFromTotal).map((c) => c.key));
+    return !!comp && Object.entries(comp).some(
+      ([k, x]) => !skip.has(k) && x !== '' && x !== undefined && x !== null
+    );
   };
   const pendingMarksCount = students.filter((st) => !isStudentMarkEntered(st.id)).length;
   const allMarksEntered = students.length > 0 && pendingMarksCount === 0;
@@ -1142,7 +1152,7 @@ export default function Grades() {
                                                 disabled={marksReadOnly}
                                                 value={remarksMap[student.id] || ''}
                                                 onChange={(e) => setRemarksMap((p) => ({ ...p, [student.id]: e.target.value }))}
-                                                placeholder="Enter grade / text"
+                                                placeholder="Enter Grade"
                                                 className="w-48 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-60"
                                               />
                                             ) : (

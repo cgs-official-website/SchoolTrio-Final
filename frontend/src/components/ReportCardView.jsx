@@ -1,5 +1,6 @@
 import React from 'react';
 import { LuPencil as Edit3 } from 'react-icons/lu';
+import { isHighestCol } from '../utils/reportLayout';
 
 const lc = (s) => String(s || '').toLowerCase();
 const isTotalName = (l) =>
@@ -117,6 +118,7 @@ const ReportCardView = React.forwardRef(function ReportCardView(
     );
 
     const markCell = (e, c) => {
+      if (isHighestCol(c)) return e.componentMarks?.[c.key] ?? '';
       if (c.type === 'mark') return e.isAbsent ? 'AB' : e.isExempt ? 'EX' : (e.componentMarks?.[c.key] ?? '');
       if (c.type === 'total') return e.isAbsent ? 'AB' : e.isExempt ? 'EX' : (typeof e.obtained === 'number' ? e.obtained : '');
       return e.grade && e.grade !== '-' ? e.grade : '';

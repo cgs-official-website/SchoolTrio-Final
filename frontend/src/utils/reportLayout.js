@@ -7,10 +7,19 @@ export function findLayoutRow(template, subjectId) {
   return hit || { type: 'subject', dynamic: true };
 }
 
+export const isHighestCol = (c) =>
+  c?.type === 'highest' || /highest|top\s*(mark|score)/i.test(c?.label || c?.text || '');
+
 export function layoutMarkColumns(template) {
   return (template?.tableLayout?.columns || [])
-    .filter((c) => c.type === 'mark')
-    .map((c) => ({ key: c.key, label: c.label, maxMarks: c.maxMarks, type: 'mark' }));
+    .filter((c) => c.type === 'mark' || c.type === 'highest')
+    .map((c) => ({
+      key: c.key,
+      label: c.label,
+      maxMarks: c.maxMarks,
+      type: isHighestCol(c) ? 'highest' : 'mark',
+      excludeFromTotal: isHighestCol(c)
+    }));
 }
 
 export const layoutScale = (template) => template?.tableLayout?.scale?.factor || 1;

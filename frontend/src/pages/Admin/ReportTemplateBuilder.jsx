@@ -84,6 +84,8 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
           sections: configData.sections || [],
           structureMetadata: configData.structureMetadata || null,
           tableLayout: configData.tableLayout || null,
+          rawHtmlTemplate: configData.rawHtmlTemplate || null,
+          originalDocxName: configData.originalDocxName || null,
           header: { ...prev.header, ...(configData.header || {}) },
           studentFields: { ...prev.studentFields, ...(configData.studentFields || {}) },
           grading: { ...prev.grading, ...(configData.grading || {}) },
@@ -174,6 +176,10 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                        (Array.isArray(template.assessmentComponents) && template.assessmentComponents.length > 0);
     if (!hasColumns) {
       toast.error("Template validation failed: At least one column or assessment component is required.");
+      return;
+    }
+    if (!scope.classId && !scope.examId && (template.tableLayout || template.rawHtmlTemplate)) {
+      toast.error('An uploaded Word table can only be published for a specific class and exam. Select both first.');
       return;
     }
     setSaving(true);

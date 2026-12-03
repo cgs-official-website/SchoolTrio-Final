@@ -74,7 +74,7 @@ export const assessmentComponentSchema = z
     name: z.string().trim().max(100).optional(),
     label: z.string().trim().min(1, 'Component label cannot be empty').max(100),
     maxMarks: z.coerce.number().min(0, 'Max marks cannot be negative').max(1000).optional().default(100),
-    type: z.enum(['mark', 'calculated_total', 'grade', 'max', 'remarks', 'text']).optional().default('mark'),
+    type: z.enum(['mark', 'highest', 'calculated_total', 'grade', 'max', 'remarks', 'text']).optional().default('mark'),
     weightage: z.coerce.number().min(0).max(100).optional(),
     isCalculated: z.boolean().optional().default(false)
   })

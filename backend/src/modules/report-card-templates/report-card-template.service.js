@@ -208,6 +208,24 @@ function pickTableOverride(config = {}) {
 }
 
 /**
+ * The default (All classes / All exams) template never carries an uploaded docx table.
+ * Strips the docx table and restores the standard Subject / Max Marks / Marks Obtained / Grade table.
+ */
+function resetTableToDefault(config = {}) {
+  const { tableLayout, rawHtmlTemplate, originalDocxName, ...rest } = config;
+  const d = JSON.parse(JSON.stringify(DEFAULT_REPORT_CARD_CONFIG));
+  return {
+    ...rest,
+    rawHtmlTemplate: null,
+    originalDocxName: null,
+    grading: { ...(rest.grading || {}), columns: d.grading.columns },
+    assessmentComponents: d.assessmentComponents,
+    subjects: d.subjects,
+    sections: d.sections
+  };
+}
+
+/**
  * Lays the override's marks table on top of the default config.
  * Header, studentFields, footer, theme and grading flags always come from the base.
  */
@@ -274,15 +292,19 @@ export async function getReportCardTemplate(schoolId, templateType = 'report_car
   const inherited = Boolean(classId || examId) &&
     ((template.classId || null) !== classId || (template.examId || null) !== examId);
 
-  // Scoped override that carries an uploaded marks table: layer it on the live default template
   let effective = template;
   const isScoped = Boolean(template.classId || template.examId);
   if (isScoped && template.config?.tableLayout) {
     const baseRow = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, null, null);
+    const baseConfig = baseRow?.config?.tableLayout || baseRow?.config?.rawHtmlTemplate
+      ? resetTableToDefault(baseRow.config)
+      : (baseRow?.config || DEFAULT_REPORT_CARD_CONFIG);
     effective = {
       ...template,
-      config: mergeTableOverride(baseRow?.config || DEFAULT_REPORT_CARD_CONFIG, template.config)
+      config: mergeTableOverride(baseConfig, template.config)
     };
+  } else if (!isScoped && (template.config?.tableLayout || template.config?.rawHtmlTemplate)) {
+    effective = { ...template, config: resetTableToDefault(template.config) };
   }
   return { ...serializeTemplate(effective, false), inherited };
 }
@@ -314,9 +336,10 @@ export async function saveReportCardTemplate(schoolId, templateType = 'report_ca
 
   // A class/exam override with an uploaded table stores only the table part.
   // Header, student fields, footer etc. are inherited from the default template.
-  const configToStore = (classId || examId) && validatedConfig.tableLayout
-    ? pickTableOverride(validatedConfig)
-    : validatedConfig;
+  const isDefaultScope = !classId && !examId;
+  const configToStore = isDefaultScope
+    ? ((validatedConfig.tableLayout || validatedConfig.rawHtmlTemplate) ? resetTableToDefault(validatedConfig) : validatedConfig)
+    : (validatedConfig.tableLayout ? pickTableOverride(validatedConfig) : validatedConfig);
 
   const existingTemplate = await reportCardTemplateRepository.findExactTemplate(schoolId, normalizedType, classId, examId);
   const isExisting = Boolean(existingTemplate);

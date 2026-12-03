@@ -9,7 +9,8 @@ function parseColumn(text, idx) {
   const label = (m ? m[1] : text).trim();
   const lower = label.toLowerCase();
   let type = 'mark';
-  if (lower.startsWith('grade')) type = 'grade';
+  if (/highest|top\s*(mark|score)/.test(lower)) type = 'highest';
+  else if (lower.startsWith('grade')) type = 'grade';
   else if (lower.startsWith('total')) type = 'total';
   return { key: slug(label) || `col_${idx}`, label, text, type, maxMarks: m ? Number(m[2]) : null };
 }
