@@ -17,9 +17,8 @@ export async function getTemplate(req, res, next) {
     const actor = req.user || req.auth;
 
     const template = await reportCardTemplateService.getReportCardTemplate(
-      schoolId,
-      templateType,
-      actor
+      schoolId, templateType, actor,
+      { classId: req.query.classId || null, examId: req.query.examId || null }
     );
 
     return ApiResponse.success(res, template, 'Report card template retrieved successfully');
@@ -40,12 +39,9 @@ export async function saveTemplate(req, res, next) {
 
     // Body contains { config: { ... } } validated by saveReportCardTemplateSchema
     const configData = req.body.config || req.body;
-
     const saved = await reportCardTemplateService.saveReportCardTemplate(
-      schoolId,
-      templateType,
-      configData,
-      actor
+      schoolId, templateType, configData, actor,
+      { classId: req.body.classId || null, examId: req.body.examId || null }
     );
 
     return ApiResponse.success(res, saved, 'Report card template saved successfully');
@@ -65,9 +61,8 @@ export async function deleteTemplate(req, res, next) {
     const actor = req.user || req.auth;
 
     const result = await reportCardTemplateService.deleteReportCardTemplate(
-      schoolId,
-      templateType,
-      actor
+      schoolId, templateType, actor,
+      { classId: req.query.classId || null, examId: req.query.examId || null }
     );
 
     return ApiResponse.success(res, result, 'Report card template reset to default successfully');

@@ -13,23 +13,24 @@ import { apiClient } from './client.js';
  * @param {string} [templateType='report_card'] - Template type identifier
  * @returns {Promise<{ success: boolean, data: { id: string|null, schoolId: string, templateType: string, config: Object, isDefault: boolean }, message?: string }>}
  */
-export async function getReportCardTemplate(templateType = 'report_card') {
-  return apiClient(`/api/v1/report-card-templates/${encodeURIComponent(templateType)}`, {
+const scopeQuery = (scope = {}) => {
+  const p = new URLSearchParams();
+  if (scope.classId) p.set('classId', scope.classId);
+  if (scope.examId) p.set('examId', scope.examId);
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+
+export async function getReportCardTemplate(templateType = 'report_card', scope = {}) {
+  return apiClient(`/api/v1/report-card-templates/${encodeURIComponent(templateType)}${scopeQuery(scope)}`, {
     method: 'GET'
   });
 }
 
-/**
- * Creates or updates the report card template for the current tenant.
- *
- * @param {string} [templateType='report_card'] - Template type identifier
- * @param {Object} config - Complete template configuration object
- * @returns {Promise<{ success: boolean, data: { id: string, schoolId: string, templateType: string, config: Object, isDefault: boolean }, message?: string }>}
- */
-export async function saveReportCardTemplate(templateType = 'report_card', config = {}) {
+export async function saveReportCardTemplate(templateType = 'report_card', config = {}, scope = {}) {
   return apiClient(`/api/v1/report-card-templates/${encodeURIComponent(templateType)}`, {
     method: 'PUT',
-    body: JSON.stringify({ config })
+    body: JSON.stringify({ config, classId: scope.classId || null, examId: scope.examId || null })
   });
 }
 
@@ -39,8 +40,8 @@ export async function saveReportCardTemplate(templateType = 'report_card', confi
  * @param {string} [templateType='report_card'] - Template type identifier
  * @returns {Promise<{ success: boolean, data: { message: string, templateType: string, isDefault: boolean, config: Object }, message?: string }>}
  */
-export async function deleteReportCardTemplate(templateType = 'report_card') {
-  return apiClient(`/api/v1/report-card-templates/${encodeURIComponent(templateType)}`, {
+export async function deleteReportCardTemplate(templateType = 'report_card', scope = {}) {
+  return apiClient(`/api/v1/report-card-templates/${encodeURIComponent(templateType)}${scopeQuery(scope)}`, {
     method: 'DELETE'
   });
 }

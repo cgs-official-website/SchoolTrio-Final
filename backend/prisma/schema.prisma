@@ -809,6 +809,8 @@ model ReportCardTemplate {
   id           String   @id @default(uuid()) @db.Uuid
   schoolId     String   @map("school_id") @db.Uuid
   templateType String   @default("report_card") @map("template_type") @db.VarChar(50)
+  classId      String?  @map("class_id") @db.Uuid
+  examId       String?  @map("exam_id") @db.Uuid
   config       Json
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
@@ -816,7 +818,7 @@ model ReportCardTemplate {
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
   @@unique([schoolId, id])
-  @@unique([schoolId, templateType])
+  @@index([schoolId, templateType, classId, examId])
   @@map("report_card_templates")
 }
 
