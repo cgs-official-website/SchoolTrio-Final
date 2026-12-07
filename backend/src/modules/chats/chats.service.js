@@ -797,6 +797,60 @@ export async function createChannel(schoolId, input, actor) {
 }
 
 /**
+ * Deletes a BroadcastChannel (and cascades to its posts).
+ * Administrators may delete any channel in their school; teachers may delete
+ * class-scoped broadcast channels belonging to their assigned class(es).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} actor - Authenticated user context
+ * @returns {Promise<{ id: string, message: string }>}
+ */
+export async function deleteChannel(schoolId, channelId, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+
+  if (isParent(actor)) {
+    throw new ForbiddenError('Parents cannot delete broadcast channels');
+  }
+
+  const channel = await chatsRepository.findBroadcastChannelById(schoolId, channelId);
+  if (!channel) {
+    throw new NotFoundError('Broadcast Channel');
+  }
+
+  if (!isAdministrator(actor)) {
+    await resolveTeacherStaffProfile(schoolId, actor);
+
+    if (!channel.classId) {
+      throw new ForbiddenError('Teachers cannot delete school-wide broadcast channels');
+    }
+
+    const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    if (!scope.classIds.has(channel.classId)) {
+      throw new ForbiddenError('You can only delete broadcast channels for your assigned class');
+    }
+  }
+
+  await chatsRepository.deleteBroadcastChannel(schoolId, channelId);
+
+  createAuditLog({
+    schoolId,
+    entityType: 'BroadcastChannel',
+    entityId: channelId,
+    actionPerformed: `DELETE_BROADCAST_CHANNEL: ${channel.name}`,
+    userName: actor.name || actor.email || 'User',
+    userRole: actor.systemRole || actor.role
+  });
+
+  return {
+    id: channelId,
+    message: 'Broadcast channel deleted successfully'
+  };
+}
+
+/**
  * Lists posts in a BroadcastChannel.
  *
  * @param {string} schoolId - Tenant UUID

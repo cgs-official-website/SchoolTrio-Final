@@ -139,6 +139,14 @@ export const createChannelSchema = {
   })
 };
 
+export const deleteChannelSchema = {
+  params: z.object({
+    channelId: z
+      .string({ required_error: 'Channel ID is required' })
+      .regex(REGEX.UUID, 'Invalid channel ID format')
+  })
+};
+
 export const listChannelPostsSchema = {
   params: z.object({
     channelId: z

@@ -263,7 +263,7 @@ export const requirePermission = (...args) => {
             homework: ['read', 'create', 'edit', 'delete'],
             lesson_plans: ['read', 'create', 'edit', 'delete'],
             resources: ['read', 'create', 'edit', 'delete'],
-            chats: ['read', 'create', 'edit'],
+            chats: ['read', 'create', 'edit', 'delete'],
             students: ['read'],
             classes: ['read'],
             subjects: ['read'],

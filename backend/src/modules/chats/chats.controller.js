@@ -198,6 +198,24 @@ export async function createChannel(req, res, next) {
 }
 
 /**
+ * Controller for deleting a BroadcastChannel.
+ * DELETE /api/v1/chats/channels/:channelId
+ */
+export async function deleteChannel(req, res, next) {
+  try {
+    const actor = req.auth || req.user;
+    const schoolId = getSchoolId(req);
+    const result = await chatsService.deleteChannel(schoolId, req.params.channelId, actor);
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      data: result
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
  * Controller for listing ChannelPosts in a BroadcastChannel.
  * GET /api/v1/chats/channels/:channelId/posts
  */

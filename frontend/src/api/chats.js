@@ -180,6 +180,19 @@ export async function createChatChannel(payload) {
 }
 
 /**
+ * Deletes a BroadcastChannel (and cascades to its posts).
+ * Calls DELETE /api/v1/chats/channels/:channelId.
+ *
+ * @param {string} channelId - PostgreSQL BroadcastChannel UUID
+ * @returns {Promise<{ success: boolean, data: { id: string, message: string } }>}
+ */
+export async function deleteChatChannel(channelId) {
+  return apiClient(`/api/v1/chats/channels/${encodeURIComponent(channelId)}`, {
+    method: 'DELETE'
+  });
+}
+
+/**
  * Lists posts in a BroadcastChannel ordered chronologically with pagination.
  * Calls GET /api/v1/chats/channels/:channelId/posts.
  *
@@ -221,6 +234,7 @@ export const chatsApi = {
   listAdminChatThreads,
   listChatChannels,
   createChatChannel,
+  deleteChatChannel,
   listChannelPosts,
   createChannelPost
 };

@@ -35,8 +35,12 @@ function areMessagesEqual(prev, next) {
 
 export default function TeacherChat() {
   const { userProfile, currentUser } = useAuth();
-  const { canCreate } = usePermissions();
+  const { canCreate, canDelete } = usePermissions();
   const hasSendPermission = canCreate('chats'); // send messages / create channels
+  const hasDeletePermission = canDelete('chats');
+  const isAdmin = ['admin', 'school_admin', 'principal', 'superadmin', 'super_admin']
+    .includes(String(userProfile?.role || userProfile?.systemRole || '').toLowerCase());
+  const canDeleteChannel = (channel) => Boolean(channel && hasDeletePermission && (isAdmin || channel.classId));
   const schoolId = userProfile?.schoolId;
   // Class + SECTION the teacher is class teacher of (same scope as Attendance)
   const { classId: scopedClassId, sectionId, loading: scopeLoading } = useTeacherScope();
@@ -52,6 +56,7 @@ export default function TeacherChat() {
   const [activeChannel, setActiveChannel] = useState(null);
   const [loadingChannels, setLoadingChannels] = useState(true);
   const [showCreateChannelModal, setShowCreateChannelModal] = useState(false);
+  const [deletingChannel, setDeletingChannel] = useState(false);
 
   const [messages, setMessages] = useState([]);
   const messagesRef = useRef([]);
@@ -59,7 +64,13 @@ export default function TeacherChat() {
   messagesRef.current = messages;
   const [parentLinked, setParentLinked] = useState(null);
   const messagesEndRef = useRef(null);
-  const [confirmModal, setConfirmModal] = useState({ isOpen: false, onConfirm: null, message: '' });
+  const [confirmModal, setConfirmModal] = useState({
+    isOpen: false,
+    onConfirm: null,
+    message: '',
+    title: 'Confirm Action',
+    confirmText: 'Confirm'
+  });
 
   const [linkedParentId, setLinkedParentId] = useState(null);
   const [previewFile, setPreviewFile] = useState(null); // { url, type }
@@ -477,6 +488,38 @@ export default function TeacherChat() {
     toast.success("Message removed from view");
   };
 
+  const promptDeleteChannel = (channel, e) => {
+    if (e) e.stopPropagation();
+    if (!canDeleteChannel(channel) || deletingChannel) return;
+
+    setConfirmModal({
+      isOpen: true,
+      title: 'Delete Broadcast Channel',
+      confirmText: 'Delete Channel',
+      message: `Are you sure you want to delete the broadcast channel "${channel.name}"? All announcements in this channel will be permanently removed.`,
+      onConfirm: async () => {
+        if (deletingChannel) return;
+        setDeletingChannel(true);
+        try {
+          await chatsApi.deleteChatChannel(channel.id);
+          setChannels((prev) => prev.filter((c) => c.id !== channel.id));
+          if (activeChannel?.id === channel.id) {
+            setActiveChannel(null);
+            setMessages([]);
+          }
+          setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+          notifyDataChanged('chats');
+          toast.success('Broadcast channel deleted successfully!');
+        } catch (err) {
+          console.error('Error deleting channel:', err);
+          toast.error(err?.message || 'Failed to delete broadcast channel');
+        } finally {
+          setDeletingChannel(false);
+        }
+      }
+    });
+  };
+
   const handleCopy = (text) => {
     if (!text) return;
     navigator.clipboard.writeText(text);
@@ -675,25 +718,42 @@ export default function TeacherChat() {
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">No channels found.</div>
               ) : (
                 channels.map(channel => (
-                  <button
+                  <div
                     key={channel.id}
-                    onClick={() => setActiveChannel(channel)}
-                    className={`w-full text-left p-3 rounded-2xl flex items-center gap-3 transition-colors ${activeChannel?.id === channel.id
+                    className={`group w-full p-3 rounded-2xl flex items-center gap-3 transition-colors ${activeChannel?.id === channel.id
                       ? 'bg-primary-50 dark:bg-slate-800 border-l-4 border-l-primary-600 border-y-transparent border-r-transparent shadow-sm'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800 border-l-4 border-transparent'
                       }`}
                   >
-                    <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-lg ${activeChannel?.id === channel.id ? 'bg-primary-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                      }`}>
-                      #
-                    </div>
-                    <div className="overflow-hidden flex-1">
-                      <div className="font-bold text-slate-900 dark:text-white truncate flex items-center justify-between">
-                        <span>{channel.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveChannel(channel)}
+                      className="flex items-center gap-3 flex-1 min-w-0 text-left focus:outline-none"
+                    >
+                      <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-lg shrink-0 ${activeChannel?.id === channel.id ? 'bg-primary-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}>
+                        #
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{channel.className ? `Class ${channel.className}` : 'School Channel'}</div>
-                    </div>
-                  </button>
+                      <div className="overflow-hidden flex-1">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          <span>{channel.name}</span>
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{channel.className ? `Class ${channel.className}` : 'School Channel'}</div>
+                      </div>
+                    </button>
+                    {canDeleteChannel(channel) && (
+                      <button
+                        type="button"
+                        onClick={(e) => promptDeleteChannel(channel, e)}
+                        disabled={deletingChannel}
+                        title="Delete broadcast channel"
+                        aria-label={`Delete broadcast channel ${channel.name}`}
+                        className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl transition-colors opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 shrink-0 disabled:opacity-50"
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    )}
+                  </div>
                 ))
               )
             )}
@@ -859,26 +919,39 @@ export default function TeacherChat() {
           {activeTab === 'channels' && activeChannel && (
             <>
               {/* Channel Header */}
-              <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-4">
+              <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex items-center justify-between shrink-0 gap-3">
+                <div className="flex items-center gap-4 min-w-0">
                   <button
                     onClick={() => setActiveChannel(null)}
-                    className="lg:hidden p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full"
+                    className="lg:hidden p-2 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-full shrink-0"
                   >
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6" /></svg>
                   </button>
-                  <div className="w-12 h-12 rounded-full bg-primary-100 text-primary-700 flex items-center justify-center font-bold text-lg">
+                  <div className="w-12 h-12 rounded-full bg-primary-100 text-primary-700 flex items-center justify-center font-bold text-lg shrink-0">
                     #
                   </div>
-                  <div>
-                    <h2 className="font-bold text-slate-900 dark:text-white text-lg">
+                  <div className="min-w-0">
+                    <h2 className="font-bold text-slate-900 dark:text-white text-lg truncate">
                       {activeChannel.name}
                     </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                       {activeChannel.className ? `Class ${activeChannel.className}` : 'Group Channel'}
                     </p>
                   </div>
                 </div>
+
+                {canDeleteChannel(activeChannel) && (
+                  <button
+                    type="button"
+                    onClick={() => promptDeleteChannel(activeChannel)}
+                    disabled={deletingChannel}
+                    title="Delete broadcast channel"
+                    className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400 dark:hover:bg-red-950/60 border border-red-200/80 dark:border-red-900/60 transition-colors shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 size={16} />
+                    <span className="hidden sm:inline">Delete Channel</span>
+                  </button>
+                )}
               </div>
 
               {/* Channel Messages */}
@@ -967,10 +1040,11 @@ export default function TeacherChat() {
       </div>
       <ConfirmModal
         isOpen={confirmModal.isOpen}
-        onClose={() => setConfirmModal({ ...confirmModal, isOpen: false })}
+        onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
         onConfirm={confirmModal.onConfirm}
         message={confirmModal.message}
-        title="Delete Message"
+        title={confirmModal.title || 'Confirm Action'}
+        confirmText={confirmModal.confirmText || 'Confirm'}
       />
 
       {deleteModal.isOpen && (

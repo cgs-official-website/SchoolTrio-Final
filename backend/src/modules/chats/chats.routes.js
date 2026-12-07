@@ -145,6 +145,19 @@ router.post(
 );
 
 /**
+ * Delete a Broadcast Channel
+ * DELETE /api/v1/chats/channels/:channelId
+ */
+router.delete(
+  '/channels/:channelId',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('chats', 'delete'),
+  validate(chatsSchemas.deleteChannelSchema),
+  chatsController.deleteChannel
+);
+
+/**
  * List Posts in a Broadcast Channel
  * GET /api/v1/chats/channels/:channelId/posts
  */

@@ -767,6 +767,25 @@ export async function createBroadcastChannel(channelData, tx = prisma) {
 }
 
 /**
+ * Deletes a BroadcastChannel record (cascades to ChannelPost records).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object>}
+ */
+export async function deleteBroadcastChannel(schoolId, channelId, tx = prisma) {
+  return tx.broadcastChannel.delete({
+    where: {
+      schoolId_id: {
+        schoolId,
+        id: channelId
+      }
+    }
+  });
+}
+
+/**
  * Finds ChannelPosts for a BroadcastChannel ordered chronologically with pagination.
  *
  * @param {string} schoolId - Tenant UUID
