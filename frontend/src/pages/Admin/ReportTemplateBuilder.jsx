@@ -1,10 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { getReportCardTemplate, saveReportCardTemplate, uploadWordTemplate } from '../../api/reportCardTemplates';
 import { LuSave, LuPalette, LuLayoutTemplate, LuType, LuEye, LuArrowLeft, LuSettings, LuCircleCheck, LuFileUp, LuSparkles } from 'react-icons/lu';
+import { getReportCardTemplate, saveReportCardTemplate, uploadWordTemplate, deleteReportCardTemplate } from '../../api/reportCardTemplates';
 import toast from 'react-hot-toast';
+import { listClasses } from '../../api/classes';
+import { listExams } from '../../api/exams';
+import { listSubjects } from '../../api/subjects';
+import { autoMapRows } from '../../utils/reportLayout';
 
-export default function ReportTemplateBuilder({ onBack }) {
+export default function ReportTemplateBuilder({ onBack, initialClassId = '', initialExamId = '' }) {
   const { userProfile } = useAuth();
 
   const [loading, setLoading] = useState(true);
@@ -13,8 +17,13 @@ export default function ReportTemplateBuilder({ onBack }) {
   const [activePreviewTab, setActivePreviewTab] = useState('pdf'); // 'pdf' | 'original'
   const [uploadedDocHtml, setUploadedDocHtml] = useState(null);
   const [uploadedDocName, setUploadedDocName] = useState(null);
+  const [classes, setClasses] = useState([]);
+  const [exams, setExams] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [scope, setScope] = useState({ classId: initialClassId, examId: initialExamId });
+  const [inherited, setInherited] = useState(false);
   const fileInputRef = useRef(null);
-
+  
   // Template State
   const [template, setTemplate] = useState({
     themeColor: '#c99bc1', // primary by default
@@ -51,22 +60,32 @@ export default function ReportTemplateBuilder({ onBack }) {
     }
   });
 
-  useEffect(() => {
-    loadTemplate();
+    useEffect(() => {
+    listClasses().then((r) => setClasses(Array.isArray(r?.data) ? r.data : [])).catch(() => {});
+    listExams({ limit: 100 }).then((r) => setExams(r?.data || [])).catch(() => {});
+    listSubjects({ limit: 100 }).then((r) => setSubjects(r?.data || [])).catch(() => {});
   }, []);
 
-  const loadTemplate = async () => {
+  useEffect(() => { loadTemplate(scope); /* eslint-disable-next-line */ }, [scope.classId, scope.examId]);
+
+  const loadTemplate = async (sc = scope) => {
     try {
-      const res = await getReportCardTemplate('report_card');
+      const res = await getReportCardTemplate('report_card', sc);
       const configData = res?.data?.config || res?.data;
+      setInherited(Boolean(res?.data?.inherited));
       if (configData) {
         setTemplate(prev => ({
           ...prev,
+          rawHtmlTemplate: null,
+          originalDocxName: null,
           ...configData,
-          assessmentComponents: configData.assessmentComponents || prev.assessmentComponents || [],
-          subjects: configData.subjects || prev.subjects || [],
-          sections: configData.sections || prev.sections || [],
-          structureMetadata: configData.structureMetadata || prev.structureMetadata || null,
+          assessmentComponents: configData.assessmentComponents || [],
+          subjects: configData.subjects || [],
+          sections: configData.sections || [],
+          structureMetadata: configData.structureMetadata || null,
+          tableLayout: configData.tableLayout || null,
+          rawHtmlTemplate: configData.rawHtmlTemplate || null,
+          originalDocxName: configData.originalDocxName || null,
           header: { ...prev.header, ...(configData.header || {}) },
           studentFields: { ...prev.studentFields, ...(configData.studentFields || {}) },
           grading: { ...prev.grading, ...(configData.grading || {}) },
@@ -76,6 +95,9 @@ export default function ReportTemplateBuilder({ onBack }) {
           setUploadedDocHtml(configData.rawHtmlTemplate);
           setUploadedDocName(configData.originalDocxName || 'Uploaded Document');
           setActivePreviewTab('original');
+        } else {
+          setUploadedDocHtml(null);
+          setActivePreviewTab('pdf');
         }
       }
     } catch (error) {
@@ -95,6 +117,12 @@ export default function ReportTemplateBuilder({ onBack }) {
       return;
     }
 
+    if (!scope.classId || !scope.examId) {
+      toast.error('Select a class and an exam first. The uploaded table applies only to that class and exam.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     setAnalyzingDoc(true);
     const toastId = toast.loading('AI is analyzing your Word document layout...');
 
@@ -105,19 +133,20 @@ export default function ReportTemplateBuilder({ onBack }) {
       const fileName = res?.data?.fileName || file.name;
 
       if (extractedConfig) {
+        // Only the marks table comes from the docx. Header, student fields,
+        // footer, signatures, theme and grading scale stay as they are.
         setTemplate(prev => ({
           ...prev,
-          ...extractedConfig,
+          grading: {
+            ...prev.grading,
+            columns: extractedConfig.grading?.columns || prev.grading.columns
+          },
           assessmentComponents: extractedConfig.assessmentComponents || prev.assessmentComponents || [],
           subjects: extractedConfig.subjects || prev.subjects || [],
           sections: extractedConfig.sections || prev.sections || [],
-          structureMetadata: extractedConfig.structureMetadata || prev.structureMetadata || null,
-          rawHtmlTemplate: htmlPreview || prev.rawHtmlTemplate || null,
-          originalDocxName: fileName || prev.originalDocxName || null,
-          header: { ...prev.header, ...(extractedConfig.header || {}) },
-          studentFields: { ...prev.studentFields, ...(extractedConfig.studentFields || {}) },
-          grading: { ...prev.grading, ...(extractedConfig.grading || {}) },
-          footer: { ...prev.footer, ...(extractedConfig.footer || {}) }
+          tableLayout: extractedConfig.tableLayout ? autoMapRows(extractedConfig.tableLayout, subjects) : null,
+          rawHtmlTemplate: htmlPreview || null,
+          originalDocxName: fileName || null
         }));
 
         if (htmlPreview) {
@@ -149,9 +178,14 @@ export default function ReportTemplateBuilder({ onBack }) {
       toast.error("Template validation failed: At least one column or assessment component is required.");
       return;
     }
+    if (!scope.classId && !scope.examId && (template.tableLayout || template.rawHtmlTemplate)) {
+      toast.error('An uploaded Word table can only be published for a specific class and exam. Select both first.');
+      return;
+    }
     setSaving(true);
     try {
-      await saveReportCardTemplate('report_card', template);
+      await saveReportCardTemplate('report_card', template, scope);
+      setInherited(false);
       toast.success("Report Card Template saved successfully!");
     } catch (error) {
       console.error("Error saving template", error);
@@ -183,6 +217,32 @@ export default function ReportTemplateBuilder({ onBack }) {
             <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Design your school's official report card</p>
           </div>
         </div>
+        <div className="flex items-center gap-2">
+          <select
+            value={scope.classId}
+            onChange={(e) => setScope({ classId: e.target.value, examId: '' })}
+            className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+          >
+            <option value="">All classes</option>
+            {classes.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
+          </select>
+          <select
+            value={scope.examId}
+            onChange={(e) => setScope((s) => ({ ...s, examId: e.target.value }))}
+            className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
+          >
+            <option value="">All exams</option>
+            {exams
+              .filter((e) => !scope.classId || !e.classId || e.classId === scope.classId)
+              .map((e) => (<option key={e.id} value={e.id}>{e.name}</option>))}
+          </select>
+          {inherited && (
+            <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg">
+              Inherited – Publish to create one for this selection
+            </span>
+          )}
+        </div>
+
         <button 
           onClick={handleSave} 
           disabled={saving || analyzingDoc}
@@ -210,8 +270,8 @@ export default function ReportTemplateBuilder({ onBack }) {
                 <LuSparkles className="text-indigo-600 dark:text-indigo-400" size={18} />
                 <h3 className="text-sm font-bold text-indigo-950 dark:text-indigo-200">Import Word (.docx)</h3>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mb-3">
-                Upload your school's report card in Word format. OpenRouter AI will automatically extract and apply the layout.
+              <p className="text-xs text-slate-600 dark:text-slate-300 mb-3"> 
+                Select a class and an exam above, then upload a Word file. Only its marks table (columns and rows) is used. Everything else stays as in the default report card.
               </p>
               <input 
                 ref={fileInputRef}
@@ -222,7 +282,7 @@ export default function ReportTemplateBuilder({ onBack }) {
               />
               <button
                 type="button"
-                disabled={analyzingDoc}
+                disabled={analyzingDoc|| !scope.classId || !scope.examId}
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50"
               >
@@ -307,7 +367,7 @@ export default function ReportTemplateBuilder({ onBack }) {
                 <LuType /> Student Information
               </h3>
               <div className="grid grid-cols-2 gap-3">
-                {Object.keys(template.studentFields).map(key => (
+                {Object.keys(template.studentFields).filter(key => key !== 'motherName').map(key => (
                   <label key={key} className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input type="checkbox" checked={template.studentFields[key]} onChange={e => updateStudentFields(key, e.target.checked)} className="rounded text-primary-600 focus:ring-primary-500 w-4 h-4" />
                     {key.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase())}
@@ -463,6 +523,36 @@ export default function ReportTemplateBuilder({ onBack }) {
               )}
             </div>
 
+            {template.tableLayout && (
+              <div>
+                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Map rows to school subjects</h3>
+                <p className="text-xs text-slate-500 mb-3">Pick the subject whose marks fill each row (for example II LANGUAGE → Tamil).</p>
+                {template.tableLayout.rows.map((row, i) =>
+                  (row.type === 'subject' || row.type === 'text') ? (
+                    <div key={i} className="flex items-center gap-2 mb-2">
+                      <span className="text-xs font-bold w-28 truncate" title={row.label}>{row.label}</span>
+                      <select
+                        value={row.subjectId || ''}
+                        onChange={(e) => setTemplate((t) => ({
+                          ...t,
+                          tableLayout: {
+                            ...t.tableLayout,
+                            rows: t.tableLayout.rows.map((r, idx) => idx === i ? { ...r, subjectId: e.target.value || null } : r)
+                          }
+                        }))}
+                        className="flex-1 px-2 py-1 rounded-lg border border-slate-200 text-xs"
+                      >
+                        <option value="">-- choose subject --</option>
+                        {subjects.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
+                      </select>
+                      <span className="text-[10px] text-slate-400">{row.type === 'text' ? 'text' : 'marks'}</span>
+                    </div>
+                  ) : null
+                )}
+              </div>
+            )}
+
+
             {/* Footer & Signatures */}
             <div>
               <h3 className="text-xs font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider mb-4 flex items-center gap-2">
@@ -556,7 +646,7 @@ export default function ReportTemplateBuilder({ onBack }) {
                   dangerouslySetInnerHTML={{ __html: uploadedDocHtml }} 
                 />
               </div>
-            ) : (
+                 ) : (
             /* The A4 Paper representation */
             <div className="bg-white dark:bg-slate-900 shadow-2xl w-full max-w-[794px] min-h-[1123px] flex flex-col" style={{ fontFamily: "'Times New Roman', serif" }}>
               
@@ -621,12 +711,6 @@ export default function ReportTemplateBuilder({ onBack }) {
                       <span className="font-bold text-slate-900 dark:text-white text-sm">Richard Doe</span>
                     </div>
                   )}
-                  {template.studentFields.motherName && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Mother's Name:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">Jane Doe</span>
-                    </div>
-                  )}
                   {template.studentFields.attendance && (
                     <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
                       <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Attendance:</span>
@@ -658,9 +742,13 @@ export default function ReportTemplateBuilder({ onBack }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {((Array.isArray(template.subjects) && template.subjects.length > 0)
-                      ? template.subjects.map(s => typeof s === 'string' ? s : s?.name).filter(Boolean)
-                      : ['English', 'Mathematics', 'Science', 'Social Studies', 'Computer Science']
+                    {(template.tableLayout?.rows?.length
+                      ? template.tableLayout.rows
+                          .filter((r) => r.type === 'subject' || r.type === 'text')
+                          .map((r) => r.label)
+                      : (Array.isArray(template.subjects) && template.subjects.length > 0)
+                        ? template.subjects.map(s => typeof s === 'string' ? s : s?.name).filter(Boolean)
+                        : ['English', 'Mathematics', 'Science', 'Social Studies', 'Computer Science']
                     ).map((sub, i) => {
                       const cols = template.grading?.columns && template.grading.columns.length > 0
                         ? template.grading.columns

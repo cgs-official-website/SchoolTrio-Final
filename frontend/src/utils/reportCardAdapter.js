@@ -30,9 +30,9 @@ export function adaptReportCard(dto) {
 
   // Extract class name
   const className =
-    dto.student?.className ||
-    dto.marksData?.className ||
     dto.className ||
+    dto.marksData?.className ||
+    dto.student?.className ||
     '';
 
   // Extract class ID
@@ -115,10 +115,16 @@ export function adaptReportCard(dto) {
     '';
 
   const dateOfBirth =
-    dto.student?.dateOfBirth ||
-    dto.marksData?.dateOfBirth ||
-    dto.dateOfBirth ||
-    '';
+  dto.dateOfBirth ||
+  dto.marksData?.dateOfBirth ||
+  dto.student?.dateOfBirth ||
+  '';
+
+const parentName =
+  dto.parentName ||
+  dto.marksData?.parentName ||
+  dto.student?.parentName ||
+  '';
 
   const fatherName =
     dto.student?.fatherName ||
@@ -133,6 +139,18 @@ export function adaptReportCard(dto) {
     dto.motherName ||
     '';
 
+  const remarks = String(
+    dto.remarks ||
+    dto.teacherRemarks ||
+    dto.classTeacherRemarks ||
+    dto.marksData?.remarks ||
+    dto.marksData?.teacherRemarks ||
+    ''
+  ).trim();
+
+  const textValues = dto.marksData?.textValues || {};
+  const academicYear = dto.marksData?.academicYear || '';
+
   return {
     id: dto.id || '',
     examId: dto.examId !== undefined ? dto.examId : null,
@@ -143,8 +161,10 @@ export function adaptReportCard(dto) {
     studentName,
     admissionNumber,
     dateOfBirth,
+    parentName,
     fatherName,
     motherName,
+    remarks, 
     marks,
     marksBreakdown,
     totalObtained,
@@ -157,7 +177,9 @@ export function adaptReportCard(dto) {
     attendanceSummary,
     grades: dto.grades || null,
     term: dto.term || null,
-    title: dto.title || examName
+    title: dto.title || examName,
+    textValues,
+    academicYear
   };
 }
 
@@ -185,6 +207,7 @@ export function normalizeReportCardTemplate(config) {
     return null;
   }
   return {
+    tableLayout: config.tableLayout || null,
     themeColor: config.themeColor || '#c99bc1',
     rawHtmlTemplate: config.rawHtmlTemplate || null,
     originalDocxName: config.originalDocxName || null,

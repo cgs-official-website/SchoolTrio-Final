@@ -395,6 +395,19 @@ export function sanitizeAssignmentPayload(selectedSubjectIds = [], authoritative
   };
 }
 
+export function normalizeSubjectUnitIds(ids = [], classes = []) {
+  const out = new Set();
+  for (const id of ids || []) {
+    const cls = classes.find(c => c.id === id);
+    if (cls && Array.isArray(cls.sections) && cls.sections.length > 0) {
+      cls.sections.forEach(s => out.add(s.id));
+    } else {
+      out.add(id);
+    }
+  }
+  return Array.from(out);
+}
+
 export default function StaffAssignment() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
@@ -791,18 +804,14 @@ export default function StaffAssignment() {
     setSelectedSubjectIds([]);
   };
 
-  const openAssignModal = (staffMember) => {
-    setSelectedStaff(staffMember);
-    setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
+    const openAssignModal = (staffMember) => {
+      setSelectedStaff(staffMember);
+      setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
 
-    // Classes Taught: Hydrate from staffMember.subjectClassIds or staffMember.assignments?.subjectClassIds
-    if (Array.isArray(staffMember.subjectClassIds)) {
-      setSelectedSubjectClassIds(Array.from(new Set(staffMember.subjectClassIds)));
-    } else if (Array.isArray(staffMember.assignments?.subjectClassIds)) {
-      setSelectedSubjectClassIds(Array.from(new Set(staffMember.assignments.subjectClassIds)));
-    } else {
-      setSelectedSubjectClassIds([]);
-    }
+    const rawIds = Array.isArray(staffMember.subjectClassIds)
+      ? staffMember.subjectClassIds
+      : (staffMember.assignments?.subjectClassIds || []);
+    setSelectedSubjectClassIds(normalizeSubjectUnitIds(rawIds, classes));
 
     const isAuthoritative = subjectsLoaded && !subjectsError && activeTenantId === schoolId;
     const sanitizedSubjectIds = hydrateSelectedSubjectIds(staffMember, subjects, isAuthoritative);
@@ -1682,7 +1691,7 @@ export default function StaffAssignment() {
         row["Role"] = currentRoles.join(', ');
       }
       if (selectedFields.assignedClass) row["Assigned Class"] = getClassName(member.assignedClassId, member);
-      if (selectedFields.subjectClasses) row["Subject Classes"] = (member.subjectClassIds || []).map(id => getClassName(id, member)).join(', ');
+      if (selectedFields.subjectClasses) row["Subject Classes"] = normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => getClassName(id, member)).join(', ');
       if (selectedFields.mobile) row["Mobile"] = member.mobileNumber || '';
       if (selectedFields.qualification) row["Highest Qualification"] = member.highestQualification || '';
       return row;
@@ -2012,7 +2021,7 @@ export default function StaffAssignment() {
                               {getClassName(member.assignedClassId, member)} (Class)
                             </span>
                           )}
-                          {member.subjectClassIds?.map(id => (
+                          {normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
                             <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
                               {getClassName(id, member)} (Subj)
                             </span>

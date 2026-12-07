@@ -272,7 +272,8 @@ export default function Attendance() {
         return;
       }
 
-      const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const rawSessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const sessions = rawSessions.filter(s => targetSectionId ? s.sectionId === targetSectionId : !s.sectionId);
       const fnSession = sessions.find(s => s.date === targetDate && (s.session === 'FN' || s.session === 'STANDARD'));
       const anSession = sessions.find(s => s.date === targetDate && s.session === 'AN');
 

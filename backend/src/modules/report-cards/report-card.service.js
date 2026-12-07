@@ -49,32 +49,62 @@ export function calculateLetterGrade(percentage) {
  * @param {Object} reportCard - ReportCard database record
  * @returns {Object} Clean domain object
  */
+
 export function serializeReportCard(reportCard) {
   if (!reportCard) return null;
+
+  const md = reportCard.marksData && typeof reportCard.marksData === 'object'
+    ? reportCard.marksData
+    : {};
+
+  const liveClassName = reportCard.student?.class?.name || null;
+  const sectionName = md.sectionName || reportCard.student?.section?.name || null;
+
+  const classLabel =
+    md.className && sectionName && md.className.includes(sectionName)
+      ? md.className
+      : liveClassName
+        ? (sectionName ? `${liveClassName} - ${sectionName}` : liveClassName)
+        : (md.className || null);
+
+  const liveParentName =
+    (reportCard.student?.parents || [])
+      .map((p) => p.parent?.name)
+      .filter(Boolean)
+      .join(' / ') || null;
+  const dateOfBirth = md.dateOfBirth || reportCard.student?.dob || null;
+  const parentName = md.parentName || liveParentName || null;
+
   return {
-    id: reportCard.id,
-    schoolId: reportCard.schoolId,
-    studentId: reportCard.studentId,
-    title: reportCard.title,
-    term: reportCard.term || null,
-    examId: reportCard.examId || null,
-    marksData: reportCard.marksData,
-    grades: reportCard.grades || null,
-    attendanceSummary: reportCard.attendanceSummary || null,
-    publishedAt: reportCard.publishedAt,
-    updatedAt: reportCard.updatedAt,
-    student: reportCard.student
-      ? {
-        id: reportCard.student.id,
-        firstName: reportCard.student.firstName,
-        lastName: reportCard.student.lastName || null,
-        admissionNumber: reportCard.student.admissionNumber,
-        rollNumber: reportCard.student.rollNumber || null,
-        classId: reportCard.student.classId,
-        className: reportCard.student.class?.name || null,
-        sectionName: reportCard.student.section?.name || null
-      }
-      : undefined
+  id: reportCard.id,
+  schoolId: reportCard.schoolId,
+  studentId: reportCard.studentId,
+  title: reportCard.title,
+  term: reportCard.term || null,
+  examId: reportCard.examId || null,
+  marksData: reportCard.marksData,
+  grades: reportCard.grades || null,
+  attendanceSummary: reportCard.attendanceSummary || null,
+  className: classLabel,
+  sectionName,
+  dateOfBirth,
+  parentName,
+  publishedAt: reportCard.publishedAt,
+  updatedAt: reportCard.updatedAt,
+  student: reportCard.student
+    ? {
+      id: reportCard.student.id,
+      firstName: reportCard.student.firstName,
+      lastName: reportCard.student.lastName || null,
+      admissionNumber: reportCard.student.admissionNumber,
+      rollNumber: reportCard.student.rollNumber || null,
+      dateOfBirth,
+      parentName,
+      classId: reportCard.student.classId,
+      className: classLabel,
+      sectionName
+    }
+    : undefined
   };
 }
 
@@ -238,7 +268,7 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
   }
 
   // 4. Resolve Template
-  const template = await getReportCardTemplate(schoolId, 'report_card');
+  const template = await getReportCardTemplate(schoolId, 'report_card', null, { classId, examId: examId || null });
 
   // 5. Resolve Academic Year & Attendance Date Range
   const academicYear = exam?.academicYear || await resolveAcademicYear(schoolId);
@@ -268,6 +298,19 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
   // Sort alphabetically by first name, last name
   studentsToProcess.sort((a, b) => a.firstName.localeCompare(b.firstName) || (a.lastName || '').localeCompare(b.lastName || ''));
 
+  const detailRows = await prisma.student.findMany({
+    where: { schoolId, id: { in: studentsToProcess.map((s) => s.id) } },
+    select: {
+      id: true,
+      dob: true,
+      section: { select: { name: true } },
+      parents: {
+        select: { parent: { select: { name: true } } }
+      }
+    }
+  });
+  const detailMap = new Map(detailRows.map((r) => [r.id, r]));
+
   // 7. Fetch all Assessment Grades for the relevant assessments
   const assessmentIds = examAssessments.map(a => a.id);
   const gradesRecords = assessmentIds.length > 0
@@ -288,6 +331,9 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
     gradeMap.get(g.studentId).set(g.assessmentId, g);
   }
 
+  const subjectRows = await prisma.subject.findMany({ where: { schoolId }, select: { id: true, name: true } });
+  const subjectNameById = new Map(subjectRows.map((s) => [s.id, s.name]));
+
   // 8. Process each student
   const studentCards = [];
 
@@ -298,6 +344,16 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
     const subjectGrades = {};
 
     const studentGrades = gradeMap.get(student.id) || new Map();
+
+    const detail = detailMap.get(student.id);
+    const sectionName = detail?.section?.name || null;
+    const classLabel = sectionName ? `${targetClass.name} - ${sectionName}` : targetClass.name;
+    const dateOfBirth = detail?.dob || null;
+    const parentName =
+      (detail?.parents || [])
+        .map((p) => p.parent?.name)
+        .filter(Boolean)
+        .join(' / ') || null;
 
     for (const assessment of examAssessments) {
       const gradeRecord = studentGrades.get(assessment.id);
@@ -378,6 +434,26 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
       }
     }
 
+    // attach subject names, and apply the template layout (scaled totals, text rows)
+    for (const k of Object.keys(marksBreakdown)) {
+      marksBreakdown[k].subjectName = subjectNameById.get(marksBreakdown[k].subjectId) || null;
+    }
+    const layout = template.config?.tableLayout;
+    const textValues = {};
+    if (layout) {
+      const gradeOnlyIds = new Set(
+        layout.rows.filter((r) => r.type === 'text' && r.subjectId).map((r) => r.subjectId)
+      );
+      totalObtained = 0;
+      totalMax = 0;
+      for (const a of examAssessments) {
+        const e = marksBreakdown[a.id];
+        if (gradeOnlyIds.has(a.subjectId) || e.isExempt) continue;
+        totalMax += e.max;
+        if (typeof e.obtained === 'number') totalObtained += e.obtained;
+      }
+    }
+
     const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(1)) : 0.0;
     const overallGrade = calculateLetterGrade(percentage);
 
@@ -404,12 +480,17 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
 
     const marksData = {
       classId,
-      className: targetClass.name,
+      className: classLabel,
+      sectionName,
+      dateOfBirth,
+      parentName,
       studentId: student.id,
       studentName: `${student.firstName} ${student.lastName || ''}`.trim(),
       admissionNumber: student.admissionNumber,
       rollNumber: student.rollNumber || null,
       marks: marksBreakdown,
+      academicYear,
+      textValues,
       totalObtained,
       totalMax,
       percentage: percentage.toFixed(1),
@@ -478,23 +559,28 @@ export async function generateReportCardPreview(schoolId, input = {}, actor = nu
     academicYear,
     template: template.config,
     studentsCount: studentCards.length,
-    students: studentCards.map(c => ({
+        students: studentCards.map(c => ({
       student: {
         id: c.student.id,
         firstName: c.student.firstName,
         lastName: c.student.lastName,
         admissionNumber: c.student.admissionNumber,
-        rollNumber: c.student.rollNumber
+        rollNumber: c.student.rollNumber,
+        dateOfBirth: c.marksData.dateOfBirth,
+        parentName: c.marksData.parentName,
+        sectionName: c.marksData.sectionName
       },
+      className: c.marksData.className,
       title: c.title,
       term: c.term,
       marks: c.marksData.marks,
-      marksBreakdown: c.marksData.marksBreakdown,
+      marksBreakdown: c.marksData.marks,
       totalObtained: c.marksData.totalObtained,
       totalMax: c.marksData.totalMax,
       percentage: c.marksData.percentage,
       overallGrade: c.marksData.overallGrade,
-      attendanceSummary: c.attendanceSummary
+      attendanceSummary: c.attendanceSummary,
+      textValues: c.marksData.textValues
     }))
   };
 }

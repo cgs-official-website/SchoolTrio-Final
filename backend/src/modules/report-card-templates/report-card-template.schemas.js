@@ -74,7 +74,7 @@ export const assessmentComponentSchema = z
     name: z.string().trim().max(100).optional(),
     label: z.string().trim().min(1, 'Component label cannot be empty').max(100),
     maxMarks: z.coerce.number().min(0, 'Max marks cannot be negative').max(1000).optional().default(100),
-    type: z.enum(['mark', 'calculated_total', 'grade', 'max', 'remarks', 'text']).optional().default('mark'),
+    type: z.enum(['mark', 'highest', 'calculated_total', 'grade', 'max', 'remarks', 'text']).optional().default('mark'),
     weightage: z.coerce.number().min(0).max(100).optional(),
     isCalculated: z.boolean().optional().default(false)
   })
@@ -119,18 +119,18 @@ export const templateConfigSchema = z
   .passthrough();
 
 // Request body schema for creating / updating a template
+const scopeId = z.string().uuid().optional().nullable();
+
 export const saveReportCardTemplateSchema = {
-  params: z.object({
-    templateType: templateTypeSchema.optional()
-  }),
+  params: z.object({ templateType: templateTypeSchema.optional() }),
   body: z.object({
-    config: templateConfigSchema
+    config: templateConfigSchema,
+    classId: scopeId,
+    examId: scopeId
   })
 };
 
-// Request params schema for fetching a template
 export const getReportCardTemplateSchema = {
-  params: z.object({
-    templateType: templateTypeSchema.optional()
-  })
+  params: z.object({ templateType: templateTypeSchema.optional() }),
+  query: z.object({ classId: scopeId, examId: scopeId })
 };

@@ -500,7 +500,7 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
   const foundStudentIds = new Set(validStudents.map(s => s.id));
   const hasInvalidStudent = studentIds.some(id => !foundStudentIds.has(id));
   if (hasInvalidStudent) {
-    throw new ValidationError('One or more students do not belong to the target class and school');
+    throw new ValidationError('One or more students do not belong to the target class/section and school');
   }
 
   const academicYear = await resolveAcademicYear(schoolId, null, existingSession.date);

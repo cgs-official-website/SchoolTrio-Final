@@ -33,8 +33,12 @@ export const SAFE_USER_SELECT = Object.freeze({
       id: true,
       name: true,
       code: true,
-      status: true
-    }
+      status: true,
+      logoUrl: true,
+      address: true,
+      phone: true,
+      email: true
+      }
   },
   roleAssignments: {
     select: {

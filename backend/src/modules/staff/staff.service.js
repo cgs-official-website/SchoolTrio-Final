@@ -997,9 +997,22 @@ export async function assignStaff(schoolId, id, data, actor = null) {
 
   // Sanitize: filter subjectClassIds to valid UUIDs only (guards against legacy composite IDs)
   const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  const sanitizedSubjectClassIds = data.subjectClassIds
+  let sanitizedSubjectClassIds = data.subjectClassIds
     ? data.subjectClassIds.filter(id => UUID_REGEX.test(id))
     : undefined;
+  if (sanitizedSubjectClassIds && sanitizedSubjectClassIds.length > 0) {
+    const sections = await prisma.section.findMany({
+      where: { schoolId, classId: { in: sanitizedSubjectClassIds } },
+      select: { id: true, classId: true }
+    });
+    const byClass = new Map();
+    for (const s of sections) {
+      byClass.set(s.classId, [...(byClass.get(s.classId) || []), s.id]);
+    }
+    sanitizedSubjectClassIds = [...new Set(
+      sanitizedSubjectClassIds.flatMap(id => byClass.get(id) || [id])
+    )];
+  }
   const sanitizedSubjectIds = data.assignedSubjectIds
     ? data.assignedSubjectIds.filter(id => UUID_REGEX.test(id))
     : undefined;

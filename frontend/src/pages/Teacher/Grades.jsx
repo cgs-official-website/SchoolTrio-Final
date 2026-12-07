@@ -20,6 +20,7 @@ import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, 
 import toast from 'react-hot-toast';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { findLayoutRow, layoutMarkColumns, layoutScale } from '../../utils/reportLayout';
 
 export default function Grades() {
   const { userProfile } = useAuth();
@@ -72,6 +73,7 @@ export default function Grades() {
   const [componentGrades, setComponentGrades] = useState({}); // { studentId: { [componentKey]: number | '' } }
   const [absentMap, setAbsentMap] = useState({}); // { studentId: boolean }
   const [exemptMap, setExemptMap] = useState({}); // { studentId: boolean }
+  const [remarksMap, setRemarksMap] = useState({});
   const [initialGrades, setInitialGrades] = useState({}); // Baseline for clear-grade delta detection
   const [savingGrades, setSavingGrades] = useState(false);
   const [submittingMarks, setSubmittingMarks] = useState(false);
@@ -100,11 +102,10 @@ export default function Grades() {
 
   const fetchMetadata = useCallback(async () => {
     try {
-      const [examsRes, scopeRes, subjectsRes, templateRes] = await Promise.all([
+      const [examsRes, scopeRes, subjectsRes] = await Promise.all([
         listExams({ limit: 100 }),
         getMyAssessmentScope(),
-        listSubjects({ limit: 100 }),
-        getReportCardTemplate('report_card').catch(() => null)
+        listSubjects({ limit: 100 })
       ]);
       if (mountedRef.current) {
         setExams(examsRes?.data || []);
@@ -113,10 +114,6 @@ export default function Grades() {
           setAllSubjects(subjectsRes.data);
         } else if (Array.isArray(subjectsRes)) {
           setAllSubjects(subjectsRes);
-        }
-        const tConfig = templateRes?.data?.config || templateRes?.data;
-        if (tConfig) {
-          setReportTemplate(tConfig);
         }
       }
     } catch (error) {
@@ -215,9 +212,40 @@ export default function Grades() {
     };
   }, [schoolId, selectedUnitId, classId, sectionId, fetchExams, fetchAssessments]);
 
+    useEffect(() => {
+    if (!activeAssessment?.id || !classId) return;
+    let off = false;
+    getReportCardTemplate('report_card', { classId, examId: activeAssessment.examId || undefined })
+      .then((res) => {
+        const c = res?.data?.config || res?.data;
+        if (!off && c) setReportTemplate(c);
+      })
+      .catch(() => {});
+    return () => { off = true; };
+  }, [activeAssessment?.id, activeAssessment?.examId, classId]);
+
+  const layoutRow = useMemo(
+    () => findLayoutRow(reportTemplate, activeAssessment?.subjectId),
+    [reportTemplate, activeAssessment?.subjectId]
+  );
+  const textMode = layoutRow?.type === 'text';
+  const markSum = layoutMarkColumns(reportTemplate)
+    .filter((c) => !c.excludeFromTotal)
+    .reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
+  const scaleFactor = layoutRow?.type === 'subject' && markSum > 0
+    ? (Number(activeAssessment?.totalMarks) || 100) / markSum
+    : 1;
+    
   // Derive active assessment components from assessment or template config (only manual mark entry components)
   const activeComponents = useMemo(() => {
     let list = [];
+    if (layoutRow?.type === 'text') return [];
+    if (layoutRow?.type === 'subject') {
+      const subjectMax = Number(activeAssessment?.totalMarks) || 100;
+      return layoutMarkColumns(reportTemplate).map((c) =>
+        c.excludeFromTotal ? { ...c, maxMarks: subjectMax } : c
+      );
+    }
     if (Array.isArray(activeAssessment?.components) && activeAssessment.components.length > 0) {
       list = activeAssessment.components;
     } else if (Array.isArray(reportTemplate?.assessmentComponents) && reportTemplate.assessmentComponents.length > 0) {
@@ -267,7 +295,7 @@ export default function Grades() {
       }
     }
     return filtered;
-  }, [activeAssessment, reportTemplate]);
+  }, [activeAssessment, reportTemplate, layoutRow]);
 
   // Handle auto-selecting the first assessment when data is ready
   useEffect(() => {
@@ -297,6 +325,7 @@ export default function Grades() {
     setComponentGrades(defaultComponentMap);
     setAbsentMap(defaultAbsent);
     setExemptMap(defaultExempt);
+    setRemarksMap({});
     setInitialGrades(defaultMap);
 
     if (!assessment.id) return;
@@ -312,12 +341,15 @@ export default function Grades() {
 
       const gradesList = res?.data || [];
       const loadedGrades = { ...defaultMap };
+      const loadedRemarks = {};
       const loadedAbsent = { ...defaultAbsent };
       const loadedExempt = { ...defaultExempt };
       const loadedComponentGrades = { ...defaultComponentMap };
 
       gradesList.forEach(item => {
         if (item.studentId) {
+          if (item.remarks) 
+            loadedRemarks[item.studentId] = item.remarks;
           if (item.isAbsent) {
             loadedAbsent[item.studentId] = true;
           }
@@ -333,31 +365,11 @@ export default function Grades() {
         }
       });
 
-      // Recalculate clean total from activeComponents to purge any legacy total_100 or grade values
-      if (activeComponents.length > 0) {
-        studentList.forEach(student => {
-          const comps = loadedComponentGrades[student.id];
-          if (comps && typeof comps === 'object') {
-            let sum = 0;
-            let hasAny = false;
-            activeComponents.forEach(c => {
-              const v = comps[c.key];
-              if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
-                sum += Number(v);
-                hasAny = true;
-              }
-            });
-            if (hasAny) {
-              loadedGrades[student.id] = sum;
-            }
-          }
-        });
-      }
-
       setGrades(loadedGrades);
       setComponentGrades(loadedComponentGrades);
       setAbsentMap(loadedAbsent);
       setExemptMap(loadedExempt);
+      setRemarksMap(loadedRemarks);
       setInitialGrades({ ...loadedGrades });
     } catch (error) {
       if (selectedAssessmentIdRef.current === assessment.id) {
@@ -456,15 +468,15 @@ export default function Grades() {
       // Auto-compute student total marks from ONLY activeComponents
       let sum = 0;
       let hasAnyValue = false;
-      activeComponents.forEach(c => {
+      activeComponents.filter(c => !c.excludeFromTotal).forEach(c => {
         const v = studentComps[c.key];
         if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
           sum += Number(v);
           hasAnyValue = true;
         }
       });
-
-      setGrades(gPrev => ({ ...gPrev, [studentId]: hasAnyValue ? sum : '' }));
+      
+      setGrades(gPrev => ({ ...gPrev, [studentId]: hasAnyValue ? Math.round(sum * scaleFactor * 100) / 100 : '' }));
 
       return { ...prev, [studentId]: studentComps };
     });
@@ -486,10 +498,14 @@ export default function Grades() {
   // A student counts as "done" when marked absent / exempt, or a mark (or any component mark) is entered
   const isStudentMarkEntered = (sId) => {
     if (absentMap[sId] || exemptMap[sId]) return true;
+    if (textMode && (remarksMap[sId] || '').trim()) return true;
     const v = grades[sId];
     if (v !== '' && v !== undefined && v !== null) return true;
     const comp = componentGrades[sId];
-    return !!comp && Object.values(comp).some((x) => x !== '' && x !== undefined && x !== null);
+    const skip = new Set(activeComponents.filter((c) => c.excludeFromTotal).map((c) => c.key));
+    return !!comp && Object.entries(comp).some(
+      ([k, x]) => !skip.has(k) && x !== '' && x !== undefined && x !== null
+    );
   };
   const pendingMarksCount = students.filter((st) => !isStudentMarkEntered(st.id)).length;
   const allMarksEntered = students.length > 0 && pendingMarksCount === 0;
@@ -516,6 +532,14 @@ export default function Grades() {
         const currentCompMarks = componentGrades[sId];
         const isAbsent = !!absentMap[sId];
         const isExempt = !!exemptMap[sId];
+        
+        if (textMode && !isAbsent && !isExempt) {
+          const t = (remarksMap[sId] || '').trim();
+          if (t) {
+            gradesToUpsert.push({ studentId: sId, marksObtained: 0, remarks: t, isAbsent: false, isExempt: false });
+          }
+          return;
+        }
 
         const isCurrentBlank = (currentVal === '' || currentVal === undefined || currentVal === null) &&
           (!currentCompMarks || Object.values(currentCompMarks).every(v => v === '' || v === undefined || v === null));
@@ -963,7 +987,9 @@ export default function Grades() {
                                   <th className="p-4 text-center min-w-[90px] pr-6">Grade</th>
                                 </>
                               ) : (
-                                <th className="p-4 w-48 text-right pr-6">Marks Achieved</th>
+                                <th className="p-4 w-48 text-right pr-6">
+                                  {textMode ? 'Entry' : 'Marks Achieved'}
+                                </th>
                               )}
                             </tr>
                           </thead>
@@ -1115,39 +1141,40 @@ export default function Grades() {
                                       /* Fallback: single Marks Achieved column if template has no components */
                                       <td className="p-4 pr-6 text-right">
                                         <div className="flex items-center justify-end gap-3">
-                                          {isAbsent ? (
-                                            <span className="text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded border border-rose-200 dark:border-rose-900">
-                                              ABSENT
-                                            </span>
-                                          ) : isExempt ? (
-                                            <span className="text-xs font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-900">
-                                              EXEMPT
-                                            </span>
-                                          ) : (
-                                            <>
-                                              {percentage !== null && (
-                                                <span className={`text-xs font-bold ${Number(percentage) >= 50 ? 'text-green-600' : 'text-red-600'}`}>
-                                                  {percentage}%
-                                                </span>
-                                              )}
-                                              <div className="relative">
-                                                <input
-                                                  type="number"
-                                                  min="0"
-                                                  disabled={marksReadOnly}
-                                                  max={activeAssessment.totalMarks}
-                                                  value={grades[student.id] === undefined || grades[student.id] === '' ? '' : grades[student.id]}
-                                                  onChange={(e) => handleGradeChange(student.id, e.target.value)}
-                                                  placeholder="--"
-                                                  className={`w-24 px-3 py-2 text-right rounded-lg border font-mono font-bold focus:ring-2 focus:ring-primary-500 transition-colors disabled:opacity-60 disabled:bg-slate-100 ${grades[student.id] !== '' && grades[student.id] !== undefined
-                                                    ? 'border-green-300 bg-green-50 text-green-900'
-                                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
-                                                    }`}
-                                                />
-                                              </div>
-                                            </>
-                                          )}
-                                        </div>
+                                            {isAbsent ? (
+                                              <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">ABSENT</span>
+                                            ) : isExempt ? (
+                                              <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">EXEMPT</span>
+                                            ) : textMode ? (
+                                              <input
+                                                type="text"
+                                                maxLength={100}
+                                                disabled={marksReadOnly}
+                                                value={remarksMap[student.id] || ''}
+                                                onChange={(e) => setRemarksMap((p) => ({ ...p, [student.id]: e.target.value }))}
+                                                placeholder="Enter Grade"
+                                                className="w-48 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-60"
+                                              />
+                                            ) : (
+                                              <>
+                                                {percentage !== null && (
+                                                  <span className={`text-xs font-bold ${Number(percentage) >= 50 ? 'text-green-600' : 'text-red-600'}`}>{percentage}%</span>
+                                                )}
+                                                <div className="relative">
+                                                  <input
+                                                    type="number"
+                                                    min="0"
+                                                    disabled={marksReadOnly}
+                                                    max={activeAssessment.totalMarks}
+                                                    value={grades[student.id] === undefined || grades[student.id] === '' ? '' : grades[student.id]}
+                                                    onChange={(e) => handleGradeChange(student.id, e.target.value)}
+                                                    placeholder="--"
+                                                    className={`w-24 px-3 py-2 text-right rounded-lg border font-mono font-bold focus:ring-2 focus:ring-primary-500 transition-colors disabled:opacity-60 disabled:bg-slate-100 ${grades[student.id] !== '' && grades[student.id] !== undefined ? 'border-green-300 bg-green-50 text-green-900' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}
+                                                  />
+                                                </div>
+                                              </>
+                                            )}
+                                          </div>
                                       </td>
                                     )}
                                   </tr>
