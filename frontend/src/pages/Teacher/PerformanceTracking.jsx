@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { 
+import usePermissions from '../../hooks/usePermissions';
+import {
   listStudents,
-  updateStudentPerformanceStatus 
+  updateStudentPerformanceStatus
 } from '../../api/students';
-import { 
-  listAttendanceSessions, 
-  getAttendanceSession 
+import {
+  listAttendanceSessions,
+  getAttendanceSession
 } from '../../api/attendance';
-import { 
-  listAssessments, 
-  getAssessmentGrades 
+import {
+  listAssessments,
+  getAssessmentGrades
 } from '../../api/assessments';
 import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown } from 'react-icons/lu';
 import { notifyDataChanged } from '../../utils/liveData';
@@ -215,6 +216,8 @@ export function calculateClassAverageMetrics(processedStudents) {
 
 export default function PerformanceTracking() {
   const { userProfile } = useAuth();
+  const { canEdit } = usePermissions();
+  const hasEditPermission = canEdit('performance'); // change a student's performance status
   const schoolId = userProfile?.schoolId;
   const classId = userProfile?.assignedClassId;
 
@@ -305,7 +308,7 @@ export default function PerformanceTracking() {
     try {
       const res = await listAssessments({ classId: targetClassId, limit: 100 });
       const assessments = res?.data || [];
-      
+
       if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
 
       let hasPartialFailure = false;
@@ -429,7 +432,7 @@ export default function PerformanceTracking() {
       setLoading(false);
       return;
     }
-    
+
     setLoading(true);
 
     const loadAllClassData = async (targetClassId) => {
@@ -480,7 +483,7 @@ export default function PerformanceTracking() {
     };
   });
 
-  const filteredStudents = processedStudents.filter(s => 
+  const filteredStudents = processedStudents.filter(s =>
     `${s.firstName} ${s.lastName}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
     s.admissionNumber?.toLowerCase().includes(searchTerm.toLowerCase())
   );
@@ -489,13 +492,14 @@ export default function PerformanceTracking() {
   const { classAvgPerc, classAvgGrade } = calculateClassAverageMetrics(processedStudents);
 
   const atRiskCount = processedStudents.filter(s => s.status === 'warning' || s.status === 'critical' || (s.avgPerc !== null && s.avgPerc < 50)).length;
-  
+
   const classAvgAttendance = processedStudents.length > 0
     ? Math.round(processedStudents.reduce((sum, s) => sum + s.attendancePerc, 0) / processedStudents.length)
     : 0;
 
 
   const handleStatusChange = async (studentId, newStatus) => {
+    if (!hasEditPermission) return;
     if (updatingId === studentId) return;
     setUpdatingId(studentId);
     try {
@@ -539,7 +543,7 @@ export default function PerformanceTracking() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Track academic progress and attendance trends dynamically.</p>
         </div>
         <div className="flex gap-3">
-          <button 
+          <button
             onClick={() => {
               if (students.length === 0) {
                 toast.error("No student data available to export.");
@@ -591,7 +595,7 @@ export default function PerformanceTracking() {
         <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex gap-4 shrink-0">
           <div className="relative flex-1 max-w-md">
             <LuSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={20} />
-            <input 
+            <input
               type="text"
               placeholder="Search students..."
               value={searchTerm}
@@ -634,10 +638,11 @@ export default function PerformanceTracking() {
                   </td>
                   <td className="p-4 pr-6 text-right flex justify-end">
                     <select
-                      disabled={updatingId === student.id}
+                      disabled={!hasEditPermission || updatingId === student.id}
+                      title={hasEditPermission ? undefined : 'View only - you do not have permission to edit'}
                       value={student.status}
                       onChange={(e) => handleStatusChange(student.id, e.target.value)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider border-0 cursor-pointer appearance-none text-center ${getStatusColor(student.status)}`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider border-0 appearance-none text-center ${hasEditPermission ? 'cursor-pointer' : 'cursor-not-allowed opacity-80'} ${getStatusColor(student.status)}`}
                       style={{ textAlignLast: 'center' }}
                     >
                       <option value="excellent">Excellent</option>
@@ -669,7 +674,7 @@ export default function PerformanceTracking() {
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white">Export Performance Report</h3>
                 <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5 font-medium">Select columns to include in the exported Excel spreadsheet</p>
               </div>
-              <button 
+              <button
                 onClick={() => setShowExportModal(false)}
                 className="p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl transition-colors"
               >
@@ -715,11 +720,11 @@ export default function PerformanceTracking() {
               {/* Checkbox Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {availableFieldsList.map((field) => (
-                  <label 
+                  <label
                     key={field.key}
                     className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50/50 cursor-pointer select-none transition-colors"
                   >
-                    <input 
+                    <input
                       type="checkbox"
                       checked={selectedFields[field.key]}
                       onChange={() => handleFieldToggle(field.key)}

@@ -91,8 +91,35 @@ async function hasAdminPanelAttendanceAccess(schoolId, actor) {
   );
 }
 
+const SUBJECT_TEACHER_VIEW_ONLY_MESSAGE =
+  'Only the class teacher can mark or edit attendance for this class. Subject teachers have view-only access.';
+
+/**
+ * True when the actor holds a Grade Co-ordinator role. Co-ordinators keep their existing
+ * category-level attendance access and are not treated as subject-only teachers.
+ */
+async function isGradeCoordinatorActor(schoolId, actor) {
+  const userId = actor?.id || actor?.userId;
+  if (!userId || !prisma.userRoleAssignment?.findMany) return false;
+  const assignments = await prisma.userRoleAssignment.findMany({
+    where: { schoolId, userId },
+    include: { schoolRole: true }
+  });
+  return assignments.some((ra) => {
+    const slug = ra.schoolRole?.slug?.toLowerCase() || '';
+    const name = ra.schoolRole?.name?.toLowerCase() || '';
+    return slug.includes('coordinator') || slug.includes('co-ordinator') ||
+      name.includes('coordinator') || name.includes('co-ordinator');
+  });
+}
+
 /**
  * Verifies whether the requesting actor is authorized to mark or update attendance for a given class.
+ *
+ * Teacher / Staff rule: ONLY the class teacher (class in-charge) of the class/section may mark or
+ * edit attendance. A teacher who merely teaches a subject there (timetable / subject assignment)
+ * is view-only. Admin roles, admin-panel roles with attendance create/edit and Grade Co-ordinators
+ * are unaffected.
  */
 export async function verifyTeacherClassAuthorization(schoolId, classId, actor, sectionId = null) {
   if (!actor) {
@@ -143,13 +170,19 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
   if (sectionId) {
     const scope = await getTeacherAssignments(schoolId, actor.id || actor.userId);
     if (scope.staffProfile) {
-      const allowed = scope.classTeacherSectionIds.size > 0
-        ? scope.classTeacherSectionIds.has(sectionId)
-        : (scope.sectionIds.has(sectionId) || scope.wholeClassIds.has(classId));
-      if (allowed) {
+      // Class teacher of this exact section (or of this whole class when it has no sections).
+      // Timetable / subject assignments NEVER grant edit access.
+      if (scope.classTeacherSectionIds.has(sectionId) || scope.classTeacherWholeClassIds.has(classId)) {
         return true;
       }
-      throw new ForbiddenError('You are only authorized to mark attendance for the section you are class teacher of');
+      // Grade Co-ordinators fall through to their category-level check below.
+      if (!(await isGradeCoordinatorActor(schoolId, actor))) {
+        throw new ForbiddenError(
+          scope.classTeacherSectionIds.size > 0
+            ? 'You are only authorized to mark attendance for the section you are class teacher of'
+            : SUBJECT_TEACHER_VIEW_ONLY_MESSAGE
+        );
+      }
     }
   }
 
@@ -198,8 +231,8 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
       targetClass.classTeacherId === (actor.id || actor.userId) ||
       staffProfile.assignedClassId === classId ||
       (Array.isArray(staffProfile.headedClasses) && staffProfile.headedClasses.some(c => c.id === classId)) ||
-      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId)) ||
-      subjectClassIds.includes(classId);
+      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId));
+    // NOTE: subjectClassIds (subject teaching assignments) intentionally do NOT grant attendance edit access.
 
     if (isDirectlyAssigned) {
       return true;
@@ -255,23 +288,23 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
     if (staffProfile.assignedClassId && !isDirectlyAssigned) {
       // Legacy column may be stale - re-check against section/class-teacher assignments
       const scope = await getTeacherAssignments(schoolId, actor.id || actor.userId);
-      if (scope.wholeClassIds.has(classId)) {
+      if (scope.classTeacherWholeClassIds.has(classId)) {
         return true;
       }
-      if (scope.classTeacherSectionIds.size > 0 || scope.sectionIds.size > 0) {
+      if (scope.classTeacherSectionIds.size > 0) {
         const sectionsOfClass = await prisma.section.findMany({
-          where: { schoolId, classId, id: { in: Array.from(scope.classTeacherSectionIds.size > 0 ? scope.classTeacherSectionIds : scope.sectionIds) } },
+          where: { schoolId, classId, id: { in: Array.from(scope.classTeacherSectionIds) } },
           select: { id: true }
         });
         if (sectionsOfClass.length > 0) {
           return true;
         }
       }
-      throw new ForbiddenError('You are only authorized to mark attendance for your assigned class');
+      throw new ForbiddenError(SUBJECT_TEACHER_VIEW_ONLY_MESSAGE);
     }
   }
 
-  // Fallback: If actor is an active teacher/staff in the tenant without specific restrictions, allow attendance entry
+  // No blanket fallback for Teacher / Staff: not being the class teacher means view-only.
   if (
     systemRole === SYSTEM_ROLES.TEACHER ||
     systemRole === SYSTEM_ROLES.STAFF ||
@@ -280,7 +313,7 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
     systemRole === 'STAFF' ||
     systemRole === 'staff'
   ) {
-    return true;
+    throw new ForbiddenError(SUBJECT_TEACHER_VIEW_ONLY_MESSAGE);
   }
 
   throw new ForbiddenError('You are only authorized to mark attendance for your school classes');
@@ -696,8 +729,8 @@ export async function getDashboardStats(schoolId, dateStr = null, sessionFilter 
 
         for (const r of sess.records || []) {
           if (u.sectionId && !isOwn) {
-          const belongs = studentSectionMap.get(r.studentId) === u.sectionId || secList.length === 1;
-          if (!belongs) continue;
+            const belongs = studentSectionMap.get(r.studentId) === u.sectionId || secList.length === 1;
+            if (!belongs) continue;
           }
           if (r.status === 'Present') present++;
           else if (r.status === 'Absent') absent++;

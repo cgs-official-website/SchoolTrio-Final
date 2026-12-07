@@ -20,9 +20,14 @@ import toast from 'react-hot-toast';
 import ConfirmModal from '../../components/ConfirmModal';
 import { notifyDataChanged } from '../../utils/liveData.js';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 
 export default function TeacherNoticeboard() {
   const { userProfile, currentUser } = useAuth();
+  const { canCreate, canEdit, canDelete } = usePermissions();
+  const hasCreatePermission = canCreate('noticeboard');
+  const hasEditPermission = canEdit('noticeboard');
+  const hasDeletePermission = canDelete('noticeboard');
   const classId = userProfile?.assignedClassId;
 
   const [activeTab, setActiveTab] = useState('global');
@@ -159,6 +164,10 @@ export default function TeacherNoticeboard() {
 
   const handleSaveNotice = async (e) => {
     e.preventDefault();
+    if (editingNotice ? !hasEditPermission : !hasCreatePermission) {
+      toast.error("You don't have permission to do this.");
+      return;
+    }
     if (!classId) {
       toast.error('You must be assigned to a class to create a class notice.');
       return;
@@ -218,7 +227,7 @@ export default function TeacherNoticeboard() {
 
   const executeDeleteNotice = async () => {
     const noticeId = confirmModalState.noticeId;
-    if (!noticeId) return;
+    if (!noticeId || !hasDeletePermission) return;
     try {
       await noticesApi.deleteNotice(noticeId);
       notifyDataChanged('notices');
@@ -250,7 +259,7 @@ export default function TeacherNoticeboard() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">View official announcements and broadcast messages to your class.</p>
         </div>
 
-        {activeTab === 'class' && (
+        {activeTab === 'class' && hasCreatePermission && (
           <button
             onClick={() => {
               setEditingNotice(null);
@@ -349,22 +358,26 @@ export default function TeacherNoticeboard() {
                     </div>
                   </div>
 
-                  {isAuthor && activeTab === 'class' && (
+                  {isAuthor && activeTab === 'class' && (hasEditPermission || hasDeletePermission) && (
                     <div className="shrink-0 flex items-start md:items-center gap-2">
-                      <button
-                        onClick={() => openEditModal(notice)}
-                        className="p-3 text-slate-400 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 rounded-xl transition-colors tooltip-trigger"
-                        title="Edit Notice"
-                      >
-                        <Edit size={20} />
-                      </button>
-                      <button
-                        onClick={() => setConfirmModalState({ isOpen: true, noticeId: notice.id })}
-                        className="p-3 text-red-400 hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-600 rounded-xl transition-colors tooltip-trigger"
-                        title="Delete Notice"
-                      >
-                        <Trash2 size={20} />
-                      </button>
+                      {hasEditPermission && (
+                        <button
+                          onClick={() => openEditModal(notice)}
+                          className="p-3 text-slate-400 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 rounded-xl transition-colors tooltip-trigger"
+                          title="Edit Notice"
+                        >
+                          <Edit size={20} />
+                        </button>
+                      )}
+                      {hasDeletePermission && (
+                        <button
+                          onClick={() => setConfirmModalState({ isOpen: true, noticeId: notice.id })}
+                          className="p-3 text-red-400 hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-600 rounded-xl transition-colors tooltip-trigger"
+                          title="Delete Notice"
+                        >
+                          <Trash2 size={20} />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

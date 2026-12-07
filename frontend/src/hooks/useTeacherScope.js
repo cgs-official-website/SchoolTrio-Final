@@ -18,6 +18,9 @@ import { flattenClassesWithSections } from '../utils/classSorting';
  *   classId: string|null,
  *   sectionId: string|null,
  *   label: string,         // e.g. "V - Section B"
+ *   isClassTeacher: boolean|null, // true = class in-charge of the selected unit, false = subject teacher only,
+ *                                 // null = unknown (e.g. admin-panel roles) -> caller falls back to RBAC
+ *   isViewOnly: boolean,   // true when the teacher is only a SUBJECT teacher for the selected unit
  *   setUnitKey: (key: string) => void
  * }}
  */
@@ -60,6 +63,17 @@ export function useTeacherScope() {
     const classId = unit?.classId || userProfile?.assignedClassId || null;
     const sectionId = unit?.sectionId || null;
 
+    // Backend flags (GET /classes/my-classes): section.canMarkAttendance / class.canMarkAttendance.
+    // Subject-only teachers get `false`; admin-panel roles get no flag (undefined) and are unaffected.
+    const markFlag = unit
+        ? (unit.rawSection ? unit.rawSection.canMarkAttendance : unit.rawClass?.canMarkAttendance)
+        : undefined;
+    const classTeacherFlag = unit
+        ? (unit.rawSection ? unit.rawSection.isClassTeacher : unit.rawClass?.isClassTeacher)
+        : undefined;
+    const isViewOnly = markFlag === false;
+    const isClassTeacher = typeof classTeacherFlag === 'boolean' ? classTeacherFlag : null;
+
     return {
         loading,
         units,
@@ -67,6 +81,8 @@ export function useTeacherScope() {
         classId,
         sectionId,
         label: unit?.label || '',
+        isClassTeacher,
+        isViewOnly,
         setUnitKey
     };
 }

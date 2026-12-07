@@ -14,6 +14,7 @@ import { getReportCardTemplate } from '../../api/reportCardTemplates';
 import { listExams } from '../../api/exams';
 import { listSubjects } from '../../api/subjects';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData';
 import { sortClassesAscending } from '../../utils/classSorting';
 import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil } from 'react-icons/lu';
@@ -24,6 +25,9 @@ import { findLayoutRow, layoutMarkColumns, layoutScale } from '../../utils/repor
 
 export default function Grades() {
   const { userProfile } = useAuth();
+  const { canCreate, canEdit } = usePermissions();
+  const hasCreatePermission = canCreate('exams'); // create a new assessment
+  const hasEditPermission = canEdit('exams'); // enter / save / submit marks
   const schoolId = userProfile?.schoolId;
 
   const [scopeUnits, setScopeUnits] = useState([]);
@@ -212,7 +216,7 @@ export default function Grades() {
     };
   }, [schoolId, selectedUnitId, classId, sectionId, fetchExams, fetchAssessments]);
 
-    useEffect(() => {
+  useEffect(() => {
     if (!activeAssessment?.id || !classId) return;
     let off = false;
     getReportCardTemplate('report_card', { classId, examId: activeAssessment.examId || undefined })
@@ -220,7 +224,7 @@ export default function Grades() {
         const c = res?.data?.config || res?.data;
         if (!off && c) setReportTemplate(c);
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => { off = true; };
   }, [activeAssessment?.id, activeAssessment?.examId, classId]);
 
@@ -235,7 +239,7 @@ export default function Grades() {
   const scaleFactor = layoutRow?.type === 'subject' && markSum > 0
     ? (Number(activeAssessment?.totalMarks) || 100) / markSum
     : 1;
-    
+
   // Derive active assessment components from assessment or template config (only manual mark entry components)
   const activeComponents = useMemo(() => {
     let list = [];
@@ -348,7 +352,7 @@ export default function Grades() {
 
       gradesList.forEach(item => {
         if (item.studentId) {
-          if (item.remarks) 
+          if (item.remarks)
             loadedRemarks[item.studentId] = item.remarks;
           if (item.isAbsent) {
             loadedAbsent[item.studentId] = true;
@@ -385,6 +389,7 @@ export default function Grades() {
 
   const handleCreateAssessment = async (e) => {
     e.preventDefault();
+    if (!hasCreatePermission) return;
     if (!newAssessment.title || !newAssessment.totalMarks) return;
     setCreating(true);
     try {
@@ -475,7 +480,7 @@ export default function Grades() {
           hasAnyValue = true;
         }
       });
-      
+
       setGrades(gPrev => ({ ...gPrev, [studentId]: hasAnyValue ? Math.round(sum * scaleFactor * 100) / 100 : '' }));
 
       return { ...prev, [studentId]: studentComps };
@@ -512,6 +517,10 @@ export default function Grades() {
 
   const handleSaveGrades = async (isDraft = true) => {
     if (!activeAssessment || savingGrades || submittingMarks) return;
+    if (!hasEditPermission) {
+      toast.error("You don't have permission to edit marks.");
+      return;
+    }
     if (!isDraft && pendingMarksCount > 0) {
       toast.error(`Enter marks (or mark Absent / Exempt) for all students before submitting. ${pendingMarksCount} pending.`);
       return;
@@ -532,7 +541,7 @@ export default function Grades() {
         const currentCompMarks = componentGrades[sId];
         const isAbsent = !!absentMap[sId];
         const isExempt = !!exemptMap[sId];
-        
+
         if (textMode && !isAbsent && !isExempt) {
           const t = (remarksMap[sId] || '').trim();
           if (t) {
@@ -777,7 +786,7 @@ export default function Grades() {
               <Printer size={18} /> Print Report Cards
             </button>
           )}
-          {canEnterMarksInClass && (
+          {canEnterMarksInClass && hasCreatePermission && (
             <button
               onClick={() => setShowCreateModal(true)}
               className="w-full sm:w-auto justify-center px-4 py-2 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
@@ -864,7 +873,7 @@ export default function Grades() {
                 const linkedExam = exams.find(e => e.id === activeAssessment.examId);
                 const isLocked = activeAssessment.status === 'LOCKED' || linkedExam?.status === 'FINALIZED';
 
-                const canEditMarks = Boolean(activeAssessment.access?.canEdit);
+                const canEditMarks = Boolean(activeAssessment.access?.canEdit) && hasEditPermission;
                 const isSubmitted = activeAssessment.status === 'SUBMITTED';
                 const marksReadOnly = isLocked || !canEditMarks || (isSubmitted && !editingSubmitted);
                 const isViewOnlyClassTeacher = !canEditMarks && Boolean(activeAssessment.access?.isClassTeacher);
@@ -1141,40 +1150,40 @@ export default function Grades() {
                                       /* Fallback: single Marks Achieved column if template has no components */
                                       <td className="p-4 pr-6 text-right">
                                         <div className="flex items-center justify-end gap-3">
-                                            {isAbsent ? (
-                                              <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">ABSENT</span>
-                                            ) : isExempt ? (
-                                              <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">EXEMPT</span>
-                                            ) : textMode ? (
-                                              <input
-                                                type="text"
-                                                maxLength={100}
-                                                disabled={marksReadOnly}
-                                                value={remarksMap[student.id] || ''}
-                                                onChange={(e) => setRemarksMap((p) => ({ ...p, [student.id]: e.target.value }))}
-                                                placeholder="Enter Grade"
-                                                className="w-48 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-60"
-                                              />
-                                            ) : (
-                                              <>
-                                                {percentage !== null && (
-                                                  <span className={`text-xs font-bold ${Number(percentage) >= 50 ? 'text-green-600' : 'text-red-600'}`}>{percentage}%</span>
-                                                )}
-                                                <div className="relative">
-                                                  <input
-                                                    type="number"
-                                                    min="0"
-                                                    disabled={marksReadOnly}
-                                                    max={activeAssessment.totalMarks}
-                                                    value={grades[student.id] === undefined || grades[student.id] === '' ? '' : grades[student.id]}
-                                                    onChange={(e) => handleGradeChange(student.id, e.target.value)}
-                                                    placeholder="--"
-                                                    className={`w-24 px-3 py-2 text-right rounded-lg border font-mono font-bold focus:ring-2 focus:ring-primary-500 transition-colors disabled:opacity-60 disabled:bg-slate-100 ${grades[student.id] !== '' && grades[student.id] !== undefined ? 'border-green-300 bg-green-50 text-green-900' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}
-                                                  />
-                                                </div>
-                                              </>
-                                            )}
-                                          </div>
+                                          {isAbsent ? (
+                                            <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">ABSENT</span>
+                                          ) : isExempt ? (
+                                            <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">EXEMPT</span>
+                                          ) : textMode ? (
+                                            <input
+                                              type="text"
+                                              maxLength={100}
+                                              disabled={marksReadOnly}
+                                              value={remarksMap[student.id] || ''}
+                                              onChange={(e) => setRemarksMap((p) => ({ ...p, [student.id]: e.target.value }))}
+                                              placeholder="Enter Grade"
+                                              className="w-48 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-60"
+                                            />
+                                          ) : (
+                                            <>
+                                              {percentage !== null && (
+                                                <span className={`text-xs font-bold ${Number(percentage) >= 50 ? 'text-green-600' : 'text-red-600'}`}>{percentage}%</span>
+                                              )}
+                                              <div className="relative">
+                                                <input
+                                                  type="number"
+                                                  min="0"
+                                                  disabled={marksReadOnly}
+                                                  max={activeAssessment.totalMarks}
+                                                  value={grades[student.id] === undefined || grades[student.id] === '' ? '' : grades[student.id]}
+                                                  onChange={(e) => handleGradeChange(student.id, e.target.value)}
+                                                  placeholder="--"
+                                                  className={`w-24 px-3 py-2 text-right rounded-lg border font-mono font-bold focus:ring-2 focus:ring-primary-500 transition-colors disabled:opacity-60 disabled:bg-slate-100 ${grades[student.id] !== '' && grades[student.id] !== undefined ? 'border-green-300 bg-green-50 text-green-900' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}
+                                                />
+                                              </div>
+                                            </>
+                                          )}
+                                        </div>
                                       </td>
                                     )}
                                   </tr>

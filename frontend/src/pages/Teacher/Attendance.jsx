@@ -24,6 +24,7 @@ import toast from 'react-hot-toast';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 
 const DAILY_FIELDS_LIST = [
   { key: 'admissionNo', label: 'Admission No' },
@@ -50,8 +51,19 @@ const calcPercentage = (stat) =>
 export default function Attendance() {
   // Class + SECTION the teacher is class teacher of (e.g. V - B). Students, sessions and saves
   // are all scoped to this section so V-A students never appear for the V-B teacher.
-  const { classId: scopedClassId, sectionId, label: scopeLabel, loading: scopeLoading, units, unit, setUnitKey } = useTeacherScope();
+  const {
+    classId: scopedClassId,
+    sectionId,
+    label: scopeLabel,
+    loading: scopeLoading,
+    units,
+    unit,
+    setUnitKey,
+    // true when the teacher only teaches subjects in the selected class (NOT its class teacher)
+    isViewOnly: isSubjectTeacherViewOnly
+  } = useTeacherScope();
   const classId = scopeLoading ? null : scopedClassId;
+  const { canCreate, canEdit } = usePermissions();
 
   const today = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(today);
@@ -478,7 +490,15 @@ export default function Attendance() {
   // ============================================================
   // 4. STATUS CHANGE & SAVE ACTIONS (REST POST / PATCH)
   // ============================================================
+  // Action-level RBAC (Roles & Permissions): a NEW session needs attendance 'create',
+  // changing an EXISTING session needs attendance 'edit'. Read-only roles can only view.
+  // Subject-only teachers (not the class teacher of this class/section) are always view-only,
+  // whatever their role permissions say. The backend enforces the same rule.
+  const canMarkAttendance = !isSubjectTeacherViewOnly &&
+    (existingSessionId ? canEdit('attendance') : canCreate('attendance'));
+
   const handleStatusChange = (studentId, status) => {
+    if (!canMarkAttendance) return;
     setAttendanceRecords((prev) => ({
       ...prev,
       [studentId]: status
@@ -487,6 +507,7 @@ export default function Attendance() {
   };
 
   const handleToggleSelectStudent = (studentId) => {
+    if (!canMarkAttendance) return;
     setSelectedStudentIds((prev) => {
       const isSelected = prev.includes(studentId);
       if (isSelected) {
@@ -507,6 +528,7 @@ export default function Attendance() {
   };
 
   const handleToggleSelectAll = (filteredStudentsList) => {
+    if (!canMarkAttendance) return;
     const list = filteredStudentsList || [];
     const isAll = list.length > 0 && list.every((s) => selectedStudentIds.includes(s.id));
     if (isAll) {
@@ -533,6 +555,7 @@ export default function Attendance() {
   };
 
   const handleBulkStatusChange = (status) => {
+    if (!canMarkAttendance) return;
     if (selectedStudentIds.length === 0) return;
     setAttendanceRecords((prev) => {
       const updated = { ...prev };
@@ -557,6 +580,10 @@ export default function Attendance() {
 
   const handleSave = async () => {
     if (!classId || students.length === 0) return;
+    if (!canMarkAttendance) {
+      toast.error("You don't have permission to modify attendance.");
+      return;
+    }
 
     const markedStudents = students.filter((s) => !!attendanceRecords[s.id]);
     if (markedStudents.length === 0) {
@@ -943,8 +970,21 @@ export default function Attendance() {
         </div>
       </div>
 
+      {/* View-only notice for subject teachers */}
+      {isSubjectTeacherViewOnly && (
+        <div className="flex items-center gap-2 p-3 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 rounded-xl mb-6">
+          <AlertCircle size={20} className="shrink-0 text-sky-600" />
+          <div>
+            <p className="font-bold text-sm">View only</p>
+            <p className="text-xs text-sky-700 dark:text-sky-300">
+              You teach subjects in this class but are not its class teacher. Only the class teacher can mark or edit attendance.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Amber Cutoff Warning Banner */}
-      {viewMode === 'daily' && selectedSession !== 'AN' && isPastCutoff && !hasExistingRecord && (
+      {viewMode === 'daily' && selectedSession !== 'AN' && isPastCutoff && !hasExistingRecord && !isSubjectTeacherViewOnly && (
         <div className="flex items-center gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 rounded-xl mb-6">
           <AlertCircle size={20} className="shrink-0 text-amber-600" />
           <div>
@@ -968,7 +1008,7 @@ export default function Attendance() {
           </div>
         ) : viewMode === 'daily' ? (
           <div>
-            {selectedStudentIds.length > 0 && (
+            {canMarkAttendance && selectedStudentIds.length > 0 && (
               <div className="bg-primary-50 dark:bg-primary-950/40 border-b border-primary-100 dark:border-primary-900/50 px-6 py-3 flex flex-wrap items-center justify-between gap-3 animate-fade-in">
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-bold text-primary-900 dark:text-primary-200">
@@ -1018,25 +1058,28 @@ export default function Attendance() {
                     <th className="p-4 pl-6">ADM No</th>
                     <th className="p-4">
                       <div className="flex items-center gap-3">
-                        <input
-                          type="checkbox"
-                          checked={filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentIds.includes(s.id))}
-                          ref={(el) => {
-                            if (el) {
-                              const isAll = filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentIds.includes(s.id));
-                              const isSome = filteredStudents.some((s) => selectedStudentIds.includes(s.id));
-                              el.indeterminate = isSome && !isAll;
-                            }
-                          }}
-                          onChange={() => handleToggleSelectAll(filteredStudents)}
-                          aria-label="Select all students"
-                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
-                        />
+                        {!isSubjectTeacherViewOnly && (
+                          <input
+                            type="checkbox"
+                            checked={filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentIds.includes(s.id))}
+                            ref={(el) => {
+                              if (el) {
+                                const isAll = filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentIds.includes(s.id));
+                                const isSome = filteredStudents.some((s) => selectedStudentIds.includes(s.id));
+                                el.indeterminate = isSome && !isAll;
+                              }
+                            }}
+                            onChange={() => handleToggleSelectAll(filteredStudents)}
+                            disabled={!canMarkAttendance}
+                            aria-label="Select all students"
+                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
+                          />
+                        )}
                         <span>Student Name</span>
                       </div>
                     </th>
                     <th className="p-4 text-center">Status</th>
-                    <th className="p-4 pr-6 text-right">Actions</th>
+                    {!isSubjectTeacherViewOnly && <th className="p-4 pr-6 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1056,13 +1099,16 @@ export default function Attendance() {
                         </td>
                         <td className="p-4">
                           <div className="flex items-center gap-3">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => handleToggleSelectStudent(student.id)}
-                              aria-label={`Select ${student.firstName} ${student.lastName || ''}`}
-                              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
-                            />
+                            {!isSubjectTeacherViewOnly && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => handleToggleSelectStudent(student.id)}
+                                disabled={!canMarkAttendance}
+                                aria-label={`Select ${student.firstName} ${student.lastName || ''}`}
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
+                              />
+                            )}
                             <div>
                               <p className="font-bold text-slate-900 dark:text-white text-sm">
                                 {student.firstName} {student.lastName || ''}
@@ -1085,22 +1131,25 @@ export default function Attendance() {
                             {currentStatus || 'Unmarked'}
                           </span>
                         </td>
-                        <td className="p-4 pr-6 text-right">
-                          <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-                            {['Present', 'Absent', 'Late'].map((status) => (
-                              <button
-                                key={status}
-                                onClick={() => handleStatusChange(student.id, status)}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${currentStatus === status
-                                  ? `${getStatusColor(status)} shadow-sm font-extrabold`
-                                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                                  }`}
-                              >
-                                {status}
-                              </button>
-                            ))}
-                          </div>
-                        </td>
+                        {!isSubjectTeacherViewOnly && (
+                          <td className="p-4 pr-6 text-right">
+                            <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                              {['Present', 'Absent', 'Late'].map((status) => (
+                                <button
+                                  key={status}
+                                  onClick={() => handleStatusChange(student.id, status)}
+                                  disabled={!canMarkAttendance}
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${currentStatus === status
+                                    ? `${getStatusColor(status)} shadow-sm font-extrabold`
+                                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                                    }`}
+                                >
+                                  {status}
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -1153,30 +1202,34 @@ export default function Attendance() {
       </div>
 
       {/* Spacer so the floating save bar never covers the last student rows */}
-      {viewMode === 'daily' && <div aria-hidden="true" className="h-32 shrink-0" />}
+      {viewMode === 'daily' && !isSubjectTeacherViewOnly && <div aria-hidden="true" className="h-32 shrink-0" />}
 
-      {/* Floating Save Footer for Daily Mode */}
-      {viewMode === 'daily' && (
+      {/* Floating Save Footer for Daily Mode (hidden for subject teachers: view-only) */}
+      {viewMode === 'daily' && !isSubjectTeacherViewOnly && (
         <div className="fixed bottom-6 left-1/2 transform -translate-x-1/2 z-40 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-4 flex items-center gap-4 max-w-xl w-full">
           <div className="flex-1 min-w-0">
             <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
               {students.length} Students in Roster ({Object.keys(attendanceRecords).filter(k => !!attendanceRecords[k]).length} Marked)
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {hasExistingRecord ? 'Editing existing attendance session' : 'Creating new attendance session'}
+              {!canMarkAttendance
+                ? 'View only - you do not have permission to modify attendance'
+                : hasExistingRecord ? 'Editing existing attendance session' : 'Creating new attendance session'}
             </p>
           </div>
           {successMsg && (
             <span className="text-xs font-bold text-emerald-600 animate-fade-in">{successMsg}</span>
           )}
-          <button
-            onClick={handleSave}
-            disabled={saving || students.length === 0}
-            className="px-6 py-2.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md flex items-center gap-2 shrink-0"
-          >
-            <Save size={16} />
-            {saving ? 'Saving...' : 'Save Attendance'}
-          </button>
+          {canMarkAttendance && (
+            <button
+              onClick={handleSave}
+              disabled={saving || students.length === 0}
+              className="px-6 py-2.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md flex items-center gap-2 shrink-0"
+            >
+              <Save size={16} />
+              {saving ? 'Saving...' : 'Save Attendance'}
+            </button>
+          )}
         </div>
       )}
 

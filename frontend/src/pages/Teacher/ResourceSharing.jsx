@@ -9,6 +9,7 @@ import ConfirmModal from '../../components/ConfirmModal';
 import { sortClassesAscending, formatClassSection } from '../../utils/classSorting';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 
 /** Turns an ApiError into a readable message (includes backend field-level validation details). */
 function describeApiError(err, fallback) {
@@ -148,6 +149,9 @@ function ClassSectionMultiSelect({ options, selectedKeys, onChange }) {
 
 export default function ResourceSharing() {
   const { userProfile, currentUser } = useAuth();
+  const { canCreate, canDelete } = usePermissions();
+  const hasCreatePermission = canCreate('resources');
+  const hasDeletePermission = canDelete('resources'); // backend still limits non-admins to their own uploads
   const schoolId = userProfile?.schoolId;
   const currentUserId = userProfile?.id || userProfile?.userId || currentUser?.id || currentUser?.uid;
   const isAdmin = userProfile?.role?.toLowerCase() === 'admin' ||
@@ -317,6 +321,7 @@ export default function ResourceSharing() {
   }, [schoolId]);
 
   const handleOpenCreate = () => {
+    if (!hasCreatePermission) return;
     setFormData({
       title: '',
       type: 'document',
@@ -330,6 +335,7 @@ export default function ResourceSharing() {
   };
 
   const handleDeleteClick = (resourceId, title) => {
+    if (!hasDeletePermission) return;
     setConfirmModal({
       isOpen: true,
       resourceId,
@@ -508,12 +514,14 @@ export default function ResourceSharing() {
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Upload study materials, notes, and links to share with your students.</p>
         </div>
-        <button
-          onClick={handleOpenCreate}
-          className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
-        >
-          <LuPlus size={18} /> Add Resource
-        </button>
+        {hasCreatePermission && (
+          <button
+            onClick={handleOpenCreate}
+            className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
+          >
+            <LuPlus size={18} /> Add Resource
+          </button>
+        )}
       </div>
 
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
@@ -563,8 +571,9 @@ export default function ResourceSharing() {
                 const resourceSubject = resource.subjectName || resource.subject || 'General';
                 const resourceType = resource.type || resource.fileType || 'document';
                 const resourceDate = resource.createdAt || resource.date;
-                // Delete lives in the admin portal only (deletes the send for every recipient)
-                const canDeleteThis = isAdmin;
+                // Delete follows the role's 'resources -> Delete' permission (admins always pass).
+                // The server additionally limits non-admins to their own uploads.
+                const canDeleteThis = hasDeletePermission;
 
                 return (
                   <div key={resource.id} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 hover:shadow-md transition-all group flex flex-col">

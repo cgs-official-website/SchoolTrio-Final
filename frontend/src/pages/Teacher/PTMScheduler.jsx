@@ -7,6 +7,7 @@ import toast from 'react-hot-toast';
 import { whatsappService } from '../../services/whatsappService';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 
 const TimePicker12Hour = ({ value, onChange, required }) => {
   let initialHour12 = '';
@@ -79,6 +80,9 @@ const TimePicker12Hour = ({ value, onChange, required }) => {
 
 export default function PTMScheduler() {
   const { userProfile } = useAuth();
+  const { canCreate, canEdit } = usePermissions();
+  const hasCreatePermission = canCreate('ptm'); // book a meeting
+  const hasEditPermission = canEdit('ptm'); // approve / decline / cancel
   const schoolId = userProfile?.schoolId;
   const classId = userProfile?.assignedClassId;
 
@@ -198,6 +202,7 @@ export default function PTMScheduler() {
   };
 
   const updateMeetingStatus = async (ptmId, status) => {
+    if (!hasEditPermission) return;
     const statusMap = {
       cancelled: 'Cancelled',
       confirmed: 'Confirmed',
@@ -266,9 +271,11 @@ export default function PTMScheduler() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Manage Parent-Teacher Meetings and set your availability.</p>
         </div>
         <div className="flex gap-3">
-          <button onClick={() => setShowCreateModal(true)} className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2">
-            <LuPlus size={18} /> Book Meeting
-          </button>
+          {hasCreatePermission && (
+            <button onClick={() => setShowCreateModal(true)} className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2">
+              <LuPlus size={18} /> Book Meeting
+            </button>
+          )}
         </div>
       </div>
 
@@ -324,12 +331,12 @@ export default function PTMScheduler() {
                 <div className="flex justify-between items-center pt-2">
                   <span className="px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg">Class PTM</span>
 
-                  {meeting.status?.toLowerCase() === 'pending' ? (
+                  {hasEditPermission && meeting.status?.toLowerCase() === 'pending' ? (
                     <div className="flex gap-2">
                       <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="px-4 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Decline</button>
                       <button onClick={() => updateMeetingStatus(meeting.id, 'confirmed')} className="px-4 py-1.5 bg-primary-600 text-white text-xs font-bold rounded-lg hover:bg-primary-700 transition-colors">Approve</button>
                     </div>
-                  ) : meeting.status?.toLowerCase() === 'confirmed' && activeTab === 'upcoming' ? (
+                  ) : hasEditPermission && meeting.status?.toLowerCase() === 'confirmed' && activeTab === 'upcoming' ? (
                     <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="text-sm font-bold text-red-600 hover:text-red-700">Cancel</button>
                   ) : (
                     <button type="button" onClick={() => setViewingMeeting(meeting)} className="text-sm font-bold text-primary-600 hover:text-primary-700">View Details &rarr;</button>

@@ -5,49 +5,17 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
-import { SYSTEM_ROLES } from '../../config/constants.js';
 
 /**
- * Custom Authorization Gate for Creating Notices:
- * Allows institutional staff with 'noticeboard.create' OR authenticated teachers.
- * (Class assignment validation is enforced in NoticeService).
+ * Notice gates. Teachers are NOT exempt: they need the matching 'noticeboard' permission on their
+ * role (Roles & Permissions). Class-assignment / ownership checks stay in NoticeService.
+ * (Export names kept for backwards compatibility.)
  */
-export const requireNoticeCreateOrTeacher = (req, res, next) => {
-  const user = req.auth || req.user;
-  const role = (user?.systemRole || user?.role || '').toUpperCase();
-  if (role === SYSTEM_ROLES.TEACHER || role === 'TEACHER') {
-    return next();
-  }
-  return requirePermission('noticeboard', 'create')(req, res, next);
-};
+export const requireNoticeCreateOrTeacher = requirePermission('noticeboard', 'create');
 
-/**
- * Custom Authorization Gate for Editing Notices:
- * Allows institutional staff with 'noticeboard.edit' OR authenticated teachers.
- * (Author ownership validation is enforced in NoticeService).
- */
-export const requireNoticeEditOrTeacher = (req, res, next) => {
-  const user = req.auth || req.user;
-  const role = (user?.systemRole || user?.role || '').toUpperCase();
-  if (role === SYSTEM_ROLES.TEACHER || role === 'TEACHER') {
-    return next();
-  }
-  return requirePermission('noticeboard', 'edit')(req, res, next);
-};
+export const requireNoticeEditOrTeacher = requirePermission('noticeboard', 'edit');
 
-/**
- * Custom Authorization Gate for Deleting Notices:
- * Allows institutional staff with 'noticeboard.delete' OR authenticated teachers.
- * (Author ownership validation is enforced in NoticeService).
- */
-export const requireNoticeDeleteOrTeacher = (req, res, next) => {
-  const user = req.auth || req.user;
-  const role = (user?.systemRole || user?.role || '').toUpperCase();
-  if (role === SYSTEM_ROLES.TEACHER || role === 'TEACHER') {
-    return next();
-  }
-  return requirePermission('noticeboard', 'delete')(req, res, next);
-};
+export const requireNoticeDeleteOrTeacher = requirePermission('noticeboard', 'delete');
 
 const router = Router();
 

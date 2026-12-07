@@ -3,7 +3,7 @@ import * as chatsController from './chats.controller.js';
 import * as chatsSchemas from './chats.schema.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
-import { requirePermission } from '../../middleware/rbac.middleware.js';
+import { requirePermission, requirePermissionExceptRoles } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 
 const router = Router();
@@ -32,6 +32,7 @@ router.post(
   '/rooms/resolve',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requirePermissionExceptRoles('chats', 'create'),
   validate(chatsSchemas.resolveRoomSchema),
   chatsController.resolveRoom
 );
@@ -80,6 +81,7 @@ router.post(
   '/rooms/:roomId/messages',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requirePermissionExceptRoles('chats', 'create'),
   validate(chatsSchemas.sendMessageSchema),
   chatsController.sendMessage
 );
@@ -137,6 +139,7 @@ router.post(
   '/channels',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requirePermissionExceptRoles('chats', 'create'),
   validate(chatsSchemas.createChannelSchema),
   chatsController.createChannel
 );
@@ -161,6 +164,7 @@ router.post(
   '/channels/:channelId/posts',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requirePermissionExceptRoles('chats', 'create'),
   validate(chatsSchemas.createChannelPostSchema),
   chatsController.createChannelPost
 );

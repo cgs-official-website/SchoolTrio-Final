@@ -6,6 +6,7 @@ import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuCircleCheck as CheckCircle, LuClock as Clock, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ChatInput from '../../components/ChatInput';
+import usePermissions from '../../hooks/usePermissions';
 import CustomAudioPlayer from '../../components/CustomAudioPlayer';
 import ConfirmModal from '../../components/ConfirmModal';
 import { notifyDataChanged } from '../../utils/liveData';
@@ -34,6 +35,8 @@ function areMessagesEqual(prev, next) {
 
 export default function TeacherChat() {
   const { userProfile, currentUser } = useAuth();
+  const { canCreate } = usePermissions();
+  const hasSendPermission = canCreate('chats'); // send messages / create channels
   const schoolId = userProfile?.schoolId;
   // Class + SECTION the teacher is class teacher of (same scope as Attendance)
   const { classId: scopedClassId, sectionId, loading: scopeLoading } = useTeacherScope();
@@ -409,6 +412,10 @@ export default function TeacherChat() {
 
   const handleSendMessage = async (text, mediaUrl, mediaType) => {
     if (!schoolId) return;
+    if (!hasSendPermission) {
+      toast.error("You don't have permission to send messages.");
+      return;
+    }
 
     try {
       if (activeTab === 'channels' && activeChannel) {
@@ -603,7 +610,7 @@ export default function TeacherChat() {
                   <DownloadIcon size={18} />
                 </button>
               )}
-              {activeTab === 'channels' && (
+              {activeTab === 'channels' && hasSendPermission && (
                 <button
                   onClick={() => setShowCreateChannelModal(true)}
                   title="Create Channel"
@@ -825,11 +832,17 @@ export default function TeacherChat() {
               </div>
 
               {/* Input Area */}
-              <ChatInput
-                schoolId={schoolId}
-                chatRoomId={chatRoomData?.id || activeStudent.id}
-                onSendMessage={handleSendMessage}
-              />
+              {hasSendPermission ? (
+                <ChatInput
+                  schoolId={schoolId}
+                  chatRoomId={chatRoomData?.id || activeStudent.id}
+                  onSendMessage={handleSendMessage}
+                />
+              ) : (
+                <div data-testid="chat-view-only" className="shrink-0 px-4 py-3 text-center text-xs font-semibold text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">
+                  View only - you do not have permission to send messages.
+                </div>
+              )}
             </>
           )}
 
@@ -930,7 +943,13 @@ export default function TeacherChat() {
 
               {/* Channel Message Input */}
               <div className="shrink-0 bg-white dark:bg-slate-900">
-                <ChatInput onSendMessage={handleSendMessage} />
+                {hasSendPermission ? (
+                  <ChatInput onSendMessage={handleSendMessage} />
+                ) : (
+                  <div data-testid="chat-view-only" className="px-4 py-3 text-center text-xs font-semibold text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">
+                    View only - you do not have permission to post in channels.
+                  </div>
+                )}
               </div>
             </>
           )}
