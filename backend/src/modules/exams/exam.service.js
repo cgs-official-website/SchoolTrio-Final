@@ -616,23 +616,20 @@ export async function deleteExam(schoolId, id, userId = null) {
     throw new NotFoundError(`Examination with ID '${id}' not found`);
   }
 
-  // Safety check: ensure no linked assessments exist
-  const dependentAssessmentsCount = await examRepository.countDependentAssessments(schoolId, id);
-  if (dependentAssessmentsCount > 0) {
+  // Only marks block deletion. Empty assessments are auto-generated from subjectsConfig.
+  const linkedGradesCount = await examRepository.countDependentGrades(schoolId, id);
+  if (linkedGradesCount > 0) {
     throw new ConflictError(
-      `Cannot delete examination '${existing.name}': ${dependentAssessmentsCount} assessment(s) are linked to it`
+      `Cannot delete examination '${existing.name}': ${linkedGradesCount} student grade(s) have already been entered.`
     );
   }
 
-  // Safety check: ensure no student marks have been entered if countDependentGrades exists
-  if (examRepository.countDependentGrades) {
-    const linkedGradesCount = await examRepository.countDependentGrades(schoolId, id);
-    if (linkedGradesCount > 0) {
-      throw new ConflictError(
-        `Cannot delete examination '${existing.name}': ${linkedGradesCount} student grade(s) have already been entered.`
-      );
-    }
-  }
+  // Remove the (mark-free) assessment columns, then the exam itself
+  let assessmentsRemoved = 0;
+  await runWithTenantContext({ schoolId }, async () => {
+    const res = await prisma.assessment.deleteMany({ where: { schoolId, examId: id } });
+    assessmentsRemoved = res.count;
+  });
 
   await examRepository.deleteExam(schoolId, id);
 
@@ -648,7 +645,8 @@ export async function deleteExam(schoolId, id, userId = null) {
         details: {
           name: existing.name,
           term: existing.term,
-          academicYear: existing.academicYear
+          academicYear: existing.academicYear,
+          assessmentsRemoved
         }
       });
     }
@@ -656,8 +654,5 @@ export async function deleteExam(schoolId, id, userId = null) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record exam deletion audit log', error: auditErr.message });
   }
 
-  return {
-    message: 'Examination deleted successfully',
-    id
-  };
+  return { message: 'Examination deleted successfully', id };
 }
