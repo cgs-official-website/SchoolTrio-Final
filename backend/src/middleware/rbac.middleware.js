@@ -259,6 +259,7 @@ export const requirePermission = (...args) => {
         if (!hasPermission && isTeacherRole && !accessContext.hasAnyRole) {
           const DEFAULT_TEACHER_MODULES = {
             attendance: ['read', 'create', 'edit'],
+            leaves: ['read', 'create', 'edit'],
             homework: ['read', 'create', 'edit', 'delete'],
             lesson_plans: ['read', 'create', 'edit', 'delete'],
             resources: ['read', 'create', 'edit', 'delete'],
@@ -267,7 +268,7 @@ export const requirePermission = (...args) => {
             classes: ['read'],
             subjects: ['read'],
             timetables: ['read'],
-            noticeboard: ['read'],
+            noticeboard: ['read', 'create', 'edit', 'delete'],
             calendar: ['read'],
             exams: ['read'],
             performance: ['read', 'edit']
@@ -301,5 +302,30 @@ export const requirePermission = (...args) => {
     } catch (err) {
       next(err);
     }
+  };
+};
+
+/**
+ * requirePermission for staff-facing actions, while letting the listed audience roles
+ * (e.g. PARENT / STUDENT, whose access is scoped to their own records in the service layer)
+ * through. Every other role - including TEACHER - is checked against Roles & Permissions.
+ *
+ * This replaces the old "role === TEACHER -> allow" shortcuts, which let any teacher
+ * create / edit / delete regardless of what was ticked for their role.
+ *
+ * @param {string} moduleKey
+ * @param {string} operation - read | create | edit | delete
+ * @param {string[]} [audienceRoles]
+ */
+export const requirePermissionExceptRoles = (moduleKey, operation, audienceRoles = [SYSTEM_ROLES.PARENT, SYSTEM_ROLES.STUDENT]) => {
+  const check = requirePermission(moduleKey, operation);
+  const audience = new Set(audienceRoles.map((r) => String(r).toUpperCase()));
+  return (req, res, next) => {
+    const user = req.auth || req.user;
+    const role = String(user?.systemRole || user?.role || '').toUpperCase();
+    if (audience.has(role)) {
+      return next();
+    }
+    return check(req, res, next);
   };
 };

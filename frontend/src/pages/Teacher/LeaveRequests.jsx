@@ -6,10 +6,14 @@ import { uploadFileToCloudinaryOrFirebase } from '../../utils/cloudinary';
 import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../utils/liveData';
+import usePermissions from '../../hooks/usePermissions';
 
 export default function LeaveRequests() {
   const { userProfile, currentUser } = useAuth();
   const schoolId = userProfile?.schoolId;
+  const { canCreate, canEdit } = usePermissions();
+  const hasCreatePermission = canCreate('leaves'); // apply for own leave
+  const hasEditPermission = canEdit('leaves'); // approve / reject student leave
 
   const [leaves, setLeaves] = useState([]);
   const [classLeaves, setClassLeaves] = useState([]);
@@ -81,6 +85,7 @@ export default function LeaveRequests() {
   useLiveDataRefresh(fetchClassLeaves, [fetchClassLeaves], ['leaves', 'leave']);
 
   const handleOpenModal = () => {
+    if (!hasCreatePermission) return;
     setFormData({
       leaveType: 'annual',
       customType: '',
@@ -157,6 +162,7 @@ export default function LeaveRequests() {
 
   // Approve / Reject a student's leave (first reviewer - teacher or admin - decides for everyone)
   const handleReviewStudentLeave = async (leaveId, newStatus) => {
+    if (!hasEditPermission) return;
     setReviewingId(leaveId);
     try {
       await leavesApi.updateClassStudentLeaveStatus(leaveId, { status: newStatus });
@@ -188,12 +194,14 @@ export default function LeaveRequests() {
           <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Leave Requests</h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Apply for leaves and track your approval status.</p>
         </div>
-        <button
-          onClick={handleOpenModal}
-          className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
-        >
-          <LuPlus size={18} /> Request Leave
-        </button>
+        {hasCreatePermission && (
+          <button
+            onClick={handleOpenModal}
+            className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
+          >
+            <LuPlus size={18} /> Request Leave
+          </button>
+        )}
       </div>
 
       {/* Unified Leave Requests Card with Tabs */}
@@ -318,7 +326,7 @@ export default function LeaveRequests() {
                     </div>
                   </div>
 
-                  {leave.status === 'Pending' && (
+                  {hasEditPermission && leave.status === 'Pending' && (
                     <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3 mb-1">
                       <button
                         type="button"

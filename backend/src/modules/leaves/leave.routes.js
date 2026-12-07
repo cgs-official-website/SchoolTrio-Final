@@ -83,6 +83,7 @@ staffLeaveRouter.get(
     SYSTEM_ROLES.TEACHER,
     SYSTEM_ROLES.STAFF
   ),
+  requirePermission('leaves', 'read'),
   validate(leaveSchemas.listStaffLeavesSchema),
   leaveController.listStaffLeaves
 );
@@ -101,6 +102,7 @@ staffLeaveRouter.post(
     SYSTEM_ROLES.TEACHER,
     SYSTEM_ROLES.STAFF
   ),
+  requirePermission('leaves', 'create'),
   validate(leaveSchemas.createStaffLeaveSchema),
   leaveController.createStaffLeave
 );
@@ -114,6 +116,7 @@ staffLeaveRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireRole(SYSTEM_ROLES.TEACHER),
+  requirePermission('leaves', 'read'),
   validate(leaveSchemas.listStaffLeavesSchema),
   leaveController.listClassStudentLeaves
 );
@@ -127,6 +130,7 @@ staffLeaveRouter.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireRole(SYSTEM_ROLES.TEACHER),
+  requirePermission('leaves', 'edit'),
   validate(leaveSchemas.updateLeaveStatusSchema),
   leaveController.updateClassStudentLeaveStatus
 );

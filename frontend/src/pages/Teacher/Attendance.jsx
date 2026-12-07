@@ -24,6 +24,7 @@ import toast from 'react-hot-toast';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import usePermissions from '../../hooks/usePermissions';
 
 const DAILY_FIELDS_LIST = [
   { key: 'admissionNo', label: 'Admission No' },
@@ -52,6 +53,7 @@ export default function Attendance() {
   // are all scoped to this section so V-A students never appear for the V-B teacher.
   const { classId: scopedClassId, sectionId, label: scopeLabel, loading: scopeLoading, units, unit, setUnitKey } = useTeacherScope();
   const classId = scopeLoading ? null : scopedClassId;
+  const { canCreate, canEdit } = usePermissions();
 
   const today = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(today);
@@ -478,7 +480,12 @@ export default function Attendance() {
   // ============================================================
   // 4. STATUS CHANGE & SAVE ACTIONS (REST POST / PATCH)
   // ============================================================
+  // Action-level RBAC (Roles & Permissions): a NEW session needs attendance 'create',
+  // changing an EXISTING session needs attendance 'edit'. Read-only roles can only view.
+  const canMarkAttendance = existingSessionId ? canEdit('attendance') : canCreate('attendance');
+
   const handleStatusChange = (studentId, status) => {
+    if (!canMarkAttendance) return;
     setAttendanceRecords((prev) => ({
       ...prev,
       [studentId]: status
@@ -487,6 +494,7 @@ export default function Attendance() {
   };
 
   const handleToggleSelectStudent = (studentId) => {
+    if (!canMarkAttendance) return;
     setSelectedStudentIds((prev) => {
       const isSelected = prev.includes(studentId);
       if (isSelected) {
@@ -507,6 +515,7 @@ export default function Attendance() {
   };
 
   const handleToggleSelectAll = (filteredStudentsList) => {
+    if (!canMarkAttendance) return;
     const list = filteredStudentsList || [];
     const isAll = list.length > 0 && list.every((s) => selectedStudentIds.includes(s.id));
     if (isAll) {
@@ -533,6 +542,7 @@ export default function Attendance() {
   };
 
   const handleBulkStatusChange = (status) => {
+    if (!canMarkAttendance) return;
     if (selectedStudentIds.length === 0) return;
     setAttendanceRecords((prev) => {
       const updated = { ...prev };
@@ -557,6 +567,10 @@ export default function Attendance() {
 
   const handleSave = async () => {
     if (!classId || students.length === 0) return;
+    if (!canMarkAttendance) {
+      toast.error("You don't have permission to modify attendance.");
+      return;
+    }
 
     const markedStudents = students.filter((s) => !!attendanceRecords[s.id]);
     if (markedStudents.length === 0) {
@@ -968,7 +982,7 @@ export default function Attendance() {
           </div>
         ) : viewMode === 'daily' ? (
           <div>
-            {selectedStudentIds.length > 0 && (
+            {canMarkAttendance && selectedStudentIds.length > 0 && (
               <div className="bg-primary-50 dark:bg-primary-950/40 border-b border-primary-100 dark:border-primary-900/50 px-6 py-3 flex flex-wrap items-center justify-between gap-3 animate-fade-in">
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-bold text-primary-900 dark:text-primary-200">
@@ -1029,6 +1043,7 @@ export default function Attendance() {
                             }
                           }}
                           onChange={() => handleToggleSelectAll(filteredStudents)}
+                          disabled={!canMarkAttendance}
                           aria-label="Select all students"
                           className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
                         />
@@ -1060,6 +1075,7 @@ export default function Attendance() {
                               type="checkbox"
                               checked={isSelected}
                               onChange={() => handleToggleSelectStudent(student.id)}
+                              disabled={!canMarkAttendance}
                               aria-label={`Select ${student.firstName} ${student.lastName || ''}`}
                               className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 cursor-pointer"
                             />
@@ -1091,6 +1107,7 @@ export default function Attendance() {
                               <button
                                 key={status}
                                 onClick={() => handleStatusChange(student.id, status)}
+                                disabled={!canMarkAttendance}
                                 className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${currentStatus === status
                                   ? `${getStatusColor(status)} shadow-sm font-extrabold`
                                   : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -1163,20 +1180,24 @@ export default function Attendance() {
               {students.length} Students in Roster ({Object.keys(attendanceRecords).filter(k => !!attendanceRecords[k]).length} Marked)
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {hasExistingRecord ? 'Editing existing attendance session' : 'Creating new attendance session'}
+              {!canMarkAttendance
+                ? 'View only - you do not have permission to modify attendance'
+                : hasExistingRecord ? 'Editing existing attendance session' : 'Creating new attendance session'}
             </p>
           </div>
           {successMsg && (
             <span className="text-xs font-bold text-emerald-600 animate-fade-in">{successMsg}</span>
           )}
-          <button
-            onClick={handleSave}
-            disabled={saving || students.length === 0}
-            className="px-6 py-2.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md flex items-center gap-2 shrink-0"
-          >
-            <Save size={16} />
-            {saving ? 'Saving...' : 'Save Attendance'}
-          </button>
+          {canMarkAttendance && (
+            <button
+              onClick={handleSave}
+              disabled={saving || students.length === 0}
+              className="px-6 py-2.5 bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl transition-all shadow-md flex items-center gap-2 shrink-0"
+            >
+              <Save size={16} />
+              {saving ? 'Saving...' : 'Save Attendance'}
+            </button>
+          )}
         </div>
       )}
 
