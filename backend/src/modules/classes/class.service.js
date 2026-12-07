@@ -40,7 +40,8 @@ export async function getTeacherAssignments(schoolId, userId) {
       staffProfile: null,
       wholeClassIds: new Set(),
       sectionIds: new Set(),
-      classTeacherSectionIds: new Set()
+      classTeacherSectionIds: new Set(),
+      classTeacherWholeClassIds: new Set()
     };
   }
 
@@ -58,7 +59,8 @@ export async function getTeacherAssignments(schoolId, userId) {
       staffProfile: null,
       wholeClassIds: new Set(),
       sectionIds: new Set(),
-      classTeacherSectionIds: new Set()
+      classTeacherSectionIds: new Set(),
+      classTeacherWholeClassIds: new Set()
     };
   }
 
@@ -75,6 +77,10 @@ export async function getTeacherAssignments(schoolId, userId) {
   const classTeacherClassIds = new Set(headedSections.map(s => s.classId));
   for (const id of classTeacherSectionIds) sectionIds.add(id);
 
+  // Classes WITHOUT sections that this teacher is class teacher of (whole-class in-charge).
+  // Used to tell a real class in-charge apart from a subject-only teacher.
+  const classTeacherWholeClassIds = new Set();
+
   // 1. Headed classes (Class.classTeacherId) are whole-class assignments ONLY when the class
   //    has no sections. For a class with sections (V-A, V-B) Class.classTeacherId is just a
   //    "head" pointer to the first section's teacher and must NOT give access to sibling sections.
@@ -89,7 +95,10 @@ export async function getTeacherAssignments(schoolId, userId) {
     });
     const classesWithSections = new Set(sectionCounts.map(r => r.classId));
     for (const id of headedClassIds) {
-      if (!classesWithSections.has(id)) wholeClassIds.add(id);
+      if (!classesWithSections.has(id)) {
+        wholeClassIds.add(id);
+        classTeacherWholeClassIds.add(id);
+      }
     }
   }
 
@@ -160,6 +169,9 @@ export async function getTeacherAssignments(schoolId, userId) {
         }
       } else {
         wholeClassIds.add(c.id);
+        // The teacher's own primary assignment is a class without sections -> class in-charge.
+        // (Classes that only came from subjectClassIds / timetable are NOT in-charge.)
+        if (c.id === primaryAssignedUnitId) classTeacherWholeClassIds.add(c.id);
       }
     }
   }
@@ -173,7 +185,8 @@ export async function getTeacherAssignments(schoolId, userId) {
     staffProfile,
     wholeClassIds,
     sectionIds,
-    classTeacherSectionIds
+    classTeacherSectionIds,
+    classTeacherWholeClassIds
   };
 }
 
@@ -235,7 +248,7 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
   }
 
   const assignments = await getTeacherAssignments(schoolId, actor.id);
-  const { staffProfile, classTeacherSectionIds } = assignments;
+  const { staffProfile, classTeacherSectionIds, classTeacherWholeClassIds } = assignments;
   let { wholeClassIds, sectionIds } = assignments;
 
   // Check if teacher is a coordinator (coordinators manage all classes assigned under them)
@@ -339,7 +352,14 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
     }
     for (const sec of classRecord.sections || []) {
       sec.isClassTeacher = classTeacherSectionIds.has(sec.id);
+      // Only the class teacher (or a Grade Coordinator) may mark / edit attendance.
+      // Subject-only teachers get view-only access.
+      sec.canMarkAttendance = sec.isClassTeacher || isCoordinator;
     }
+    classRecord.isClassTeacher =
+      classTeacherWholeClassIds.has(classRecord.id) ||
+      (classRecord.sections || []).some((sec) => sec.isClassTeacher);
+    classRecord.canMarkAttendance = classRecord.isClassTeacher || isCoordinator;
   }
 
   return classes;
