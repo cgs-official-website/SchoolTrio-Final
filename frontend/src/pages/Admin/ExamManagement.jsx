@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useLocation } from 'react-router-dom';
-import { listExams, createExam, updateExam, updateExamStatus, getExamProgress } from '../../api/exams';
+import { listExams, createExam, updateExam, updateExamStatus, getExamProgress, deleteExam } from '../../api/exams';
 import { previewReportCards, publishReportCards } from '../../api/reportCards';
 import { listClasses, listSections } from '../../api/classes';
 import { listSubjects } from '../../api/subjects';
@@ -141,6 +141,16 @@ export default function ExamManagement() {
   const [viewingProgressExam, setViewingProgressExam] = useState(null);
   const [loadingProgress, setLoadingProgress] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState(null);
+  const [examToDelete, setExamToDelete] = useState(null);
+  const [deletingExam, setDeletingExam] = useState(false);
+  
+  // Report Card State
+  const [selectedExamId, setSelectedExamId] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [reportData, setReportData] = useState(null);
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [isBuildingTemplate, setIsBuildingTemplate] = useState(false);
+  const [reportTemplate, setReportTemplate] = useState(null);
 
   // Admin Mark Override State
   const [overrideModal, setOverrideModal] = useState({
@@ -242,6 +252,34 @@ export default function ExamManagement() {
       setUpdatingStatusId(null);
     }
   };
+
+  const handleDeleteExam = async () => {
+  if (!examToDelete) return;
+  setDeletingExam(true);
+  try {
+    await deleteExam(examToDelete.id);
+    toast.success(`"${examToDelete.name}" deleted.`);
+    if (viewingProgressExam?.id === examToDelete.id) {
+      setViewingProgressExam(null);
+      setExamProgress(null);
+    }
+    if (viewingExam?.id === examToDelete.id) setViewingExam(null);
+    if (selectedExamId === examToDelete.id) {
+      setSelectedExamId('');
+      setReportData(null);
+    }
+    setExamToDelete(null);
+    notifyDataChanged('exams');
+    notifyDataChanged('marks');
+    await fetchExams();
+  } catch (err) {
+    console.error("Error deleting exam:", err);
+    toast.error(err?.message || "Failed to delete exam");
+    setExamToDelete(null); // the 409 "marks already entered" message is shown in the toast
+  } finally {
+    setDeletingExam(false);
+  }
+};
 
   // Loads (and caches) the sections of every class in ids
   const loadSectionsFor = async (ids) => {
@@ -548,13 +586,7 @@ export default function ExamManagement() {
     }
   };
 
-  // Report Card State
-  const [selectedExamId, setSelectedExamId] = useState('');
-  const [selectedClassId, setSelectedClassId] = useState('');
-  const [reportData, setReportData] = useState(null);
-  const [generatingReport, setGeneratingReport] = useState(false);
-  const [isBuildingTemplate, setIsBuildingTemplate] = useState(false);
-  const [reportTemplate, setReportTemplate] = useState(null);
+
 
   useEffect(() => {
     setIsBuildingTemplate(false);
@@ -886,6 +918,16 @@ export default function ExamManagement() {
                                 title="Edit exam"
                               >
                                 <Edit3 size={16} />
+                              </button>
+                            )}
+                            {!isFinalized && (
+                              <button
+                                type="button"
+                                onClick={() => setExamToDelete(exam)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                                title="Delete exam"
+                              >
+                                <Trash2 size={16} />
                               </button>
                             )}
                             <span className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider ${isFinalized
@@ -1447,6 +1489,15 @@ export default function ExamManagement() {
                 {!vFinalized && (
                   <button
                     type="button"
+                    onClick={() => { const ex = viewingExam; setViewingExam(null); setExamToDelete(ex); }}
+                    className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 hover:bg-red-100 text-sm font-semibold rounded-xl transition-colors"
+                  >
+                    <Trash2 size={14} /> Delete
+                  </button>
+                )}
+                {!vFinalized && (
+                  <button
+                    type="button"
                     onClick={() => { const ex = viewingExam; setViewingExam(null); openEditModal(ex); }}
                     className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl shadow-sm transition-colors"
                   >
@@ -1458,6 +1509,53 @@ export default function ExamManagement() {
           </div>
         );
       })()}
+
+      {examToDelete && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-[60] p-4"
+          onClick={() => !deletingExam && setExamToDelete(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-fade-in-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6 space-y-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 rounded-xl">
+                  <Trash2 size={22} />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">Delete exam?</h3>
+              </div>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                You're about to delete <span className="font-bold">{examToDelete.name}</span>
+                {' '}({getExamClassSectionLabel(examToDelete, classes)}).
+              </p>
+              <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl p-3">
+                Its subject assessments will be removed and this cannot be undone. Exams that already have marks entered cannot be deleted.
+              </p>
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExamToDelete(null)}
+                disabled={deletingExam}
+                className="px-4 py-2 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl text-sm font-medium disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteExam}
+                disabled={deletingExam}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-sm font-bold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {deletingExam ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                {deletingExam ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create Exam Modal */}
       {showCreateModal && (
