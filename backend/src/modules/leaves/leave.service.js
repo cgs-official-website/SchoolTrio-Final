@@ -512,6 +512,8 @@ export async function getClassStudentLeaves(schoolId, actor, query = {}) {
       return {
         ...formatTenantLeave(l, applicantMap),
         admissionNumber: student?.admissionNumber || null,
+        classId: student?.classId || null,
+        sectionId: student?.sectionId || null,
         className: student?.class?.name || null,
         sectionName: student?.section?.name || null
       };
