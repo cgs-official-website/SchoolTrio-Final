@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { LuSave, LuPalette, LuLayoutTemplate, LuType, LuEye, LuArrowLeft, LuSettings, LuCircleCheck, LuFileUp, LuSparkles } from 'react-icons/lu';
 import { getReportCardTemplate, saveReportCardTemplate, uploadWordTemplate, deleteReportCardTemplate } from '../../api/reportCardTemplates';
@@ -7,6 +7,7 @@ import { listClasses } from '../../api/classes';
 import { listExams } from '../../api/exams';
 import { listSubjects } from '../../api/subjects';
 import { autoMapRows } from '../../utils/reportLayout';
+import { resolveColumns, resolveTotalConfig, validateTableLayout, totalPreview, isHighestName } from '../../utils/column-roles';
 
 export default function ReportTemplateBuilder({ onBack, initialClassId = '', initialExamId = '' }) {
   const { userProfile } = useAuth();
@@ -67,6 +68,16 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
   }, []);
 
   useEffect(() => { loadTemplate(scope); /* eslint-disable-next-line */ }, [scope.classId, scope.examId]);
+  
+  const examSubjects = useMemo(() => {
+    const exam = exams.find((e) => e.id === scope.examId);
+    const ids = Array.isArray(exam?.subjectsConfig)
+      ? exam.subjectsConfig.map((s) => s.subjectId).filter(Boolean)
+      : [];
+    if (ids.length === 0) return subjects; // exam has no subject list: show all
+    const wanted = new Set(ids);
+    return subjects.filter((s) => wanted.has(s.id));
+  }, [exams, subjects, scope.examId]);
 
   const loadTemplate = async (sc = scope) => {
     try {
@@ -94,7 +105,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
         if (configData.rawHtmlTemplate) {
           setUploadedDocHtml(configData.rawHtmlTemplate);
           setUploadedDocName(configData.originalDocxName || 'Uploaded Document');
-          setActivePreviewTab('original');
+          setActivePreviewTab('pdf');
         } else {
           setUploadedDocHtml(null);
           setActivePreviewTab('pdf');
@@ -144,7 +155,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
           assessmentComponents: extractedConfig.assessmentComponents || prev.assessmentComponents || [],
           subjects: extractedConfig.subjects || prev.subjects || [],
           sections: extractedConfig.sections || prev.sections || [],
-          tableLayout: extractedConfig.tableLayout ? autoMapRows(extractedConfig.tableLayout, subjects) : null,
+          tableLayout: extractedConfig.tableLayout ? autoMapRows(extractedConfig.tableLayout, examSubjects) : null,
           rawHtmlTemplate: htmlPreview || null,
           originalDocxName: fileName || null
         }));
@@ -182,6 +193,13 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
       toast.error('An uploaded Word table can only be published for a specific class and exam. Select both first.');
       return;
     }
+    if (template.tableLayout) {
+      const problems = validateTableLayout(template.tableLayout);
+      if (problems.length > 0) {
+        toast.error(problems[0] + (problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''));
+        return;
+      }
+    }
     setSaving(true);
     try {
       await saveReportCardTemplate('report_card', template, scope);
@@ -193,6 +211,67 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
     } finally {
       setSaving(false);
     }
+  };
+
+  const rebuildScale = (layout) => {
+    const markSum = layout.columns.filter((c) => c.type === 'mark').reduce((s, c) => s + (c.maxMarks || 0), 0);
+    const totalMax = layout.columns.find((c) => c.type === 'total')?.maxMarks || markSum;
+    return { ...layout, scale: { markSum, totalMax, factor: markSum > 0 ? totalMax / markSum : 1 } };
+  };
+
+  const renameDisplayColumn = (idx, value) => {
+    setTemplate((prev) => {
+      const fallback = ['Subject', 'Max Marks', 'Marks Obtained', 'Grade'];
+      if (!prev.tableLayout) {
+        const cols = [...(prev.grading?.columns || fallback)];
+        cols[idx] = value;
+        return { ...prev, grading: { ...prev.grading, columns: cols } };
+      }
+      let layout = prev.tableLayout;
+      if (idx === 0) {
+        layout = { ...layout, subjectHeader: value };
+      } else {
+        const label = value.replace(/\s*[\/(\[]\s*\d+(?:\.\d+)?\s*[)\]]?\s*$/, '').trim();
+        layout = {
+          ...layout,
+          columns: layout.columns.map((c, i) =>
+            i === idx - 1 ? { ...c, text: value, label: label || c.label } : c
+          )
+        };
+      }
+      layout = rebuildScale(layout);
+      const columns = [layout.subjectHeader, ...layout.columns.map((c) => c.text)];
+      const assessmentComponents = (prev.assessmentComponents || []).map((ac) => {
+        const col = layout.columns.find((c) => c.key === ac.key);
+        return col ? { ...ac, label: col.text, name: col.label, maxMarks: col.maxMarks || ac.maxMarks } : ac;
+      });
+      return { ...prev, tableLayout: layout, assessmentComponents, grading: { ...prev.grading, columns } };
+    });
+  };
+  
+    const updateColumn = (key, patch) => setTemplate((prev) => {
+    if (!prev.tableLayout) return prev;
+    const columns = prev.tableLayout.columns.map((c) => (c.key === key ? { ...c, ...patch } : c));
+    const assessmentComponents = (prev.assessmentComponents || []).map((ac) =>
+      ac.key === key && patch.maxMarks !== undefined ? { ...ac, maxMarks: patch.maxMarks } : ac
+    );
+    return { ...prev, tableLayout: { ...prev.tableLayout, columns }, assessmentComponents };
+  });
+
+  const updateTotalConfig = (patch) => setTemplate((prev) => {
+    if (!prev.tableLayout) return prev;
+    const cur = resolveTotalConfig(prev.tableLayout.columns, prev.tableLayout.totalConfig);
+    const columns = patch.max !== undefined
+      ? prev.tableLayout.columns.map((c) => (c.type === 'total' ? { ...c, maxMarks: patch.max } : c))
+      : prev.tableLayout.columns;
+    return { ...prev, tableLayout: { ...prev.tableLayout, columns, totalConfig: { ...cur, ...patch } } };
+  });
+
+  const toggleTotalSource = (key) => {
+    const cur = resolveTotalConfig(template.tableLayout.columns, template.tableLayout.totalConfig);
+    updateTotalConfig({
+      sources: cur.sources.includes(key) ? cur.sources.filter((k) => k !== key) : [...cur.sources, key]
+    });
   };
 
   const updateHeader = (field, value) => setTemplate({...template, header: {...template.header, [field]: value}});
@@ -403,6 +482,96 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               </div>
             </div>
 
+            {template.tableLayout && (() => {
+              const layout = template.tableLayout;
+              const cols = resolveColumns(layout.columns);
+              const typed = cols.filter((c) => c.type === 'mark');
+              const cfg = resolveTotalConfig(cols, layout.totalConfig);
+              const problems = validateTableLayout(layout);
+              return (
+                <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Column Setup</h3>
+                    <p className="text-xs text-slate-500">
+                      Teachers type each column up to its Max. Total and Grade are filled in automatically from the Subject Total.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    {typed.map((c) => {
+                      const needsMax = !isHighestName(c) || cfg.sources.includes(c.key);
+                      return (
+                        <div key={c.key} className="flex items-center gap-2">
+                          <span className="text-xs font-bold flex-1 truncate" title={c.text}>{c.text}</span>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="Max"
+                            value={c.maxMarks || ''}
+                            onChange={(e) => updateColumn(c.key, { maxMarks: Number(e.target.value) || 0 })}
+                            className={`w-20 px-2 py-1 rounded-lg border text-xs font-bold text-center ${
+                              needsMax && !(Number(c.maxMarks) > 0) ? 'border-rose-400' : 'border-slate-200'
+                            }`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                    <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Subject Total</h4>
+                    <div className="flex gap-4">
+                      <label className="flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                        <input type="radio" checked={cfg.method === 'tick'} onChange={() => updateTotalConfig({ method: 'tick' })} />
+                        Tick fields
+                      </label>
+                      <label className="flex items-center gap-1.5 text-xs font-medium cursor-pointer">
+                        <input type="radio" checked={cfg.method === 'formula'} onChange={() => updateTotalConfig({ method: 'formula' })} />
+                        Guided formula
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      {typed.map((c) => (
+                        <label key={c.key} className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cfg.sources.includes(c.key)}
+                            onChange={() => toggleTotalSource(c.key)}
+                            className="w-4 h-4 rounded"
+                          />
+                          {c.label}
+                        </label>
+                      ))}
+                    </div>
+
+                    {cfg.method === 'formula' && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-600">Total is out of</span>
+                        <input
+                          type="number"
+                          min="1"
+                          value={cfg.max || ''}
+                          onChange={(e) => updateTotalConfig({ max: Number(e.target.value) || 0 })}
+                          className="w-20 px-2 py-1 rounded-lg border border-slate-200 text-xs font-bold text-center"
+                        />
+                      </div>
+                    )}
+
+                    <p className="text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-lg px-3 py-2">
+                      {totalPreview(cols, layout.totalConfig)}
+                    </p>
+                  </div>
+
+                  {problems.length > 0 && (
+                    <ul className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2 list-disc list-inside">
+                      {problems.map((p, i) => (<li key={i}>{p}</li>))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Assessment Components & Structure */}
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -411,6 +580,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 </h3>
                 <button
                   type="button"
+                  hidden={!!template.tableLayout}
                   onClick={() => {
                     const newKey = `comp_${(template.assessmentComponents || []).length + 1}`;
                     const updated = [
@@ -437,13 +607,15 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               <p className="text-xs text-slate-500 mb-3">Individual assessment columns (e.g., PT, Theory, Viva) and their maximum marks:</p>
               
               <div className="space-y-2 mb-4">
-                {(template.assessmentComponents || []).map((comp, cIdx) => (
+                {(template.tableLayout ? [] : (template.assessmentComponents || [])).map((comp, cIdx) => (
                   <div key={cIdx} className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
                     <input
                       type="text"
                       value={comp.label}
                       placeholder="Label (e.g. PT)"
                       onChange={(e) => {
+                        const li = template.tableLayout?.columns?.findIndex((c) => c.key === comp.key) ?? -1;
+                        if (li >= 0) { renameDisplayColumn(li + 1, e.target.value); return; }
                         const updated = [...(template.assessmentComponents || [])];
                         updated[cIdx] = { ...updated[cIdx], label: e.target.value };
                         setTemplate({ ...template, assessmentComponents: updated });
@@ -458,8 +630,15 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                         max="999"
                         value={comp.maxMarks}
                         onChange={(e) => {
+                          const n = Number(e.target.value) || 0;
+                          const li = template.tableLayout?.columns?.findIndex((c) => c.key === comp.key) ?? -1;
+                          if (li >= 0) {
+                            const base = template.tableLayout.columns[li].label;
+                            renameDisplayColumn(li + 1, `${base}/${n}`);
+                            return;
+                          }
                           const updated = [...(template.assessmentComponents || [])];
-                          updated[cIdx] = { ...updated[cIdx], maxMarks: Number(e.target.value) || 0 };
+                          updated[cIdx] = { ...updated[cIdx], maxMarks: n };
                           setTemplate({ ...template, assessmentComponents: updated });
                         }}
                         className="w-14 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-center focus:ring-2 focus:ring-primary-500"
@@ -489,14 +668,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                     <input
                       type="text"
                       value={col}
-                      onChange={(e) => {
-                        const newCols = [...(template.grading?.columns || ['Subject', 'Max Marks', 'Marks Obtained', 'Grade'])];
-                        newCols[idx] = e.target.value;
-                        setTemplate({
-                          ...template,
-                          grading: { ...template.grading, columns: newCols }
-                        });
-                      }}
+                      onChange={(e) => renameDisplayColumn(idx, e.target.value)}
                       className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs focus:ring-2 focus:ring-primary-500"
                     />
                   </div>
@@ -542,8 +714,13 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                         }))}
                         className="flex-1 px-2 py-1 rounded-lg border border-slate-200 text-xs"
                       >
-                        <option value="">-- choose subject --</option>
-                        {subjects.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
+                      <option value="">-- choose subject --</option>
+                        {examSubjects.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
+                        {row.subjectId && !examSubjects.some((s) => s.id === row.subjectId) && (
+                          <option value={row.subjectId}>
+                            {(subjects.find((s) => s.id === row.subjectId)?.name || 'Selected subject')} (not in this exam)
+                          </option>
+                        )}
                       </select>
                       <span className="text-[10px] text-slate-400">{row.type === 'text' ? 'text' : 'marks'}</span>
                     </div>

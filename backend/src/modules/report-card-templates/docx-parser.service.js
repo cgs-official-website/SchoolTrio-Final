@@ -308,9 +308,9 @@ Analyze the structure and return the complete extracted report card template con
           key: c.key,
           name: c.label,
           label: c.text,
-          maxMarks: c.maxMarks || 100,
+          maxMarks: c.maxMarks || 0,
           type: c.type === 'total' ? 'calculated_total' : c.type,
-          weightage: Math.min(c.maxMarks || 100, 100),
+          weightage: Math.min(c.maxMarks || 0, 100),
           isCalculated: c.type !== 'mark' && c.type !== 'highest'
         })),
         subjects: rowSubjects,

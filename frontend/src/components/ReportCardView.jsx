@@ -1,6 +1,7 @@
 import React from 'react';
 import { LuPencil as Edit3 } from 'react-icons/lu';
 import { isHighestCol } from '../utils/reportLayout';
+import { resolveColumns, resolveTotalConfig } from '../utils/column-roles';
 
 const lc = (s) => String(s || '').toLowerCase();
 const isTotalName = (l) =>
@@ -86,10 +87,16 @@ const ReportCardView = React.forwardRef(function ReportCardView(
 
   /* ---------------- Uploaded-docx table ---------------- */
   const renderLayoutTable = () => {
-    const cols = layout.columns || [];
+    const cols = resolveColumns(layout.columns || []);
+    const cfg = resolveTotalConfig(cols, layout.totalConfig);
     const nCols = cols.length;
     const totalSpan = nCols + 1;
-    const firstSummary = cols.findIndex((c) => c.type !== 'mark');
+    const totalCol = cols.find((c) => c.type === 'total');
+    const totalKey = totalCol
+      ? totalCol.key
+      : (cfg.method === 'tick' && cfg.sources.length === 1 ? cfg.sources[0] : null);
+    const isSummary = (c) => c.type === 'total' || c.type === 'grade' || c.key === totalKey;
+    const firstSummary = cols.findIndex(isSummary);
     const lead = firstSummary < 0 ? totalSpan : 1 + firstSummary;
 
     const claimed = new Set(
@@ -144,7 +151,6 @@ const ReportCardView = React.forwardRef(function ReportCardView(
                     <td key={c.key} className={`${cell} text-center font-bold`}>
                       <div className="flex items-center justify-center gap-1.5 group">
                         <span className={markCell(e, c) === 'AB' ? 'text-red-600 font-black' : ''}>{markCell(e, c)}</span>
-                        {c.type === 'total' && <EditBtn e={e} />}
                       </div>
                     </td>
                   ))}
@@ -182,7 +188,7 @@ const ReportCardView = React.forwardRef(function ReportCardView(
                   <td colSpan={lead} className={`${cell} text-right uppercase`}>{r.label}</td>
                   {firstSummary >= 0 && cols.slice(firstSummary).map((c) => (
                     <td key={c.key} className={`${cell} text-center`} style={{ color: theme }}>
-                      {c.type === 'total' ? totalObtained : c.type === 'grade' ? (overallGrade || '-') : ''}
+                      {c.key === totalKey ? totalObtained : c.type === 'grade' ? (overallGrade || '-') : ''}
                     </td>
                   ))}
                 </tr>

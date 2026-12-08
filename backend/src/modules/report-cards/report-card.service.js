@@ -17,6 +17,7 @@ import {
 } from '../../utils/app-error.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
+import { computeColumns, resolveColumns, resolveTotalConfig } from './column-roles.js';
 
 /**
  * Report Card Service
@@ -334,6 +335,14 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
   const subjectRows = await prisma.subject.findMany({ where: { schoolId }, select: { id: true, name: true } });
   const subjectNameById = new Map(subjectRows.map((s) => [s.id, s.name]));
 
+  const layout = template.config?.tableLayout || null;
+  const layoutCols = layout ? resolveColumns(layout.columns) : null;
+  const layoutCfg = layout ? resolveTotalConfig(layoutCols, layout.totalConfig) : null;
+  const layoutMax = layout ? computeColumns(layoutCols, {}, layoutCfg).max : null;
+  const gradeOnlyIds = new Set(
+    (layout?.rows || []).filter((r) => r.type === 'text' && r.subjectId).map((r) => r.subjectId)
+  );
+
   // 8. Process each student
   const studentCards = [];
 
@@ -438,19 +447,36 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
     for (const k of Object.keys(marksBreakdown)) {
       marksBreakdown[k].subjectName = subjectNameById.get(marksBreakdown[k].subjectId) || null;
     }
-    const layout = template.config?.tableLayout;
-    const textValues = {};
+        const textValues = {};
     if (layout) {
-      const gradeOnlyIds = new Set(
-        layout.rows.filter((r) => r.type === 'text' && r.subjectId).map((r) => r.subjectId)
-      );
       totalObtained = 0;
       totalMax = 0;
       for (const a of examAssessments) {
         const e = marksBreakdown[a.id];
         if (gradeOnlyIds.has(a.subjectId) || e.isExempt) continue;
-        totalMax += e.max;
-        if (typeof e.obtained === 'number') totalObtained += e.obtained;
+
+        if (e.isAbsent) {
+          e.max = layoutMax || e.max;
+          totalMax += e.max;
+          continue;
+        }
+
+        const r = computeColumns(layoutCols, e.componentMarks || {}, layoutCfg);
+        let obtained = r.obtained;
+        const max = r.max || layoutMax || e.max;
+
+        if (obtained === null && typeof e.obtained === 'number' && e.max > 0 && max) {
+          obtained = Math.round((e.obtained / e.max) * max * 10) / 10;
+        }
+
+        if (obtained !== null) {
+          e.obtained = obtained;
+          e.grade = calculateLetterGrade(max > 0 ? (obtained / max) * 100 : 0);
+          subjectGrades[a.id] = e.grade;
+          totalObtained += obtained;
+        }
+        e.max = max;
+        totalMax += max;
       }
     }
 
