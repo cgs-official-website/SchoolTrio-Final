@@ -11,6 +11,7 @@ import { flattenClassesWithSections } from '../utils/classSorting';
  * never sees V-A students, and every teacher page (Class Dashboard, Attendance,
  * Grades & Exams, Performance...) uses the same class/section.
  *
+ * @param {{ includeSubjectClasses?: boolean }} [options] - true => also return subject-only classes (view-only)
  * @returns {{
  *   loading: boolean,
  *   units: Array,          // selectable class-section units (usually exactly one)
@@ -24,7 +25,7 @@ import { flattenClassesWithSections } from '../utils/classSorting';
  *   setUnitKey: (key: string) => void
  * }}
  */
-export function useTeacherScope() {
+export function useTeacherScope({ includeSubjectClasses = false } = {}) {
     const { userProfile } = useAuth();
     const schoolId = userProfile?.schoolId;
     const [classes, setClasses] = useState([]);
@@ -35,7 +36,8 @@ export function useTeacherScope() {
         if (!schoolId) return undefined;
         let active = true;
         setLoading(true);
-        listMyClasses({ classTeacherOnly: true })
+        // includeSubjectClasses: also list the classes the teacher only teaches (view-only), e.g. Attendance
+        listMyClasses(includeSubjectClasses ? {} : { classTeacherOnly: true })
             .then((res) => {
                 if (!active) return;
                 setClasses(Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
@@ -46,14 +48,14 @@ export function useTeacherScope() {
             })
             .finally(() => active && setLoading(false));
         return () => { active = false; };
-    }, [schoolId]);
+    }, [schoolId, includeSubjectClasses]);
 
     const units = useMemo(() => flattenClassesWithSections(classes), [classes]);
 
     const unit = useMemo(() => {
         if (units.length === 0) return null;
         return units.find((u) => u.key === selectedKey)
-            || units.find((u) => u.rawSection?.isClassTeacher)
+            || units.find((u) => u.rawSection?.isClassTeacher || (!u.rawSection && u.rawClass?.isClassTeacher))
             || units[0];
     }, [units, selectedKey]);
 

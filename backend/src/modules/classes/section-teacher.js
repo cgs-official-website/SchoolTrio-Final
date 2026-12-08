@@ -2,10 +2,13 @@
  * Per-section class teacher assignment.
  *
  * Source of truth: Section.classTeacherId  (one class teacher per SECTION).
+ * A teacher MAY head several sections (e.g. XI-A and XI-B, or VI-A and VII-A); each
+ * section still has exactly one class teacher.
  *
  * Legacy fields that other modules (attendance, homework, chats, notices...) still read
  * are kept consistent with it:
- *   - StaffProfile.assignedClassId  -> the parent CLASS id of the section the teacher heads.
+ *   - StaffProfile.assignedClassId  -> the parent CLASS id of the PRIMARY section the teacher heads
+ *       (the first one, when the teacher heads several).
  *       Several teachers may share the same assignedClassId (V-A teacher and V-B teacher both
  *       have class V) so they must NEVER be cleared just because a sibling section got a teacher.
  *   - StaffProfile.customData.assignments.assignedClassId -> the SECTION id (what the Staff
@@ -37,6 +40,32 @@ async function writeStaffAssignment(tx, schoolId, staffId, { assignedClassId, se
     await tx.staffProfile.update({
         where: { schoolId_id: { schoolId, id: staffId } },
         data: { assignedClassId, customData }
+    });
+}
+
+/**
+ * Re-points the legacy single-value staff assignment (assignedClassId + customData section id)
+ * at one of the sections the staff member STILL heads, or clears it when they head none.
+ * Called after a section is released so a teacher who heads several sections keeps a valid primary.
+ */
+export async function refreshStaffPrimaryAssignment(tx, schoolId, staffId) {
+    if (!staffId) return;
+    const staff = await readAssignments(tx, schoolId, staffId);
+    if (!staff) return;
+
+    const headed = (await tx.section.findMany({
+        where: { schoolId, classTeacherId: staffId },
+        select: { id: true, classId: true, name: true },
+        orderBy: { name: 'asc' }
+    })) || [];
+
+    const currentUnit = staff.customData?.assignments?.assignedClassId || null;
+    // Keep the current primary when it is still one of the headed sections
+    const primary = headed.find((s) => s.id === currentUnit) || headed[0] || null;
+
+    await writeStaffAssignment(tx, schoolId, staffId, {
+        assignedClassId: primary ? primary.classId : null,
+        sectionId: primary ? primary.id : null
     });
 }
 
@@ -80,45 +109,41 @@ export async function setSectionClassTeacher(tx, schoolId, sectionId, staffId) {
 
     const previousTeacherId = section.classTeacherId || null;
 
-    // 1. Unassign the section's previous teacher (only if it is someone else, or we are clearing).
-    if (previousTeacherId && previousTeacherId !== staffId) {
-        await writeStaffAssignment(tx, schoolId, previousTeacherId, {
-            assignedClassId: null,
-            sectionId: null
-        });
-    }
-
     if (!staffId) {
         await tx.section.update({ where: { id: sectionId }, data: { classTeacherId: null } });
         await syncClassHeadTeacher(tx, schoolId, section.classId);
+        // The previous teacher may still head other sections: keep a valid primary for them
+        await refreshStaffPrimaryAssignment(tx, schoolId, previousTeacherId);
         return { classId: section.classId, previousTeacherId };
     }
 
-    // 2. A teacher is class teacher of exactly one unit: release any other section they head.
-    const otherSections = await tx.section.findMany({
-        where: { schoolId, classTeacherId: staffId, NOT: { id: sectionId } },
-        select: { id: true, classId: true }
-    });
-    for (const other of otherSections) {
-        await tx.section.update({ where: { id: other.id }, data: { classTeacherId: null } });
-        if (other.classId !== section.classId) {
-            await syncClassHeadTeacher(tx, schoolId, other.classId);
-        }
-    }
-
-    // ...and release a plain class-level assignment on a class that has no sections / another class.
-    await tx.class.updateMany({
-        where: { schoolId, classTeacherId: staffId, NOT: { id: section.classId } },
-        data: { classTeacherId: null }
-    });
+    // 2. A teacher may head SEVERAL sections (VI-A + VII-A, XI-A + XI-B ...), so sibling
+    //    assignments of this staff member are deliberately left untouched.
 
     // 3. Assign.
     await tx.section.update({ where: { id: sectionId }, data: { classTeacherId: staffId } });
-    await writeStaffAssignment(tx, schoolId, staffId, {
-        assignedClassId: section.classId,
-        sectionId
-    });
+
+    // First section a teacher heads becomes the legacy "primary"; later ones just add to it.
+    const staffNow = await readAssignments(tx, schoolId, staffId);
+    const currentPrimaryUnit = staffNow?.customData?.assignments?.assignedClassId || null;
+    const primaryStillHeaded = currentPrimaryUnit
+        ? await tx.section.findFirst({
+            where: { id: currentPrimaryUnit, schoolId, classTeacherId: staffId },
+            select: { id: true }
+        })
+        : null;
+    if (!primaryStillHeaded || currentPrimaryUnit === sectionId) {
+        await writeStaffAssignment(tx, schoolId, staffId, {
+            assignedClassId: section.classId,
+            sectionId
+        });
+    }
     await syncClassHeadTeacher(tx, schoolId, section.classId);
+
+    // Previous teacher of this section (someone else) loses it; keep their other sections valid
+    if (previousTeacherId && previousTeacherId !== staffId) {
+        await refreshStaffPrimaryAssignment(tx, schoolId, previousTeacherId);
+    }
 
     return { classId: section.classId, previousTeacherId };
 }

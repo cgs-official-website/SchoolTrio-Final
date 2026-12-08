@@ -102,6 +102,42 @@ export async function getTeacherAssignments(schoolId, userId) {
     }
   }
 
+  // 1b. CLASS-LEVEL class teacher of a class that has sections (e.g. "XI - A, XI - B (CLASS)" in the
+  //     Staff Directory). Nobody was picked per section, so the teacher is the class teacher of every
+  //     section of that class that has no section-level class teacher of its own.
+  //     If any section of the class already names this teacher, Class.classTeacherId is just the
+  //     "head" pointer of that section-level assignment and gives no access to sibling sections.
+  const legacyClassLevelIds = new Set(headedClassIds);
+  const legacyPrimary = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+  if (legacyPrimary && typeof legacyPrimary === 'string') legacyClassLevelIds.add(legacyPrimary);
+  if (staffProfile.assignedClassId) legacyClassLevelIds.add(staffProfile.assignedClassId);
+  if (legacyClassLevelIds.size > 0) {
+    const candidateClasses = await prisma.class.findMany({
+      where: { schoolId, id: { in: Array.from(legacyClassLevelIds) } },
+      select: { id: true, classTeacherId: true }
+    });
+    if (candidateClasses.length > 0) {
+      const candidateSections = await prisma.section.findMany({
+        where: { schoolId, classId: { in: candidateClasses.map(c => c.id) } },
+        select: { id: true, classId: true, classTeacherId: true }
+      });
+      for (const cls of candidateClasses) {
+        // Several teachers may share a class-level assignment (e.g. LALITHA + DARUN for XI). Class.classTeacherId
+        // can only hold one of them, so the teacher's own primary assignment also counts.
+        if (cls.classTeacherId && cls.classTeacherId !== staffProfile.id && cls.id !== legacyPrimary) continue;
+        const secs = candidateSections.filter(sec => sec.classId === cls.id);
+        if (secs.length === 0) continue;
+        if (secs.some(sec => sec.classTeacherId === staffProfile.id)) continue;
+        for (const sec of secs) {
+          if (sec.classTeacherId) continue; // that section has its own class teacher
+          classTeacherSectionIds.add(sec.id);
+          classTeacherClassIds.add(cls.id);
+          sectionIds.add(sec.id);
+        }
+      }
+    }
+  }
+
   // 2. assignedClassId in customData or direct column
   const primaryAssignedUnitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
   if (primaryAssignedUnitId && typeof primaryAssignedUnitId === 'string') {
@@ -225,6 +261,51 @@ export async function verifyTeacherClassAccess(schoolId, userId, classId) {
 }
 
 /**
+ * Finds the class-level class teachers of the given classes: staff whose primary assignment
+ * (customData.assignments.assignedClassId) is the CLASS itself, i.e. "XI - A, XI - B (CLASS)".
+ * Teachers who head a single section (their customData points at a section id) are not included.
+ *
+ * @returns {Promise<{ byClass: Map<string, Array<{id: string, name: string}>>, sectionOwned: Set<string> }>}
+ */
+async function findClassLevelTeachers(schoolId, classes = []) {
+  const byClass = new Map();
+  const sectionOwned = new Set();
+  const classIds = (classes || []).map((c) => c.id).filter(Boolean);
+  if (classIds.length === 0 || !prisma.staffProfile?.findMany) return { byClass, sectionOwned };
+
+  // Sections that have their own class teacher are not shared class-level sections
+  const allSections = prisma.section?.findMany
+    ? await prisma.section.findMany({
+      where: { schoolId, classId: { in: classIds } },
+      select: { id: true, classId: true, classTeacherId: true }
+    })
+    : [];
+  for (const sec of allSections) {
+    if (sec.classTeacherId) sectionOwned.add(sec.id);
+  }
+
+  const staff = await prisma.staffProfile.findMany({
+    where: {
+      schoolId,
+      OR: classIds.map((id) => ({
+        customData: { path: ['assignments', 'assignedClassId'], equals: id }
+      }))
+    },
+    select: { id: true, name: true, status: true, customData: true }
+  });
+
+  for (const st of staff) {
+    if (st.status && String(st.status).toLowerCase() === 'inactive') continue;
+    const classId = st.customData?.assignments?.assignedClassId;
+    if (!classId) continue;
+    if (!byClass.has(classId)) byClass.set(classId, []);
+    byClass.get(classId).push({ id: st.id, name: st.name });
+  }
+  for (const list of byClass.values()) list.sort((a, b) => a.name.localeCompare(b.name));
+  return { byClass, sectionOwned };
+}
+
+/**
  * Retrieves classes and sections assigned to the logged-in teacher.
  * If the user is an admin/superadmin, returns all classes for the tenant.
  *
@@ -341,6 +422,9 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
     ]
   });
 
+  // Class-level class teachers (several teachers can share one class, e.g. LALITHA R + DARUN C K for XI)
+  const classLevelTeachersByClass = await findClassLevelTeachers(schoolId, classes);
+
   // Filter sections for each class according to teacher's explicit assignment scope
   for (const classRecord of classes) {
     if (!wholeClassIds.has(classRecord.id)) {
@@ -352,9 +436,37 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
     }
     for (const sec of classRecord.sections || []) {
       sec.isClassTeacher = classTeacherSectionIds.has(sec.id);
+      // A teacher who heads several sections must see their own name as "Class Teacher" on every
+      // one of them, even when the section row carries no teacher relation.
+      if (sec.isClassTeacher && !sec.classTeacher?.name) {
+        sec.classTeacher = {
+          id: staffProfile.id,
+          name: staffProfile.name,
+          employeeId: staffProfile.employeeId || null,
+          designation: staffProfile.designation || null,
+          email: staffProfile.email || null,
+          phone: staffProfile.phone || null
+        };
+        sec.classTeacherId = staffProfile.id;
+      }
       // Only the class teacher (or a Grade Coordinator) may mark / edit attendance.
       // Subject-only teachers get view-only access.
       sec.canMarkAttendance = sec.isClassTeacher || isCoordinator;
+
+      // Every class teacher of this section (section-level teacher, or all class-level teachers)
+      const names = [];
+      const pushTeacher = (t) => {
+        if (t?.name && !names.some((n) => n.id === t.id || n.name === t.name)) names.push({ id: t.id, name: t.name });
+      };
+      if (classLevelTeachersByClass.sectionOwned.has(sec.id)) {
+        // The section has its own class teacher
+        pushTeacher(sec.classTeacher);
+      } else {
+        // Shared class-level in-charge: everyone assigned to the class
+        (classLevelTeachersByClass.byClass.get(classRecord.id) || []).forEach(pushTeacher);
+      }
+      if (names.length === 0 && sec.classTeacher?.name) pushTeacher(sec.classTeacher);
+      sec.classTeachers = names;
     }
     classRecord.isClassTeacher =
       classTeacherWholeClassIds.has(classRecord.id) ||
