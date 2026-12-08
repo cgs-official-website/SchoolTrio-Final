@@ -27,4 +27,19 @@ describe('TeacherNoticeboard Class Noticeboard Access & Scoping', () => {
   it('scopes Specific Parents student loading to both classId and sectionId for class teachers', () => {
     expect(fileContent).toContain('...(sectionId ? { sectionId } : {}),');
   });
+
+  it('recognizes whole-class class teachers in useTeacherScope and exposes a class switcher when managing multiple class-teacher units', () => {
+    const scopePath = path.resolve(__dirname, '../../hooks/useTeacherScope.js');
+    const scopeContent = fs.readFileSync(scopePath, 'utf-8');
+    expect(scopeContent).toContain('units.find((u) => u.rawSection?.isClassTeacher || u.rawClass?.isClassTeacher)');
+    expect(fileContent).toContain('classTeacherUnits.length > 1');
+    expect(fileContent).toContain('aria-label="Select Assigned Class"');
+  });
+
+  it('omits Everyone in Class from Broadcast Class Notice Target Audience and defaults to All Parents', () => {
+    expect(fileContent).not.toContain('Everyone in Class');
+    expect(fileContent).toContain('<option value="parents">All Parents</option>');
+    expect(fileContent).toContain('<option value="specific_parents">Specific Parents</option>');
+    expect(fileContent).toContain("audience: 'parents'");
+  });
 });
