@@ -36,10 +36,12 @@ export default function TeacherNoticeboard() {
   } = usePermissions();
   const {
     loading: scopeLoading,
+    units: scopeUnits,
     unit: activeScopeUnit,
     classId: scopedClassId,
     sectionId: scopedSectionId,
-    isClassTeacher
+    isClassTeacher,
+    setUnitKey
   } = useTeacherScope();
   const hasCreatePermission = canCreate('noticeboard');
   const hasEditPermission = canEdit('noticeboard');
@@ -51,6 +53,9 @@ export default function TeacherNoticeboard() {
     isUnrestricted ||
     ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ADMIN'].includes(normalizedRole) ||
     userProfile?.loginPanel === 'admin'
+  );
+  const classTeacherUnits = (scopeUnits || []).filter(
+    (u) => isAdminActor || u.rawSection?.isClassTeacher === true || u.rawClass?.isClassTeacher === true
   );
   const canManageClassNotice = isAdminActor || (isClassTeacher === true && Boolean(activeScopeUnit));
   const classId = canManageClassNotice ? (activeScopeUnit?.classId || scopedClassId || null) : null;
@@ -75,7 +80,7 @@ export default function TeacherNoticeboard() {
   const [newNotice, setNewNotice] = useState({
     title: '',
     message: '',
-    audience: 'all',
+    audience: 'parents',
     priority: 'normal',
     targetStudentIds: []
   });
@@ -245,7 +250,7 @@ export default function TeacherNoticeboard() {
 
       setShowCreateModal(false);
       setEditingNotice(null);
-      setNewNotice({ title: '', message: '', audience: 'all', priority: 'normal', targetStudentIds: [] });
+      setNewNotice({ title: '', message: '', audience: 'parents', priority: 'normal', targetStudentIds: [] });
       await fetchNotices();
     } catch (error) {
       console.error('Error saving notice:', error);
@@ -260,7 +265,7 @@ export default function TeacherNoticeboard() {
     setNewNotice({
       title: notice.title || '',
       message: notice.content || notice.message || '',
-      audience: notice.audience || 'all',
+      audience: notice.audience === 'specific_parents' ? 'specific_parents' : 'parents',
       priority: notice.priority || 'normal',
       targetStudentIds: notice.targetStudentIds || []
     });
@@ -302,16 +307,32 @@ export default function TeacherNoticeboard() {
         </div>
 
         {activeTab === 'class' && hasCreatePermission && canManageClassNotice && (
-          <button
-            onClick={() => {
-              setEditingNotice(null);
-              setNewNotice({ title: '', message: '', audience: 'all', priority: 'normal', targetStudentIds: [] });
-              setShowCreateModal(true);
-            }}
-            className="w-full sm:w-auto justify-center px-5 py-2.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
-          >
-            <Plus size={20} /> Create Class Notice
-          </button>
+          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+            {classTeacherUnits.length > 1 && (
+              <select
+                aria-label="Select Assigned Class"
+                value={activeScopeUnit?.key || ''}
+                onChange={(e) => setUnitKey(e.target.value)}
+                className="px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-sm text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+              >
+                {classTeacherUnits.map((u) => (
+                  <option key={u.key} value={u.key}>
+                    {u.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              onClick={() => {
+                setEditingNotice(null);
+                setNewNotice({ title: '', message: '', audience: 'parents', priority: 'normal', targetStudentIds: [] });
+                setShowCreateModal(true);
+              }}
+              className="w-full sm:w-auto justify-center px-5 py-2.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
+            >
+              <Plus size={20} /> Create Class Notice
+            </button>
+          </div>
         )}
       </div>
 
@@ -485,7 +506,6 @@ export default function TeacherNoticeboard() {
                       }}
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 font-medium"
                     >
-                      <option value="all">Everyone in Class</option>
                       <option value="parents">All Parents</option>
                       <option value="specific_parents">Specific Parents</option>
                     </select>

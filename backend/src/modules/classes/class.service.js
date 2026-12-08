@@ -81,21 +81,21 @@ export async function getTeacherAssignments(schoolId, userId) {
   // Used to tell a real class in-charge apart from a subject-only teacher.
   const classTeacherWholeClassIds = new Set();
 
-  // 1. Headed classes (Class.classTeacherId) are whole-class assignments ONLY when the class
-  //    has no sections. For a class with sections (V-A, V-B) Class.classTeacherId is just a
-  //    "head" pointer to the first section's teacher and must NOT give access to sibling sections.
+  // 1. Headed classes (Class.classTeacherId) grant whole-class in-charge scope when the class
+  //    has no sections, OR when none of its sections define a dedicated Section.classTeacherId.
+  //    When sections DO define Section.classTeacherId, Class.classTeacherId must NOT leak sibling sections.
   const headedClassIds = Array.isArray(staffProfile.headedClasses)
     ? staffProfile.headedClasses.map(hc => hc.id).filter(Boolean)
     : [];
   if (headedClassIds.length > 0) {
-    const sectionCounts = await prisma.section.groupBy({
+    const sectionClassTeacherCounts = await prisma.section.groupBy({
       by: ['classId'],
-      where: { schoolId, classId: { in: headedClassIds } },
+      where: { schoolId, classId: { in: headedClassIds }, classTeacherId: { not: null } },
       _count: { _all: true }
     });
-    const classesWithSections = new Set(sectionCounts.map(r => r.classId));
+    const classesWithSectionClassTeachers = new Set(sectionClassTeacherCounts.map(r => r.classId));
     for (const id of headedClassIds) {
-      if (!classesWithSections.has(id)) {
+      if (!classesWithSectionClassTeachers.has(id)) {
         wholeClassIds.add(id);
         classTeacherWholeClassIds.add(id);
       }
@@ -239,7 +239,9 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
   }
 
   // Admin-panel roles see all classes, like an administrator
-  const isTeacher = actor?.systemRole === SYSTEM_ROLES.TEACHER && !hasAdminPanelScope(actor);
+  const isTeacher =
+    (actor?.systemRole === SYSTEM_ROLES.TEACHER || actor?.systemRole === SYSTEM_ROLES.STAFF) &&
+    !hasAdminPanelScope(actor);
 
   // Non-teachers (e.g. Admins, SuperAdmins, Principals) see all classes
   if (!isTeacher) {
@@ -265,12 +267,16 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
       name.includes('coordinator') || name.includes('co-ordinator');
   });
 
-  // classTeacherOnly=true -> only the section(s) this teacher is CLASS TEACHER of
-  // (Class Dashboard / Attendance / Grades). Falls back to the normal scope when the
-  // teacher is not the class teacher of any section.
+  // classTeacherOnly=true -> only the class/section(s) this teacher is CLASS TEACHER of
+  // (Class Dashboard / Attendance / Grades / Noticeboard). Falls back to the normal scope when the
+  // teacher is not the class teacher of any class/section.
   // Exception: Grade Coordinators manage all classes assigned under them!
-  if (String(query.classTeacherOnly) === 'true' && classTeacherSectionIds.size > 0 && !isCoordinator) {
-    wholeClassIds = new Set();
+  if (
+    String(query.classTeacherOnly) === 'true' &&
+    (classTeacherSectionIds.size > 0 || classTeacherWholeClassIds.size > 0) &&
+    !isCoordinator
+  ) {
+    wholeClassIds = new Set(classTeacherWholeClassIds);
     sectionIds = new Set(classTeacherSectionIds);
   }
 
@@ -350,14 +356,15 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
         classRecord._count.sections = classRecord.sections.length;
       }
     }
+    const classIsWholeTeacher = classTeacherWholeClassIds.has(classRecord.id);
     for (const sec of classRecord.sections || []) {
-      sec.isClassTeacher = classTeacherSectionIds.has(sec.id);
+      sec.isClassTeacher = classTeacherSectionIds.has(sec.id) || classIsWholeTeacher;
       // Only the class teacher (or a Grade Coordinator) may mark / edit attendance.
       // Subject-only teachers get view-only access.
       sec.canMarkAttendance = sec.isClassTeacher || isCoordinator;
     }
     classRecord.isClassTeacher =
-      classTeacherWholeClassIds.has(classRecord.id) ||
+      classIsWholeTeacher ||
       (classRecord.sections || []).some((sec) => sec.isClassTeacher);
     classRecord.canMarkAttendance = classRecord.isClassTeacher || isCoordinator;
   }
