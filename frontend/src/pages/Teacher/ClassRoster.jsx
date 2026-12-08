@@ -452,10 +452,8 @@ export default function ClassRoster() {
                 {currentOption ? currentOption.label : (classDetails ? formatClassSection(classDetails) : 'Loading Class...')}
               </p>
               {(() => {
-                // Class teacher of the SELECTED class/section. Works for teachers who head SEVERAL
-                // classes: the name comes from the selected option itself (my-classes), then from the
-                // class detail, then - when the logged-in teacher is the class teacher of that
-                // section - from their own profile.
+                // Class teachers of the SELECTED class/section (supports multi-teacher join table,
+                // legacy single teacher, shared class-level assignment, and logged-in teacher fallback).
                 const selectedSection = sectionId
                   ? (currentOption?.rawSection || classDetails?.sections?.find(sec => sec.id === sectionId))
                   : null;
@@ -463,32 +461,38 @@ export default function ClassRoster() {
                   ? classDetails?.sections?.find(sec => sec.id === sectionId)
                   : null;
 
-                // 1) every class teacher of the selected section (shared class-level in-charge => several names)
-                let teacherNames = Array.isArray(selectedSection?.classTeachers)
-                  ? selectedSection.classTeachers.map(t => t?.name).filter(Boolean)
-                  : [];
+                const teacherNames = [];
+                const pushName = (name) => {
+                  const trimmed = typeof name === 'string' ? name.trim() : '';
+                  if (trimmed && !teacherNames.includes(trimmed)) teacherNames.push(trimmed);
+                };
 
-                // 2) single section-level teacher from my-classes / class detail
-                if (teacherNames.length === 0) {
-                  const single = selectedSection?.classTeacher?.name
-                    ? selectedSection.classTeacher
-                    : detailSection?.classTeacher;
-                  if (single?.name) teacherNames = [single.name];
+                // 1) All co-class-teachers from my-classes or class detail
+                if (Array.isArray(selectedSection?.classTeachers)) {
+                  selectedSection.classTeachers.forEach(t => pushName(t?.name));
+                }
+                if (Array.isArray(detailSection?.classTeachers)) {
+                  detailSection.classTeachers.forEach(t => pushName(t?.name));
                 }
 
-                // 3) class-level teacher of a class that has a single section / no sections
+                // 2) Single section-level teacher fallback
+                if (teacherNames.length === 0) {
+                  pushName(selectedSection?.classTeacher?.name || detailSection?.classTeacher?.name);
+                }
+
+                // 3) Class-level teacher of a class with single/no sections
                 if (teacherNames.length === 0) {
                   const classLevelTeacher = (sectionId && classDetails?.sections?.length > 1) ? null : classDetails?.classTeacher;
-                  if (classLevelTeacher?.name) teacherNames = [classLevelTeacher.name];
+                  pushName(classLevelTeacher?.name);
                 }
 
-                // 4) the logged-in teacher is the class teacher of this unit
+                // 4) Logged-in teacher fallback if heading this unit
                 if (teacherNames.length === 0) {
                   const iAmClassTeacherHere = Boolean(
                     currentOption?.rawSection?.isClassTeacher || (!sectionId && currentOption?.rawClass?.isClassTeacher)
                   );
                   const ownName = userProfile?.name || userProfile?.displayName || userProfile?.fullName || '';
-                  if (iAmClassTeacherHere && ownName) teacherNames = [ownName];
+                  if (iAmClassTeacherHere) pushName(ownName);
                 }
 
                 return teacherNames.length > 0 ? (

@@ -51,7 +51,7 @@ export default function ClassManagement() {
 
   // Form State
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({ name: '', section: '', categoryId: '', classTeacherId: '' });
+  const [formData, setFormData] = useState({ name: '', section: '', categoryId: '', classTeacherIds: [] });
   const [saving, setSaving] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [confirmModalState, setConfirmModalState] = useState({ isOpen: false, item: null });
@@ -112,6 +112,10 @@ export default function ClassManagement() {
     rawClasses.forEach(c => {
       if (Array.isArray(c.sections) && c.sections.length > 0) {
         c.sections.forEach(sec => {
+          const secTeachers = Array.isArray(sec.classTeachers) && sec.classTeachers.length > 0
+            ? sec.classTeachers
+            : (sec.classTeacher ? [sec.classTeacher] : []);
+          const secTeacherIds = secTeachers.map(t => t.id).filter(Boolean);
           list.push({
             id: `${c.id}_${sec.id}`,
             classId: c.id,
@@ -120,14 +124,17 @@ export default function ClassManagement() {
             section: sec.name,
             categoryId: c.categoryId || '',
             categoryName: c.category?.name || '',
-            // Each section has its OWN class teacher (V-A and V-B can differ)
-            classTeacherId: sec.classTeacherId || '',
-            classTeacher: sec.classTeacher || null,
+            // Each section can have multiple class teachers (V-A and V-B can differ)
+            classTeacherId: sec.classTeacherId || secTeacherIds[0] || '',
+            classTeacher: sec.classTeacher || secTeachers[0] || null,
+            classTeachers: secTeachers,
+            classTeacherIds: secTeacherIds,
             studentCount: sec._count?.students ?? 0,
             rawClass: c
           });
         });
       } else {
+        const clsTeachers = c.classTeacher ? [c.classTeacher] : [];
         list.push({
           id: c.id,
           classId: c.id,
@@ -138,6 +145,8 @@ export default function ClassManagement() {
           categoryName: c.category?.name || '',
           classTeacherId: c.classTeacherId || '',
           classTeacher: c.classTeacher,
+          classTeachers: clsTeachers,
+          classTeacherIds: c.classTeacherId ? [c.classTeacherId] : [],
           studentCount: c._count?.students ?? 0,
           rawClass: c
         });
@@ -191,14 +200,17 @@ export default function ClassManagement() {
 
     setSaving(true);
     try {
+      const selectedTeacherIds = Array.isArray(formData.classTeacherIds)
+        ? Array.from(new Set(formData.classTeacherIds.filter(Boolean)))
+        : [];
       if (editingItem) {
-        // Update class details (name, category, classTeacher)
+        // Update class details (name, category, classTeachers)
         await updateClass(editingItem.classId, {
           name: normalizedName,
           categoryId: formData.categoryId || null,
-          classTeacherId: formData.classTeacherId || null,
-          // Section-level teacher: only this section's class teacher changes
-          ...(editingItem.sectionId ? { sectionId: editingItem.sectionId } : {})
+          ...(editingItem.sectionId
+            ? { sectionId: editingItem.sectionId, classTeacherIds: selectedTeacherIds }
+            : { classTeacherId: selectedTeacherIds[0] || null })
         });
 
         // Update section name if section exists and name changed
@@ -225,10 +237,10 @@ export default function ClassManagement() {
           if (formData.categoryId && existingClass.categoryId !== formData.categoryId) {
             await updateClass(existingClass.id, { categoryId: formData.categoryId });
           }
-          if (formData.classTeacherId && newSectionId) {
-            // The teacher heads the NEW section only; sibling sections keep their own teachers
+          if (selectedTeacherIds.length > 0 && newSectionId) {
+            // The teacher(s) head the NEW section only; sibling sections keep their own teachers
             await updateClass(existingClass.id, {
-              classTeacherId: formData.classTeacherId,
+              classTeacherIds: selectedTeacherIds,
               sectionId: newSectionId
             });
           }
@@ -239,13 +251,13 @@ export default function ClassManagement() {
             name: normalizedName,
             categoryId: formData.categoryId || null,
             defaultSection: normalizedSection,
-            classTeacherId: formData.classTeacherId || null
+            classTeacherIds: selectedTeacherIds
           });
           toast.success("Class created successfully");
         }
       }
 
-      setFormData({ name: '', section: '', categoryId: '', classTeacherId: '' });
+      setFormData({ name: '', section: '', categoryId: '', classTeacherIds: [] });
       setShowForm(false);
       setEditingItem(null);
       notifyDataChanged('classes');
@@ -266,7 +278,9 @@ export default function ClassManagement() {
       name: cls.name,
       section: cls.section,
       categoryId: cls.categoryId || '',
-      classTeacherId: cls.classTeacherId || ''
+      classTeacherIds: Array.isArray(cls.classTeacherIds) && cls.classTeacherIds.length > 0
+        ? cls.classTeacherIds
+        : (cls.classTeacherId ? [cls.classTeacherId] : [])
     });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -391,11 +405,14 @@ export default function ClassManagement() {
 
       if (cls.sections && cls.sections.length > 0) {
         cls.sections.forEach(sec => {
+          const secNames = Array.isArray(sec.classTeachers) && sec.classTeachers.length > 0
+            ? sec.classTeachers.map(t => t.name).filter(Boolean).join(', ')
+            : (sec.classTeacher?.name || 'Unassigned');
           exportData.push({
             'Category': categoryName,
             'Class Name': cls.name,
             'Section': sec.name,
-            'Class Teacher': sec.classTeacher?.name || 'Unassigned',
+            'Class Teacher': secNames,
             'Student Count': sec._count?.students || 0
           });
         });
@@ -539,7 +556,7 @@ export default function ClassManagement() {
                 setShowForm(!showForm);
                 if (showForm) {
                   setEditingItem(null);
-                  setFormData({ name: '', section: '', categoryId: '' });
+                  setFormData({ name: '', section: '', categoryId: '', classTeacherIds: [] });
                 }
               }}
               className="px-4 py-2 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
@@ -590,17 +607,37 @@ export default function ClassManagement() {
               />
             </div>
             <div className="min-w-0">
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-nowrap">Class Teacher (Optional)</label>
-              <select
-                value={formData.classTeacherId}
-                onChange={(e) => setFormData({ ...formData, classTeacherId: e.target.value })}
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 shadow-sm"
-              >
-                <option value="">No Teacher Assigned</option>
-                {teachersList.map(t => (
-                  <option key={t.id} value={t.id}>{t.name} ({t.employeeId || t.designation || 'Teacher'})</option>
-                ))}
-              </select>
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-nowrap">
+                Class Teachers (Optional)
+                {formData.classTeacherIds.length > 0 && (
+                  <span className="ml-1.5 text-xs font-bold text-primary-600">({formData.classTeacherIds.length} selected)</span>
+                )}
+              </label>
+              <div className="max-h-36 overflow-y-auto px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm space-y-1">
+                {teachersList.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-1">No teachers available</p>
+                ) : (
+                  teachersList.map(t => {
+                    const checked = formData.classTeacherIds.includes(t.id);
+                    return (
+                      <label key={t.id} className="flex items-center gap-2 py-1 px-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer text-sm">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...formData.classTeacherIds, t.id]
+                              : formData.classTeacherIds.filter(id => id !== t.id);
+                            setFormData({ ...formData, classTeacherIds: next });
+                          }}
+                          className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
+                        />
+                        <span className="text-slate-800 dark:text-slate-200 truncate">{t.name} ({t.employeeId || t.designation || 'Teacher'})</span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
             </div>
             <button
               type="submit"
@@ -727,9 +764,9 @@ export default function ClassManagement() {
                         {getCategoryName(cls.categoryId)}
                       </span>
                     )}
-                    {cls.classTeacher?.name && (
+                    {((cls.classTeachers && cls.classTeachers.length > 0) || cls.classTeacher?.name) && (
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-800 gap-1">
-                        <LuGraduationCap size={12} /> Teacher: {cls.classTeacher.name}
+                        <LuGraduationCap size={12} /> Teacher: {cls.classTeachers?.length ? cls.classTeachers.map(t => t.name).filter(Boolean).join(', ') : cls.classTeacher.name}
                       </span>
                     )}
                   </div>

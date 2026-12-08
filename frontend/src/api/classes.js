@@ -70,7 +70,7 @@ export async function getClass(id) {
  * Creates a new class for the active tenant.
  * Calls POST /api/v1/classes.
  *
- * @param {Object} data - Class data ({ name, categoryId, gradeLevel, classTeacherId, defaultSection })
+ * @param {Object} data - Class data ({ name, categoryId, gradeLevel, classTeacherId, classTeacherIds, defaultSection })
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
 export async function createClass(data) {
@@ -85,7 +85,7 @@ export async function createClass(data) {
  * Calls PATCH /api/v1/classes/:id.
  *
  * @param {string} id - PostgreSQL Class UUID
- * @param {Object} data - Partial class data ({ name, categoryId, gradeLevel, classTeacherId })
+ * @param {Object} data - Partial class data ({ name, categoryId, gradeLevel, classTeacherId, classTeacherIds, sectionId })
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
 export async function updateClass(id, data) {

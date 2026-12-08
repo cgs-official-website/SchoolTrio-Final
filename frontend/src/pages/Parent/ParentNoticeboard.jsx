@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { NoticeCategoryBadges, NoticeAttachments } from '../../components/NoticeMeta';
+import { NoticeCategoryBadges, NoticeAttachments, NoticeClassSectionBadge } from '../../components/NoticeMeta';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { noticesApi } from '../../api/notices';
@@ -15,6 +15,7 @@ export default function ParentNoticeboard() {
   const enrolledChildren = outletContext?.enrolledChildren || _children || [];
   const activeChild = outletContext?.activeChild || enrolledChildren.find((c) => (c.id === activeStudentId || c.studentId === activeStudentId));
   const activeClassId = activeChild?.classId || activeChild?.class?.id;
+  const activeSectionId = activeChild?.sectionId || activeChild?.section?.id || null;
 
   const [activeTab, setActiveTab] = useState('global');
   const [globalNotices, setGlobalNotices] = useState([]);
@@ -85,11 +86,17 @@ export default function ParentNoticeboard() {
         if (activeClassId) {
           queryParams.classId = activeClassId;
         }
+        if (activeSectionId) {
+          queryParams.sectionId = activeSectionId;
+        }
         const res = await noticesApi.listNotices(queryParams);
         const rawNotices = res.data || [];
-        // Filter class notices strictly for active child's class & target student if specific_parents
+        // Filter class notices strictly for active child's class, section & target student if specific_parents
         const filtered = rawNotices.filter((n) => {
           if (activeClassId && n.classId && n.classId !== activeClassId) {
+            return false;
+          }
+          if (activeSectionId && n.sectionId && n.sectionId !== activeSectionId) {
             return false;
           }
           if (n.audience === 'specific_parents') {
@@ -109,11 +116,11 @@ export default function ParentNoticeboard() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, activeClassId, activeStudentId, markUnreadAsViewed]);
+  }, [activeTab, activeClassId, activeSectionId, activeStudentId, markUnreadAsViewed]);
 
   useEffect(() => {
     fetchNotices();
-  }, [fetchNotices, activeStudentId, activeClassId]);
+  }, [fetchNotices, activeStudentId, activeClassId, activeSectionId]);
 
   // Canonical live-data synchronization for notices
   useLiveDataRefresh(fetchNotices, [fetchNotices], 'notices');
@@ -178,11 +185,7 @@ export default function ParentNoticeboard() {
                             <AlertTriangle size={14} /> High Priority
                           </span>
                         )}
-                        {notice.className && (
-                          <span className="flex items-center gap-1.5 px-2.5 py-1 bg-primary-50 text-primary-700 dark:bg-slate-700 dark:text-slate-200 rounded-lg text-xs font-bold uppercase tracking-wider">
-                            Class: {notice.className}
-                          </span>
-                        )}
+                        <NoticeClassSectionBadge notice={notice} />
                         <NoticeCategoryBadges notice={notice} />
                         <span className="text-sm font-medium text-slate-400 dark:text-slate-300">
                           {notice.createdAt ? new Date(notice.createdAt).toLocaleString(undefined, {

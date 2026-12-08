@@ -26,11 +26,33 @@ vi.mock('../../database/prisma.client.js', () => ({
       findFirst: vi.fn(),
       findUnique: vi.fn(),
       count: vi.fn().mockResolvedValue(0),
+      update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 0 })
     },
     section: {
-      findMany: vi.fn(),
-      findFirst: vi.fn()
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
+      update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 })
+    },
+    sectionClassTeacher: {
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
+      createMany: vi.fn().mockResolvedValue({ count: 0 }),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+      upsert: vi.fn().mockResolvedValue({}),
+      count: vi.fn().mockResolvedValue(0)
+    },
+    staffProfile: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      findFirst: vi.fn().mockImplementation(async ({ where } = {}) => ({
+        id: where?.id || 'staff-id',
+        schoolId: where?.schoolId || 'school-id',
+        assignedClassId: null,
+        customData: { assignments: {} }
+      })),
+      findMany: vi.fn().mockResolvedValue([]),
+      update: vi.fn().mockResolvedValue({})
     },
     schoolRole: {
       findFirst: vi.fn()
@@ -239,6 +261,45 @@ describe('BUG-002: Staff Assignment Tenant Validation & Stale ID Security Tests'
     expect(staffRepository.updateStaffProfile).not.toHaveBeenCalled();
     expect(mockStaffProfile.customData.assignments.assignedSubjectIds).toEqual([subject1Id]);
   });
+
+  it('9. Supports assigning multiple sections (assignedSectionIds) as class teacher for one staff member', async () => {
+    const sec1Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const sec2Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+    prisma.staffProfile.findMany.mockResolvedValue([{ id: staffId, status: 'Active' }]);
+    prisma.section.findMany.mockResolvedValue([
+      { id: sec1Id, classId },
+      { id: sec2Id, classId }
+    ]);
+    prisma.sectionClassTeacher.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { sectionId: sec1Id, section: { classId } },
+        { sectionId: sec2Id, section: { classId } }
+      ]);
+
+    await staffService.assignStaff(
+      tenantA,
+      staffId,
+      {
+        assignedSectionIds: [sec1Id, sec2Id]
+      },
+      adminActor
+    );
+
+    expect(prisma.sectionClassTeacher.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: [
+          { schoolId: tenantA, sectionId: sec1Id, staffId },
+          { schoolId: tenantA, sectionId: sec2Id, staffId }
+        ],
+        skipDuplicates: true
+      })
+    );
+    expect(staffRepository.updateStaffProfile).toHaveBeenCalled();
+    const updateCall = staffRepository.updateStaffProfile.mock.calls[0][2];
+    expect(updateCall.customData.assignments.assignedClassId).toBe(sec1Id);
+    expect(updateCall.customData.assignments.assignedSectionIds).toEqual([sec1Id, sec2Id]);
+  });
 });
 
 describe('SD-DEL-001: Staff Directory Deletion & Deactivation Invariants and Security', () => {
@@ -283,6 +344,7 @@ describe('SD-DEL-001: Staff Directory Deletion & Deactivation Invariants and Sec
     staffRepository.updateClassTeacher.mockResolvedValue({});
     prisma.class.count.mockResolvedValue(0);
     prisma.class.updateMany.mockResolvedValue({ count: 0 });
+    prisma.sectionClassTeacher.findMany.mockResolvedValue([]);
     authRepository.revokeAllRefreshSessions.mockResolvedValue({ count: 1 });
     RedisCacheService.del.mockResolvedValue(true);
   });

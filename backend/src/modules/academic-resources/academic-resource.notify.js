@@ -1,5 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
-import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+import { resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 
 /**
  * Notification fan-out for shared academic resources.
@@ -23,8 +23,12 @@ function directoryAssignments(staff) {
     const custom = staff.customData || {};
     const subjectIds = [...asIdArray(custom.assignments?.assignedSubjectIds), ...asIdArray(custom.assignedSubjectIds)];
     const unitIds = asIdArray(custom.assignments?.subjectClassIds);
-    const primaryUnit = custom.assignments?.assignedClassId || staff.assignedClassId || null;
-    return { subjectIds, unitIds, primaryUnit };
+    const primaryUnits = [
+        ...asIdArray(custom.assignments?.assignedSectionIds),
+        custom.assignments?.assignedClassId,
+        staff.assignedClassId
+    ].filter(Boolean);
+    return { subjectIds, unitIds, primaryUnits };
 }
 
 /**
@@ -48,13 +52,12 @@ export async function notifyResourceRecipients(schoolId, items, meta) {
         })
     ]);
 
-    // Class teacher per target: same resolver Messages (chat) uses
-    // (Section.classTeacherId -> Staff Directory section assignment -> Class.classTeacherId -> legacy assignedClassId)
-    const classTeacherByKey = new Map();
+    // Class teachers per target: notify EVERY class teacher of the section
+    const classTeachersByKey = new Map();
     await Promise.all(
         items.map(async i => {
-            const id = await resolveClassTeacherForStudent(schoolId, { classId: i.classId, sectionId: i.sectionId || null });
-            classTeacherByKey.set(`${i.classId}:${i.sectionId || ''}`, id);
+            const ids = await resolveClassTeachersForStudent(schoolId, { classId: i.classId, sectionId: i.sectionId || null });
+            classTeachersByKey.set(`${i.classId}:${i.sectionId || ''}`, ids);
         })
     );
     const staffById = new Map(staffList.map(s => [s.id, s]));
@@ -74,8 +77,10 @@ export async function notifyResourceRecipients(schoolId, items, meta) {
     for (const item of items) {
         const { classId, sectionId, subjectId, label } = item;
 
-        // 1. Class teacher
-        addStaff(classTeacherByKey.get(`${classId}:${sectionId || ''}`), label);
+        // 1. Class teachers (all of them)
+        for (const ctId of (classTeachersByKey.get(`${classId}:${sectionId || ''}`) || [])) {
+            addStaff(ctId, label);
+        }
 
         // 2. Subject teachers (timetable)
         for (const p of periods) {
@@ -88,11 +93,11 @@ export async function notifyResourceRecipients(schoolId, items, meta) {
         // 3. Subject teachers (Staff Directory assignments) / section handlers
         const unitId = sectionId || classId;
         for (const staff of staffList) {
-            const { subjectIds, unitIds, primaryUnit } = directoryAssignments(staff);
+            const { subjectIds, unitIds, primaryUnits } = directoryAssignments(staff);
             if (subjectId) {
                 const teachesUnit = unitIds.includes(sectionId) || unitIds.includes(classId);
                 if (teachesUnit && subjectIds.includes(subjectId)) add(staff.userId, label);
-            } else if (unitIds.includes(unitId) || primaryUnit === unitId) {
+            } else if (unitIds.includes(unitId) || primaryUnits.includes(unitId)) {
                 add(staff.userId, label); // General: everyone who handles the section
             }
         }

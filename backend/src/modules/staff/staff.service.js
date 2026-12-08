@@ -54,7 +54,8 @@ async function resolveSchoolRoleByName(schoolId, roleName) {
   }
 }
 import {
-  setSectionClassTeacher,
+  addSectionClassTeacher,
+  setStaffClassTeacherSections,
   clearStaffSectionAssignments
 } from '../classes/section-teacher.js';
 
@@ -70,6 +71,15 @@ export function serializeStaff(staff, hasHRPrivilege = false) {
   if (!staff) return null;
 
   const isRegistered = Boolean(staff.user && typeof staff.user.passwordHash === 'string' && !staff.user.passwordHash.startsWith('!'));
+  const joinedLinks = Array.isArray(staff.sectionClassTeacherLinks)
+    ? staff.sectionClassTeacherLinks.map((l) => l.section || (l.sectionId ? { id: l.sectionId } : null)).filter(Boolean)
+    : [];
+  const assignedSectionIds = joinedLinks.length > 0
+    ? joinedLinks.map((s) => s.id)
+    : (Array.isArray(staff.customData?.assignments?.assignedSectionIds)
+      ? staff.customData.assignments.assignedSectionIds
+      : []);
+  const primaryAssignedId = assignedSectionIds[0] || staff.customData?.assignments?.assignedClassId || staff.assignedClassId;
 
   const serialized = {
     id: staff.id,
@@ -83,9 +93,11 @@ export function serializeStaff(staff, hasHRPrivilege = false) {
     email: staff.email,
     status: staff.status,
     isRegistered,
-    assignedClassId: staff.customData?.assignments?.assignedClassId || staff.assignedClassId,
+    assignedClassId: primaryAssignedId,
+    assignedSectionIds,
     assignedClass: staff.assignedClass || null,
     headedClasses: staff.headedClasses || [],
+    headedSections: joinedLinks,
     createdAt: staff.createdAt,
     updatedAt: staff.updatedAt,
     user: staff.user ? {
@@ -96,10 +108,13 @@ export function serializeStaff(staff, hasHRPrivilege = false) {
       isRegistered,
       roleAssignments: staff.user.roleAssignments || []
     } : null,
-    assignments: staff.customData?.assignments || {
-      assignedClassId: staff.assignedClassId || null,
-      assignedSubjectIds: [],
-      subjectClassIds: []
+    assignments: {
+      ...(staff.customData?.assignments || {
+        assignedClassId: staff.assignedClassId || null,
+        assignedSubjectIds: [],
+        subjectClassIds: []
+      }),
+      ...(assignedSectionIds.length > 0 ? { assignedSectionIds } : {})
     }
   };
 
@@ -393,11 +408,26 @@ export async function createStaff(schoolId, data, actor = null) {
     }
   }
 
-  // 5. Resolve & Validate Assigned Class/Section ID if provided
+  // 5. Resolve & Validate Assigned Class/Section ID(s) if provided
+  const requestedSectionIds = Array.isArray(data.assignedSectionIds)
+    ? Array.from(new Set(data.assignedSectionIds.filter(Boolean)))
+    : null;
   let resolvedClassId = null;
   let assignedTeachingUnitId = null;
   let assignedIsSection = false;
-  if (data.assignedClassId) {
+  if (requestedSectionIds && requestedSectionIds.length > 0) {
+    const validSections = await prisma.section.findMany({
+      where: { schoolId, id: { in: requestedSectionIds } },
+      select: { id: true, classId: true }
+    });
+    if (validSections.length !== requestedSectionIds.length) {
+      throw new ValidationError('One or more assigned sections do not exist in the current school');
+    }
+    const firstSec = validSections.find((s) => s.id === requestedSectionIds[0]) || validSections[0];
+    resolvedClassId = firstSec.classId;
+    assignedTeachingUnitId = firstSec.id;
+    assignedIsSection = true;
+  } else if (data.assignedClassId) {
     const resolved = await resolveAssignedClassOrSection(schoolId, data.assignedClassId);
     resolvedClassId = resolved.resolvedClassId;
     assignedTeachingUnitId = resolved.teachingUnitId;
@@ -424,6 +454,7 @@ export async function createStaff(schoolId, data, actor = null) {
     documents: data.documents || null,
     assignments: {
       assignedClassId: assignedTeachingUnitId || null,
+      assignedSectionIds: requestedSectionIds || (assignedIsSection && assignedTeachingUnitId ? [assignedTeachingUnitId] : []),
       assignedSubjectIds: data.assignedSubjectIds || [],
       subjectClassIds: data.subjectClassIds || [],
       ...(data.assignments || {})
@@ -476,13 +507,12 @@ export async function createStaff(schoolId, data, actor = null) {
       }
 
       // Step E: Update class teacher linkage if assigned
-      if (resolvedClassId && assignedIsSection) {
-        // Section-level assignment: only THIS section's previous teacher is replaced,
-        // sibling sections (e.g. V-A when assigning V-B) keep their class teachers.
-        await setSectionClassTeacher(tx, schoolId, assignedTeachingUnitId, profile.id);
+      if (requestedSectionIds && requestedSectionIds.length > 0) {
+        await setStaffClassTeacherSections(tx, schoolId, profile.id, requestedSectionIds);
+      } else if (resolvedClassId && assignedIsSection) {
+        await addSectionClassTeacher(tx, schoolId, assignedTeachingUnitId, profile.id);
       } else if (resolvedClassId) {
         // Whole-class assignment (class without sections)
-        // Clear previous teacher on that class if any
         const existingClass = await tx.class.findUnique({
           where: { id: resolvedClassId },
           select: { classTeacherId: true }
@@ -658,7 +688,12 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         userUpdateData.isActive = false;
         userUpdateData.tokenVersion = { increment: 1 };
         // Clear class teacher assignment automatically upon deactivation
-        if (existingStaff.assignedClassId) {
+        if (
+          existingStaff.assignedClassId ||
+          existingStaff.sectionClassTeacherLinks?.length > 0 ||
+          existingStaff.headedClasses?.length > 0 ||
+          existingStaff.customData?.assignments?.assignedSectionIds?.length > 0
+        ) {
           classAssignmentUpdate = { unassign: true };
         }
       } else if (existingStaff.status === 'Inactive' && data.status === 'Active') {
@@ -710,10 +745,30 @@ export async function updateStaff(schoolId, id, data, actor = null) {
   const newCustom = { ...existingCustom };
   let customDataChanged = false;
 
-  // Class Teacher Assignment
-  if (data.assignedClassId !== undefined && !classAssignmentUpdate) {
+  // Class Teacher Assignment (authoritative multi-section array OR legacy single assignedClassId)
+  if (data.assignedSectionIds !== undefined && !classAssignmentUpdate) {
+    const normalizedSectionIds = Array.from(new Set((data.assignedSectionIds || []).filter(Boolean)));
+    if (normalizedSectionIds.length > 0) {
+      const validSections = await prisma.section.findMany({
+        where: { schoolId, id: { in: normalizedSectionIds } },
+        select: { id: true, classId: true }
+      });
+      if (validSections.length !== normalizedSectionIds.length) {
+        throw new ValidationError('One or more assigned sections do not exist in the current school');
+      }
+    }
+    const oldSectionIds = Array.isArray(existingStaff.sectionClassTeacherLinks)
+      ? existingStaff.sectionClassTeacherLinks.map((l) => l.sectionId)
+      : (existingStaff.customData?.assignments?.assignedSectionIds || []);
+    classAssignmentUpdate = { setSectionIds: normalizedSectionIds };
+    modifiedFields.assignedSectionIds = { old: oldSectionIds, new: normalizedSectionIds };
+    if (!newCustom.assignments) newCustom.assignments = {};
+    newCustom.assignments.assignedSectionIds = normalizedSectionIds;
+    newCustom.assignments.assignedClassId = normalizedSectionIds[0] || null;
+    customDataChanged = true;
+  } else if (data.assignedClassId !== undefined && !classAssignmentUpdate) {
     if (data.assignedClassId) {
-      const { resolvedClassId, teachingUnitId, isSection, sectionClassTeacherId } =
+      const { resolvedClassId, teachingUnitId, isSection } =
         await resolveAssignedClassOrSection(schoolId, data.assignedClassId);
       const newClassId = resolvedClassId;
       const cls = await prisma.class.findFirst({
@@ -723,7 +778,10 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         throw new NotFoundError('Class');
       }
       if (isSection) {
-        if (sectionClassTeacherId !== id || newClassId !== existingStaff.assignedClassId) {
+        const alreadyAssigned = Array.isArray(existingStaff.sectionClassTeacherLinks)
+          ? existingStaff.sectionClassTeacherLinks.some((l) => l.sectionId === teachingUnitId)
+          : false;
+        if (!alreadyAssigned || newClassId !== existingStaff.assignedClassId) {
           classAssignmentUpdate = { assignClassId: newClassId, assignSectionId: teachingUnitId };
           modifiedFields.assignedClassId = { old: existingStaff.assignedClassId, new: newClassId };
           modifiedFields.assignedSectionId = {
@@ -740,11 +798,12 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         newCustom.assignments.assignedClassId = teachingUnitId;
         customDataChanged = true;
       }
-    } else if (existingStaff.assignedClassId) {
+    } else if (existingStaff.assignedClassId || existingStaff.sectionClassTeacherLinks?.length > 0) {
       classAssignmentUpdate = { unassign: true };
       modifiedFields.assignedClassId = { old: existingStaff.assignedClassId, new: null };
-      if (newCustom.assignments?.assignedClassId) {
+      if (newCustom.assignments?.assignedClassId || newCustom.assignments?.assignedSectionIds?.length) {
         newCustom.assignments.assignedClassId = null;
+        newCustom.assignments.assignedSectionIds = [];
         customDataChanged = true;
       }
     }
@@ -855,7 +914,7 @@ export async function updateStaff(schoolId, id, data, actor = null) {
       // Step E: Update Class Teacher Assignment
       if (classAssignmentUpdate) {
         if (classAssignmentUpdate.unassign) {
-          // Release every section this teacher heads (does not touch sibling sections' teachers)
+          // Release every section this teacher heads (does not touch co-teachers or sibling sections)
           const clearedSectionIds = await clearStaffSectionAssignments(tx, schoolId, id);
 
           // Legacy whole-class assignment (class without sections)
@@ -870,9 +929,11 @@ export async function updateStaff(schoolId, id, data, actor = null) {
             }
           }
           await staffRepository.updateStaffProfile(schoolId, id, { assignedClassId: null }, tx);
+        } else if (classAssignmentUpdate.setSectionIds !== undefined) {
+          await setStaffClassTeacherSections(tx, schoolId, id, classAssignmentUpdate.setSectionIds);
         } else if (classAssignmentUpdate.assignSectionId) {
           await staffRepository.lockClassForUpdate(schoolId, classAssignmentUpdate.assignClassId, tx);
-          await setSectionClassTeacher(tx, schoolId, classAssignmentUpdate.assignSectionId, id);
+          await addSectionClassTeacher(tx, schoolId, classAssignmentUpdate.assignSectionId, id);
         } else if (classAssignmentUpdate.assignClassId) {
           const targetClassId = classAssignmentUpdate.assignClassId;
           // Lock target class
@@ -1017,8 +1078,25 @@ export async function assignStaff(schoolId, id, data, actor = null) {
     ? data.assignedSubjectIds.filter(id => UUID_REGEX.test(id))
     : undefined;
 
+  let sanitizedSectionIds = undefined;
+  if (Array.isArray(data.assignedSectionIds)) {
+    sanitizedSectionIds = Array.from(new Set(data.assignedSectionIds.filter(id => UUID_REGEX.test(id))));
+    if (sanitizedSectionIds.length > 0) {
+      const validSections = prisma.section?.findMany
+        ? await prisma.section.findMany({
+          where: { schoolId, id: { in: sanitizedSectionIds } },
+          select: { id: true }
+        })
+        : [];
+      if (validSections.length !== sanitizedSectionIds.length) {
+        throw new ValidationError('One or more assigned section IDs do not exist in the current tenant');
+      }
+    }
+    updatePayload.assignedSectionIds = sanitizedSectionIds;
+  }
+
   let assignedClassTeachingUnit = undefined;
-  if (data.assignedClassId !== undefined) {
+  if (sanitizedSectionIds === undefined && data.assignedClassId !== undefined) {
     if (data.assignedClassId) {
       const { teachingUnitId } = await resolveAssignedClassOrSection(schoolId, data.assignedClassId);
       // Pass the raw teaching unit (Section.id or Class.id): updateStaff resolves it and
@@ -1033,9 +1111,14 @@ export async function assignStaff(schoolId, id, data, actor = null) {
 
   const existingAssignments = existingStaff.customData?.assignments || {};
   const newAssignments = {
-    assignedClassId: assignedClassTeachingUnit !== undefined
-      ? assignedClassTeachingUnit
-      : (existingAssignments.assignedClassId || existingStaff.assignedClassId || null),
+    assignedClassId: sanitizedSectionIds !== undefined
+      ? (sanitizedSectionIds[0] || null)
+      : (assignedClassTeachingUnit !== undefined
+        ? assignedClassTeachingUnit
+        : (existingAssignments.assignedClassId || existingStaff.assignedClassId || null)),
+    assignedSectionIds: sanitizedSectionIds !== undefined
+      ? sanitizedSectionIds
+      : (Array.isArray(existingAssignments.assignedSectionIds) ? existingAssignments.assignedSectionIds : []),
     assignedSubjectIds: sanitizedSubjectIds !== undefined
       ? Array.from(new Set(sanitizedSubjectIds))
       : (existingAssignments.assignedSubjectIds || []),
@@ -1113,6 +1196,13 @@ export async function deleteStaff(schoolId, id, actor = null) {
       });
       if (headedClasses > 0) {
         throw new ConflictError('Cannot delete staff member who is currently heading one or more classes. Please unassign or deactivate first.');
+      }
+
+      const headedSectionsCount = tx.sectionClassTeacher?.count
+        ? await tx.sectionClassTeacher.count({ where: { schoolId, staffId: id } })
+        : 0;
+      if (headedSectionsCount > 0) {
+        throw new ConflictError('Cannot delete staff member who is currently heading one or more sections. Please unassign or deactivate first.');
       }
 
       // 3. Check historical dependencies

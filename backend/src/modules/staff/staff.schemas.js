@@ -86,6 +86,9 @@ export const createStaffSchema = {
       .regex(REGEX.UUID, 'Invalid assigned class ID format')
       .nullable()
       .optional(),
+    assignedSectionIds: z
+      .array(z.string().regex(REGEX.UUID, 'Invalid section ID format'))
+      .optional(),
     baseSalary: z
       .coerce
       .number()
@@ -222,6 +225,9 @@ export const updateStaffSchema = {
         .regex(REGEX.UUID, 'Invalid assigned class ID format')
         .nullable()
         .optional(),
+      assignedSectionIds: z
+        .array(z.string().regex(REGEX.UUID, 'Invalid section ID format'))
+        .optional(),
       baseSalary: z
         .coerce
         .number()
@@ -312,6 +318,9 @@ export const assignStaffSchema = {
       .string()
       .regex(REGEX.UUID, 'Invalid class ID format')
       .nullable()
+      .optional(),
+    assignedSectionIds: z
+      .array(z.string().regex(REGEX.UUID, 'Invalid section ID format'))
       .optional(),
     assignedSubjectIds: z
       .array(z.string().regex(REGEX.UUID, 'Invalid subject ID format'))

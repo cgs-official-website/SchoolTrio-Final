@@ -34,6 +34,31 @@ export async function findClassInTenant(schoolId, classId, tx = prisma) {
 }
 
 /**
+ * Verifies that a section exists within the specified tenant.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} sectionId - Section UUID
+ * @param {Object} [tx=prisma] - Transaction client
+ * @returns {Promise<Object|null>}
+ */
+export async function findSectionInTenant(schoolId, sectionId, tx = prisma) {
+  if (!sectionId) return null;
+  return tx.section.findFirst({
+    where: {
+      id: sectionId,
+      schoolId
+    },
+    select: {
+      id: true,
+      name: true,
+      schoolId: true,
+      classId: true,
+      classTeacherId: true
+    }
+  });
+}
+
+/**
  * Verifies that students exist within the specified tenant.
  *
  * @param {string} schoolId - Tenant UUID
@@ -52,10 +77,22 @@ export async function findStudentsInTenant(schoolId, studentIds, tx = prisma) {
       id: true,
       schoolId: true,
       classId: true,
+      sectionId: true,
       firstName: true,
       lastName: true
     }
   });
+}
+
+/**
+ * Returns true if the given class within the tenant has any sections.
+ */
+export async function classHasSections(schoolId, classId, tx = prisma) {
+  if (!classId || !tx.section?.count) return false;
+  const count = await tx.section.count({
+    where: { schoolId, classId }
+  });
+  return count > 0;
 }
 
 /**
@@ -83,7 +120,7 @@ export async function findParentStudentsAndClasses(schoolId, userId, tx = prisma
   });
 
   if (!profile || profile.user?.isActive === false) {
-    return { studentIds: [], classIds: [] };
+    return { studentIds: [], classIds: [], sectionIds: [] };
   }
 
   const links = await tx.parentStudentLink.findMany({
@@ -96,6 +133,7 @@ export async function findParentStudentsAndClasses(schoolId, userId, tx = prisma
         select: {
           id: true,
           classId: true,
+          sectionId: true,
           status: true
         }
       }
@@ -104,6 +142,7 @@ export async function findParentStudentsAndClasses(schoolId, userId, tx = prisma
 
   const studentIds = [];
   const classIdsSet = new Set();
+  const sectionIdsSet = new Set();
 
   for (const link of links) {
     if (link.student) {
@@ -111,12 +150,16 @@ export async function findParentStudentsAndClasses(schoolId, userId, tx = prisma
       if (link.student.classId) {
         classIdsSet.add(link.student.classId);
       }
+      if (link.student.sectionId) {
+        sectionIdsSet.add(link.student.sectionId);
+      }
     }
   }
 
   return {
     studentIds,
-    classIds: Array.from(classIdsSet)
+    classIds: Array.from(classIdsSet),
+    sectionIds: Array.from(sectionIdsSet)
   };
 }
 
@@ -210,6 +253,16 @@ export async function findStaffProfileByUserId(schoolId, userId, tx = prisma) {
       headedClasses: {
         select: {
           id: true
+        }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              classId: true
+            }
+          }
         }
       }
     }
@@ -374,6 +427,7 @@ export async function findStudentByUserId(schoolId, userId, tx = prisma) {
       id: true,
       schoolId: true,
       classId: true,
+      sectionId: true,
       firstName: true,
       lastName: true
     }
@@ -424,6 +478,12 @@ export async function findNoticeById(schoolId, noticeId, tx = prisma) {
           name: true,
           classTeacherId: true
         }
+      },
+      section: {
+        select: {
+          id: true,
+          name: true
+        }
       }
     }
   });
@@ -464,17 +524,38 @@ export async function findNoticesList(schoolId, options = {}, tx = prisma) {
     where.classId = options.classId;
   }
 
+  const andConditions = [];
+
+  // Section ID filter (include legacy class-wide notices with sectionId = null)
+  if (options.sectionId) {
+    andConditions.push({
+      OR: [{ sectionId: null }, { sectionId: options.sectionId }]
+    });
+  }
+
   // Search filter
   if (options.search) {
-    where.OR = [
-      { title: { contains: options.search, mode: 'insensitive' } },
-      { content: { contains: options.search, mode: 'insensitive' } }
-    ];
+    andConditions.push({
+      OR: [
+        { title: { contains: options.search, mode: 'insensitive' } },
+        { content: { contains: options.search, mode: 'insensitive' } }
+      ]
+    });
   }
 
   // Additional where conditions passed from service (e.g. for visibility constraints)
   if (options.customWhere) {
-    Object.assign(where, options.customWhere);
+    const { AND: customAnd, ...restCustom } = options.customWhere;
+    Object.assign(where, restCustom);
+    if (Array.isArray(customAnd)) {
+      andConditions.push(...customAnd);
+    } else if (customAnd) {
+      andConditions.push(customAnd);
+    }
+  }
+
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
   }
 
   const sortField = options.sort === 'updatedAt'
@@ -493,6 +574,12 @@ export async function findNoticesList(schoolId, options = {}, tx = prisma) {
       orderBy: { [sortField]: sortOrder },
       include: {
         class: {
+          select: {
+            id: true,
+            name: true
+          }
+        },
+        section: {
           select: {
             id: true,
             name: true
@@ -521,6 +608,7 @@ export async function createNotice(schoolId, data, tx = prisma) {
       content: data.content,
       type: data.type || 'global',
       classId: data.classId || null,
+      sectionId: data.sectionId || null,
       audience: data.audience || 'all',
       viewedBy: data.viewedBy || [],
       attachments: data.attachments || null,
@@ -528,6 +616,12 @@ export async function createNotice(schoolId, data, tx = prisma) {
     },
     include: {
       class: {
+        select: {
+          id: true,
+          name: true
+        }
+      },
+      section: {
         select: {
           id: true,
           name: true
@@ -559,6 +653,7 @@ export async function updateNotice(schoolId, noticeId, data, tx = prisma) {
       ...(data.content !== undefined && { content: data.content }),
       ...(data.type !== undefined && { type: data.type }),
       ...(data.classId !== undefined && { classId: data.classId }),
+      ...(data.sectionId !== undefined && { sectionId: data.sectionId }),
       ...(data.audience !== undefined && { audience: data.audience }),
       ...(data.viewedBy !== undefined && { viewedBy: data.viewedBy }),
       ...(data.attachments !== undefined && { attachments: data.attachments }),
@@ -566,6 +661,12 @@ export async function updateNotice(schoolId, noticeId, data, tx = prisma) {
     },
     include: {
       class: {
+        select: {
+          id: true,
+          name: true
+        }
+      },
+      section: {
         select: {
           id: true,
           name: true
@@ -682,6 +783,12 @@ export async function recordNoticeView(schoolId, noticeId, viewerData, tx = pris
               id: true,
               name: true
             }
+          },
+          section: {
+            select: {
+              id: true,
+              name: true
+            }
           }
         }
       });
@@ -700,6 +807,12 @@ export async function recordNoticeView(schoolId, noticeId, viewerData, tx = pris
       },
       include: {
         class: {
+          select: {
+            id: true,
+            name: true
+          }
+        },
+        section: {
           select: {
             id: true,
             name: true

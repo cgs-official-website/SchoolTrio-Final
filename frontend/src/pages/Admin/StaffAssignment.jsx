@@ -250,6 +250,16 @@ export function normalizeStaffMember(s) {
     assignedClassObj: s.assignedClass || (typeof s.assignedClassId === 'object' ? s.assignedClassId : null),
     assignedClass: s.assignedClass || (typeof s.assignedClassId === 'object' ? s.assignedClassId : null),
     assignedClassId: s.assignments?.assignedClassId || (typeof s.assignedClassId === 'object' ? s.assignedClassId?.id : (s.assignedClassId || s.assignedClass?.id || null)),
+    assignedSectionIds: Array.isArray(s.assignedSectionIds)
+      ? s.assignedSectionIds
+      : (Array.isArray(s.assignments?.assignedSectionIds)
+        ? s.assignments.assignedSectionIds
+        : (Array.isArray(assign.assignedSectionIds)
+          ? assign.assignedSectionIds
+          : (Array.isArray(s.headedSections)
+            ? s.headedSections.map(hs => hs.id).filter(Boolean)
+            : []))),
+    headedSections: Array.isArray(s.headedSections) ? s.headedSections : [],
     subjectClassIds: Array.isArray(s.assignments?.subjectClassIds)
       ? s.assignments.subjectClassIds
       : (Array.isArray(assign.subjectClassIds)
@@ -266,6 +276,11 @@ export function normalizeStaffMember(s) {
           : (Array.isArray(s.assignedSubjectIds) ? s.assignedSubjectIds : []))),
     assignments: {
       assignedClassId: s.assignments?.assignedClassId || (typeof s.assignedClassId === 'object' ? s.assignedClassId?.id : (s.assignedClassId || s.assignedClass?.id || null)),
+      assignedSectionIds: Array.isArray(s.assignments?.assignedSectionIds)
+        ? s.assignments.assignedSectionIds
+        : (Array.isArray(assign.assignedSectionIds)
+          ? assign.assignedSectionIds
+          : (Array.isArray(s.assignedSectionIds) ? s.assignedSectionIds : [])),
       subjectClassIds: Array.isArray(s.assignments?.subjectClassIds)
         ? s.assignments.subjectClassIds
         : (Array.isArray(assign.subjectClassIds)
@@ -381,15 +396,25 @@ export function hydrateSelectedSubjectIds(staffMember, authoritativeSubjects = [
  * @param {string|null} selectedClassId - Selected class teacher class ID
  * @returns {Object} Sanitized assignment payload
  */
-export function sanitizeAssignmentPayload(selectedSubjectIds = [], authoritativeSubjects = [], selectedSubjectClassIds = [], selectedClassId = null) {
+export function sanitizeAssignmentPayload(selectedSubjectIds = [], authoritativeSubjects = [], selectedSubjectClassIds = [], selectedClassOrSectionIds = null) {
   const validSubjectIdSet = new Set((authoritativeSubjects || []).map(s => s.id));
   const sanitizedSubjectIds = Array.from(
     new Set((selectedSubjectIds || []).filter(id => validSubjectIdSet.has(id)))
   );
   const sanitizedSubjectClassIds = Array.from(new Set(selectedSubjectClassIds || []));
 
+  if (Array.isArray(selectedClassOrSectionIds)) {
+    const sanitizedSectionIds = Array.from(new Set(selectedClassOrSectionIds.filter(Boolean)));
+    return {
+      assignedClassId: sanitizedSectionIds[0] || null,
+      assignedSectionIds: sanitizedSectionIds,
+      assignedSubjectIds: sanitizedSubjectIds,
+      subjectClassIds: sanitizedSubjectClassIds
+    };
+  }
+
   return {
-    assignedClassId: selectedClassId || null,
+    assignedClassId: selectedClassOrSectionIds || null,
     assignedSubjectIds: sanitizedSubjectIds,
     subjectClassIds: sanitizedSubjectClassIds
   };
@@ -489,7 +514,7 @@ export default function StaffAssignment() {
   // Assignment Modal State
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
-  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedSectionIds, setSelectedSectionIds] = useState([]);
   const [selectedSubjectClassIds, setSelectedSubjectClassIds] = useState([]);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -605,6 +630,7 @@ export default function StaffAssignment() {
     fatherGuardianName: '',
     role: 'Staffs',
     assignedClassId: '',
+    assignedSectionIds: [],
     staff_type: 'teaching',
     status: 'Active',
 
@@ -726,7 +752,7 @@ export default function StaffAssignment() {
     setSubjectsError(null);
     setActiveTenantId(null);
     setSelectedStaff(null);
-    setSelectedClassId('');
+    setSelectedSectionIds([]);
     setSelectedSubjectClassIds([]);
     setSelectedSubjectIds([]);
     setAssignModalOpen(false);
@@ -857,14 +883,23 @@ export default function StaffAssignment() {
   const closeAssignModal = () => {
     setAssignModalOpen(false);
     setSelectedStaff(null);
-    setSelectedClassId('');
+    setSelectedSectionIds([]);
     setSelectedSubjectClassIds([]);
     setSelectedSubjectIds([]);
   };
 
   const openAssignModal = (staffMember) => {
     setSelectedStaff(staffMember);
-    setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
+    const initialSectionIds = Array.isArray(staffMember.assignedSectionIds) && staffMember.assignedSectionIds.length > 0
+      ? staffMember.assignedSectionIds
+      : (Array.isArray(staffMember.assignments?.assignedSectionIds) && staffMember.assignments.assignedSectionIds.length > 0
+        ? staffMember.assignments.assignedSectionIds
+        : (Array.isArray(staffMember.headedSections) && staffMember.headedSections.length > 0
+          ? staffMember.headedSections.map(s => s.id).filter(Boolean)
+          : (staffMember.assignedClassId || staffMember.assignments?.assignedClassId
+            ? [staffMember.assignedClassId || staffMember.assignments?.assignedClassId]
+            : [])));
+    setSelectedSectionIds(Array.from(new Set(initialSectionIds.filter(Boolean))));
 
     const rawIds = Array.isArray(staffMember.subjectClassIds)
       ? staffMember.subjectClassIds
@@ -903,7 +938,7 @@ export default function StaffAssignment() {
         selectedSubjectIds,
         subjects,
         selectedSubjectClassIds,
-        selectedClassId
+        selectedSectionIds
       );
 
       await assignStaff(selectedStaff.id, payload);
@@ -1528,7 +1563,10 @@ export default function StaffAssignment() {
         designation: activeStaffData.designation || selectedRoleName || null,
         roleId: matchedRole ? matchedRole.id : null,
         roleName: selectedRoleName,
-        assignedClassId: activeStaffData.assignedClassId || null,
+        assignedClassId: activeStaffData.assignedClassId || activeStaffData.assignedSectionIds?.[0] || null,
+        ...(Array.isArray(activeStaffData.assignedSectionIds) && activeStaffData.assignedSectionIds.length > 0
+          ? { assignedSectionIds: activeStaffData.assignedSectionIds }
+          : {}),
         baseSalary: activeStaffData.baseSalary ? Number(activeStaffData.baseSalary) : null,
         status: activeStaffData.status || 'Active',
         dob: activeStaffData.dob || null,
@@ -1748,7 +1786,12 @@ export default function StaffAssignment() {
         const currentRoles = member.roles || (member.role ? [member.role] : ['Staffs']);
         row["Role"] = currentRoles.join(', ');
       }
-      if (selectedFields.assignedClass) row["Assigned Class"] = getClassName(member.assignedClassId, member);
+      if (selectedFields.assignedClass) {
+        const assignedIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
+          ? member.assignedSectionIds
+          : (member.assignedClassId ? [member.assignedClassId] : []);
+        row["Assigned Class"] = assignedIds.map(id => getClassName(id, member)).filter(Boolean).join(', ');
+      }
       if (selectedFields.subjectClasses) row["Subject Classes"] = normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => getClassName(id, member)).join(', ');
       if (selectedFields.mobile) row["Mobile"] = member.mobileNumber || '';
       if (selectedFields.qualification) row["Highest Qualification"] = member.highestQualification || '';
@@ -2110,7 +2153,9 @@ export default function StaffAssignment() {
               ) : (
                 paginatedStaff.map((member) => {
                   const name = member.name || `${member.firstName} ${member.lastName}`;
-                  const isAssigned = !!member.assignedClassId;
+                  const assignedClassIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
+                    ? Array.from(new Set(member.assignedSectionIds.filter(Boolean)))
+                    : (member.assignedClassId ? [member.assignedClassId] : []);
 
                   return (
                     <tr key={member.id} className="hover:bg-slate-50/50 transition-colors">
@@ -2142,11 +2187,11 @@ export default function StaffAssignment() {
                       </td>
                       <td className="p-4">
                         <div className="flex flex-wrap gap-1.5 max-w-[280px]">
-                          {isAssigned && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
-                              {getClassName(member.assignedClassId, member)} (Class)
+                          {assignedClassIds.map(cid => (
+                            <span key={`class-${cid}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
+                              {getClassName(cid, member)} (Class)
                             </span>
-                          )}
+                          ))}
                           {normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
                             <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
                               {getClassName(id, member)} (Subj)
@@ -2293,20 +2338,33 @@ export default function StaffAssignment() {
 
               <div className="space-y-6">
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Class Teacher Assignment (Optional)</label>
-                  <select
-                    value={selectedClassId}
-                    onChange={(e) => setSelectedClassId(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
-                  >
-                    <option value="">-- None --</option>
+                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Class Teacher Assignments (Optional)</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800">
                     {flattenedClasses.map(fc => {
                       const teachingUnitId = fc.sectionId || fc.classId;
+                      const isChecked = selectedSectionIds.includes(teachingUnitId);
                       return (
-                        <option key={fc.id || teachingUnitId} value={teachingUnitId}>{fc.displayName}</option>
+                        <label key={`cls-${fc.id || teachingUnitId}`} className="flex items-center gap-2 p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                if (!selectedSectionIds.includes(teachingUnitId)) {
+                                  setSelectedSectionIds([...selectedSectionIds, teachingUnitId]);
+                                }
+                              } else {
+                                setSelectedSectionIds(selectedSectionIds.filter(id => id !== teachingUnitId));
+                              }
+                            }}
+                            className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
+                          />
+                          <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{fc.displayName}</span>
+                        </label>
                       );
                     })}
-                  </select>
+                    {flattenedClasses.length === 0 && <span className="text-sm text-slate-500 dark:text-slate-400 italic p-2">No classes available.</span>}
+                  </div>
                 </div>
 
                 <div>
@@ -2738,20 +2796,37 @@ export default function StaffAssignment() {
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Assign Class (Optional)</label>
-                      <select
-                        value={newStaff.assignedClassId}
-                        onChange={(e) => setNewStaff({ ...newStaff, assignedClassId: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary-500 text-sm"
-                      >
-                        <option value="">-- Unassigned --</option>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Assign Classes / Sections (Optional)</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800">
                         {flattenedClasses.map(fc => {
                           const teachingUnitId = fc.sectionId || fc.classId;
+                          const currentIds = Array.isArray(newStaff.assignedSectionIds) && newStaff.assignedSectionIds.length > 0
+                            ? newStaff.assignedSectionIds
+                            : (newStaff.assignedClassId ? [newStaff.assignedClassId] : []);
+                          const isChecked = currentIds.includes(teachingUnitId);
                           return (
-                            <option key={fc.id || teachingUnitId} value={teachingUnitId}>{fc.displayName}</option>
+                            <label key={`new-cls-${fc.id || teachingUnitId}`} className="flex items-center gap-2 p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? Array.from(new Set([...currentIds, teachingUnitId]))
+                                    : currentIds.filter(id => id !== teachingUnitId);
+                                  setNewStaff({
+                                    ...newStaff,
+                                    assignedSectionIds: next,
+                                    assignedClassId: next[0] || ''
+                                  });
+                                }}
+                                className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
+                              />
+                              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">{fc.displayName}</span>
+                            </label>
                           );
                         })}
-                      </select>
+                        {flattenedClasses.length === 0 && <span className="text-xs text-slate-500 dark:text-slate-400 italic p-1">No classes available.</span>}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Staff Type *</label>

@@ -54,6 +54,9 @@ export const createClassSchema = {
       .regex(REGEX.UUID, 'Invalid class teacher ID format')
       .nullable()
       .optional(),
+    classTeacherIds: z
+      .array(z.string().regex(REGEX.UUID, 'Invalid class teacher ID format'))
+      .optional(),
     defaultSection: z
       .string()
       .trim()
@@ -92,7 +95,10 @@ export const updateClassSchema = {
         .regex(REGEX.UUID, 'Invalid class teacher ID format')
         .nullable()
         .optional(),
-      // When provided together with classTeacherId, the teacher is assigned to this section only
+      classTeacherIds: z
+        .array(z.string().regex(REGEX.UUID, 'Invalid class teacher ID format'))
+        .optional(),
+      // When provided together with classTeacherId / classTeacherIds, the teacher(s) are assigned to this section only
       sectionId: z
         .string()
         .regex(REGEX.UUID, 'Invalid section ID format')
@@ -100,7 +106,7 @@ export const updateClassSchema = {
     })
     .refine(
       data => Object.keys(data).length > 0,
-      'At least one field (name, categoryId, gradeLevel, or classTeacherId) must be provided for update'
+      'At least one field (name, categoryId, gradeLevel, classTeacherId, or classTeacherIds) must be provided for update'
     )
 };
 

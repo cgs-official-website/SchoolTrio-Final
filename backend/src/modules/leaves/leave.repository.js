@@ -431,41 +431,91 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
  */
 export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma) {
   const scope = { classIds: [], sectionIds: [], labels: [] };
-  const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+  const sectionIdSet = new Set();
+  const classIdSet = new Set();
+  const labelMap = new Map();
 
-  if (unitId) {
+  // 1. Primary source of truth: SectionClassTeacher join table (supports multiple sections)
+  if (tx.sectionClassTeacher?.findMany) {
+    const links = await tx.sectionClassTeacher.findMany({
+      where: { schoolId, staffId: staffProfile.id },
+      select: {
+        section: {
+          select: { id: true, name: true, class: { select: { name: true } } }
+        }
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+    });
+    for (const l of links) {
+      const sec = l.section;
+      if (sec && !sectionIdSet.has(sec.id)) {
+        sectionIdSet.add(sec.id);
+        labelMap.set(sec.id, sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name);
+      }
+    }
+  }
+
+  // 2. Fallback: legacy Section.classTeacherId + customData.assignments.{assignedSectionIds, assignedClassId}
+  if (sectionIdSet.size === 0 && tx.section?.findMany) {
+    const legacySections = await tx.section.findMany({
+      where: { schoolId, classTeacherId: staffProfile.id },
+      select: { id: true, name: true, class: { select: { name: true } } }
+    });
+    for (const sec of legacySections) {
+      if (!sectionIdSet.has(sec.id)) {
+        sectionIdSet.add(sec.id);
+        labelMap.set(sec.id, sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name);
+      }
+    }
+  }
+
+  const candidateIds = [
+    ...(Array.isArray(staffProfile.customData?.assignments?.assignedSectionIds)
+      ? staffProfile.customData.assignments.assignedSectionIds
+      : []),
+    staffProfile.customData?.assignments?.assignedClassId,
+    staffProfile.assignedClassId
+  ].filter((id) => typeof id === 'string' && id);
+
+  for (const unitId of candidateIds) {
+    if (sectionIdSet.has(unitId) || classIdSet.has(unitId)) continue;
     const section = await tx.section.findFirst({
       where: { id: unitId, schoolId },
       select: { id: true, name: true, class: { select: { name: true } } }
     });
     if (section) {
-      scope.sectionIds.push(section.id);
-      scope.labels.push({
-        id: section.id,
-        name: section.class?.name ? `${section.class.name} - ${section.name}` : section.name
-      });
-      return scope;
+      sectionIdSet.add(section.id);
+      labelMap.set(section.id, section.class?.name ? `${section.class.name} - ${section.name}` : section.name);
+      continue;
     }
 
-    const cls = await tx.class.findFirst({
-      where: { id: unitId, schoolId },
-      select: { id: true, name: true }
-    });
-    if (cls) {
-      scope.classIds.push(cls.id);
-      scope.labels.push({ id: cls.id, name: cls.name });
-      return scope;
+    if (sectionIdSet.size === 0) {
+      const cls = await tx.class.findFirst({
+        where: { id: unitId, schoolId },
+        select: { id: true, name: true, _count: { select: { sections: true } } }
+      });
+      if (cls && !cls._count?.sections) {
+        classIdSet.add(cls.id);
+        labelMap.set(cls.id, cls.name);
+      }
     }
   }
 
+  // 3. Sectionless classes where Class.classTeacherId = this staff
   const headed = await tx.class.findMany({
-    where: { schoolId, classTeacherId: staffProfile.id },
+    where: { schoolId, classTeacherId: staffProfile.id, sections: { none: {} } },
     select: { id: true, name: true }
   });
-  headed.forEach(c => {
-    scope.classIds.push(c.id);
-    scope.labels.push({ id: c.id, name: c.name });
-  });
+  for (const c of headed) {
+    if (!classIdSet.has(c.id)) {
+      classIdSet.add(c.id);
+      labelMap.set(c.id, c.name);
+    }
+  }
+
+  scope.sectionIds = Array.from(sectionIdSet);
+  scope.classIds = Array.from(classIdSet);
+  scope.labels = Array.from(labelMap.entries()).map(([id, name]) => ({ id, name }));
   return scope;
 }
 

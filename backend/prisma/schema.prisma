@@ -62,6 +62,7 @@ model School {
   inventoryItems         InventoryItem[]
   broadcastChannels      BroadcastChannel[]
   notices                Notice[]
+  sectionClassTeachers   SectionClassTeacher[]
   notifications          Notification[]
   leaveApplications      LeaveApplication[]
   leaveApprovalRules     LeaveApprovalRule[]
@@ -355,13 +356,15 @@ model Section {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
-  class               Class                @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
-  classTeacher        StaffProfile?        @relation("SectionClassTeacherRelation", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  class               Class                 @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  classTeacher        StaffProfile?         @relation("SectionClassTeacherRelation", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  classTeachers       SectionClassTeacher[]
   students            Student[]
   timetablePeriods    TimetablePeriod[]
   attendanceSessions  AttendanceSession[]
   homeworkAssignments HomeworkAssignment[]
   academicResources   AcademicResource[]
+  notices             Notice[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, classId, name])
@@ -618,10 +621,11 @@ model StaffProfile {
 
   school         School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assignedClass  Class?            @relation("AssignedClassRelation", fields: [assignedClassId], references: [id], onDelete: SetNull)
-  headedClasses  Class[]           @relation("ClassTeacherRelation")
-  headedSections Section[]         @relation("SectionClassTeacherRelation")
-  payroll        HRPayrollRecord[]
+  assignedClass            Class?                @relation("AssignedClassRelation", fields: [assignedClassId], references: [id], onDelete: SetNull)
+  headedClasses            Class[]               @relation("ClassTeacherRelation")
+  headedSections           Section[]             @relation("SectionClassTeacherRelation")
+  sectionClassTeacherLinks SectionClassTeacher[]
+  payroll                  HRPayrollRecord[]
   lessonPlans    LessonPlan[]
   timetables     TimetablePeriod[]
   chatRooms      ChatRoom[]
@@ -630,6 +634,23 @@ model StaffProfile {
   @@unique([schoolId, id])
   @@unique([schoolId, employeeId])
   @@map("staff_profiles")
+}
+
+model SectionClassTeacher {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @map("school_id") @db.Uuid
+  sectionId String   @map("section_id") @db.Uuid
+  staffId   String   @map("staff_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  school  School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  section Section      @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Cascade)
+  staff   StaffProfile @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([sectionId, staffId])
+  @@index([staffId])
+  @@index([schoolId, sectionId])
+  @@map("section_class_teachers")
 }
 
 model HRPayrollRecord {
@@ -1337,6 +1358,7 @@ model Notice {
   content     String   @db.Text
   type        String   @default("global") @db.VarChar(30)
   classId     String?  @map("class_id") @db.Uuid
+  sectionId   String?  @map("section_id") @db.Uuid
   audience    String   @default("all") @db.VarChar(50)
   viewedBy    Json?    @map("viewed_by")
   attachments Json?
@@ -1345,11 +1367,13 @@ model Notice {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  class  Class? @relation(fields: [classId], references: [id], onDelete: SetNull)
+  school  School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  class   Class?   @relation(fields: [classId], references: [id], onDelete: SetNull)
+  section Section? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
 
   @@unique([schoolId, id])
   @@index([schoolId, createdAt])
+  @@index([schoolId, sectionId])
   @@map("notices")
 }
 

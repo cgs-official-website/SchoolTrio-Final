@@ -11,6 +11,37 @@ import {
 } from '../../utils/app-error.js';
 import { PTM_STATUS, PTM_TYPES } from './ptm.schema.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+
+function getTeacherHeadedScope(teacherProfile) {
+  const sectionIds = new Set();
+  const classIds = new Set();
+
+  for (const link of (teacherProfile?.sectionClassTeacherLinks || [])) {
+    if (link?.sectionId) sectionIds.add(link.sectionId);
+    if (link?.section?.classId) classIds.add(link.section.classId);
+  }
+  for (const sec of (teacherProfile?.headedSections || [])) {
+    if (sec?.id) sectionIds.add(sec.id);
+    if (sec?.classId) classIds.add(sec.classId);
+  }
+  for (const cls of (teacherProfile?.headedClasses || [])) {
+    if (cls?.id) classIds.add(cls.id);
+  }
+  if (sectionIds.size === 0 && teacherProfile?.assignedClassId) {
+    classIds.add(teacherProfile.assignedClassId);
+  }
+  return { sectionIds, classIds };
+}
+
+function isStudentInTeacherHeadedScope(teacherProfile, student) {
+  if (!teacherProfile || !student) return false;
+  const { sectionIds, classIds } = getTeacherHeadedScope(teacherProfile);
+  if (student.sectionId && sectionIds.has(student.sectionId)) return true;
+  if (sectionIds.size === 0 && student.classId && classIds.has(student.classId)) return true;
+  if (teacherProfile.headedClasses?.some((c) => c.id === student.classId) && sectionIds.size === 0) return true;
+  return false;
+}
 
 /**
  * Normalizes and formats a raw PtmAppointment record into a safe, rich client DTO.
@@ -116,13 +147,20 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const isAdmin = isAdministrator(actor);
   let teacherId = null;
   let targetClassId = query.classId || null;
+  let targetClassIds = null;
 
   if (!isAdmin) {
     const teacherProfile = await resolveTeacherProfile(schoolId, actor);
     teacherId = teacherProfile.id;
 
     if (!targetClassId) {
-      targetClassId = teacherProfile.assignedClassId || null;
+      const { classIds } = getTeacherHeadedScope(teacherProfile);
+      const list = Array.from(classIds);
+      if (list.length === 1) {
+        targetClassId = list[0];
+      } else if (list.length > 1) {
+        targetClassIds = list;
+      }
     }
   }
 
@@ -135,6 +173,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const filterOptions = {
     teacherId,
     classId: targetClassId,
+    classIds: targetClassIds,
     tab: query.tab,
     date: query.date,
     status: query.status,
@@ -259,7 +298,8 @@ export async function getPtmById(schoolId, id, actor) {
     }
   } else if (!isAdministrator(actor)) {
     const teacherProfile = await resolveTeacherProfile(schoolId, actor);
-    if (appointment.teacherId !== teacherProfile.id && appointment.classId !== teacherProfile.assignedClassId) {
+    const matchesScope = isStudentInTeacherHeadedScope(teacherProfile, appointment.student);
+    if (appointment.teacherId !== teacherProfile.id && !matchesScope && appointment.classId !== teacherProfile.assignedClassId) {
       throw new ForbiddenError('You are not authorized to view this appointment');
     }
   }
@@ -299,29 +339,16 @@ export async function createPtm(schoolId, inputData, actor) {
       const teacherProfile = await resolveTeacherProfile(schoolId, actor, tx);
       teacherId = teacherProfile.id;
 
-      // Ensure student belongs to teacher's class
-      const isAssigned = teacherProfile.assignedClassId && teacherProfile.assignedClassId === student.classId;
-      const isHeading = teacherProfile.headedClasses?.some((c) => c.id === student.classId);
-
-      if (!isAssigned && !isHeading) {
-        throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class');
+      // Ensure student belongs to one of the teacher's headed sections or classes
+      if (!isStudentInTeacherHeadedScope(teacherProfile, student)) {
+        throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class/section');
       }
 
       classId = student.classId;
     } else {
       if (!teacherId) {
-        // Fallback to student's class teacher if available
-        if (student.classId) {
-          const classTeacher = await tx.staffProfile.findFirst({
-            where: {
-              schoolId,
-              assignedClassId: student.classId,
-              status: 'Active'
-            },
-            select: { id: true }
-          });
-          teacherId = classTeacher?.id;
-        }
+        // Fallback to student's section/class teacher (from SectionClassTeacher join table / legacy)
+        teacherId = await resolveClassTeacherForStudent(schoolId, student, tx);
       }
 
       if (!teacherId) {
@@ -446,7 +473,8 @@ export async function updatePtmStatus(schoolId, id, inputData, actor) {
       }
     } else if (!isAdministrator(actor)) {
       const teacherProfile = await resolveTeacherProfile(schoolId, actor, tx);
-      if (appointment.teacherId !== teacherProfile.id && appointment.classId !== teacherProfile.assignedClassId) {
+      const matchesScope = isStudentInTeacherHeadedScope(teacherProfile, appointment.student);
+      if (appointment.teacherId !== teacherProfile.id && !matchesScope && appointment.classId !== teacherProfile.assignedClassId) {
         throw new ForbiddenError('You are not authorized to update this appointment');
       }
     }

@@ -4,7 +4,7 @@ import { getTeacherAssignments } from './class.service.js';
 /**
  * Teacher scope helper (single source of truth for "what does this teacher handle?").
  *
- * - Class teacher of a section  -> Section.classTeacherId
+ * - Class teacher of a section  -> SectionClassTeacher join table (or legacy Section.classTeacherId)
  * - Teaches a section / class   -> timetable periods + Staff Directory assignments
  * - Teaches a subject           -> Staff Directory assignedSubjectIds + timetable periods
  *
@@ -83,31 +83,59 @@ export function isStudentInScope(scope, student) {
 }
 
 /**
- * Finds the class teacher (StaffProfile id) responsible for a student.
- * Priority: Section.classTeacherId -> Staff Directory section assignment -> Class.classTeacherId
- *           -> legacy StaffProfile.assignedClassId (only for classes without sections).
+ * Finds ALL active class teachers (StaffProfile ids) responsible for a student.
+ * Priority: SectionClassTeacher -> Section.classTeacherId -> Staff Directory section assignment
+ *           -> Class.classTeacherId -> legacy StaffProfile.assignedClassId (only for classes without sections).
+ *
+ * @param {string} schoolId
+ * @param {{ classId?: string|null, sectionId?: string|null }} student
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<string>>}
  */
-export async function resolveClassTeacherForStudent(schoolId, student, tx = prisma) {
-    if (!student) return null;
+export async function resolveClassTeachersForStudent(schoolId, student, tx = prisma) {
+    if (!student) return [];
 
     const activeOnly = { status: { not: 'Inactive' } };
+    const teacherIds = [];
+    const addId = (id) => {
+        if (id && !teacherIds.includes(id)) teacherIds.push(id);
+    };
 
     if (student.sectionId) {
+        if (tx.sectionClassTeacher?.findMany) {
+            const links = await tx.sectionClassTeacher.findMany({
+                where: {
+                    schoolId,
+                    sectionId: student.sectionId,
+                    staff: activeOnly
+                },
+                select: { staffId: true },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+            });
+            for (const l of links) addId(l.staffId);
+        }
+
         const section = await tx.section.findFirst({
             where: { id: student.sectionId, schoolId },
             select: { classTeacherId: true }
         });
-        if (section?.classTeacherId) return section.classTeacherId;
+        if (section?.classTeacherId) addId(section.classTeacherId);
 
-        const bySectionAssignment = await tx.staffProfile.findFirst({
+        if (teacherIds.length > 0) return teacherIds;
+
+        const bySectionAssignment = await tx.staffProfile.findMany({
             where: {
                 schoolId,
                 ...activeOnly,
-                customData: { path: ['assignments', 'assignedClassId'], equals: student.sectionId }
+                OR: [
+                    { customData: { path: ['assignments', 'assignedClassId'], equals: student.sectionId } },
+                    { customData: { path: ['assignments', 'assignedSectionIds'], array_contains: student.sectionId } }
+                ]
             },
             select: { id: true }
         });
-        if (bySectionAssignment) return bySectionAssignment.id;
+        for (const s of bySectionAssignment) addId(s.id);
+        if (teacherIds.length > 0) return teacherIds;
     }
 
     if (student.classId) {
@@ -116,17 +144,25 @@ export async function resolveClassTeacherForStudent(schoolId, student, tx = pris
             select: { classTeacherId: true, _count: { select: { sections: true } } }
         });
         if (cls?.classTeacherId && !(student.sectionId && cls._count.sections > 0)) {
-            return cls.classTeacherId;
+            addId(cls.classTeacherId);
         }
         if (!student.sectionId || !cls?._count?.sections) {
-            const legacy = await tx.staffProfile.findFirst({
+            const legacyList = await tx.staffProfile.findMany({
                 where: { schoolId, ...activeOnly, assignedClassId: student.classId },
                 select: { id: true }
             });
-            if (legacy) return legacy.id;
+            for (const l of legacyList) addId(l.id);
         }
-        if (cls?.classTeacherId) return cls.classTeacherId;
+        if (cls?.classTeacherId) addId(cls.classTeacherId);
     }
 
-    return null;
+    return teacherIds;
+}
+
+/**
+ * Finds the primary class teacher (StaffProfile id) responsible for a student.
+ */
+export async function resolveClassTeacherForStudent(schoolId, student, tx = prisma) {
+    const all = await resolveClassTeachersForStudent(schoolId, student, tx);
+    return all[0] || null;
 }

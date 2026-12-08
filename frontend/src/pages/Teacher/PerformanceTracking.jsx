@@ -15,6 +15,7 @@ import {
 } from '../../api/assessments';
 import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown } from 'react-icons/lu';
 import { notifyDataChanged } from '../../utils/liveData';
+import { useTeacherScope } from '../../hooks/useTeacherScope';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 
@@ -219,7 +220,16 @@ export default function PerformanceTracking() {
   const { canEdit } = usePermissions();
   const hasEditPermission = canEdit('performance'); // change a student's performance status
   const schoolId = userProfile?.schoolId;
-  const classId = userProfile?.assignedClassId;
+  const {
+    classId: scopedClassId,
+    sectionId,
+    units,
+    unit,
+    setUnitKey,
+    loading: scopeLoading
+  } = useTeacherScope();
+  const classId = scopedClassId || (!scopeLoading ? userProfile?.assignedClassId : null);
+  const currentUnitKey = unit?.key || (classId ? `${classId}:${sectionId || ''}` : '');
 
   const [searchTerm, setSearchTerm] = useState('');
   const [students, setStudents] = useState([]);
@@ -234,7 +244,7 @@ export default function PerformanceTracking() {
   const [exportFileName, setExportFileName] = useState('');
 
   const mountedRef = useRef(true);
-  const currentClassIdRef = useRef(classId);
+  const currentUnitKeyRef = useRef(currentUnitKey);
 
   const availableFieldsList = [
     { key: 'admissionNo', label: 'Admission No' },
@@ -303,13 +313,17 @@ export default function PerformanceTracking() {
     }
   };
 
-  const fetchPerformanceData = async (targetClassId) => {
+  const fetchPerformanceData = async (targetClassId, targetSectionId, targetUnitKey) => {
     setPartialError(false);
     try {
-      const res = await listAssessments({ classId: targetClassId, limit: 100 });
+      const res = await listAssessments({
+        classId: targetClassId,
+        ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        limit: 100
+      });
       const assessments = res?.data || [];
 
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
 
       let hasPartialFailure = false;
       const gradesResults = await Promise.all(
@@ -325,7 +339,7 @@ export default function PerformanceTracking() {
         })
       );
 
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
 
       if (hasPartialFailure) {
         setPartialError(true);
@@ -369,17 +383,21 @@ export default function PerformanceTracking() {
       setAssessmentsData(successfulAssessments);
       setGradesMap(map);
     } catch (error) {
-      if (mountedRef.current && currentClassIdRef.current === targetClassId) {
+      if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
         console.error("Error fetching performance assessment data:", error);
         toast.error("Failed to load performance assessment data.");
       }
     }
   };
 
-  const fetchAttendanceData = async (targetClassId) => {
+  const fetchAttendanceData = async (targetClassId, targetSectionId, targetUnitKey) => {
     try {
-      const res = await listAttendanceSessions({ classId: targetClassId, limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      const res = await listAttendanceSessions({
+        classId: targetClassId,
+        ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        limit: 100
+      });
+      if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
       const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       const detailedSessions = await Promise.all(
         sessions.map(async (s) => {
@@ -392,7 +410,7 @@ export default function PerformanceTracking() {
           }
         })
       );
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
       const formatted = detailedSessions.map(s => {
         const recs = {};
         (s.records || []).forEach(r => {
@@ -403,21 +421,25 @@ export default function PerformanceTracking() {
       setAttendanceData(formatted);
     } catch (err) {
       console.error('Error fetching attendance in PerformanceTracking:', err);
-      if (mountedRef.current && currentClassIdRef.current === targetClassId) {
+      if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
         setAttendanceData([]);
       }
     }
   };
 
-  const fetchStudentsData = async (targetClassId) => {
+  const fetchStudentsData = async (targetClassId, targetSectionId, targetUnitKey) => {
     try {
-      const res = await listStudents({ classId: targetClassId, limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      const res = await listStudents({
+        classId: targetClassId,
+        ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        limit: 100
+      });
+      if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
       const studentList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       setStudents(studentList);
     } catch (err) {
       console.error('Error fetching students in PerformanceTracking:', err);
-      if (mountedRef.current && currentClassIdRef.current === targetClassId) {
+      if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
         toast.error("Failed to load student roster.");
         setStudents([]);
       }
@@ -426,35 +448,39 @@ export default function PerformanceTracking() {
 
   useEffect(() => {
     mountedRef.current = true;
-    currentClassIdRef.current = classId;
+    currentUnitKeyRef.current = currentUnitKey;
 
-    if (!schoolId || !classId) {
+    if (!schoolId || scopeLoading) {
+      return;
+    }
+
+    if (!classId) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
 
-    const loadAllClassData = async (targetClassId) => {
+    const loadAllClassData = async (targetClassId, targetSectionId, targetUnitKey) => {
       try {
         await Promise.allSettled([
-          fetchPerformanceData(targetClassId),
-          fetchStudentsData(targetClassId),
-          fetchAttendanceData(targetClassId)
+          fetchPerformanceData(targetClassId, targetSectionId, targetUnitKey),
+          fetchStudentsData(targetClassId, targetSectionId, targetUnitKey),
+          fetchAttendanceData(targetClassId, targetSectionId, targetUnitKey)
         ]);
       } finally {
-        if (mountedRef.current && currentClassIdRef.current === targetClassId) {
+        if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
           setLoading(false);
         }
       }
     };
 
-    loadAllClassData(classId);
+    loadAllClassData(classId, sectionId, currentUnitKey);
 
     return () => {
       mountedRef.current = false;
     };
-  }, [schoolId, classId]);
+  }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading]);
 
   // Calculate dynamic metrics for each student
   const processedStudents = students.map(student => {
@@ -542,7 +568,21 @@ export default function PerformanceTracking() {
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Track academic progress and attendance trends dynamically.</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {units.length > 1 && (
+            <select
+              value={unit?.key || ''}
+              onChange={(e) => setUnitKey(e.target.value)}
+              aria-label="Select class or section"
+              className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-medium focus:ring-2 focus:ring-primary-500 focus:outline-none"
+            >
+              {units.map((u) => (
+                <option key={u.key} value={u.key}>
+                  {u.displayName}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             onClick={() => {
               if (students.length === 0) {

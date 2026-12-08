@@ -403,9 +403,9 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
       const srcPath = path.resolve(__dirname, 'PerformanceTracking.jsx');
       const content = fs.readFileSync(srcPath, 'utf-8');
 
-      // Checks currentClassIdRef before committing state
-      expect(content).toContain('if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;');
-      expect(content).toContain('currentClassIdRef.current = classId;');
+      // Checks currentUnitKeyRef before committing state
+      expect(content).toContain('if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;');
+      expect(content).toContain('currentUnitKeyRef.current = currentUnitKey;');
     });
   });
 });
@@ -574,9 +574,9 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
 
     // 2. useEffect coordinates with Promise.allSettled
     expect(fileContent).toContain('Promise.allSettled([');
-    expect(fileContent).toContain('fetchPerformanceData(targetClassId)');
-    expect(fileContent).toContain('fetchStudentsData(targetClassId)');
-    expect(fileContent).toContain('fetchAttendanceData(targetClassId)');
+    expect(fileContent).toContain('fetchPerformanceData(targetClassId, targetSectionId, targetUnitKey)');
+    expect(fileContent).toContain('fetchStudentsData(targetClassId, targetSectionId, targetUnitKey)');
+    expect(fileContent).toContain('fetchAttendanceData(targetClassId, targetSectionId, targetUnitKey)');
 
     // 3. Simulating execution: loading remains true until the slowest request settles
     let loading = true;
@@ -613,12 +613,12 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
 
   // 10. Switching classes during in-flight requests does not display stale class averages.
   it('10. guards against race conditions by checking currentClassIdRef before setting loading and committing state', () => {
-    // loadAllClassData finally checks mountedRef and currentClassIdRef
-    expect(fileContent).toContain('if (mountedRef.current && currentClassIdRef.current === targetClassId) {');
+    // loadAllClassData finally checks mountedRef and currentUnitKeyRef
+    expect(fileContent).toContain('if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {');
     expect(fileContent).toContain('setLoading(false);');
 
-    // fetchStudentsData checks currentClassIdRef
-    expect(fileContent).toContain('if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;');
+    // fetchStudentsData checks currentUnitKeyRef
+    expect(fileContent).toContain('if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;');
   });
 
   // 11. Existing BUG-PERF-005 tests continue to pass.
