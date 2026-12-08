@@ -174,8 +174,9 @@ export default function HomeworkManagement() {
     fetchHomeworkList();
   }, [schoolId, fetchMetadata, fetchHomeworkList]);
 
-  // Canonical live-data synchronization for homework
-  useLiveDataRefresh(fetchHomeworkList, [fetchHomeworkList], 'homework');
+  // Canonical live-data synchronization for homework (must be silent so focus/visibility
+  // transitions such as closing the OS file picker never flip `loading` and unmount open modals)
+  useLiveDataRefresh(() => fetchHomeworkList(true), [fetchHomeworkList], 'homework');
 
   // ============================================================
   // FILE VALIDATION & IMMEDIATE UPLOAD
@@ -213,10 +214,16 @@ export default function HomeworkManagement() {
   };
 
   const handleAttachmentFileSelect = async (e, mode = 'create') => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!validateFile(file)) return;
+    const inputEl = e.target;
+    const file = inputEl?.files?.[0];
+    if (!file) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
+    if (!validateFile(file)) {
+      if (inputEl) inputEl.value = '';
+      return;
+    }
 
     const setBusy = mode === 'create' ? setUploadingCreateFile : setUploadingEditFile;
     setBusy(true);
@@ -248,6 +255,7 @@ export default function HomeworkManagement() {
       console.error('Error uploading homework attachment:', err);
       toast.error(err?.message || 'Failed to upload attachment.');
     } finally {
+      if (inputEl) inputEl.value = '';
       setBusy(false);
     }
   };
@@ -768,7 +776,7 @@ export default function HomeworkManagement() {
         </div>
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
           <button
-            onClick={() => { setRefreshing(true); fetchHomeworkList(false); }}
+            onClick={() => { setRefreshing(true); fetchHomeworkList(true); }}
             disabled={refreshing}
             className="p-2.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-colors font-semibold"
             title="Refresh list"
@@ -1051,16 +1059,6 @@ export default function HomeworkManagement() {
                     <span className="text-sm text-slate-600 dark:text-slate-300 font-medium truncate max-w-[200px]">
                       {uploadingCreateFile ? 'Uploading file...' : (newHomework.attachment ? newHomework.attachment.name : 'No file chosen')}
                     </span>
-                    {newHomework.attachment?.url && (
-                      <a
-                        href={newHomework.attachment.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs font-bold text-primary-600 hover:underline"
-                      >
-                        View
-                      </a>
-                    )}
                     {newHomework.attachment && !uploadingCreateFile && (
                       <button
                         type="button"
@@ -1234,16 +1232,6 @@ export default function HomeworkManagement() {
                     <span className="text-sm text-slate-600 dark:text-slate-300 font-medium truncate max-w-[200px]">
                       {uploadingEditFile ? 'Uploading file...' : (editingHomework.attachment ? editingHomework.attachment.name : 'No new file chosen')}
                     </span>
-                    {editingHomework.attachment?.url && (
-                      <a
-                        href={editingHomework.attachment.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs font-bold text-primary-600 hover:underline"
-                      >
-                        View
-                      </a>
-                    )}
                     {editingHomework.attachment && !uploadingEditFile && (
                       <button
                         type="button"
