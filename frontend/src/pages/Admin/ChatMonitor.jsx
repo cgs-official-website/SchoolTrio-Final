@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { chatsApi } from '../../api/chats';
+import { listClasses } from '../../api/classes';
+import { sortClassesAscending } from '../../utils/classSorting';
 import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuSearch as Search, LuShieldAlert as ShieldAlert, LuDownload as DownloadIcon, LuX as XIcon, LuBan as Ban } from 'react-icons/lu';
 import CustomAudioPlayer from '../../components/CustomAudioPlayer';
 import toast from 'react-hot-toast';
@@ -36,6 +38,9 @@ export default function ChatMonitor() {
   const [loading, setLoading] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [classes, setClasses] = useState([]);
+  const [classFilterId, setClassFilterId] = useState('');
+  const [sectionFilterId, setSectionFilterId] = useState('');
   const [previewFile, setPreviewFile] = useState(null); // { url, type }
 
   const messagesEndRef = useRef(null);
@@ -48,7 +53,7 @@ export default function ChatMonitor() {
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = blobUrl;
-      
+
       let fileName = customName;
       try {
         const decoded = decodeURIComponent(url.split('/').pop().split('?')[0]);
@@ -58,7 +63,7 @@ export default function ChatMonitor() {
       } catch (e) {
         console.warn(e);
       }
-      
+
       link.download = fileName;
       document.body.appendChild(link);
       link.click();
@@ -74,10 +79,12 @@ export default function ChatMonitor() {
   const fetchThreads = useCallback(async (search = '') => {
     setLoading(true);
     try {
-      const queryParams = {};
+      const queryParams = { limit: 100 };
       if (search && search.trim()) {
         queryParams.search = search.trim();
       }
+      if (classFilterId) queryParams.classId = classFilterId;
+      if (classFilterId && sectionFilterId) queryParams.sectionId = sectionFilterId;
       const res = await chatsApi.listAdminChatThreads(queryParams);
       if (!mountedRef.current) return;
 
@@ -94,7 +101,25 @@ export default function ChatMonitor() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [classFilterId, sectionFilterId]);
+
+  // Load real classes (with sections) for the class / section filter
+  useEffect(() => {
+    let cancelled = false;
+    listClasses({ limit: 100 })
+      .then(res => {
+        if (cancelled) return;
+        const raw = Array.isArray(res?.data) ? res.data : (res?.data?.classes || res?.data?.data || []);
+        setClasses(sortClassesAscending(raw));
+      })
+      .catch(err => {
+        if (!cancelled) console.error('Error loading classes for chat filter:', err);
+      });
+    return () => { cancelled = true; };
+  }, [schoolId]);
+
+  const selectedClass = classes.find(c => c.id === classFilterId) || null;
+  const sectionOptions = Array.isArray(selectedClass?.sections) ? selectedClass.sections : [];
 
   // Fetch threads on initial load or school change
   useEffect(() => {
@@ -158,7 +183,7 @@ export default function ChatMonitor() {
           const newMsgs = Array.isArray(res?.data) ? res.data : [];
           setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   }, [fetchThreads, searchQuery, activeThread?.id]), [fetchThreads, searchQuery, activeThread?.id], ['chats', 'all']);
 
@@ -174,7 +199,7 @@ export default function ChatMonitor() {
         if (isCancelled || !mountedRef.current) return;
         const newMsgs = Array.isArray(res?.data) ? res.data : [];
         setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
-      } catch (err) {}
+      } catch (err) { }
     };
 
     const interval = setInterval(pollThreadMessages, 3000);
@@ -211,8 +236,8 @@ export default function ChatMonitor() {
         {msg.mediaUrl && (
           <div className="mb-1 opacity-80">
             {msg.mediaType === 'image' && (
-              <button 
-                onClick={() => setPreviewFile({ url: msg.mediaUrl, type: 'image' })} 
+              <button
+                onClick={() => setPreviewFile({ url: msg.mediaUrl, type: 'image' })}
                 className="focus:outline-none hover:opacity-90 transition-opacity text-left block"
               >
                 <img src={msg.mediaUrl} alt="Attachment" className="max-w-full h-auto max-h-48 rounded-lg object-contain bg-black/5 cursor-zoom-in" />
@@ -222,8 +247,8 @@ export default function ChatMonitor() {
               <CustomAudioPlayer src={msg.mediaUrl} isMe={isTeacher} />
             )}
             {msg.mediaType === 'document' && (
-              <button 
-                onClick={() => setPreviewFile({ url: msg.mediaUrl, type: 'document' })} 
+              <button
+                onClick={() => setPreviewFile({ url: msg.mediaUrl, type: 'document' })}
                 className="flex items-center gap-2 p-3 bg-black/5 rounded-lg hover:bg-black/10 transition-colors focus:outline-none text-left w-full text-inherit"
               >
                 <FileIcon size={20} className="shrink-0" />
@@ -237,7 +262,7 @@ export default function ChatMonitor() {
     );
   };
 
-  if (loading && threads.length === 0) {
+  if (loading && threads.length === 0 && !classFilterId) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
@@ -258,10 +283,54 @@ export default function ChatMonitor() {
       </div>
 
       <div className="flex flex-col lg:flex-row gap-6 flex-1 min-h-0">
-        
+
         {/* Sidebar - Threads List */}
         <div className="w-full lg:w-96 flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl overflow-hidden shadow-sm shrink-0">
-          <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50">
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 space-y-3">
+            <div className="flex gap-2">
+              <select
+                value={classFilterId}
+                onChange={(e) => { setClassFilterId(e.target.value); setSectionFilterId(''); setActiveThread(null); }}
+                aria-label="Filter chats by class"
+                data-testid="chat-class-filter"
+                className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+              >
+                <option value="">All Classes</option>
+                {classes.map(c => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+              {classFilterId && sectionOptions.length > 0 && (
+                <select
+                  value={sectionFilterId}
+                  onChange={(e) => { setSectionFilterId(e.target.value); setActiveThread(null); }}
+                  aria-label="Filter chats by section"
+                  data-testid="chat-section-filter"
+                  className="flex-1 min-w-0 px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+                >
+                  <option value="">All Sections</option>
+                  {sectionOptions.map(sec => (
+                    <option key={sec.id} value={sec.id}>Section {typeof sec === 'object' ? sec.name : sec}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+            {classFilterId && (
+              <div className="flex items-center justify-between text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                <span>
+                  {selectedClass?.name}
+                  {sectionFilterId ? ` - Section ${sectionOptions.find(sec => sec.id === sectionFilterId)?.name || ''}` : ''}
+                  {' '}({threads.length} {threads.length === 1 ? 'thread' : 'threads'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => { setClassFilterId(''); setSectionFilterId(''); setActiveThread(null); }}
+                  className="text-slate-500 hover:text-slate-800 underline"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={18} />
               <input
@@ -273,29 +342,29 @@ export default function ChatMonitor() {
               />
             </div>
           </div>
-          
+
           <div className="flex-1 overflow-y-auto p-2 space-y-1 custom-scrollbar">
             {threads.length === 0 ? (
-              <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">No chat threads found.</div>
+              <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">
+                {classFilterId ? 'No chat threads found for the selected class/section.' : 'No chat threads found.'}
+              </div>
             ) : (
               threads.map(thread => (
                 <button
                   key={thread.id}
                   onClick={() => setActiveThread(thread)}
-                  className={`w-full text-left p-3 rounded-2xl flex items-start gap-3 transition-colors ${
-                    activeThread?.id === thread.id 
-                      ? 'bg-red-50 dark:bg-slate-800 border border-red-200 dark:border-slate-700' 
+                  className={`w-full text-left p-3 rounded-2xl flex items-start gap-3 transition-colors ${activeThread?.id === thread.id
+                      ? 'bg-red-50 dark:bg-slate-800 border border-red-200 dark:border-slate-700'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
-                  }`}
+                    }`}
                 >
-                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${
-                    activeThread?.id === thread.id ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}>
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${activeThread?.id === thread.id ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}>
                     {(thread.teacherName || 'T').substring(0, 2).toUpperCase()}
                   </div>
                   <div className="overflow-hidden flex-1">
                     <div className="font-bold text-slate-900 dark:text-white truncate text-sm">
-                      Student: {thread.studentName || 'Student'} {thread.className ? `(${thread.className})` : ''}
+                      Student: {thread.studentName || 'Student'} {thread.className ? `(${thread.className}${thread.sectionName ? ` - ${thread.sectionName}` : ''})` : ''}
                     </div>
                     <div className="text-xs text-slate-700 dark:text-slate-200 truncate font-medium">
                       Parent: {thread.parentName || 'Parent'}
@@ -333,7 +402,7 @@ export default function ChatMonitor() {
                   </div>
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {activeThread.className ? `Class: ${activeThread.className}` : ''}
+                  {activeThread.className ? `Class: ${activeThread.className}${activeThread.sectionName ? ` - ${activeThread.sectionName}` : ''}` : ''}
                 </div>
               </div>
 
@@ -351,8 +420,8 @@ export default function ChatMonitor() {
                 ) : (
                   messages.map(msg => {
                     const isTeacher = msg.senderRole === 'teacher';
-                    const senderDisplayName = isTeacher 
-                      ? (activeThread.teacherName || 'Teacher') 
+                    const senderDisplayName = isTeacher
+                      ? (activeThread.teacherName || 'Teacher')
                       : (activeThread.parentName || 'Parent');
 
                     return (
@@ -361,11 +430,10 @@ export default function ChatMonitor() {
                           <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-1 px-1 tracking-wide">
                             {senderDisplayName} ({msg.senderRole || 'user'})
                           </span>
-                          <div className={`rounded-2xl p-4 w-full ${
-                            isTeacher 
-                              ? 'bg-slate-800 text-white rounded-tr-none' 
+                          <div className={`rounded-2xl p-4 w-full ${isTeacher
+                              ? 'bg-slate-800 text-white rounded-tr-none'
                               : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm'
-                          }`}>
+                            }`}>
                             {renderMessageContent(msg, isTeacher)}
                             <span className={`text-xs mt-2 block ${isTeacher ? 'text-slate-400 dark:text-slate-300' : 'text-slate-400 dark:text-slate-300'}`}>
                               {new Date(msg.createdAt).toLocaleString()}
@@ -417,8 +485,8 @@ export default function ChatMonitor() {
               />
             ) : (
               previewFile.url.toLowerCase().includes('.pdf') || previewFile.url.toLowerCase().includes('/raw/upload') ? (
-                <iframe 
-                  src={previewFile.url} 
+                <iframe
+                  src={previewFile.url}
                   title="Document Preview"
                   className="w-[85vw] md:w-[70vw] h-[75vh] rounded-2xl border border-white/10 bg-white dark:bg-slate-900 shadow-2xl"
                 />

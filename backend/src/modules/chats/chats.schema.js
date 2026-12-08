@@ -103,6 +103,8 @@ export const adminListThreadsSchema = {
     schoolId: z.string().regex(REGEX.UUID, 'Invalid school ID format').optional(),
     teacherId: z.string().regex(REGEX.UUID, 'Invalid teacher ID format').optional(),
     studentId: z.string().regex(REGEX.UUID, 'Invalid student ID format').optional(),
+    classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
+    sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
     search: z.string().trim().max(100).optional(),
     status: z.string().trim().optional(),
     page: z.coerce.number().int().min(1).default(1),

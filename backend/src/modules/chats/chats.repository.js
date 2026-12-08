@@ -197,6 +197,12 @@ const ROOM_INCLUDE = {
           name: true
         }
       },
+      section: {
+        select: {
+          id: true,
+          name: true
+        }
+      },
       parents: {
         include: {
           parent: {
@@ -417,7 +423,7 @@ export async function countParentRooms(schoolId, studentIds, options = {}, tx = 
  * @returns {Promise<Array<Object>>}
  */
 export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, search, status, skip = 0, limit = 50, sort = 'lastMessageTime', order = 'desc' } = options;
+  const { teacherId, studentId, classId, sectionId, search, status, skip = 0, limit = 50, sort = 'lastMessageTime', order = 'desc' } = options;
 
   const targetSchoolId = schoolId || options.schoolId || null;
 
@@ -425,7 +431,8 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
     ...(targetSchoolId ? { schoolId: targetSchoolId } : {}),
     ...(teacherId ? { teacherId } : {}),
     ...(studentId ? { studentId } : {}),
-    ...(status ? { status } : {})
+    ...(status ? { status } : {}),
+    ...((classId || sectionId) ? { student: { ...(classId ? { classId } : {}), ...(sectionId ? { sectionId } : {}) } } : {})
   };
 
   if (search) {
@@ -461,7 +468,7 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
  * @returns {Promise<number>}
  */
 export async function countAdminRooms(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, search, status } = options;
+  const { teacherId, studentId, classId, sectionId, search, status } = options;
 
   const targetSchoolId = schoolId || options.schoolId || null;
 
@@ -469,7 +476,8 @@ export async function countAdminRooms(schoolId, options = {}, tx = prisma) {
     ...(targetSchoolId ? { schoolId: targetSchoolId } : {}),
     ...(teacherId ? { teacherId } : {}),
     ...(studentId ? { studentId } : {}),
-    ...(status ? { status } : {})
+    ...(status ? { status } : {}),
+    ...((classId || sectionId) ? { student: { ...(classId ? { classId } : {}), ...(sectionId ? { sectionId } : {}) } } : {})
   };
 
   if (search) {
