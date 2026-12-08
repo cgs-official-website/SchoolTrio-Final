@@ -9,7 +9,7 @@ import {
   TenantAccessError
 } from '../../utils/app-error.js';
 import { SENDER_ROLES } from './chats.schema.js';
-import { getTeacherScope, isStudentInScope, resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+import { getTeacherScope, isStudentInScope, resolveClassTeacherForStudent, resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 
 // ============================================================
 // DTO FORMATTERS
@@ -292,8 +292,11 @@ export async function resolveRoom(schoolId, input, actor) {
       }
 
       if (!teacherId) {
-        // The parent always talks to the class teacher of the child's SECTION
-        teacherId = await resolveClassTeacherForStudent(schoolId, student, tx);
+        // Parent can reach any class teacher of the child's SECTION (defaults to primary if multiple)
+        const classTeachers = typeof resolveClassTeachersForStudent === 'function'
+          ? await resolveClassTeachersForStudent(schoolId, student, tx)
+          : [];
+        teacherId = classTeachers[0] || await resolveClassTeacherForStudent(schoolId, student, tx);
       }
       if (!teacherId) {
         throw new ValidationError('Teacher could not be resolved for student');

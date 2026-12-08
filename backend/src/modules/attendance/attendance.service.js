@@ -201,6 +201,12 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
       },
       headedSections: {
         select: { id: true, classId: true }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: { select: { id: true, classId: true } }
+        }
       }
     }
   });
@@ -230,7 +236,8 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
       targetClass.classTeacherId === staffProfile.id ||
       targetClass.classTeacherId === (actor.id || actor.userId) ||
       (Array.isArray(staffProfile.headedClasses) && staffProfile.headedClasses.some(c => c.id === classId)) ||
-      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId));
+      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId)) ||
+      (Array.isArray(staffProfile.sectionClassTeacherLinks) && staffProfile.sectionClassTeacherLinks.some(l => l.section?.classId === classId));
     // NOTE: subjectClassIds (subject teaching assignments) and stale assignedClassId do NOT grant attendance edit access.
 
     if (isDirectlyAssigned) {

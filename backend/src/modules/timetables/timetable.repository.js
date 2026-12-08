@@ -164,7 +164,7 @@ export async function findSectionsByIds(schoolId, sectionIds = [], tx = prisma) 
 }
 
 /**
- * Finds every section a staff member is CLASS TEACHER of (a teacher may head several).
+ * Finds every section a staff member is CLASS TEACHER of (join table + legacy Section.classTeacherId fallback).
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} staffId - StaffProfile UUID
@@ -172,7 +172,22 @@ export async function findSectionsByIds(schoolId, sectionIds = [], tx = prisma) 
  * @returns {Promise<Array<{id: string, name: string, classId: string, class: {id: string, name: string}}>>}
  */
 export async function findSectionsHeadedByStaff(schoolId, staffId, tx = prisma) {
-  return tx.section.findMany({
+  const joinLinks = tx.sectionClassTeacher?.findMany
+    ? await tx.sectionClassTeacher.findMany({
+      where: { schoolId, staffId },
+      select: {
+        section: {
+          select: {
+            id: true,
+            name: true,
+            classId: true,
+            class: { select: { id: true, name: true, gradeLevel: true } }
+          }
+        }
+      }
+    })
+    : [];
+  const legacy = await tx.section.findMany({
     where: { schoolId, classTeacherId: staffId },
     select: {
       id: true,
@@ -182,10 +197,42 @@ export async function findSectionsHeadedByStaff(schoolId, staffId, tx = prisma) 
     },
     orderBy: [{ classId: 'asc' }, { name: 'asc' }]
   });
+  const byId = new Map();
+  for (const s of [...joinLinks.map((l) => l.section).filter(Boolean), ...legacy]) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
+  return Array.from(byId.values());
 }
 
 /**
- * Finds the class teacher of a section.
+ * Finds ALL class teachers of a section (ordered by assignment time).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} sectionId - Section UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<{id: string, name: string}>>}
+ */
+export async function findSectionClassTeachers(schoolId, sectionId, tx = prisma) {
+  const section = await tx.section.findFirst({
+    where: { id: sectionId, schoolId },
+    select: {
+      classTeacher: { select: { id: true, name: true } },
+      classTeachers: {
+        select: { staff: { select: { id: true, name: true } } },
+        orderBy: { createdAt: 'asc' }
+      }
+    }
+  });
+  if (!section) return [];
+  const list = Array.isArray(section.classTeachers)
+    ? section.classTeachers.map((ct) => ct?.staff).filter(Boolean)
+    : [];
+  if (list.length > 0) return list;
+  return section.classTeacher ? [section.classTeacher] : [];
+}
+
+/**
+ * Finds the primary class teacher of a section.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} sectionId - Section UUID
@@ -193,11 +240,8 @@ export async function findSectionsHeadedByStaff(schoolId, staffId, tx = prisma) 
  * @returns {Promise<{id: string, name: string}|null>}
  */
 export async function findSectionClassTeacher(schoolId, sectionId, tx = prisma) {
-  const section = await tx.section.findFirst({
-    where: { id: sectionId, schoolId },
-    select: { classTeacher: { select: { id: true, name: true } } }
-  });
-  return section?.classTeacher || null;
+  const list = await findSectionClassTeachers(schoolId, sectionId, tx);
+  return list[0] || null;
 }
 
 /**
@@ -265,6 +309,27 @@ export async function findStaffProfileByUserId(schoolId, userId, tx = prisma) {
         select: {
           id: true,
           name: true
+        }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              id: true,
+              name: true,
+              classId: true,
+              class: {
+                select: {
+                  id: true,
+                  name: true
+                }
+              }
+            }
+          }
+        },
+        orderBy: {
+          createdAt: 'asc'
         }
       }
     }

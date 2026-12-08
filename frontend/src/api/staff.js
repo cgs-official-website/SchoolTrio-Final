@@ -86,7 +86,7 @@ export async function updateStaff(id, data) {
  * Calls PATCH /api/v1/staff/:id/assignment.
  *
  * @param {string} id - PostgreSQL Staff UUID
- * @param {Object} data - Assignment payload ({ assignedClassId, assignedSubjectIds, subjectClassIds })
+ * @param {Object} data - Assignment payload ({ assignedClassId, assignedSectionIds, assignedSubjectIds, subjectClassIds })
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
 export async function assignStaff(id, data) {

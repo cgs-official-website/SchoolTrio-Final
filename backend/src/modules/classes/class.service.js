@@ -2,7 +2,12 @@ import * as classRepository from './class.repository.js';
 import { findCategories as findCategoriesRepo, createCategory as createCategoryRepo } from '../class-categories/category.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { prisma } from '../../database/prisma.client.js';
-import { setSectionClassTeacher, clearStaffSectionAssignments } from './section-teacher.js';
+import {
+  addSectionClassTeacher,
+  setSectionClassTeachers,
+  setSectionClassTeacher,
+  syncStaffLegacyAssignments
+} from './section-teacher.js';
 import {
   NotFoundError,
   ConflictError,
@@ -68,11 +73,31 @@ export async function getTeacherAssignments(schoolId, userId) {
   const sectionIds = new Set();
   const rawUnitIds = new Set();
 
-  // Source of truth for "class teacher of section X": Section.classTeacherId
-  const headedSections = await prisma.section.findMany({
-    where: { schoolId, classTeacherId: staffProfile.id },
-    select: { id: true, classId: true }
-  });
+  // Source of truth for "class teacher of section X": SectionClassTeacher join table
+  // (falls back to legacy Section.classTeacherId if join table is absent/empty in mocks).
+  const joinLinks = prisma.sectionClassTeacher?.findMany
+    ? await prisma.sectionClassTeacher.findMany({
+      where: { schoolId, staffId: staffProfile.id },
+      select: {
+        sectionId: true,
+        section: {
+          select: { id: true, classId: true }
+        }
+      }
+    })
+    : [];
+  const legacySections = prisma.section?.findMany
+    ? await prisma.section.findMany({
+      where: { schoolId, classTeacherId: staffProfile.id },
+      select: { id: true, classId: true }
+    })
+    : [];
+  const joinSections = joinLinks.map(l => l.section).filter(Boolean);
+  const headedSectionsMap = new Map();
+  for (const s of [...joinSections, ...legacySections]) {
+    if (s?.id && !headedSectionsMap.has(s.id)) headedSectionsMap.set(s.id, s);
+  }
+  const headedSections = Array.from(headedSectionsMap.values());
   const classTeacherSectionIds = new Set(headedSections.map(s => s.id));
   const classTeacherClassIds = new Set(headedSections.map(s => s.classId));
   for (const id of classTeacherSectionIds) sectionIds.add(id);
@@ -80,10 +105,11 @@ export async function getTeacherAssignments(schoolId, userId) {
   // Classes WITHOUT sections that this teacher is class teacher of (whole-class in-charge).
   // Used to tell a real class in-charge apart from a subject-only teacher.
   const classTeacherWholeClassIds = new Set();
+  const legacyClassTeacherClassIds = new Set();
 
   // 1. Headed classes (Class.classTeacherId) grant whole-class in-charge scope when the class
-  //    has no sections, OR when none of its sections define a dedicated Section.classTeacherId.
-  //    When sections DO define Section.classTeacherId, Class.classTeacherId must NOT leak sibling sections.
+  //    has no sections or no section defines a per-section teacher yet; when sections define
+  //    SectionClassTeacher / Section.classTeacherId, Class.classTeacherId must not leak siblings.
   const headedClassIds = Array.isArray(staffProfile.headedClasses)
     ? staffProfile.headedClasses.map(hc => hc.id).filter(Boolean)
     : [];
@@ -98,6 +124,8 @@ export async function getTeacherAssignments(schoolId, userId) {
       if (!classesWithSectionClassTeachers.has(id)) {
         wholeClassIds.add(id);
         classTeacherWholeClassIds.add(id);
+      } else if (!classTeacherClassIds.has(id)) {
+        legacyClassTeacherClassIds.add(id);
       }
     }
   }
@@ -124,7 +152,7 @@ export async function getTeacherAssignments(schoolId, userId) {
       for (const cls of candidateClasses) {
         // Several teachers may share a class-level assignment (e.g. LALITHA + DARUN for XI). Class.classTeacherId
         // can only hold one of them, so the teacher's own primary assignment also counts.
-        if (cls.classTeacherId && cls.classTeacherId !== staffProfile.id && cls.id !== legacyPrimary) continue;
+        if (cls.classTeacherId !== staffProfile.id && cls.id !== legacyPrimary && cls.id !== staffProfile.assignedClassId) continue;
         const secs = candidateSections.filter(sec => sec.classId === cls.id);
         if (secs.length === 0) continue;
         if (secs.some(sec => sec.classTeacherId === staffProfile.id)) continue;
@@ -201,6 +229,9 @@ export async function getTeacherAssignments(schoolId, userId) {
       : new Set();
     for (const c of matchingClasses) {
       if (classIdsWithSections.has(c.id)) {
+        if (c.id === primaryAssignedUnitId && !classTeacherClassIds.has(c.id)) {
+          legacyClassTeacherClassIds.add(c.id);
+        } else if (!classTeacherClassIds.has(c.id) && subjectClassIdSet.has(c.id)) {
         if (subjectClassIdSet.has(c.id)) {
           wholeClassIds.add(c.id);
         }
@@ -209,6 +240,34 @@ export async function getTeacherAssignments(schoolId, userId) {
         // The teacher's own primary assignment is a class without sections -> class in-charge.
         // (Classes that only came from subjectClassIds / timetable are NOT in-charge.)
         if (c.id === primaryAssignedUnitId) classTeacherWholeClassIds.add(c.id);
+      }
+    }
+  }
+
+  // Legacy class-level class-teacher assignment for a sectioned class whose sections have
+  // no per-section teacher assigned yet (Section.classTeacherId IS NULL & no SectionClassTeacher rows)
+  if (legacyClassTeacherClassIds.size > 0 && prisma.section?.findMany) {
+    const candidateSections = await prisma.section.findMany({
+      where: {
+        schoolId,
+        classId: { in: Array.from(legacyClassTeacherClassIds) },
+        classTeacherId: null
+      },
+      select: { id: true, classId: true }
+    });
+    const candidateIds = candidateSections.map(s => s.id);
+    const existingSectionLinks = candidateIds.length > 0 && prisma.sectionClassTeacher?.findMany
+      ? await prisma.sectionClassTeacher.findMany({
+        where: { schoolId, sectionId: { in: candidateIds } },
+        select: { sectionId: true }
+      })
+      : [];
+    const sectionsWithJoinRows = new Set(existingSectionLinks.map(l => l.sectionId));
+    for (const sec of candidateSections) {
+      if (!sectionsWithJoinRows.has(sec.id)) {
+        classTeacherSectionIds.add(sec.id);
+        classTeacherClassIds.add(sec.classId);
+        sectionIds.add(sec.id);
       }
     }
   }
@@ -331,14 +390,15 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
     return classes;
   }
 
-  const assignments = await getTeacherAssignments(schoolId, actor.id);
+  const actorUserId = actor?.id || actor?.userId;
+  const assignments = await getTeacherAssignments(schoolId, actorUserId);
   const { staffProfile, classTeacherSectionIds, classTeacherWholeClassIds } = assignments;
   let { wholeClassIds, sectionIds } = assignments;
 
   // Check if teacher is a coordinator (coordinators manage all classes assigned under them)
   const userRoleAssignments = prisma.userRoleAssignment?.findMany
     ? await prisma.userRoleAssignment.findMany({
-      where: { schoolId, userId: actor.id },
+      where: { schoolId, userId: actorUserId },
       include: { schoolRole: true }
     })
     : [];
@@ -411,6 +471,14 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
           classTeacher: {
             select: { id: true, name: true, employeeId: true, designation: true, email: true, phone: true }
           },
+          classTeachers: {
+            select: {
+              staff: {
+                select: { id: true, name: true, employeeId: true, designation: true, email: true, phone: true }
+              }
+            },
+            orderBy: { createdAt: 'asc' }
+          },
           createdAt: true,
           updatedAt: true,
           _count: {
@@ -442,27 +510,28 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
       }
     }
     const classIsWholeTeacher = classTeacherWholeClassIds.has(classRecord.id);
-    for (const sec of classRecord.sections || []) {
-      sec.isClassTeacher = classTeacherSectionIds.has(sec.id) || classIsWholeTeacher;
+    classRecord.sections = (classRecord.sections || []).map((sec) => {
+      const formatted = classRepository.formatSectionTeachers(sec);
+      formatted.isClassTeacher = classTeacherSectionIds.has(formatted.id) || classIsWholeTeacher;
       // Only the class teacher (or a Grade Coordinator) may mark / edit attendance.
       // Subject-only teachers get view-only access.
-      sec.canMarkAttendance = sec.isClassTeacher || isCoordinator;
+      formatted.canMarkAttendance = formatted.isClassTeacher || isCoordinator;
 
-      // Every class teacher of this section (section-level teacher, or all class-level teachers)
-      const names = [];
-      const pushTeacher = (t) => {
-        if (t?.name && !names.some((n) => n.id === t.id || n.name === t.name)) names.push({ id: t.id, name: t.name });
-      };
-      if (classLevelTeachersByClass.sectionOwned.has(sec.id)) {
-        // The section has its own class teacher
-        pushTeacher(sec.classTeacher);
-      } else {
-        // Shared class-level in-charge: everyone assigned to the class
-        (classLevelTeachersByClass.byClass.get(classRecord.id) || []).forEach(pushTeacher);
+      // Merge any legacy class-level shared teachers when section has no explicit teachers yet
+      if (formatted.classTeachers.length === 0 && !classLevelTeachersByClass.sectionOwned.has(formatted.id)) {
+        const shared = [];
+        for (const t of (classLevelTeachersByClass.byClass.get(classRecord.id) || [])) {
+          if (t?.name && !shared.some((n) => n.id === t.id || n.name === t.name)) {
+            shared.push({ id: t.id, name: t.name });
+          }
+        }
+        if (shared.length > 0) {
+          formatted.classTeachers = shared;
+          formatted.classTeacher = formatted.classTeacher || shared[0];
+        }
       }
-      if (names.length === 0 && sec.classTeacher?.name) pushTeacher(sec.classTeacher);
-      sec.classTeachers = names;
-    }
+      return formatted;
+    });
     classRecord.isClassTeacher =
       classIsWholeTeacher ||
       (classRecord.sections || []).some((sec) => sec.isClassTeacher);
@@ -567,8 +636,12 @@ export async function createClass(schoolId, data, actor = null) {
   }
 
   // 2. Verify StaffProfile ownership & active status if provided
-  if (data.classTeacherId) {
-    const staff = await classRepository.findStaffProfileById(schoolId, data.classTeacherId);
+  const requestedTeacherIds = Array.isArray(data.classTeacherIds)
+    ? Array.from(new Set(data.classTeacherIds.filter(Boolean)))
+    : (data.classTeacherId ? [data.classTeacherId] : []);
+
+  for (const teacherId of requestedTeacherIds) {
+    const staff = await classRepository.findStaffProfileById(schoolId, teacherId);
     if (!staff) {
       throw new RelationshipConflictError('Referenced staff profile does not exist in this institution');
     }
@@ -585,29 +658,15 @@ export async function createClass(schoolId, data, actor = null) {
 
   // 4. Atomic creation with optional default section and class teacher sync
   const hasDefaultSection = Boolean(data.defaultSection && data.defaultSection.trim());
+  const primaryTeacherId = requestedTeacherIds[0] || null;
   const created = await prisma.$transaction(async (tx) => {
-    // If a class teacher is assigned to a plain class (no section), clear any prior class assignment.
-    // When a default section is created the teacher becomes THAT section's class teacher instead.
-    if (data.classTeacherId && !hasDefaultSection) {
-      await clearStaffSectionAssignments(tx, schoolId, data.classTeacherId);
-      const staff = await classRepository.findStaffProfileById(schoolId, data.classTeacherId, tx);
-      if (staff?.assignedClassId) {
-        await classRepository.clearClassTeacherOnClass(schoolId, staff.assignedClassId, tx);
-      }
-
-      const prevClass = await classRepository.findClassByClassTeacherId(schoolId, data.classTeacherId, tx);
-      if (prevClass) {
-        await classRepository.clearClassTeacherOnClass(schoolId, prevClass.id, tx);
-      }
-    }
-
     const createdClass = await classRepository.createClass(
       {
         schoolId,
         name: className,
         categoryId: data.categoryId || null,
         gradeLevel: data.gradeLevel !== undefined ? data.gradeLevel : null,
-        classTeacherId: hasDefaultSection ? null : (data.classTeacherId || null)
+        classTeacherId: hasDefaultSection ? null : primaryTeacherId
       },
       tx
     );
@@ -623,11 +682,11 @@ export async function createClass(schoolId, data, actor = null) {
         tx
       );
 
-      if (data.classTeacherId) {
-        await setSectionClassTeacher(tx, schoolId, createdSection.id, data.classTeacherId);
+      if (requestedTeacherIds.length > 0) {
+        await setSectionClassTeachers(tx, schoolId, createdSection.id, requestedTeacherIds);
       }
-    } else if (data.classTeacherId) {
-      await classRepository.updateStaffAssignedClass(schoolId, data.classTeacherId, createdClass.id, tx);
+    } else if (primaryTeacherId) {
+      await classRepository.updateStaffAssignedClass(schoolId, primaryTeacherId, createdClass.id, tx);
     }
 
     return classRepository.findClassById(schoolId, createdClass.id, tx);
@@ -716,8 +775,9 @@ export async function updateClass(schoolId, classId, data, actor = null) {
   }
 
   // 4. Class Teacher validation
-  //    When `sectionId` is supplied the teacher is the class teacher of THAT SECTION only
-  //    (V-A and V-B each have their own). Without it, the legacy whole-class assignment applies.
+  //    When `sectionId` is supplied the teacher(s) are class teachers of THAT SECTION only
+  //    (V-A and V-B each have their own, and multiple teachers can share a section).
+  //    Without `sectionId`, the legacy whole-class assignment applies.
   let targetSection = null;
   if (data.sectionId) {
     targetSection = await classRepository.findSectionById(schoolId, classId, data.sectionId);
@@ -725,9 +785,33 @@ export async function updateClass(schoolId, classId, data, actor = null) {
       throw new NotFoundError('Section');
     }
   }
-  const isSectionTeacherUpdate = Boolean(targetSection) && data.classTeacherId !== undefined;
+  const hasTeacherUpdate = data.classTeacherIds !== undefined || data.classTeacherId !== undefined;
+  const isSectionTeacherUpdate = Boolean(targetSection) && hasTeacherUpdate;
+  const requestedSectionTeacherIds = data.classTeacherIds !== undefined
+    ? Array.from(new Set((data.classTeacherIds || []).filter(Boolean)))
+    : null;
 
-  if (data.classTeacherId !== undefined) {
+  if (isSectionTeacherUpdate && requestedSectionTeacherIds !== null) {
+    for (const teacherId of requestedSectionTeacherIds) {
+      const staff = await classRepository.findStaffProfileById(schoolId, teacherId);
+      if (!staff) {
+        throw new RelationshipConflictError('Referenced staff profile does not exist in this institution');
+      }
+      if (staff.status && staff.status.toLowerCase() !== 'active') {
+        throw new ConflictError('Cannot assign an inactive staff member as class teacher');
+      }
+    }
+
+    const oldIds = Array.isArray(targetSection.classTeachers) && targetSection.classTeachers.length > 0
+      ? targetSection.classTeachers.map((t) => t.id)
+      : (targetSection.classTeacherId ? [targetSection.classTeacherId] : []);
+    const added = requestedSectionTeacherIds.filter((tid) => !oldIds.includes(tid));
+    const removed = oldIds.filter((tid) => !requestedSectionTeacherIds.includes(tid));
+    if (added.length > 0 || removed.length > 0) {
+      modifiedFields.classTeacherIds = { old: oldIds, new: requestedSectionTeacherIds, added, removed };
+      modifiedFields.teacherAction = added.length && removed.length ? 'REASSIGNED' : (added.length ? 'ASSIGNED' : 'REMOVED');
+    }
+  } else if (data.classTeacherId !== undefined) {
     if (data.classTeacherId !== null) {
       const staff = await classRepository.findStaffProfileById(schoolId, data.classTeacherId);
       if (!staff) {
@@ -759,7 +843,13 @@ export async function updateClass(schoolId, classId, data, actor = null) {
   // 5. Execute transactional update with teacher synchronization
   const updated = await prisma.$transaction(async (tx) => {
     if (isSectionTeacherUpdate) {
-      await setSectionClassTeacher(tx, schoolId, targetSection.id, data.classTeacherId || null);
+      if (requestedSectionTeacherIds !== null) {
+        await setSectionClassTeachers(tx, schoolId, targetSection.id, requestedSectionTeacherIds);
+      } else if (data.classTeacherId) {
+        await addSectionClassTeacher(tx, schoolId, targetSection.id, data.classTeacherId);
+      } else {
+        await setSectionClassTeacher(tx, schoolId, targetSection.id, null);
+      }
     } else if (data.classTeacherId !== undefined) {
       const oldTeacherId = existingClass.classTeacherId;
       const newTeacherId = data.classTeacherId;
@@ -842,7 +932,20 @@ export async function deleteClass(schoolId, classId, actor = null) {
         });
       }
 
-      // 2. Clear class teacher links on StaffProfile if any
+      // 2. Clear class teacher links on StaffProfile & SectionClassTeacher if any
+      const classSectionLinks = tx.sectionClassTeacher?.findMany
+        ? await tx.sectionClassTeacher.findMany({
+          where: { schoolId, section: { classId } },
+          select: { staffId: true }
+        })
+        : [];
+      const affectedStaffIds = Array.from(new Set(classSectionLinks.map((l) => l.staffId).filter(Boolean)));
+      if (tx.sectionClassTeacher?.deleteMany && affectedStaffIds.length > 0) {
+        await tx.sectionClassTeacher.deleteMany({
+          where: { schoolId, section: { classId } }
+        });
+      }
+
       if (tx.staffProfile?.updateMany) {
         await tx.staffProfile.updateMany({
           where: { schoolId, assignedClassId: classId },
@@ -853,6 +956,9 @@ export async function deleteClass(schoolId, classId, actor = null) {
       if (existingClass.classTeacherId) {
         await classRepository.updateStaffAssignedClass(schoolId, existingClass.classTeacherId, null, tx);
       }
+
+      // 7. Delete child sections (will happen below), first note affectedStaffIds to re-sync after sections are gone
+      // Re-sync affected staff after deleting sections below
 
       // 3. Clean up exam assessment grades & assessments for this class
       if (tx.assessmentGrade?.deleteMany) {
@@ -940,6 +1046,10 @@ export async function deleteClass(schoolId, classId, actor = null) {
 
       // 7. Delete child sections
       await classRepository.deleteSectionsByClassId(schoolId, classId, tx);
+
+      for (const sid of affectedStaffIds) {
+        await syncStaffLegacyAssignments(tx, schoolId, sid);
+      }
 
       // 8. Delete the class
       await classRepository.deleteClass(schoolId, classId, tx);
@@ -1172,8 +1282,13 @@ export async function deleteSection(schoolId, classId, sectionId, actor = null) 
         });
       }
 
-      // 5. Release the section's class teacher (clears their assignment + re-syncs class head teacher)
-      if (section.classTeacherId && tx.section?.findFirst) {
+      // 5. Release all of the section's class teachers (re-syncs their legacy assignments + class head teacher)
+      const hasSectionLinks = Boolean(
+        section.classTeacherId || (Array.isArray(section.classTeachers) && section.classTeachers.length > 0)
+      );
+      if (hasSectionLinks && tx.sectionClassTeacher?.findMany) {
+        await setSectionClassTeachers(tx, schoolId, sectionId, []);
+      } else if (section.classTeacherId && tx.section?.findFirst) {
         await setSectionClassTeacher(tx, schoolId, sectionId, null);
       }
 

@@ -96,6 +96,14 @@ export const normalizeAuthUser = (backendUser) => {
     schoolEmail: backendUser.school?.email || null,
     assignedClassId: backendUser.staffProfile?.assignedClassId || null,
     assignedClass: backendUser.staffProfile?.assignedClass || null,
+    assignedSectionIds: Array.isArray(backendUser.staffProfile?.sectionClassTeacherLinks) && backendUser.staffProfile.sectionClassTeacherLinks.length > 0
+      ? backendUser.staffProfile.sectionClassTeacherLinks.map(l => l.sectionId).filter(Boolean)
+      : (Array.isArray(backendUser.staffProfile?.customData?.assignments?.assignedSectionIds)
+        ? backendUser.staffProfile.customData.assignments.assignedSectionIds
+        : []),
+    headedSections: Array.isArray(backendUser.staffProfile?.sectionClassTeacherLinks)
+      ? backendUser.staffProfile.sectionClassTeacherLinks.map(l => l.section).filter(Boolean)
+      : [],
     employeeId: backendUser.staffProfile?.employeeId || null,
     designation: backendUser.staffProfile?.designation || null,
     phone: backendUser.staffProfile?.phone || null,

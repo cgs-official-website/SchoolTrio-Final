@@ -345,18 +345,23 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   }
   const schedule = formatScheduleGrid(periods);
 
-  // Class teacher of the requested section (falls back to the class-level teacher)
-  const sectionTeacher = targetSection
-    ? await timetableRepository.findSectionClassTeacher(schoolId, targetSection.id)
-    : null;
+  // Class teachers of the requested section (falls back to the class-level teacher)
+  const sectionTeachers = targetSection
+    ? await timetableRepository.findSectionClassTeachers(schoolId, targetSection.id)
+    : [];
+  const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
+  const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
 
   return {
     classId: targetClass.id,
     className: targetClass.name,
     sectionId: targetSection?.id || null,
     sectionName: targetSection?.name || null,
-    classTeacherId: sectionTeacher?.id || targetClass.classTeacherId || null,
-    classTeacherName: sectionTeacher?.name || targetClass.classTeacher?.name || null,
+    classTeachers,
+    classTeacherId: classTeachers[0]?.id || targetClass.classTeacherId || null,
+    classTeacherName: classTeachers.length > 0
+      ? classTeachers.map((t) => t.name).filter(Boolean).join(', ')
+      : (targetClass.classTeacher?.name || null),
     schedule,
     periods: periods.map(formatPeriod)
   };
@@ -863,13 +868,22 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
 
   const schedule = formatScheduleGrid(visiblePeriods);
 
+  const sectionTeachers = targetSection
+    ? await timetableRepository.findSectionClassTeachers(schoolId, targetSection.id)
+    : [];
+  const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
+  const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
+
   return {
     classId: targetClass.id,
     className: targetClass.name,
     sectionId: targetSection?.id || null,
     sectionName: targetSection?.name || null,
-    classTeacherId: targetClass.classTeacherId || null,
-    classTeacherName: targetClass.classTeacher?.name || null,
+    classTeachers,
+    classTeacherId: classTeachers[0]?.id || targetClass.classTeacherId || null,
+    classTeacherName: classTeachers.length > 0
+      ? classTeachers.map((t) => t.name).filter(Boolean).join(', ')
+      : (targetClass.classTeacher?.name || null),
     schedule,
     periods: visiblePeriods.map(formatPeriod)
   };
@@ -902,13 +916,12 @@ export async function getMySchedule(schoolId, actor) {
     if (!unitMap.has(key)) unitMap.set(key, { key, ...u });
   };
 
-  // Source of truth: Section.classTeacherId
-  // Use the same class-teacher scope as the dashboard / attendance (covers section-level AND
-  // class-level assignments such as "XI - A, XI - B (CLASS)").
+  // Source of truth: SectionClassTeacher join table via getTeacherAssignments()
+  // (covers section-level co-teachers AND class-level unsplit assignments such as "XI - A, XI - B").
   const scope = await getTeacherAssignments(schoolId, actor?.id || actor?.userId);
   const headedSectionIds = Array.from(scope?.classTeacherSectionIds || []);
-  const headedSections = (await timetableRepository.findSectionsByIds(schoolId, headedSectionIds)) || [];
-  for (const sec of headedSections) {
+  const headedSectionRecords = (await timetableRepository.findSectionsByIds(schoolId, headedSectionIds)) || [];
+  for (const sec of headedSectionRecords) {
     addUnit({
       classId: sec.classId,
       className: sec.class?.name || null,
@@ -935,7 +948,7 @@ export async function getMySchedule(schoolId, actor) {
         sectionId: legacySection.id,
         sectionName: legacySection.name || null
       });
-    } else if (headedSections.length === 0) {
+    } else if (headedSectionRecords.length === 0) {
       // Class without sections (or legacy whole-class assignment)
       addUnit({
         classId: teacherProfile.assignedClassId,
@@ -972,12 +985,25 @@ export async function getMySchedule(schoolId, actor) {
       : (periodsByClass.get(primaryUnit.classId) || []))
     : [];
 
+  const headedSections = classUnits
+    .filter((u) => u.sectionId)
+    .map((u) => ({
+      sectionId: u.sectionId,
+      sectionName: u.sectionName,
+      classId: u.classId,
+      className: u.className,
+      label: u.className ? `${u.className} - Section ${u.sectionName}` : u.sectionName,
+      classSchedule: classSchedulesByUnit[u.key],
+      classPeriods: classPeriodsByUnit[u.key]
+    }));
+
   return {
     teacherId: teacherProfile.id,
     teacherName: teacherProfile.name,
     isClassTeacher: classUnits.length > 0,
     assignedClassId: primaryUnit?.classId || teacherProfile.assignedClassId || null,
     assignedClassName: primaryUnit?.className || teacherProfile.assignedClass?.name || null,
+    headedSections,
     subjectSchedule: formatScheduleGrid(subjectPeriods),
     // Backward compatible: the primary class's timetable
     classSchedule: formatScheduleGrid(primaryPeriods),

@@ -34,4 +34,9 @@ describe('Teacher Class Dashboard (ClassRoster) - Multi-Class Selection & Studen
     expect(fileContent).toContain('const activeSectionName = sectionId');
     expect(fileContent).toContain('classDetails?.sections?.find((s) => s.id === sectionId)?.name');
   });
+
+  it('displays all co-class-teachers comma-separated for the active section', () => {
+    expect(fileContent).toContain('classTeachers');
+    expect(fileContent).toContain(".join(', ')");
+  });
 });

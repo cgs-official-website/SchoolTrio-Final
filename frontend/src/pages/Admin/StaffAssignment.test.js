@@ -133,6 +133,22 @@ describe('BUG-002: Frontend Staff Assignment Stale Subject ID Fix & Regression T
       // Both subjects remain intact regardless of class associations
       expect(payload.assignedSubjectIds).toEqual([validSubject1.id, validSubject2.id]);
     });
+
+    it('supports multiple section IDs in assignedSectionIds while preserving assignedClassId primary fallback', () => {
+      const payload = sanitizeAssignmentPayload(
+        [validSubject1.id],
+        authoritativeSubjects,
+        ['sec-11a'],
+        ['sec-11a', 'sec-11b', 'sec-11a']
+      );
+
+      expect(payload).toEqual({
+        assignedClassId: 'sec-11a',
+        assignedSectionIds: ['sec-11a', 'sec-11b'],
+        assignedSubjectIds: [validSubject1.id],
+        subjectClassIds: ['sec-11a']
+      });
+    });
   });
 
   describe('3. StaffAssignment.jsx Lifecycle & Tenant Isolation Static Guarantees', () => {

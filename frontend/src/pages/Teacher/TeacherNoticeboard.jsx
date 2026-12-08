@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { NoticeCategoryBadges, NoticeAttachments } from '../../components/NoticeMeta';
+import { NoticeCategoryBadges, NoticeAttachments, NoticeClassSectionBadge } from '../../components/NoticeMeta';
 import { useAuth } from '../../context/AuthContext';
 import { noticesApi } from '../../api/notices';
-import { listClasses } from '../../api/classes';
+import { listClasses, listMyClasses } from '../../api/classes';
 import { listStudents } from '../../api/students';
 import {
   LuBell as Bell,
@@ -21,7 +21,17 @@ import ConfirmModal from '../../components/ConfirmModal';
 import { notifyDataChanged } from '../../utils/liveData.js';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
-import { useTeacherScope } from '../../hooks/useTeacherScope';
+import { flattenClassesWithSections } from '../../utils/classSorting';
+
+function formatUnitDisplay(unit) {
+  if (!unit) return '';
+  const className = (unit.className || unit.name || '').toString().trim();
+  const secName = (unit.sectionName || unit.section || '').toString().replace(/^(section|sec)\s+/i, '').trim();
+  if (className && secName) {
+    return `${className} - ${secName}`;
+  }
+  return unit.label || className;
+}
 
 export default function TeacherNoticeboard() {
   const { userProfile, currentUser } = useAuth();
@@ -34,15 +44,6 @@ export default function TeacherNoticeboard() {
     isUnrestricted,
     systemRole
   } = usePermissions();
-  const {
-    loading: scopeLoading,
-    units: scopeUnits,
-    unit: activeScopeUnit,
-    classId: scopedClassId,
-    sectionId: scopedSectionId,
-    isClassTeacher,
-    setUnitKey
-  } = useTeacherScope();
   const hasCreatePermission = canCreate('noticeboard');
   const hasEditPermission = canEdit('noticeboard');
   const hasDeletePermission = canDelete('noticeboard');
@@ -54,22 +55,72 @@ export default function TeacherNoticeboard() {
     ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ADMIN'].includes(normalizedRole) ||
     userProfile?.loginPanel === 'admin'
   );
-  const classTeacherUnits = (scopeUnits || []).filter(
-    (u) => isAdminActor || u.rawSection?.isClassTeacher === true || u.rawClass?.isClassTeacher === true
+  const schoolId = userProfile?.schoolId;
+  const [assignedUnits, setAssignedUnits] = useState([]);
+  const [loadingAssignedUnits, setLoadingAssignedUnits] = useState(true);
+  const [selectedUnitKey, setSelectedUnitKey] = useState('');
+
+  useEffect(() => {
+    if (!schoolId) {
+      setAssignedUnits([]);
+      setLoadingAssignedUnits(false);
+      return;
+    }
+    let isCancelled = false;
+    setLoadingAssignedUnits(true);
+    listMyClasses()
+      .then((res) => {
+        if (isCancelled) return;
+        const rawClasses = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        const units = flattenClassesWithSections(rawClasses).map((u) => ({
+          ...u,
+          isClassTeacher: Boolean(u.rawSection ? u.rawSection.isClassTeacher : u.rawClass?.isClassTeacher)
+        }));
+        setAssignedUnits(units);
+        setSelectedUnitKey((prev) => {
+          if (prev === 'all' && units.length > 1) return 'all';
+          if (prev && units.some((u) => u.key === prev)) return prev;
+          if (units.length > 1) return 'all';
+          return units[0]?.key || '';
+        });
+      })
+      .catch((err) => {
+        console.error('Error fetching assigned classes for notices:', err);
+        if (!isCancelled) setAssignedUnits([]);
+      })
+      .finally(() => {
+        if (!isCancelled) setLoadingAssignedUnits(false);
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [schoolId]);
+
+  const activeUnit = selectedUnitKey === 'all'
+    ? null
+    : (assignedUnits.find((u) => u.key === selectedUnitKey) || assignedUnits.find((u) => u.isClassTeacher) || assignedUnits[0] || null);
+  const classTeacherUnits = assignedUnits.filter((u) => u.isClassTeacher === true);
+  const modalClassUnits = isAdminActor && classTeacherUnits.length === 0 ? assignedUnits : classTeacherUnits;
+  const canManageClassNotice = isAdminActor || (
+    selectedUnitKey === 'all'
+      ? classTeacherUnits.length > 0
+      : Boolean(activeUnit?.isClassTeacher)
   );
-  const canManageClassNotice = isAdminActor || (isClassTeacher === true && Boolean(activeScopeUnit));
-  const classId = canManageClassNotice ? (activeScopeUnit?.classId || scopedClassId || null) : null;
-  const sectionId = canManageClassNotice ? (activeScopeUnit?.sectionId || scopedSectionId || null) : null;
+  const classId = loadingAssignedUnits || selectedUnitKey === 'all' ? null : (activeUnit?.classId || null);
+  const sectionId = loadingAssignedUnits || selectedUnitKey === 'all' ? null : (activeUnit?.sectionId || null);
 
   const [activeTab, setActiveTab] = useState('global');
   const [globalNotices, setGlobalNotices] = useState([]);
   const [classNotices, setClassNotices] = useState([]);
   const [classesMap, setClassesMap] = useState({});
   const [sectionsMap, setSectionsMap] = useState({});
-  const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
 
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [noticeUnitKey, setNoticeUnitKey] = useState('');
+  const [modalClassError, setModalClassError] = useState('');
+  const [modalStudents, setModalStudents] = useState([]);
   const [showViewersModal, setShowViewersModal] = useState(false);
   const [selectedViewers, setSelectedViewers] = useState([]);
   const [creating, setCreating] = useState(false);
@@ -100,10 +151,10 @@ export default function TeacherNoticeboard() {
 
   // Fetch notices from REST API
   const fetchNotices = useCallback(async () => {
-    if (activeTab === 'class' && scopeLoading) {
+    if (activeTab === 'class' && loadingAssignedUnits) {
       return;
     }
-    if (activeTab === 'class' && (!canManageClassNotice || (!isAdminActor && !classId))) {
+    if (activeTab === 'class' && !isAdminActor && assignedUnits.length === 0) {
       setClassNotices([]);
       setLoading(false);
       return;
@@ -120,6 +171,9 @@ export default function TeacherNoticeboard() {
         if (classId) {
           queryParams.classId = classId;
         }
+        if (sectionId) {
+          queryParams.sectionId = sectionId;
+        }
         const res = await noticesApi.listNotices(queryParams);
         const notices = res.data || [];
         setClassNotices(notices);
@@ -131,7 +185,7 @@ export default function TeacherNoticeboard() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, scopeLoading, canManageClassNotice, isAdminActor, classId, markUnreadAsViewed]);
+  }, [activeTab, loadingAssignedUnits, isAdminActor, assignedUnits.length, classId, sectionId, markUnreadAsViewed]);
 
   // Load classes from REST API for ID-to-name lookup
   useEffect(() => {
@@ -169,33 +223,39 @@ export default function TeacherNoticeboard() {
     };
   }, []);
 
-  // Load students for assigned class from REST API (for specific parents target selection)
+  const selectedModalUnit = modalClassUnits.find((u) => u.key === noticeUnitKey) || null;
+  const modalUnitClassId = selectedModalUnit?.classId || null;
+  const modalUnitSectionId = selectedModalUnit?.sectionId || null;
+
+  // Load students for the class/section selected inside the Create / Edit Class Notice modal
   useEffect(() => {
     let isMounted = true;
-    async function loadStudents() {
-      if (!canManageClassNotice || !classId) {
-        setStudents([]);
+    async function loadModalStudents() {
+      if (!showCreateModal || !modalUnitClassId) {
+        setModalStudents([]);
         return;
       }
       try {
         const res = await listStudents({
-          classId,
-          ...(sectionId ? { sectionId } : {}),
+          classId: modalUnitClassId,
+          ...(modalUnitSectionId ? { sectionId: modalUnitSectionId } : {}),
           limit: 100
         });
-        if (isMounted && res.data) {
-          const sorted = [...res.data].sort((a, b) => (a.firstName || '').localeCompare(b.firstName || ''));
-          setStudents(sorted);
+        if (isMounted) {
+          const list = Array.isArray(res?.data) ? res.data : [];
+          const sorted = [...list].sort((a, b) => (a.firstName || '').localeCompare(b.firstName || ''));
+          setModalStudents(sorted);
         }
       } catch (err) {
-        console.error('Failed to load students for class:', err);
+        console.error('Failed to load students for modal class/section:', err);
+        if (isMounted) setModalStudents([]);
       }
     }
-    loadStudents();
+    loadModalStudents();
     return () => {
       isMounted = false;
     };
-  }, [canManageClassNotice, classId, sectionId]);
+  }, [showCreateModal, modalUnitClassId, modalUnitSectionId]);
 
   // Refetch notices on tab or class changes
   useEffect(() => {
@@ -212,13 +272,15 @@ export default function TeacherNoticeboard() {
       return;
     }
     if (!canManageClassNotice) {
-      toast.error('Only class teachers can create class notices.');
+      toast.error('Only class teachers can create or edit class notices.');
       return;
     }
-    if (!classId) {
-      toast.error('You must be assigned to a class to create a class notice.');
+    if (!selectedModalUnit || !selectedModalUnit.classId) {
+      setModalClassError('Please select a class / section.');
+      toast.error('Please select a class / section.');
       return;
     }
+    setModalClassError('');
 
     setCreating(true);
     try {
@@ -226,6 +288,9 @@ export default function TeacherNoticeboard() {
         const updatePayload = {
           title: newNotice.title,
           content: newNotice.message,
+          type: 'class',
+          classId: selectedModalUnit.classId,
+          sectionId: selectedModalUnit.sectionId || null,
           audience: newNotice.audience,
           priority: newNotice.priority,
           targetStudentIds: newNotice.audience === 'specific_parents' ? newNotice.targetStudentIds : []
@@ -238,7 +303,8 @@ export default function TeacherNoticeboard() {
           title: newNotice.title,
           content: newNotice.message,
           type: 'class',
-          classId: classId,
+          classId: selectedModalUnit.classId,
+          sectionId: selectedModalUnit.sectionId || null,
           audience: newNotice.audience,
           priority: newNotice.priority,
           targetStudentIds: newNotice.audience === 'specific_parents' ? newNotice.targetStudentIds : []
@@ -262,6 +328,11 @@ export default function TeacherNoticeboard() {
 
   const openEditModal = (notice) => {
     setEditingNotice(notice);
+    setModalClassError('');
+    const matched = modalClassUnits.find(
+      (u) => u.classId === notice.classId && (u.sectionId || null) === (notice.sectionId || null)
+    ) || (modalClassUnits.length === 1 ? modalClassUnits[0] : null);
+    setNoticeUnitKey(matched?.key || '');
     setNewNotice({
       title: notice.title || '',
       message: notice.content || notice.message || '',
@@ -307,32 +378,19 @@ export default function TeacherNoticeboard() {
         </div>
 
         {activeTab === 'class' && hasCreatePermission && canManageClassNotice && (
-          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-            {classTeacherUnits.length > 1 && (
-              <select
-                aria-label="Select Assigned Class"
-                value={activeScopeUnit?.key || ''}
-                onChange={(e) => setUnitKey(e.target.value)}
-                className="px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-sm text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none"
-              >
-                {classTeacherUnits.map((u) => (
-                  <option key={u.key} value={u.key}>
-                    {u.label}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              onClick={() => {
-                setEditingNotice(null);
-                setNewNotice({ title: '', message: '', audience: 'parents', priority: 'normal', targetStudentIds: [] });
-                setShowCreateModal(true);
-              }}
-              className="w-full sm:w-auto justify-center px-5 py-2.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
-            >
-              <Plus size={20} /> Create Class Notice
-            </button>
-          </div>
+          <button
+            onClick={() => {
+              setEditingNotice(null);
+              setModalClassError('');
+              setNewNotice({ title: '', message: '', audience: 'parents', priority: 'normal', targetStudentIds: [] });
+              const defaultUnit = modalClassUnits.length === 1 ? modalClassUnits[0] : null;
+              setNoticeUnitKey(defaultUnit?.key || '');
+              setShowCreateModal(true);
+            }}
+            className="w-full sm:w-auto justify-center px-5 py-2.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
+          >
+            <Plus size={20} /> Create Class Notice
+          </button>
         )}
       </div>
 
@@ -351,6 +409,32 @@ export default function TeacherNoticeboard() {
         </button>
       </div>
 
+      {activeTab === 'class' && assignedUnits.length > 0 && (
+        <div className="mb-6 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+          <label
+            htmlFor="teacher-notice-class-select"
+            className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0"
+          >
+            Class / Section
+          </label>
+          <select
+            id="teacher-notice-class-select"
+            value={selectedUnitKey === 'all' ? 'all' : (activeUnit?.key || '')}
+            onChange={(e) => setSelectedUnitKey(e.target.value)}
+            className="w-full sm:w-72 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+          >
+            {assignedUnits.length > 1 && (
+              <option value="all">All Classes / Sections</option>
+            )}
+            {assignedUnits.map((u) => (
+              <option key={u.key} value={u.key}>
+                {formatUnitDisplay(u)}{u.isClassTeacher ? ' (Class Teacher)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex justify-center items-center h-48">
           <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
@@ -366,7 +450,7 @@ export default function TeacherNoticeboard() {
                   ? "You're all caught up!"
                   : canManageClassNotice
                     ? 'Create your first notice for your class.'
-                    : 'Class notices are only available to the assigned class teacher.'}
+                    : 'No notices for this class yet.'}
               </p>
             </div>
           ) : (
@@ -392,8 +476,8 @@ export default function TeacherNoticeboard() {
                         )}
                         <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
                           <Users size={14} /> To: {notice.audience === 'specific_parents' ? `Selected Parents (${notice.targetStudentIds?.length || 0})` : (notice.audience || 'all').replace('_', ' & ')}
-                          {activeTab === 'class' && notice.classId ? ` (Class: ${classesMap[notice.classId] || notice.className || notice.classId})` : ''}
                         </span>
+                        <NoticeClassSectionBadge notice={notice} classesMap={classesMap} sectionsMap={sectionsMap} />
                         <NoticeCategoryBadges notice={notice} />
                         <span className="text-sm font-medium text-slate-400 dark:text-slate-300">
                           {notice.createdAt ? new Date(notice.createdAt).toLocaleString(undefined, {
@@ -495,6 +579,38 @@ export default function TeacherNoticeboard() {
                   ></textarea>
                 </div>
 
+                <div>
+                  <label
+                    htmlFor="modal-notice-class-select"
+                    className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1"
+                  >
+                    Class / Section *
+                  </label>
+                  <select
+                    id="modal-notice-class-select"
+                    value={noticeUnitKey}
+                    disabled={modalClassUnits.length === 1 && !isAdminActor}
+                    onChange={(e) => {
+                      setNoticeUnitKey(e.target.value);
+                      setModalClassError('');
+                      setNewNotice((prev) => ({ ...prev, targetStudentIds: [] }));
+                    }}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium disabled:opacity-75"
+                  >
+                    {(modalClassUnits.length === 0 || modalClassUnits.length > 1 || (editingNotice && !noticeUnitKey)) && (
+                      <option value="">-- Select Class / Section --</option>
+                    )}
+                    {modalClassUnits.map((u) => (
+                      <option key={u.key} value={u.key}>
+                        {formatUnitDisplay(u)}
+                      </option>
+                    ))}
+                  </select>
+                  {modalClassError && (
+                    <p className="text-xs font-medium text-red-600 mt-1">{modalClassError}</p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div>
                     <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Target Audience</label>
@@ -527,7 +643,7 @@ export default function TeacherNoticeboard() {
                   <div className="bg-slate-50 dark:bg-slate-800 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
                     <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Select Students (Parents of these students will receive the notice)</label>
                     <div className="max-h-48 overflow-y-auto custom-scrollbar bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 p-2 space-y-1">
-                      {students.map((student) => (
+                      {modalStudents.map((student) => (
                         <label key={student.id} className="flex items-center gap-3 p-2 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer transition-colors">
                           <input
                             type="checkbox"
@@ -544,7 +660,7 @@ export default function TeacherNoticeboard() {
                           <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{student.firstName} {student.lastName}</span>
                         </label>
                       ))}
-                      {students.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400 p-2">No students found in this class.</p>}
+                      {modalStudents.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400 p-2">No students found in this section.</p>}
                     </div>
                   </div>
                 )}

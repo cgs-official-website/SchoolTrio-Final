@@ -43,9 +43,14 @@ export function getTeacherAssignedClassIds(profile) {
   if (!profile) return [];
   const custom = profile.customData || {};
   const assignments = custom.assignments || {};
+  const joinedClassIds = Array.isArray(profile.sectionClassTeacherLinks)
+    ? profile.sectionClassTeacherLinks.map(l => l.section?.classId).filter(Boolean)
+    : [];
   const list = [
     profile.assignedClassId,
     assignments.assignedClassId,
+    ...joinedClassIds,
+    ...(Array.isArray(assignments.assignedSectionIds) ? assignments.assignedSectionIds : []),
     ...(Array.isArray(assignments.subjectClassIds) ? assignments.subjectClassIds : []),
     ...(Array.isArray(custom.subjectClassIds) ? custom.subjectClassIds : []),
     ...(Array.isArray(profile.subjectClassIds) ? profile.subjectClassIds : [])
@@ -60,7 +65,9 @@ export function isClassTeacherOf(profile, classId) {
   if (!profile || !classId) return false;
   if (profile.assignedClassId === classId) return true;
   if (profile.customData?.assignments?.assignedClassId === classId) return true;
+  if (Array.isArray(profile.customData?.assignments?.assignedSectionIds) && profile.customData.assignments.assignedSectionIds.includes(classId)) return true;
   if (Array.isArray(profile.headedClasses) && profile.headedClasses.some(c => c.id === classId)) return true;
+  if (Array.isArray(profile.sectionClassTeacherLinks) && profile.sectionClassTeacherLinks.some(l => l.section?.classId === classId || l.sectionId === classId)) return true;
   return false;
 }
 

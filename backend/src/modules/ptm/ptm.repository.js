@@ -104,6 +104,20 @@ export async function findStaffProfileByUserId(schoolId, userId, tx = prisma) {
           id: true,
           classId: true
         }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              id: true,
+              classId: true
+            }
+          }
+        },
+        orderBy: {
+          createdAt: 'asc'
+        }
       }
     }
   });
@@ -145,6 +159,20 @@ export async function findStaffProfileById(schoolId, staffProfileId, tx = prisma
         select: {
           id: true,
           classId: true
+        }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              id: true,
+              classId: true
+            }
+          }
+        },
+        orderBy: {
+          createdAt: 'asc'
         }
       }
     }
@@ -455,7 +483,7 @@ export async function updateAppointment(schoolId, id, data, tx = prisma) {
  * Builds where filter for teacher appointment listing.
  */
 function buildTeacherWhereClause(schoolId, filters) {
-  const { teacherId, classId, sectionId, date, tab, status, todayStr } = filters;
+  const { teacherId, classId, classIds, date, tab, status, todayStr } = filters;
   const where = { schoolId };
 
   if (teacherId) {
@@ -464,6 +492,8 @@ function buildTeacherWhereClause(schoolId, filters) {
 
   if (classId) {
     where.classId = classId;
+  } else if (Array.isArray(classIds) && classIds.length > 0) {
+    where.classId = { in: classIds };
   }
 
   if (sectionId) {

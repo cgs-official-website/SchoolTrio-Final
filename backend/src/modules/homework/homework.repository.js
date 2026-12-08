@@ -147,6 +147,17 @@ export async function findStaffProfileByUserId(schoolId, userId, tx = prisma) {
         select: {
           id: true
         }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              id: true,
+              classId: true
+            }
+          }
+        }
       }
     }
   });

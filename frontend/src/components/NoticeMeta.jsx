@@ -1,5 +1,46 @@
 import React from 'react';
-import { LuTag as Tag, LuPaperclip as Paperclip, LuFileText as FileText } from 'react-icons/lu';
+import { LuTag as Tag, LuPaperclip as Paperclip, LuFileText as FileText, LuGraduationCap as GraduationCap } from 'react-icons/lu';
+
+/** Formats a notice's class + section target (e.g. "11 - A" or "Class 11 - A"). */
+export function formatNoticeClassSectionLabel(notice, classesMap = {}, sectionsMap = {}) {
+    if (!notice?.classId && !notice?.className) return '';
+    const rawClass = (notice.className || classesMap[notice.classId] || '').toString().trim();
+    const rawSection = (notice.sectionName || (notice.sectionId ? sectionsMap[notice.sectionId] : '') || '').toString().trim();
+    const cleanSection = rawSection.replace(/^(section|sec)\s+/i, '').trim();
+
+    if (rawClass && cleanSection) {
+        const cleanClassLower = rawClass.toLowerCase();
+        const secLower = cleanSection.toLowerCase();
+        if (
+            cleanClassLower.endsWith(`- ${secLower}`) ||
+            cleanClassLower.endsWith(`-${secLower}`) ||
+            cleanClassLower.endsWith(`section ${secLower}`)
+        ) {
+            return rawClass;
+        }
+        return `${rawClass} - ${cleanSection}`;
+    }
+
+    if (notice.classId && notice.sectionId && classesMap[`${notice.classId}:${notice.sectionId}`]) {
+        return classesMap[`${notice.classId}:${notice.sectionId}`].replace(/-([^-]+)$/, ' - $1');
+    }
+
+    return rawClass || notice.classId || '';
+}
+
+/** Class / Section badge (above the title) */
+export function NoticeClassSectionBadge({ notice, classesMap = {}, sectionsMap = {} }) {
+    const label = formatNoticeClassSectionLabel(notice, classesMap, sectionsMap);
+    if (!label) return null;
+    return (
+        <span
+            data-testid="notice-class-section-badge"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-primary-50 text-primary-700 dark:bg-primary-950/50 dark:text-primary-300 border border-primary-200/70 dark:border-primary-800/60"
+        >
+            <GraduationCap size={13} /> {label}
+        </span>
+    );
+}
 
 /** Category badges (above the title) */
 export function NoticeCategoryBadges({ notice }) {
