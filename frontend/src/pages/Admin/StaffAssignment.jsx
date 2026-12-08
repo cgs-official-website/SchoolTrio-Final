@@ -408,6 +408,62 @@ export function normalizeSubjectUnitIds(ids = [], classes = []) {
   return Array.from(out);
 }
 
+/**
+ * Class-incharge helpers (Staff Directory "Class Incharge" -> class filter).
+ *
+ * Source of truth: Section.classTeacherId (one class teacher per SECTION) returned by the
+ * classes API. For classes that have no sections the class-level classTeacherId is used.
+ * Fallback: the staff directory assignment (assignedClassId = section id or class id) for
+ * staff that do not appear in any section/class teacher slot.
+ *
+ * @returns {Map<string, Set<string>>} staffId -> set of CLASS ids the staff is incharge of
+ */
+export function buildClassInchargeIndex(classes = []) {
+  const index = new Map();
+  const add = (staffId, classId) => {
+    if (!staffId || !classId) return;
+    if (!index.has(staffId)) index.set(staffId, new Set());
+    index.get(staffId).add(classId);
+  };
+  (classes || []).forEach(c => {
+    const sections = Array.isArray(c.sections) ? c.sections : [];
+    if (sections.length > 0) {
+      sections.forEach(sec => {
+        if (sec && typeof sec === 'object') add(sec.classTeacherId || sec.classTeacher?.id, c.id);
+      });
+    } else {
+      add(c.classTeacherId || c.classTeacher?.id, c.id);
+    }
+  });
+  return index;
+}
+
+/**
+ * True when `member` is the class incharge (class teacher) of any section of `classId`.
+ */
+export function isClassInchargeOf(member, classId, classes = [], inchargeIndex = null) {
+  if (!member || !classId) return false;
+  const index = inchargeIndex || buildClassInchargeIndex(classes);
+  if (index.has(member.id)) return index.get(member.id).has(classId);
+
+  // Fallback: directory assignment (section id, or class id for section-less classes)
+  const assigned = member.assignedClassId || member.assignments?.assignedClassId;
+  if (!assigned) return false;
+  const cls = (classes || []).find(c => c.id === classId);
+  if (!cls) return false;
+  if (cls.id === assigned) return true;
+  return Array.isArray(cls.sections) && cls.sections.some(sec => sec && sec.id === assigned);
+}
+
+/**
+ * True when `member` is incharge of at least one class/section.
+ */
+export function isAnyClassIncharge(member, classes = [], inchargeIndex = null) {
+  if (!member) return false;
+  const index = inchargeIndex || buildClassInchargeIndex(classes);
+  return index.has(member.id);
+}
+
 export default function StaffAssignment() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
@@ -646,6 +702,7 @@ export default function StaffAssignment() {
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [staffTypeFilter, setStaffTypeFilter] = useState('all');
+  const [classFilter, setClassFilter] = useState('all'); // class id, only used with the "Class Incharge" role
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
   const filterDropdownRef = useRef(null);
   const activeTabRef = useRef(null);
@@ -673,6 +730,7 @@ export default function StaffAssignment() {
     setSelectedSubjectClassIds([]);
     setSelectedSubjectIds([]);
     setAssignModalOpen(false);
+    setClassFilter('all');
   }, [schoolId]);
 
   const fetchStaffData = useCallback(async () => {
@@ -804,9 +862,9 @@ export default function StaffAssignment() {
     setSelectedSubjectIds([]);
   };
 
-    const openAssignModal = (staffMember) => {
-      setSelectedStaff(staffMember);
-      setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
+  const openAssignModal = (staffMember) => {
+    setSelectedStaff(staffMember);
+    setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
 
     const rawIds = Array.isArray(staffMember.subjectClassIds)
       ? staffMember.subjectClassIds
@@ -1709,17 +1767,43 @@ export default function StaffAssignment() {
     toast.success("Staff directory exported successfully!");
   };
 
+  // Class-incharge lookup built from the real classes/sections data
+  const classInchargeIndex = useMemo(() => buildClassInchargeIndex(classes), [classes]);
+  const isClassInchargeRole = staffTypeFilter === 'class-incharge' || roleFilter === 'Class Incharge';
+  const selectedFilterClass = isClassInchargeRole && classFilter !== 'all'
+    ? classes.find(c => c.id === classFilter) || null
+    : null;
+
   const filteredStaff = staff.filter(member => {
     const name = member.name || `${member.firstName} ${member.lastName}`;
     const matchesSearch = name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (member.email && member.email.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchesRole = roleFilter === 'all' ||
-      (member.roles || [member.role || 'Staffs']).includes(roleFilter);
+    let matchesRole;
+    if (staffTypeFilter === 'class-incharge') {
+      matchesRole = roleFilter === 'all' || (member.roles || [member.role || 'Staffs']).includes(roleFilter) || roleFilter === 'Class Incharge';
+    } else if (isClassInchargeRole) {
+      if (selectedFilterClass) {
+        // Specific class chosen -> only that class's incharges (all its sections, e.g. IX A & IX B)
+        matchesRole = isClassInchargeOf(member, selectedFilterClass.id, classes, classInchargeIndex);
+      } else {
+        // All classes -> anyone holding the role OR heading any section
+        matchesRole = (member.roles || [member.role || 'Staffs']).includes(roleFilter) ||
+          isAnyClassIncharge(member, classes, classInchargeIndex);
+      }
+    } else {
+      matchesRole = roleFilter === 'all' ||
+        (member.roles || [member.role || 'Staffs']).includes(roleFilter);
+    }
     const matchesStatus = statusFilter === 'all' || (member.status || 'Active') === statusFilter;
     const matchesGender = genderFilter === 'all' || normalizeGender(member.gender, '') === genderFilter;
 
     if (!(matchesSearch && matchesRole && matchesStatus && matchesGender)) return false;
 
+    if (staffTypeFilter === 'class-incharge') {
+      return selectedFilterClass
+        ? isClassInchargeOf(member, selectedFilterClass.id, classes, classInchargeIndex)
+        : isAnyClassIncharge(member, classes, classInchargeIndex);
+    }
     if (staffTypeFilter === 'teaching') {
       return member.staff_type === 'teaching';
     } else if (staffTypeFilter === 'non-teaching') {
@@ -1746,7 +1830,7 @@ export default function StaffAssignment() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, roleFilter, statusFilter, staffTypeFilter, genderFilter, rowsPerPage]);
+  }, [searchQuery, roleFilter, classFilter, statusFilter, staffTypeFilter, genderFilter, rowsPerPage]);
 
   if (loading) {
     return (
@@ -1858,7 +1942,7 @@ export default function StaffAssignment() {
           <div className="flex flex-wrap items-center gap-3">
             <select
               value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              onChange={(e) => { setRoleFilter(e.target.value); setClassFilter('all'); }}
               className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500"
             >
               <option value="all">All Roles</option>
@@ -1878,6 +1962,28 @@ export default function StaffAssignment() {
               <option value="Inventory">Inventory</option>
               <option value="Security">Security</option>
             </select>
+            {/* Class filter - appears only when the "Class Incharge" role is chosen; options come from real classes */}
+            {isClassInchargeRole && (
+              <select
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                aria-label="Filter class incharge by class"
+                data-testid="class-incharge-class-filter"
+                className="px-3 py-2.5 bg-indigo-50 dark:bg-slate-900 border border-indigo-200 dark:border-slate-700 rounded-xl text-sm font-medium text-indigo-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500"
+              >
+                <option value="all">All Classes</option>
+                {classes.map(c => {
+                  const secNames = (Array.isArray(c.sections) ? c.sections : [])
+                    .map(sec => (typeof sec === 'object' ? (sec.name || '') : String(sec)).trim())
+                    .filter(Boolean);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name}{secNames.length > 0 ? ` (${secNames.join(', ')})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -1910,7 +2016,7 @@ export default function StaffAssignment() {
                 title="Filter Staff by Type"
               >
                 <Filter size={16} />
-                <span>{staffTypeFilter === 'all' ? 'Staff Type' : staffTypeFilter === 'teaching' ? 'Teaching' : 'Non-Teaching'}</span>
+                <span>{staffTypeFilter === 'all' ? 'Staff Type' : staffTypeFilter === 'teaching' ? 'Teaching' : staffTypeFilter === 'class-incharge' ? 'Class Incharge' : 'Non-Teaching'}</span>
                 {staffTypeFilter !== 'all' && (
                   <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full border-2 border-white" />
                 )}
@@ -1920,7 +2026,7 @@ export default function StaffAssignment() {
                 <div className="absolute left-0 mt-2 w-48 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-slate-100 dark:border-slate-800 p-2 z-50 animate-fade-in-up">
                   <div className="flex flex-col space-y-1">
                     <button
-                      onClick={() => { setStaffTypeFilter('all'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('all'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'all' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
@@ -1928,7 +2034,7 @@ export default function StaffAssignment() {
                       {staffTypeFilter === 'all' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                     <button
-                      onClick={() => { setStaffTypeFilter('teaching'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('teaching'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'teaching' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
@@ -1936,12 +2042,20 @@ export default function StaffAssignment() {
                       {staffTypeFilter === 'teaching' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                     <button
-                      onClick={() => { setStaffTypeFilter('non-teaching'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('non-teaching'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'non-teaching' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
                       <span>Non-Teaching Staff</span>
                       {staffTypeFilter === 'non-teaching' && <CheckCircle2 size={16} className="text-indigo-600" />}
+                    </button>
+                    <button
+                      onClick={() => { setStaffTypeFilter('class-incharge'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
+                      className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'class-incharge' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                    >
+                      <span>Class Incharge</span>
+                      {staffTypeFilter === 'class-incharge' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                   </div>
                 </div>
@@ -1961,6 +2075,16 @@ export default function StaffAssignment() {
           </div>
         </div>
 
+        {selectedFilterClass && (
+          <div className="px-6 py-2.5 bg-indigo-50/60 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+            Class incharges of {selectedFilterClass.name}
+            {Array.isArray(selectedFilterClass.sections) && selectedFilterClass.sections.length > 0
+              ? ` - Sections ${selectedFilterClass.sections.map(sec => (typeof sec === 'object' ? sec.name : sec)).filter(Boolean).join(', ')}`
+              : ''}
+            {' '}({filteredStaff.length} found)
+          </div>
+        )}
+
         {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -1978,7 +2102,9 @@ export default function StaffAssignment() {
                   <td colSpan="4" className="p-12 text-center text-slate-500 dark:text-slate-400">
                     <ShieldCheck size={48} className="mx-auto mb-4 text-slate-300" />
                     <p className="text-lg font-medium text-slate-900 dark:text-white mb-1">No staff members found</p>
-                    <p>Generate a teacher invite link to start onboarding your faculty.</p>
+                    <p>{selectedFilterClass
+                      ? `No class incharge is assigned for ${selectedFilterClass.name} yet.`
+                      : 'Generate a teacher invite link to start onboarding your faculty.'}</p>
                   </td>
                 </tr>
               ) : (
