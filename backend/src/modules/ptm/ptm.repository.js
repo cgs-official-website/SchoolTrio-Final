@@ -483,7 +483,7 @@ export async function updateAppointment(schoolId, id, data, tx = prisma) {
  * Builds where filter for teacher appointment listing.
  */
 function buildTeacherWhereClause(schoolId, filters) {
-  const { teacherId, classId, classIds, date, tab, status, todayStr } = filters;
+  const { teacherId, classId, classIds, sectionId, date, tab, status, todayStr } = filters;
   const where = { schoolId };
 
   if (teacherId) {
