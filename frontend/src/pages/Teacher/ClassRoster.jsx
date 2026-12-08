@@ -39,27 +39,18 @@ export default function ClassRoster() {
       return Boolean(u.rawClass?.isClassTeacher);
     };
 
-    listMyClasses({ classTeacherOnly: true })
+    listMyClasses()
       .then(res => {
         if (!isMounted) return;
         const classes = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
         const inChargeUnits = flattenClassesWithSections(classes).filter(isInCharge);
-        const inChargeKeys = new Set(inChargeUnits.map(u => u.key));
-        // Keep only in-charge sections inside each class so the dropdown never lists subject sections
-        const inChargeClasses = classes
-          .map(c => {
-            const secs = Array.isArray(c.sections) ? c.sections.filter(sec => inChargeKeys.has(`${c.id}:${sec?.id}`)) : [];
-            return Array.isArray(c.sections) && c.sections.length > 0 ? { ...c, sections: secs } : c;
-          })
-          .filter(c => !Array.isArray(c.sections) || c.sections.length === 0
-            ? inChargeKeys.has(c.id) || inChargeKeys.has(`${c.id}:all`) || Boolean(c.isClassTeacher)
-            : c.sections.length > 0);
-        setClassList(inChargeClasses);
         if (inChargeUnits.length > 0) {
+          setClassList(classes);
           const initial = inChargeUnits[0];
           setClassId(initial.classId);
           setSectionId(initial.sectionId || null);
         } else {
+          setClassList([]);
           setClassId(null);
           setSectionId(null);
         }
@@ -523,7 +514,7 @@ export default function ClassRoster() {
                 className="w-full md:w-auto px-4 py-2.5 bg-white/10 text-white rounded-xl border border-white/20 font-bold text-sm focus:outline-none focus:ring-2 focus:ring-primary-400 backdrop-blur-sm"
               >
                 {flattenedClassOptions.map((c) => {
-                  const isCt = true; // only in-charge classes are listed
+                  const isCt = Boolean(c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher);
                   return (
                     <option key={c.key} value={c.key} className="text-slate-900 bg-white">
                       {c.label}{isCt ? ' (Class Teacher)' : ''}
