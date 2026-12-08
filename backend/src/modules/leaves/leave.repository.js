@@ -416,6 +416,67 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
 }
 
 /**
+ * Finds one leave application that belongs to the given staff profile.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID (applicant)
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function findStaffLeaveById(schoolId, staffProfileId, leaveId, tx = prisma) {
+  return tx.leaveApplication.findFirst({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId }
+  });
+}
+
+/**
+ * Updates a PENDING staff leave application owned by the staff profile.
+ * Returns the updated record, or null when it is no longer pending / not owned.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} data - { leaveType, startDate, endDate, reason, supportingDoc? (undefined = keep, null = remove) }
+ * @param {Object} existing - Existing record (used to preserve customData)
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function updateStaffLeave(schoolId, staffProfileId, leaveId, data, existing, tx = prisma) {
+  const prevCustom = existing?.customData && typeof existing.customData === 'object' ? { ...existing.customData } : {};
+  if (data.supportingDoc === null) {
+    delete prevCustom.supportingDoc;
+  } else if (data.supportingDoc) {
+    prevCustom.supportingDoc = data.supportingDoc;
+  }
+
+  const result = await tx.leaveApplication.updateMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' },
+    data: {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      customData: prevCustom
+    }
+  });
+  if (result.count === 0) return null;
+  return tx.leaveApplication.findFirst({ where: { id: leaveId, schoolId } });
+}
+
+/**
+ * Deletes a PENDING staff leave application owned by the staff profile.
+ *
+ * @returns {Promise<number>} Number of deleted rows
+ */
+export async function deleteStaffLeave(schoolId, staffProfileId, leaveId, tx = prisma) {
+  const result = await tx.leaveApplication.deleteMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' }
+  });
+  return result.count;
+}
+
+/**
  * Resolves the teaching scope (section or whole class) a class teacher is responsible for.
  *
  * The teacher's assignment is stored as a "teaching unit" in
