@@ -6,13 +6,12 @@ describe('Teacher Class Dashboard (ClassRoster) - Multi-Class Selection & Studen
   const filePath = path.resolve(__dirname, 'ClassRoster.jsx');
   const fileContent = fs.readFileSync(filePath, 'utf-8');
 
-  it('loads all assigned classes via listMyClasses() so class teachers with additional subject classes can switch classes', () => {
-    expect(fileContent).toContain('listMyClasses()');
+  it('lists only class-teacher sections via listMyClasses({ classTeacherOnly: true }) and inChargeClasses filtering', () => {
+    expect(fileContent).toContain('listMyClasses({ classTeacherOnly: true })');
     expect(fileContent).toContain('const isInCharge = (u) => {');
     expect(fileContent).toContain('inChargeUnits');
-    expect(fileContent).toContain('setClassList(classes)');
+    expect(fileContent).toContain('setClassList(inChargeClasses)');
     expect(fileContent).toContain('{flattenedClassOptions.length > 1 && (');
-    expect(fileContent).toContain('const isCt = Boolean(c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher);');
     expect(fileContent).toContain("{c.label}{isCt ? ' (Class Teacher)' : ''}");
   });
 

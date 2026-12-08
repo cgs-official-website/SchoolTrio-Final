@@ -39,18 +39,27 @@ export default function ClassRoster() {
       return Boolean(u.rawClass?.isClassTeacher);
     };
 
-    listMyClasses()
+    listMyClasses({ classTeacherOnly: true })
       .then(res => {
         if (!isMounted) return;
         const classes = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
         const inChargeUnits = flattenClassesWithSections(classes).filter(isInCharge);
+        const inChargeKeys = new Set(inChargeUnits.map(u => u.key));
+        // Keep only in-charge sections inside each class so subject-only sections are never listed
+        const inChargeClasses = classes
+          .map(c => {
+            const secs = Array.isArray(c.sections) ? c.sections.filter(sec => inChargeKeys.has(`${c.id}:${sec?.id}`)) : [];
+            return Array.isArray(c.sections) && c.sections.length > 0 ? { ...c, sections: secs } : c;
+          })
+          .filter(c => !Array.isArray(c.sections) || c.sections.length === 0
+            ? inChargeKeys.has(c.id) || inChargeKeys.has(`${c.id}:all`) || Boolean(c.isClassTeacher)
+            : c.sections.length > 0);
+        setClassList(inChargeClasses);
         if (inChargeUnits.length > 0) {
-          setClassList(classes);
           const initial = inChargeUnits[0];
           setClassId(initial.classId);
           setSectionId(initial.sectionId || null);
         } else {
-          setClassList([]);
           setClassId(null);
           setSectionId(null);
         }
