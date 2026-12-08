@@ -98,6 +98,12 @@ export async function findStaffProfileByUserId(schoolId, userId, tx = prisma) {
           id: true,
           name: true
         }
+      },
+      headedSections: {
+        select: {
+          id: true,
+          classId: true
+        }
       }
     }
   });
@@ -133,6 +139,12 @@ export async function findStaffProfileById(schoolId, staffProfileId, tx = prisma
         select: {
           id: true,
           name: true
+        }
+      },
+      headedSections: {
+        select: {
+          id: true,
+          classId: true
         }
       }
     }
@@ -291,21 +303,21 @@ export async function checkAppointmentConflicts(schoolId, params, tx = prisma) {
   const [teacherExisting, studentExisting] = await Promise.all([
     teacherId
       ? tx.ptmAppointment.findFirst({
-          where: {
-            ...baseWhere,
-            teacherId
-          },
-          select: { id: true }
-        })
+        where: {
+          ...baseWhere,
+          teacherId
+        },
+        select: { id: true }
+      })
       : null,
     studentId
       ? tx.ptmAppointment.findFirst({
-          where: {
-            ...baseWhere,
-            studentId
-          },
-          select: { id: true }
-        })
+        where: {
+          ...baseWhere,
+          studentId
+        },
+        select: { id: true }
+      })
       : null
   ]);
 
@@ -443,7 +455,7 @@ export async function updateAppointment(schoolId, id, data, tx = prisma) {
  * Builds where filter for teacher appointment listing.
  */
 function buildTeacherWhereClause(schoolId, filters) {
-  const { teacherId, classId, date, tab, status, todayStr } = filters;
+  const { teacherId, classId, sectionId, date, tab, status, todayStr } = filters;
   const where = { schoolId };
 
   if (teacherId) {
@@ -452,6 +464,10 @@ function buildTeacherWhereClause(schoolId, filters) {
 
   if (classId) {
     where.classId = classId;
+  }
+
+  if (sectionId) {
+    where.student = { sectionId };
   }
 
   if (date) {
@@ -627,4 +643,17 @@ export async function findStudentAppointments(schoolId, filters, tx = prisma) {
 export async function countStudentAppointments(schoolId, filters, tx = prisma) {
   const where = buildStudentWhereClause(schoolId, filters);
   return tx.ptmAppointment.count({ where });
+}
+
+/**
+ * Permanently deletes a PTM appointment within tenant context.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} id - Appointment UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<boolean>} true when a row was deleted
+ */
+export async function deleteAppointment(schoolId, id, tx = prisma) {
+  const result = await tx.ptmAppointment.deleteMany({ where: { id, schoolId } });
+  return result.count > 0;
 }

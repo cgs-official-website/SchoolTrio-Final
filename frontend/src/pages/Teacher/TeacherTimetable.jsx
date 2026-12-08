@@ -35,6 +35,10 @@ export default function TeacherTimetable() {
   const [viewType, setViewType] = useState('subject'); // 'subject' or 'class'
   const [isClassTeacher, setIsClassTeacher] = useState(false);
   const [classTimetable, setClassTimetable] = useState(EMPTY_WEEK);
+  // Teachers who are class teacher of SEVERAL classes/sections (e.g. XI-A + XI-B)
+  const [classUnits, setClassUnits] = useState([]);
+  const [classSchedulesByUnit, setClassSchedulesByUnit] = useState({});
+  const [selectedUnitKey, setSelectedUnitKey] = useState(null); // null = primary, 'all' = every class
   const [subjectTimetable, setSubjectTimetable] = useState(EMPTY_WEEK);
   const [template, setTemplate] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -69,11 +73,38 @@ export default function TeacherTimetable() {
     setSelectedFields(updated);
   };
 
+  const hasMultipleUnits = classUnits.length > 1;
+  const activeUnitKey = useMemo(() => {
+    if (!hasMultipleUnits) return null;
+    if (selectedUnitKey === 'all' || classUnits.some((u) => u.key === selectedUnitKey)) return selectedUnitKey;
+    return (classUnits.find((u) => u.isPrimary) || classUnits[0]).key;
+  }, [hasMultipleUnits, selectedUnitKey, classUnits]);
+  const activeUnit = classUnits.find((u) => u.key === activeUnitKey) || null;
+
+  const classScheduleForView = useMemo(() => {
+    if (!hasMultipleUnits) return classTimetable;
+    if (activeUnitKey === 'all') {
+      // Merge every class's week, tagging each period with its own class label
+      const merged = {};
+      DAYS.forEach((day) => { merged[day] = []; });
+      classUnits.forEach((u) => {
+        const week = classSchedulesByUnit[u.key] || EMPTY_WEEK;
+        DAYS.forEach((day) => {
+          (week[day] || []).forEach((p) => merged[day].push({ ...p, __unitKey: u.key, __unitLabel: u.label }));
+        });
+      });
+      return merged;
+    }
+    return classSchedulesByUnit[activeUnitKey] || EMPTY_WEEK;
+  }, [hasMultipleUnits, activeUnitKey, classUnits, classSchedulesByUnit, classTimetable]);
+
   const schedule = useMemo(
-    () => (viewType === 'class' && isClassTeacher ? classTimetable : subjectTimetable),
-    [viewType, isClassTeacher, classTimetable, subjectTimetable]
+    () => (viewType === 'class' && isClassTeacher ? classScheduleForView : subjectTimetable),
+    [viewType, isClassTeacher, classScheduleForView, subjectTimetable]
   );
   const showingClassView = viewType === 'class' && isClassTeacher;
+  const showUnitFilter = showingClassView && hasMultipleUnits;
+  const showUnitOnCards = showUnitFilter && activeUnitKey === 'all';
 
   const todayName = DAYS[new Date().getDay() - 1] || null;
 
@@ -93,7 +124,7 @@ export default function TeacherTimetable() {
 
         if (selectedFields.time) row["Time Slot"] = timeStr;
         if (selectedFields.subject) row["Subject Name"] = subjectOf(slot);
-        if (selectedFields.class) row["Class / Section"] = getClassLabel(slot);
+        if (selectedFields.class) row["Class / Section"] = slot.__unitLabel || getClassLabel(slot);
         if (selectedFields.room) row["Room / Location"] = roomStr;
         if (selectedFields.teacher) row["Teacher Name"] = teacherOf(slot) || 'Unassigned';
 
@@ -110,7 +141,8 @@ export default function TeacherTimetable() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Weekly Timetable");
 
-    const rawName = exportFileName.trim() || (showingClassView ? "My_Class_Timetable" : "My_Subject_Timetable");
+    const unitSuffix = showUnitFilter && activeUnit ? `_${activeUnit.label.replace(/[^A-Za-z0-9]+/g, '_')}` : '';
+    const rawName = exportFileName.trim() || (showingClassView ? `My_Class_Timetable${unitSuffix}` : "My_Subject_Timetable");
     const finalFileName = rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`;
 
     XLSX.writeFile(workbook, finalFileName);
@@ -128,6 +160,8 @@ export default function TeacherTimetable() {
       setIsClassTeacher(Boolean(data.isClassTeacher));
       setSubjectTimetable(data.subjectSchedule || EMPTY_WEEK);
       setClassTimetable(data.classSchedule || EMPTY_WEEK);
+      setClassUnits(Array.isArray(data.classUnits) ? data.classUnits : []);
+      setClassSchedulesByUnit(data.classSchedulesByUnit || {});
       setTemplate(tpl?.data || null);
     } catch (err) {
       console.error("Error loading teacher timetable:", err);
@@ -160,12 +194,19 @@ export default function TeacherTimetable() {
         {subjectOf(p)}
       </div>
       {showingClassView ? (
-        teacherOf(p) && (
-          <div className="mt-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800 max-w-full">
-            <LuUser size={12} className="text-slate-400 dark:text-slate-300 shrink-0" />
-            <span className="truncate">{teacherOf(p)}</span>
-          </div>
-        )
+        <>
+          {showUnitOnCards && p.__unitLabel && (
+            <div className="mt-2 mr-1 text-xs font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-2 py-1 rounded-lg inline-block max-w-full truncate">
+              {p.__unitLabel}
+            </div>
+          )}
+          {teacherOf(p) && (
+            <div className="mt-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800 max-w-full">
+              <LuUser size={12} className="text-slate-400 dark:text-slate-300 shrink-0" />
+              <span className="truncate">{teacherOf(p)}</span>
+            </div>
+          )}
+        </>
       ) : (
         getClassLabel(p) && (
           <div className="mt-2 text-xs font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-2 py-1 rounded-lg inline-block max-w-full truncate">
@@ -204,6 +245,19 @@ export default function TeacherTimetable() {
             >
               <option value="subject">My Subject Timetable</option>
               <option value="class">My Class Timetable</option>
+            </select>
+          )}
+          {showUnitFilter && (
+            <select
+              value={activeUnitKey || ''}
+              onChange={(e) => setSelectedUnitKey(e.target.value)}
+              aria-label="Select class"
+              className="w-full sm:w-auto px-4 py-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold shadow-sm focus:ring-2 focus:ring-primary-500"
+            >
+              {classUnits.map((u) => (
+                <option key={u.key} value={u.key}>{u.label}</option>
+              ))}
+              <option value="all">All My Classes</option>
             </select>
           )}
           <button
@@ -274,7 +328,7 @@ export default function TeacherTimetable() {
                       return (
                         <div key={day} className="p-2 border-l border-slate-200 dark:border-slate-700 min-h-[80px] space-y-2">
                           {matches.length > 0 ? (
-                            matches.map((p) => <PeriodCard key={p.id} p={p} />)
+                            matches.map((p) => <PeriodCard key={`${p.__unitKey || ''}${p.id}`} p={p} />)
                           ) : (
                             <div className="h-full min-h-[64px] flex items-center justify-center text-xs text-slate-300 dark:text-slate-500 font-semibold">
                               {showingClassView ? '—' : 'Free'}
@@ -295,7 +349,7 @@ export default function TeacherTimetable() {
                     <h4 className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-3">Other periods</h4>
                     <div className="space-y-2">
                       {others.map(({ day, p }) => (
-                        <div key={`${day}-${p.id}`} className="text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
+                        <div key={`${day}-${p.__unitKey || ''}${p.id}`} className="text-xs font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2">
                           {day} · {formatTime12hr(p.startTime)} - {formatTime12hr(p.endTime)} · {subjectOf(p)}
                           {showingClassView
                             ? (teacherOf(p) ? ` · ${teacherOf(p)}` : '')
@@ -318,7 +372,7 @@ export default function TeacherTimetable() {
                   </div>
                   <div className="space-y-3">
                     {(schedule[day] || []).length > 0 ? schedule[day].map((p) => (
-                      <div key={p.id}>
+                      <div key={`${p.__unitKey || ''}${p.id}`}>
                         <div className="text-xs font-bold text-primary-600 mb-1 flex items-center gap-1.5">
                           <LuClock size={12} />
                           {formatTime12hr(p.startTime)} - {formatTime12hr(p.endTime)}
