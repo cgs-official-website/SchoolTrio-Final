@@ -25,11 +25,22 @@ import { findLayoutRow } from '../../utils/reportLayout';
 import { computeColumns, resolveColumns, resolveTotalConfig } from '../../utils/column-roles';
 import { deleteAssessment } from '../../api/assessments';
 
+const todayLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const isBeforeAssessmentDate = (date) => {
+  if (!date) return false;
+  return String(date).slice(0, 10) > todayLocal();
+};
+
 export default function Grades() {
   const { userProfile } = useAuth();
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasDeletePermission = canDelete('exams'); // delete an assessment
   const [deletingId, setDeletingId] = useState(null);
+  const [assessmentToDelete, setAssessmentToDelete] = useState(null);
   const hasCreatePermission = canCreate('exams'); // create a new assessment
   const hasEditPermission = canEdit('exams'); // enter / save / submit marks
   const schoolId = userProfile?.schoolId;
@@ -416,26 +427,32 @@ export default function Grades() {
     }
   };
 
-  const handleDeleteAssessment = async (assessment) => {
-    if (!hasDeletePermission) return;
-    if (!window.confirm(`Delete "${assessment.title}"? This cannot be undone.`)) return;
-    setDeletingId(assessment.id);
-    try {
-      await deleteAssessment(assessment.id);
-      setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
-      if (activeAssessment?.id === assessment.id) {
-        setActiveAssessment(null);
-        selectedAssessmentIdRef.current = null;
-      }
-      toast.success('Assessment deleted');
-      notifyDataChanged('exams');
-      notifyDataChanged('marks');
-    } catch (error) {
-      toast.error(error?.message || 'Failed to delete assessment.');
-    } finally {
-      setDeletingId(null);
-    }
+  const handleDeleteAssessment = (assessment) => {
+  if (!hasDeletePermission) return;
+    setAssessmentToDelete(assessment); // just opens the modal
   };
+
+const confirmDeleteAssessment = async () => {
+  const assessment = assessmentToDelete;
+  if (!assessment || !hasDeletePermission) return;
+  setDeletingId(assessment.id);
+  try {
+    await deleteAssessment(assessment.id);
+    setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
+    if (activeAssessment?.id === assessment.id) {
+      setActiveAssessment(null);
+      selectedAssessmentIdRef.current = null;
+    }
+    toast.success('Assessment deleted');
+    notifyDataChanged('exams');
+    notifyDataChanged('marks');
+    setAssessmentToDelete(null);
+  } catch (error) {
+    toast.error(error?.message || 'Failed to delete assessment.');
+  } finally {
+    setDeletingId(null);
+  }
+};
 
   const handleCreateAssessment = async (e) => {
     e.preventDefault();
@@ -551,6 +568,10 @@ export default function Grades() {
     if (!activeAssessment || savingGrades || submittingMarks) return;
     if (!hasEditPermission) {
       toast.error("You don't have permission to edit marks.");
+      return;
+    }
+    if (isBeforeAssessmentDate(activeAssessment.date)) {
+      toast.error(`Marks can be entered only on or after ${String(activeAssessment.date).slice(0, 10)}.`);
       return;
     }
     if (!isDraft && pendingMarksCount > 0) {
@@ -926,9 +947,10 @@ export default function Grades() {
                 const linkedExam = exams.find(e => e.id === activeAssessment.examId);
                 const isLocked = activeAssessment.status === 'LOCKED' || linkedExam?.status === 'FINALIZED';
 
+                const notYetOpen = isBeforeAssessmentDate(activeAssessment.date);
                 const canEditMarks = Boolean(activeAssessment.access?.canEdit) && hasEditPermission;
                 const isSubmitted = activeAssessment.status === 'SUBMITTED';
-                const marksReadOnly = isLocked || !canEditMarks || (isSubmitted && !editingSubmitted);
+                const marksReadOnly = isLocked || notYetOpen || !canEditMarks || (isSubmitted && !editingSubmitted);
                 const isViewOnlyClassTeacher = !canEditMarks && Boolean(activeAssessment.access?.isClassTeacher);
 
                 return (
@@ -937,6 +959,13 @@ export default function Grades() {
                       <div className="bg-amber-500/10 border-b border-amber-500/20 px-6 py-2.5 flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
                         <Lock size={15} className="shrink-0" />
                         <span>This assessment is locked by administration. Marks are read-only for teachers. Contact Admin for changes.</span>
+                      </div>
+                    )}
+
+                    {!isLocked && notYetOpen && (
+                      <div className="bg-sky-50 dark:bg-sky-950/40 border-b border-sky-200 dark:border-sky-900 px-6 py-2.5 flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-300">
+                        <Lock size={15} className="shrink-0 text-sky-600" />
+                        <span>Mark entry opens on {String(activeAssessment.date).slice(0, 10)}. You can enter marks on or after this date.</span>
                       </div>
                     )}
 
@@ -972,7 +1001,11 @@ export default function Grades() {
                         </p>
                       </div>
 
-                      {!isLocked && canEditMarks && isSubmitted && !editingSubmitted ? (
+                      {!isLocked && canEditMarks && notYetOpen ? (
+                        <span className="text-xs font-semibold px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                          Opens on {String(activeAssessment.date).slice(0, 10)}
+                        </span>
+                      ) : !isLocked && canEditMarks && isSubmitted && !editingSubmitted ? (
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                             Marks submitted to Admin
@@ -1437,6 +1470,61 @@ export default function Grades() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Delete Assessment Confirmation Modal */}
+      {assessmentToDelete && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={() => !deletingId && setAssessmentToDelete(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-fade-in-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="h-12 w-12 rounded-2xl bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center shrink-0">
+                  <Trash2 size={22} className="text-rose-600" />
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Delete assessment?</h2>
+              </div>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+                You're about to delete{' '}
+                <span className="font-bold text-slate-900 dark:text-white">{assessmentToDelete.title}</span>
+                {assessmentToDelete.subject?.name ? ` (${assessmentToDelete.subject.name})` : ''}.
+              </p>
+
+              <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
+                This cannot be undone. Assessments that already have marks entered cannot be deleted.
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setAssessmentToDelete(null)}
+                disabled={!!deletingId}
+                className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-semibold hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteAssessment}
+                disabled={!!deletingId}
+                className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-sm transition-colors disabled:opacity-60"
+              >
+                {deletingId ? (
+                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div>
+                ) : (
+                  <Trash2 size={16} />
+                )}
+                {deletingId ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
           </div>
         </div>
       )}
