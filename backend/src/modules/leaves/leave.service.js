@@ -458,6 +458,126 @@ export async function createStaffLeave(schoolId, actor, data) {
 }
 
 /**
+ * Edits the authenticated staff member's own leave application.
+ * Allowed only while the request is still Pending (not yet approved / rejected).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} actor - Authenticated staff user
+ * @param {Object} data - Validated leave details
+ * @returns {Promise<Object>} Updated leave DTO
+ */
+export async function updateStaffLeave(schoolId, leaveId, actor, data) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to update staff leave');
+  }
+
+  const userId = actor?.id || actor?.userId;
+  const staffProfile = await leaveRepository.findStaffProfileByUserId(schoolId, userId);
+  if (!staffProfile) {
+    throw new ForbiddenError('Staff profile not found for this user in current tenant');
+  }
+
+  const existing = await leaveRepository.findStaffLeaveById(schoolId, staffProfile.id, leaveId);
+  if (!existing) {
+    throw new NotFoundError('Leave application');
+  }
+  if (existing.status !== 'Pending') {
+    throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
+  }
+
+  const updated = await leaveRepository.updateStaffLeave(
+    schoolId,
+    staffProfile.id,
+    leaveId,
+    {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      supportingDoc: data.supportingDoc
+    },
+    existing
+  );
+  if (!updated) {
+    throw new ConflictError('This leave request has already been reviewed and can no longer be edited');
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'LeaveApplication',
+    entityId: leaveId,
+    actionPerformed: 'UPDATE_STAFF_LEAVE',
+    userName: staffProfile.name || actor?.name || actor?.email || 'Staff',
+    userRole: actor?.systemRole || actor?.role || 'TEACHER',
+    modifiedFields: {
+      staffProfileId: staffProfile.id,
+      leaveType: updated.leaveType,
+      startDate: updated.startDate,
+      endDate: updated.endDate
+    }
+  });
+
+  const applicantMap = new Map();
+  applicantMap.set(staffProfile.id, {
+    applicantName: staffProfile.name || 'Staff Member',
+    applicantRole: staffProfile.staffType === 'teaching' ? 'teacher' : 'staff'
+  });
+
+  return formatTenantLeave(updated, applicantMap);
+}
+
+/**
+ * Deletes (withdraws) the authenticated staff member's own leave application.
+ * Allowed only while the request is still Pending.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} actor - Authenticated staff user
+ * @returns {Promise<{ success: boolean, message: string }>}
+ */
+export async function deleteStaffLeave(schoolId, leaveId, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to delete staff leave');
+  }
+
+  const userId = actor?.id || actor?.userId;
+  const staffProfile = await leaveRepository.findStaffProfileByUserId(schoolId, userId);
+  if (!staffProfile) {
+    throw new ForbiddenError('Staff profile not found for this user in current tenant');
+  }
+
+  const existing = await leaveRepository.findStaffLeaveById(schoolId, staffProfile.id, leaveId);
+  if (!existing) {
+    throw new NotFoundError('Leave application');
+  }
+  if (existing.status !== 'Pending') {
+    throw new ConflictError(`Only pending leave requests can be deleted (current status: ${existing.status})`);
+  }
+
+  const count = await leaveRepository.deleteStaffLeave(schoolId, staffProfile.id, leaveId);
+  if (count === 0) {
+    throw new ConflictError('This leave request has already been reviewed and can no longer be deleted');
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'LeaveApplication',
+    entityId: leaveId,
+    actionPerformed: 'DELETE_STAFF_LEAVE',
+    userName: staffProfile.name || actor?.name || actor?.email || 'Staff',
+    userRole: actor?.systemRole || actor?.role || 'TEACHER',
+    modifiedFields: {
+      staffProfileId: staffProfile.id,
+      deletedLeaveId: leaveId,
+      leaveType: existing.leaveType
+    }
+  });
+
+  return { success: true, message: 'Leave request deleted successfully' };
+}
+
+/**
  * Lists student leave applications for the class/section the authenticated teacher is class teacher of.
  * Read-only view: scoped strictly to students of the teacher's own assigned section (or class).
  *
