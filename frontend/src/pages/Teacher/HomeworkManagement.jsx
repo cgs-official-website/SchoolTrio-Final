@@ -37,9 +37,11 @@ export default function HomeworkManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
   const { canCreate, canEdit, canDelete } = usePermissions();
-  const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('homework');
-  const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('homework');
-  const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('homework');
+  const roleLower = (userProfile?.role || userProfile?.systemRole || '').toLowerCase();
+  const isAdminActor = ['admin', 'school_admin', 'principal', 'superadmin', 'super_admin'].includes(roleLower);
+  const hasCreatePermission = isAdminActor || canCreate('homework');
+  const hasEditPermission = isAdminActor || canEdit('homework');
+  const hasDeletePermission = isAdminActor || canDelete('homework') || hasEditPermission || hasCreatePermission;
 
   const [classes, setClasses] = useState([]);
   const [subjects, setSubjects] = useState([]);
@@ -66,6 +68,8 @@ export default function HomeworkManagement() {
   // Form states
   const [creating, setCreating] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [uploadingCreateFile, setUploadingCreateFile] = useState(false);
+  const [uploadingEditFile, setUploadingEditFile] = useState(false);
 
   const [newHomework, setNewHomework] = useState({
     title: '',
@@ -174,8 +178,10 @@ export default function HomeworkManagement() {
   useLiveDataRefresh(fetchHomeworkList, [fetchHomeworkList], 'homework');
 
   // ============================================================
-  // FILE VALIDATION
+  // FILE VALIDATION & IMMEDIATE UPLOAD
   // ============================================================
+
+  const HOMEWORK_ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt';
 
   const validateFile = (file) => {
     if (!file) return true;
@@ -184,13 +190,66 @@ export default function HomeworkManagement() {
       toast.error('File size must not exceed 3 MB.');
       return false;
     }
-    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    const extensionMatches = file.name.match(/\.(pdf|jpg|jpeg|png|webp)$/i);
+    const allowedTypes = [
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'text/plain'
+    ];
+    const extensionMatches = file.name.match(/\.(pdf|jpg|jpeg|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i);
     if (!allowedTypes.includes(file.type) && !extensionMatches) {
-      toast.error('Only PDF, JPG, JPEG, PNG, and WEBP files are allowed.');
+      toast.error('Only PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, and TXT files are allowed.');
       return false;
     }
     return true;
+  };
+
+  const handleAttachmentFileSelect = async (e, mode = 'create') => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!validateFile(file)) return;
+
+    const setBusy = mode === 'create' ? setUploadingCreateFile : setUploadingEditFile;
+    setBusy(true);
+    try {
+      const safeFileName = file.name.replace(/[^a-z0-9.]/gi, '_');
+      const fallbackPath = `HomeworkAttachments/${schoolId}/${Date.now()}_${safeFileName}`;
+      const attachmentUrl = await uploadFileToCloudinaryOrFirebase(file, schoolId, fallbackPath);
+      if (!attachmentUrl) {
+        throw new Error('Failed to upload attachment.');
+      }
+      const uploadedMeta = {
+        name: file.name,
+        url: attachmentUrl,
+        size: file.size,
+        ...(file.type ? { type: file.type } : {})
+      };
+      if (mode === 'create') {
+        setNewHomework((prev) => ({ ...prev, attachment: uploadedMeta }));
+      } else {
+        setEditingHomework((prev) => prev ? {
+          ...prev,
+          attachments: [uploadedMeta],
+          attachmentUrl,
+          attachment: uploadedMeta
+        } : prev);
+      }
+      toast.success(`"${file.name}" uploaded successfully!`);
+    } catch (err) {
+      console.error('Error uploading homework attachment:', err);
+      toast.error(err?.message || 'Failed to upload attachment.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   // ============================================================
@@ -217,14 +276,26 @@ export default function HomeworkManagement() {
       return;
     }
 
-    if (newHomework.attachment && !validateFile(newHomework.attachment)) {
+    if (uploadingCreateFile) {
+      toast.error('Please wait for the file upload to finish.');
+      return;
+    }
+
+    if (newHomework.attachment instanceof File && !validateFile(newHomework.attachment)) {
       return;
     }
 
     setCreating(true);
     try {
       let attachments = [];
-      if (newHomework.attachment) {
+      if (newHomework.attachment?.url) {
+        attachments.push({
+          name: newHomework.attachment.name,
+          url: newHomework.attachment.url,
+          size: newHomework.attachment.size,
+          ...(newHomework.attachment.type ? { type: newHomework.attachment.type } : {})
+        });
+      } else if (newHomework.attachment instanceof File) {
         const safeFileName = newHomework.attachment.name.replace(/[^a-z0-9.]/gi, '_');
         const fallbackPath = `HomeworkAttachments/${schoolId}/${Date.now()}_${safeFileName}`;
         const attachmentUrl = await uploadFileToCloudinaryOrFirebase(newHomework.attachment, schoolId, fallbackPath);
@@ -232,7 +303,8 @@ export default function HomeworkManagement() {
           attachments.push({
             name: newHomework.attachment.name,
             url: attachmentUrl,
-            size: newHomework.attachment.size
+            size: newHomework.attachment.size,
+            ...(newHomework.attachment.type ? { type: newHomework.attachment.type } : {})
           });
         }
       }
@@ -296,7 +368,8 @@ export default function HomeworkManagement() {
       maxMarks: hw.maxMarks || 100,
       attachments: existingAttachments,
       attachmentUrl: firstUrl,
-      attachment: null
+      attachment: null,
+      access: hw.access
     });
     setShowEditModal(true);
   };
@@ -321,7 +394,12 @@ export default function HomeworkManagement() {
       return;
     }
 
-    if (editingHomework.attachment && !validateFile(editingHomework.attachment)) {
+    if (uploadingEditFile) {
+      toast.error('Please wait for the file upload to finish.');
+      return;
+    }
+
+    if (editingHomework.attachment instanceof File && !validateFile(editingHomework.attachment)) {
       return;
     }
 
@@ -329,7 +407,14 @@ export default function HomeworkManagement() {
     try {
       let attachments = [...(editingHomework.attachments || [])];
       
-      if (editingHomework.attachment) {
+      if (editingHomework.attachment?.url) {
+        attachments = [{
+          name: editingHomework.attachment.name,
+          url: editingHomework.attachment.url,
+          size: editingHomework.attachment.size,
+          ...(editingHomework.attachment.type ? { type: editingHomework.attachment.type } : {})
+        }];
+      } else if (editingHomework.attachment instanceof File) {
         const safeFileName = editingHomework.attachment.name.replace(/[^a-z0-9.]/gi, '_');
         const fallbackPath = `HomeworkAttachments/${schoolId}/${Date.now()}_${safeFileName}`;
         const attachmentUrl = await uploadFileToCloudinaryOrFirebase(editingHomework.attachment, schoolId, fallbackPath);
@@ -337,7 +422,8 @@ export default function HomeworkManagement() {
           attachments = [{
             name: editingHomework.attachment.name,
             url: attachmentUrl,
-            size: editingHomework.attachment.size
+            size: editingHomework.attachment.size,
+            ...(editingHomework.attachment.type ? { type: editingHomework.attachment.type } : {})
           }];
         }
       } else if (!editingHomework.attachmentUrl) {
@@ -386,6 +472,14 @@ export default function HomeworkManagement() {
       await deleteHomework(deletingId);
       notifyDataChanged('homework');
       toast.success('Homework assignment deleted successfully!');
+      if (selectedHomework?.id === deletingId) {
+        setShowTrackingModal(false);
+        setSelectedHomework(null);
+      }
+      if (editingHomework?.id === deletingId) {
+        setShowEditModal(false);
+        setEditingHomework(null);
+      }
       setShowDeleteModal(false);
       setDeletingId(null);
       await fetchHomeworkList(true);
@@ -408,7 +502,10 @@ export default function HomeworkManagement() {
     try {
       const res = await getHomework(hw.id);
       if (res && res.data) {
-        setSelectedHomework(res.data);
+        setSelectedHomework({
+          ...res.data,
+          access: res.data.access || hw.access
+        });
       }
     } catch (err) {
       console.error('Error loading homework details and roster:', err);
@@ -536,8 +633,11 @@ export default function HomeworkManagement() {
   // EVALUATION TEMPLATE DOWNLOAD
   // ============================================================
 
+  const formatRollNumber = (val) =>
+    val !== null && val !== undefined && String(val).trim() !== '' ? String(val).trim() : 'N/A';
+
   const handleDownloadEvaluationTemplate = () => {
-    const headers = ['Homework Title', 'Student Name', 'Admission Number', 'Status (Read Only)', 'Grade', 'Feedback'];
+    const headers = ['Homework Title', 'Student Name', 'Admission Number', 'Roll Number', 'Status (Read Only)', 'Grade', 'Feedback'];
     let rows = [];
 
     const roster = selectedHomework?.roster || [];
@@ -546,6 +646,7 @@ export default function HomeworkManagement() {
         selectedHomework?.title || '',
         s.studentName || '',
         s.admissionNumber || '',
+        formatRollNumber(s.rollNumber),
         s.status || 'Completed',
         s.grade || '',
         s.feedback || ''
@@ -553,12 +654,15 @@ export default function HomeworkManagement() {
     } else {
       // Default sample fictional data
       rows = [
-        ['Mathematics Chapter 5 Assignment', 'Rahul Sharma', 'ADM1001', 'Completed', 'A', 'Great effort and accurate calculations.'],
-        ['Mathematics Chapter 5 Assignment', 'Priya Patel', 'ADM1002', 'Completed', 'B+', 'Good work, review question 4.']
+        ['Mathematics Chapter 5 Assignment', 'Rahul Sharma', 'ADM1001', '1', 'Completed', 'A', 'Great effort and accurate calculations.'],
+        ['Mathematics Chapter 5 Assignment', 'Priya Patel', 'ADM1002', '2', 'Completed', 'B+', 'Good work, review question 4.']
       ];
     }
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    ws['!cols'] = headers.map((header, idx) => ({
+      wch: Math.max(header.length, ...rows.map((r) => String(r[idx] || '').length)) + 2
+    }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Evaluations');
     const fileName = selectedHomework?.title
@@ -600,7 +704,7 @@ export default function HomeworkManagement() {
       const row = { 'S.No': index + 1 };
       if (selectedFields.studentName) row['Student Name'] = student.studentName || '';
       if (selectedFields.admissionNumber) row['Admission Number'] = student.admissionNumber || '';
-      if (selectedFields.rollNumber) row['Roll Number'] = student.rollNumber || '';
+      if (selectedFields.rollNumber) row['Roll Number'] = formatRollNumber(student.rollNumber);
       if (selectedFields.status) row['Submission Status'] = student.status || 'Not Started';
       if (selectedFields.grade) row['Grade / Marks'] = student.grade || '';
       if (selectedFields.feedback) row['Feedback'] = student.feedback || '';
@@ -611,6 +715,12 @@ export default function HomeworkManagement() {
     });
 
     const worksheet = XLSX.utils.json_to_sheet(exportData);
+    if (exportData.length > 0) {
+      const colKeys = Object.keys(exportData[0]);
+      worksheet['!cols'] = colKeys.map((key) => ({
+        wch: Math.max(key.length, ...exportData.map((r) => String(r[key] || '').length)) + 2
+      }));
+    }
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Submissions');
 
@@ -925,26 +1035,38 @@ export default function HomeworkManagement() {
 
                 <div className="space-y-1">
                   <label className="text-sm font-bold text-slate-700 dark:text-slate-200">Attachment (Optional)</label>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP.</p>
-                  <div className="flex items-center gap-3">
-                    <label className="cursor-pointer px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold flex items-center gap-2">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.</p>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <label className={`px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold flex items-center gap-2 ${uploadingCreateFile ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                       <Upload size={16} />
-                      Choose File
+                      {uploadingCreateFile ? 'Uploading...' : 'Choose File'}
                       <input
                         type="file"
                         className="hidden"
-                        accept=".jpg,.jpeg,.png,.webp,.pdf"
-                        onChange={(e) => setNewHomework({ ...newHomework, attachment: e.target.files[0] })}
+                        disabled={uploadingCreateFile}
+                        accept={HOMEWORK_ACCEPT}
+                        onChange={(e) => handleAttachmentFileSelect(e, 'create')}
                       />
                     </label>
                     <span className="text-sm text-slate-600 dark:text-slate-300 font-medium truncate max-w-[200px]">
-                      {newHomework.attachment ? newHomework.attachment.name : 'No file chosen'}
+                      {uploadingCreateFile ? 'Uploading file...' : (newHomework.attachment ? newHomework.attachment.name : 'No file chosen')}
                     </span>
-                    {newHomework.attachment && (
+                    {newHomework.attachment?.url && (
+                      <a
+                        href={newHomework.attachment.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs font-bold text-primary-600 hover:underline"
+                      >
+                        View
+                      </a>
+                    )}
+                    {newHomework.attachment && !uploadingCreateFile && (
                       <button
                         type="button"
                         onClick={() => setNewHomework({ ...newHomework, attachment: null })}
                         className="p-1 hover:bg-red-50 text-red-500 rounded-lg transition-colors"
+                        aria-label="Remove attachment"
                       >
                         <X size={16} />
                       </button>
@@ -963,10 +1085,10 @@ export default function HomeworkManagement() {
                 </button>
                 <button
                   type="submit"
-                  disabled={creating}
+                  disabled={creating || uploadingCreateFile}
                   className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-bold shadow-md shadow-primary-600/10 transition-colors disabled:opacity-50"
                 >
-                  {creating ? 'Creating...' : 'Create Assignment'}
+                  {uploadingCreateFile ? 'Uploading File...' : creating ? 'Creating...' : 'Create Assignment'}
                 </button>
               </div>
             </form>
@@ -1079,7 +1201,7 @@ export default function HomeworkManagement() {
 
                 <div className="space-y-1">
                   <label className="text-sm font-bold text-slate-700 dark:text-slate-200">Attachment (Optional)</label>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.</p>
 
                   {editingHomework.attachmentUrl && !editingHomework.attachment && (
                     <div className="flex items-center gap-2 mb-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -1097,25 +1219,37 @@ export default function HomeworkManagement() {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-3">
-                    <label className="cursor-pointer px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold flex items-center gap-2">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <label className={`px-4 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold flex items-center gap-2 ${uploadingEditFile ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                       <Upload size={16} />
-                      Choose New File
+                      {uploadingEditFile ? 'Uploading...' : 'Choose New File'}
                       <input
                         type="file"
                         className="hidden"
-                        accept=".jpg,.jpeg,.png,.webp,.pdf"
-                        onChange={(e) => setEditingHomework({ ...editingHomework, attachment: e.target.files[0] })}
+                        disabled={uploadingEditFile}
+                        accept={HOMEWORK_ACCEPT}
+                        onChange={(e) => handleAttachmentFileSelect(e, 'edit')}
                       />
                     </label>
                     <span className="text-sm text-slate-600 dark:text-slate-300 font-medium truncate max-w-[200px]">
-                      {editingHomework.attachment ? editingHomework.attachment.name : 'No new file chosen'}
+                      {uploadingEditFile ? 'Uploading file...' : (editingHomework.attachment ? editingHomework.attachment.name : 'No new file chosen')}
                     </span>
-                    {editingHomework.attachment && (
+                    {editingHomework.attachment?.url && (
+                      <a
+                        href={editingHomework.attachment.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs font-bold text-primary-600 hover:underline"
+                      >
+                        View
+                      </a>
+                    )}
+                    {editingHomework.attachment && !uploadingEditFile && (
                       <button
                         type="button"
-                        onClick={() => setEditingHomework({ ...editingHomework, attachment: null })}
+                        onClick={() => setEditingHomework({ ...editingHomework, attachment: null, attachmentUrl: '', attachments: [] })}
                         className="p-1 hover:bg-red-50 text-red-500 rounded-lg transition-colors"
+                        aria-label="Remove attachment"
                       >
                         <X size={16} />
                       </button>
@@ -1124,21 +1258,34 @@ export default function HomeworkManagement() {
                 </div>
               </div>
 
-              <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowEditModal(false)}
-                  className="px-5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 font-bold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={updating}
-                  className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-bold shadow-md shadow-primary-600/10 transition-colors disabled:opacity-50"
-                >
-                  {updating ? 'Saving...' : 'Save Changes'}
-                </button>
+              <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex justify-between items-center gap-3">
+                <div>
+                  {hasDeletePermission && editingHomework.access?.canEdit !== false && (
+                    <button
+                      type="button"
+                      onClick={() => confirmDelete(editingHomework.id)}
+                      className="px-4 py-2 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-xl font-bold text-sm flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 size={16} /> Delete
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowEditModal(false)}
+                    className="px-5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={updating || uploadingEditFile}
+                    className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl font-bold shadow-md shadow-primary-600/10 transition-colors disabled:opacity-50"
+                  >
+                    {uploadingEditFile ? 'Uploading File...' : updating ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1149,7 +1296,7 @@ export default function HomeworkManagement() {
       {/* DELETE CONFIRMATION MODAL */}
       {/* ============================================================ */}
       {showDeleteModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-[100]">
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl animate-fade-in-up border border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-3 text-red-600 mb-4">
               <div className="p-3 bg-red-50 dark:bg-red-950/50 rounded-2xl">
@@ -1294,6 +1441,17 @@ export default function HomeworkManagement() {
                   <FileDown size={18} />
                   Export Roster
                 </button>
+                {hasDeletePermission && selectedHomework.access?.canEdit !== false && (
+                  <button
+                    type="button"
+                    onClick={() => confirmDelete(selectedHomework.id)}
+                    className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/60 rounded-xl text-xs font-bold hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors"
+                    title="Delete homework assignment"
+                  >
+                    <Trash2 size={16} />
+                    Delete
+                  </button>
+                )}
                 <button
                   onClick={() => setShowTrackingModal(false)}
                   className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl"
@@ -1360,7 +1518,7 @@ export default function HomeworkManagement() {
                         <div>
                           <p className="font-bold text-slate-900 dark:text-white">{student.studentName}</p>
                           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                            ADM: {student.admissionNumber || 'N/A'} {student.rollNumber ? `| Roll: ${student.rollNumber}` : ''} | Last Updated: {lastUpdated}
+                            ADM: {student.admissionNumber || 'N/A'} | Roll: {formatRollNumber(student.rollNumber)} | Last Updated: {lastUpdated}
                           </p>
                           {student.grade && (
                             <p className="text-xs font-bold text-primary-600 mt-1">

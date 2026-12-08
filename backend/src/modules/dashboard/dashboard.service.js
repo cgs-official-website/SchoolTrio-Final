@@ -311,7 +311,9 @@ export function getDeterministicBriefing({ role, userName, permittedModules, sta
       highlights: highlights.slice(0, 3),
       quickActions: [
         { label: 'My Timetable', path: '/teacher/timetable', type: 'primary' },
-        { label: 'Mark Attendance', path: '/teacher/attendance', type: 'secondary' }
+        ...(isNum(classTeacherCount) && classTeacherCount > 0
+          ? [{ label: 'Mark Attendance', path: '/teacher/attendance', type: 'secondary' }]
+          : [])
       ],
       isAiGenerated: false
     };

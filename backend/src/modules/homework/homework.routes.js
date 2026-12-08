@@ -5,7 +5,8 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
-import { SYSTEM_ROLES } from '../../config/constants.js';
+import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
+import { ForbiddenError } from '../../utils/app-error.js';
 
 /**
  * Custom Authorization Gate for Reading Homework:
@@ -31,6 +32,25 @@ export const requireHomeworkStatusOrParent = (req, res, next) => {
     return next();
   }
   return requirePermission('homework', 'edit')(req, res, next);
+};
+
+/**
+ * Custom Authorization Gate for Deleting Homework:
+ * Allows users with 'homework.delete', as well as homework creators/managers ('homework.edit' or 'homework.create')
+ * so default teacher roles without explicit delete bit can remove homework they manage.
+ */
+export const requireHomeworkDeleteOrManage = (req, res, next) => {
+  return requirePermission('homework', 'read')(req, res, (err) => {
+    if (err) return next(err);
+    const homeworkPerms = req.permissions?.homework;
+    if (!homeworkPerms) return next();
+    if (homeworkPerms.canDelete || homeworkPerms.canEdit || homeworkPerms.canCreate) {
+      return next();
+    }
+    return next(
+      new ForbiddenError("Access denied: missing 'delete' permission for module 'homework'", ERROR_CODES.FORBIDDEN)
+    );
+  });
 };
 
 // ============================================================
@@ -118,7 +138,7 @@ homeworkRouter.delete(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
-  requirePermission('homework', 'delete'),
+  requireHomeworkDeleteOrManage,
   validate(homeworkSchemas.deleteHomeworkSchema),
   homeworkController.deleteHomework
 );

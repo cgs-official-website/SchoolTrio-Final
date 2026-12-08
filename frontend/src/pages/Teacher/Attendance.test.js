@@ -8,7 +8,7 @@ describe('Teacher Attendance Checkbox Selection & Bulk Marking', () => {
 
   it('declares selectedStudentIds state and resets selection on date/session/class change', () => {
     expect(fileContent).toContain('const [selectedStudentIds, setSelectedStudentIds] = useState([]);');
-    expect(fileContent).toMatch(/useEffect\(\(\) => \{\s*setSelectedStudentIds\(\[\]\);\s*\}, \[selectedDate, selectedSession, classId\]\);/);
+    expect(fileContent).toMatch(/useEffect\(\(\) => \{\s*setSelectedStudentIds\(\[\]\);[\s\S]*?\}, \[selectedDate, selectedSession, classId, sectionId\]\);/);
   });
 
   it('implements student selection toggle and select all handlers', () => {
@@ -67,5 +67,14 @@ describe('Teacher Attendance Checkbox Selection & Bulk Marking', () => {
     expect(fileContent).toContain('FN & AN Marked');
     expect(fileContent).toContain('FN Marked');
     expect(fileContent).toContain('AN Marked');
+  });
+
+  it('restricts Mark Attendance controls to class teachers/admins and shows View only mode for subject teachers', () => {
+    expect(fileContent).toContain('const isSubjectTeacherViewOnly = !isAdminActor && (');
+    expect(fileContent).toContain('!unit ||');
+    expect(fileContent).toContain('(isClassTeacher !== true && unitCanMarkAttendance !== true)');
+    expect(fileContent).toContain('Viewing student attendance for');
+    expect(fileContent).toContain('{!isSubjectTeacherViewOnly && <th className="p-4 pr-6 text-right">Actions</th>}');
+    expect(fileContent).toContain('{viewMode === \'daily\' && !isSubjectTeacherViewOnly && (');
   });
 });

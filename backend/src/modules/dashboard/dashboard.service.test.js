@@ -42,6 +42,19 @@ describe('Dashboard AI Briefing Service', () => {
       expect(briefing.isAiGenerated).toBe(false);
     });
 
+    it('hides Mark Attendance quick action for subject-only teachers (classTeacherOfCount = 0)', () => {
+      const briefing = dashboardService.getDeterministicBriefing({
+        role: 'teacher',
+        userName: 'Subject Teacher',
+        permittedModules: ['classes', 'attendance'],
+        portal: 'teacher',
+        stats: { todayName: 'Friday', todayTeachingPeriodsCount: 2, todayTeachingPeriods: ['Math | V-A | 09:00-09:45'], classTeacherOfCount: 0 }
+      });
+
+      expect(briefing.quickActions.some(a => a.path === '/teacher/attendance')).toBe(false);
+      expect(briefing.quickActions.some(a => a.path === '/teacher/timetable')).toBe(true);
+    });
+
     it('teacher with periods today sees the real count and subjects', () => {
       const facts = dashboardService.buildVerifiedFacts({
         role: 'teacher',

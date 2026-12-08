@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { chatsApi } from '../../api/chats';
+import { listMyClasses } from '../../api/classes';
 import { studentsApi } from '../../api/students';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
+import { flattenClassesWithSections } from '../../utils/classSorting';
 import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuCircleCheck as CheckCircle, LuClock as Clock, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ChatInput from '../../components/ChatInput';
@@ -42,9 +44,60 @@ export default function TeacherChat() {
     .includes(String(userProfile?.role || userProfile?.systemRole || '').toLowerCase());
   const canDeleteChannel = (channel) => Boolean(channel && hasDeletePermission && (isAdmin || channel.classId));
   const schoolId = userProfile?.schoolId;
-  // Class + SECTION the teacher is class teacher of (same scope as Attendance)
-  const { classId: scopedClassId, sectionId, loading: scopeLoading } = useTeacherScope();
-  const classId = scopeLoading ? null : scopedClassId;
+  // Class + SECTION the teacher is class teacher of (default scope)
+  const {
+    classId: scopedClassId,
+    sectionId: scopedSectionId,
+    isClassTeacher: scopeIsClassTeacher,
+    loading: scopeLoading
+  } = useTeacherScope();
+  const [assignedUnits, setAssignedUnits] = useState([]);
+  const [loadingAssignedUnits, setLoadingAssignedUnits] = useState(true);
+  const [selectedUnitKey, setSelectedUnitKey] = useState('');
+
+  useEffect(() => {
+    if (!schoolId) {
+      setAssignedUnits([]);
+      setLoadingAssignedUnits(false);
+      return;
+    }
+    let isCancelled = false;
+    setLoadingAssignedUnits(true);
+    listMyClasses()
+      .then((res) => {
+        if (isCancelled) return;
+        const rawClasses = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        const units = flattenClassesWithSections(rawClasses).map((u) => ({
+          ...u,
+          isClassTeacher: Boolean(u.rawSection ? u.rawSection.isClassTeacher : u.rawClass?.isClassTeacher)
+        }));
+        setAssignedUnits(units);
+        setSelectedUnitKey((prev) => {
+          if (prev && units.some((u) => u.key === prev)) return prev;
+          const preferred = units.find((u) => u.isClassTeacher) || units[0];
+          return preferred?.key || '';
+        });
+      })
+      .catch((err) => {
+        console.error('Error fetching assigned classes for messaging:', err);
+        if (!isCancelled) setAssignedUnits([]);
+      })
+      .finally(() => {
+        if (!isCancelled) setLoadingAssignedUnits(false);
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [schoolId]);
+
+  const hasClassTeacherAssignment = isAdmin || scopeIsClassTeacher === true || assignedUnits.some((u) => u.isClassTeacher);
+  const activeUnit = hasClassTeacherAssignment
+    ? (assignedUnits.find((u) => u.key === selectedUnitKey) || assignedUnits.find((u) => u.isClassTeacher) || assignedUnits[0] || null)
+    : null;
+  const isScopeBusy = scopeLoading || loadingAssignedUnits;
+  const classId = isScopeBusy ? null : (activeUnit?.classId || scopedClassId || null);
+  const sectionId = isScopeBusy ? null : (activeUnit ? (activeUnit.sectionId || null) : scopedSectionId);
   const currentUserId = currentUser?.uid || userProfile?.id || userProfile?.userId;
 
   const [students, setStudents] = useState([]);
@@ -168,8 +221,8 @@ export default function TeacherChat() {
             parentId: room.parentId || null,
             status: room.status || 'active'
           });
-        } else {
-          // Out-of-class student with active chat
+        } else if (!classId || (!sectionId && room.classId === classId)) {
+          // Out-of-class/fallback student matching the active class filter
           const fullName = room.studentName || 'Student';
           const nameParts = fullName.split(' ');
           allStudentsMap.set(room.studentId, {
@@ -207,9 +260,9 @@ export default function TeacherChat() {
   }, [schoolId, classId, sectionId]);
 
   useEffect(() => {
-    if (scopeLoading) return;
+    if (isScopeBusy) return;
     fetchStudentsAndChats();
-  }, [fetchStudentsAndChats, scopeLoading]);
+  }, [fetchStudentsAndChats, isScopeBusy]);
 
   // Fetch Channels via REST API
   const fetchChannels = useCallback(async ({ silent = false } = {}) => {
@@ -621,6 +674,37 @@ export default function TeacherChat() {
     }
   };
 
+  const handleClassSelectionChange = (nextKey) => {
+    setSelectedUnitKey(nextKey);
+    const nextUnit = assignedUnits.find((u) => u.key === nextKey);
+    setActiveStudent(null);
+    setChatRoomData(null);
+    setRoomError('');
+    if (activeTab === 'dms') {
+      setMessages([]);
+    } else if (activeChannel?.classId && nextUnit?.classId && activeChannel.classId !== nextUnit.classId) {
+      setActiveChannel(null);
+      setMessages([]);
+    }
+  };
+
+  const visibleChannels = hasClassTeacherAssignment && classId
+    ? channels.filter((ch) => !ch.classId || ch.classId === classId)
+    : channels;
+
+  const uniqueClassOptions = [];
+  assignedUnits.forEach((u) => {
+    if (!u.classId) return;
+    const rawName = (u.rawClass?.name || u.label.split(' - ')[0] || u.label).trim();
+    const classLabel = /^\d+$/.test(rawName) ? `Class ${rawName}` : rawName;
+    const existing = uniqueClassOptions.find((c) => c.classId === u.classId);
+    if (existing) {
+      if (u.isClassTeacher) existing.isClassTeacher = true;
+    } else {
+      uniqueClassOptions.push({ classId: u.classId, label: classLabel, isClassTeacher: Boolean(u.isClassTeacher) });
+    }
+  });
+
   if (loadingStudents) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
@@ -663,6 +747,29 @@ export default function TeacherChat() {
                 </button>
               )}
             </div>
+            {hasClassTeacherAssignment && assignedUnits.length > 0 && (
+              <div>
+                <label
+                  htmlFor="teacher-chat-class-select"
+                  className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
+                >
+                  Select Class
+                </label>
+                <select
+                  id="teacher-chat-class-select"
+                  aria-label="Select Class for Messaging"
+                  value={activeUnit?.key || ''}
+                  onChange={(e) => handleClassSelectionChange(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+                >
+                  {assignedUnits.map((u) => (
+                    <option key={u.key} value={u.key}>
+                      {u.label}{u.isClassTeacher ? ' (Class Teacher)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="flex bg-slate-100 dark:bg-slate-700 rounded-xl p-1">
               <button
                 onClick={() => { setActiveTab('dms'); setActiveChannel(null); }}
@@ -714,10 +821,10 @@ export default function TeacherChat() {
             ) : (
               loadingChannels ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">Loading channels...</div>
-              ) : channels.length === 0 ? (
+              ) : visibleChannels.length === 0 ? (
                 <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">No channels found.</div>
               ) : (
-                channels.map(channel => (
+                visibleChannels.map(channel => (
                   <div
                     key={channel.id}
                     className={`group w-full p-3 rounded-2xl flex items-center gap-3 transition-colors ${activeChannel?.id === channel.id
@@ -1163,6 +1270,10 @@ export default function TeacherChat() {
                 });
                 const newChannel = res?.data || res;
                 setChannels(prev => [newChannel, ...prev]);
+                if (targetClassId && targetClassId !== classId) {
+                  const matchingUnit = assignedUnits.find((u) => u.classId === targetClassId);
+                  if (matchingUnit) setSelectedUnitKey(matchingUnit.key);
+                }
                 setActiveChannel(newChannel);
                 setActiveTab('channels');
                 setShowCreateChannelModal(false);
@@ -1186,10 +1297,19 @@ export default function TeacherChat() {
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Target Audience</label>
                 <select
                   name="targetClass"
+                  defaultValue={classId || uniqueClassOptions[0]?.classId || ''}
                   className="w-full px-4 py-2 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 focus:outline-none bg-white dark:bg-slate-900"
                 >
-                  <option value={classId || ''}>My Assigned Class Only</option>
-                  <option value="all">Entire School</option>
+                  {uniqueClassOptions.length > 0 ? (
+                    uniqueClassOptions.map((c) => (
+                      <option key={c.classId} value={c.classId}>
+                        {c.label}{c.isClassTeacher ? ' (Class Teacher)' : ''}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={classId || ''}>My Assigned Class Only</option>
+                  )}
+                  {isAdmin && <option value="all">Entire School</option>}
                 </select>
               </div>
               <button

@@ -27,4 +27,15 @@ describe('Teacher Chat - Delete Broadcast Channel Option', () => {
     expect(chatContent).toContain('Delete Channel');
     expect(chatContent).toContain("notifyDataChanged('chats');");
   });
+
+  it('loads all teacher-assigned classes and provides a class selector for class teachers in messaging and channel creation', () => {
+    expect(chatContent).toContain("import { listMyClasses } from '../../api/classes';");
+    expect(chatContent).toContain("import { flattenClassesWithSections } from '../../utils/classSorting';");
+    expect(chatContent).toContain('const hasClassTeacherAssignment = isAdmin || scopeIsClassTeacher === true || assignedUnits.some((u) => u.isClassTeacher);');
+    expect(chatContent).toContain('aria-label="Select Class for Messaging"');
+    expect(chatContent).toContain('handleClassSelectionChange');
+    expect(chatContent).toContain('visibleChannels');
+    expect(chatContent).toContain('uniqueClassOptions.map((c) => (');
+    expect(chatContent).toContain('{isAdmin && <option value="all">Entire School</option>}');
+  });
 });

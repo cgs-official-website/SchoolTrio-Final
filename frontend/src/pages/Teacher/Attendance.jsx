@@ -22,6 +22,7 @@ import {
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import { notifyDataChanged } from '../../utils/liveData';
+import { useAuth } from '../../context/AuthContext';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
@@ -51,6 +52,7 @@ const calcPercentage = (stat) =>
 export default function Attendance() {
   // Class + SECTION the teacher is class teacher of (e.g. V - B). Students, sessions and saves
   // are all scoped to this section so V-A students never appear for the V-B teacher.
+  const { userProfile } = useAuth();
   const {
     classId: scopedClassId,
     sectionId,
@@ -59,11 +61,30 @@ export default function Attendance() {
     units,
     unit,
     setUnitKey,
+    isClassTeacher,
     // true when the teacher only teaches subjects in the selected class (NOT its class teacher)
-    isViewOnly: isSubjectTeacherViewOnly
+    isViewOnly: isScopeViewOnly
   } = useTeacherScope();
   const classId = scopeLoading ? null : scopedClassId;
-  const { canCreate, canEdit } = usePermissions();
+  const { canCreate, canEdit, isSuperAdmin, isSchoolAdmin, isUnrestricted, systemRole } = usePermissions();
+  const normalizedRole = String(systemRole || userProfile?.systemRole || userProfile?.role || '').toUpperCase();
+  const isAdminActor = Boolean(
+    isSuperAdmin ||
+    isSchoolAdmin ||
+    isUnrestricted ||
+    ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ADMIN'].includes(normalizedRole) ||
+    userProfile?.loginPanel === 'admin'
+  );
+  const unitCanMarkAttendance = unit
+    ? (unit.rawSection ? unit.rawSection.canMarkAttendance : unit.rawClass?.canMarkAttendance)
+    : undefined;
+  // Show Mark Attendance controls only to class teachers (and backend-authorized coordinators/admins).
+  // Subject-only teachers (even if unit is null with stale legacy assignedClassId) are always view-only.
+  const isSubjectTeacherViewOnly = !isAdminActor && (
+    isScopeViewOnly ||
+    !unit ||
+    (isClassTeacher !== true && unitCanMarkAttendance !== true)
+  );
 
   const today = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(today);
@@ -858,6 +879,11 @@ export default function Attendance() {
                   return `Attendance marked for ${selectedDate} (Forenoon & Afternoon)`;
                 }
                 const selectedMarked = selectedSession === 'FN' ? daySessionStatus.fn : daySessionStatus.an;
+                if (isSubjectTeacherViewOnly) {
+                  return selectedMarked
+                    ? `Attendance marked for ${selectedDate} (${sessionLabel})`
+                    : `Viewing student attendance for ${selectedDate} (${sessionLabel})`;
+                }
                 return selectedMarked
                   ? `Attendance marked for ${selectedDate} (${sessionLabel})`
                   : `Mark student attendance for ${selectedDate} (${sessionLabel})`;

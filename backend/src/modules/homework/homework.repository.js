@@ -357,6 +357,7 @@ export async function findHomeworkWithRoster(schoolId, homeworkId, tx = prisma) 
               lastName: true,
               admissionNumber: true,
               rollNumber: true,
+              customData: true,
               sectionId: true,
             },
             orderBy: [

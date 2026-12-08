@@ -461,5 +461,27 @@ describe('BUG-001: Homework Status Authorization & Management (Service Tests)', 
         )
       ).rejects.toThrow(NotFoundError);
     });
+
+    it('resolves rollNumber from student.rollNumber or customData fallback in roster detail', async () => {
+      homeworkRepository.findHomeworkWithRoster.mockResolvedValue({
+        ...mockAssignment,
+        class: {
+          id: classId,
+          name: 'Class 10-A',
+          students: [
+            { id: student1Id, firstName: 'Aarav', lastName: 'Sharma', admissionNumber: 'ADM1001', rollNumber: '0', customData: {} },
+            { id: student2Id, firstName: 'Priya', lastName: 'Patel', admissionNumber: 'ADM1002', rollNumber: null, customData: { rollNo: '14' } }
+          ]
+        },
+        subject: { id: 'sub-1', name: 'Mathematics', code: 'MATH' },
+        submissions: []
+      });
+
+      const result = await homeworkService.getHomeworkById(schoolId, homeworkId);
+
+      expect(result.roster[0].rollNumber).toBe('0');
+      expect(result.roster[1].rollNumber).toBe('14');
+      expect(result.access).toEqual({ isClassTeacher: false, canEdit: true, canView: true });
+    });
   });
 });

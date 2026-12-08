@@ -110,4 +110,48 @@ describe('Attendance authorization: subject teachers are view-only', () => {
             verifyTeacherClassAuthorization(schoolId, classId, { userId: 'admin-1', systemRole: 'SCHOOL_ADMIN' }, sectionA)
         ).resolves.toBe(true);
     });
+
+    it('rejects a subject teacher even when their Teacher RBAC role has attendance create/edit and same categoryId', async () => {
+        prisma.staffProfile.findFirst.mockResolvedValue({
+            id: 'staff-1',
+            assignedClassId: null,
+            customData: { assignments: { subjectClassIds: [classId] } },
+            headedClasses: [],
+            headedSections: []
+        });
+        prisma.class.findFirst.mockResolvedValue({ id: classId, classTeacherId: 'other-teacher', categoryId: 'cat-1' });
+        prisma.class.findMany = vi.fn().mockResolvedValue([{ categoryId: 'cat-1' }]);
+        prisma.userRoleAssignment.findMany.mockResolvedValue([
+            {
+                schoolRole: {
+                    slug: 'teacher',
+                    name: 'Teacher',
+                    loginPanel: 'teacher',
+                    permissions: [{ moduleKey: 'attendance', canCreate: true, canEdit: true }]
+                }
+            }
+        ]);
+
+        await expect(
+            verifyTeacherClassAuthorization(schoolId, classId, actor, null)
+        ).rejects.toThrow(/view-only/i);
+    });
+
+    it('rejects a subject teacher with a stale assignedClassId when getTeacherAssignments shows no class-teacher classes', async () => {
+        prisma.staffProfile.findFirst.mockResolvedValue({
+            id: 'staff-1',
+            assignedClassId: classId,
+            customData: { assignments: { subjectClassIds: [classId] } },
+            headedClasses: [],
+            headedSections: []
+        });
+        prisma.class.findFirst.mockResolvedValue({ id: classId, classTeacherId: 'other-teacher', categoryId: null });
+        getTeacherAssignments.mockResolvedValue(
+            assignments({ wholeClassIds: new Set([classId]) })
+        );
+
+        await expect(
+            verifyTeacherClassAuthorization(schoolId, classId, actor, null)
+        ).rejects.toThrow(/view-only/i);
+    });
 });

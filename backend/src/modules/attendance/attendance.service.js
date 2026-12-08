@@ -143,7 +143,7 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
   }
 
   // 2. Check if user holds institutional permissions that grant school-wide attendance management
-  const permissions = actor.permissions || [];
+  const permissions = Array.isArray(actor.permissions) ? actor.permissions : [];
   if (
     permissions.includes('attendance:create') ||
     permissions.includes('attendance:edit') ||
@@ -229,16 +229,15 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
     const isDirectlyAssigned =
       targetClass.classTeacherId === staffProfile.id ||
       targetClass.classTeacherId === (actor.id || actor.userId) ||
-      staffProfile.assignedClassId === classId ||
       (Array.isArray(staffProfile.headedClasses) && staffProfile.headedClasses.some(c => c.id === classId)) ||
       (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId));
-    // NOTE: subjectClassIds (subject teaching assignments) intentionally do NOT grant attendance edit access.
+    // NOTE: subjectClassIds (subject teaching assignments) and stale assignedClassId do NOT grant attendance edit access.
 
     if (isDirectlyAssigned) {
       return true;
     }
 
-    // Check if actor has Grade Coordinator role or RBAC permissions
+    // Check if actor has Grade Coordinator role (regular Teacher RBAC attendance.create/edit does NOT grant subject-teacher edit access)
     const roleAssignments = prisma.userRoleAssignment?.findMany
       ? await prisma.userRoleAssignment.findMany({
         where: {
@@ -246,13 +245,7 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
           userId: actor.id || actor.userId
         },
         include: {
-          schoolRole: {
-            include: {
-              permissions: {
-                where: { moduleKey: 'attendance' }
-              }
-            }
-          }
+          schoolRole: true
         }
       })
       : [];
@@ -264,11 +257,7 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
         name.includes('coordinator') || name.includes('co-ordinator');
     });
 
-    const hasAttendanceRbacPermission = roleAssignments.some(ra => {
-      return ra.schoolRole?.permissions?.some(p => p.canCreate || p.canEdit);
-    });
-
-    if (isCoordinator || hasAttendanceRbacPermission) {
+    if (isCoordinator) {
       const allAssignedIds = [staffProfile.assignedClassId, ...subjectClassIds].filter(Boolean);
       if (allAssignedIds.length > 0 && prisma.class?.findMany) {
         const assignedClassRecords = await prisma.class.findMany({
