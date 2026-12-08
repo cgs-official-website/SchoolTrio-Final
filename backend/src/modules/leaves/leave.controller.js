@@ -251,6 +251,40 @@ export async function createStaffLeave(req, res, next) {
   }
 }
 
+/**
+ * Edits a pending leave application of the authenticated staff member.
+ * PATCH /api/v1/staff/me/leaves/:id
+ */
+export async function updateStaffLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const actor = req.auth || req.user;
+
+    const result = await leaveService.updateStaffLeave(schoolId, req.params.id, actor, req.body);
+
+    return ApiResponse.success(res, result, 'Leave request updated successfully');
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Deletes a pending leave application of the authenticated staff member.
+ * DELETE /api/v1/staff/me/leaves/:id
+ */
+export async function deleteStaffLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const actor = req.auth || req.user;
+
+    const result = await leaveService.deleteStaffLeave(schoolId, req.params.id, actor);
+
+    return ApiResponse.success(res, null, result.message);
+  } catch (err) {
+    next(err);
+  }
+}
+
 // ============================================================
 // LEAVE APPROVAL RULES CONTROLLER HANDLERS
 // ============================================================

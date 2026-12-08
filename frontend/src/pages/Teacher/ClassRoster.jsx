@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { getStaffMe } from '../../api/staff';
 import { getClass, listClasses, listMyClasses } from '../../api/classes';
 import { listStudents } from '../../api/students';
 import { listAttendanceSessions, getAttendanceSession } from '../../api/attendance';
@@ -18,9 +17,10 @@ import { getMyTimetable } from '../../api/timetables';
 export default function ClassRoster() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
-  const [classId, setClassId] = useState(userProfile?.assignedClassId || null);
+  const [classId, setClassId] = useState(null);
   const [sectionId, setSectionId] = useState(null);
   const [classList, setClassList] = useState([]);
+  const [classListReady, setClassListReady] = useState(false); // true once the in-charge classes have been resolved
   // Today's real timetable, used so the AI briefing never guesses about today's classes
   const [todaySchedule, setTodaySchedule] = useState(null); // null = not loaded yet
 
@@ -30,42 +30,50 @@ export default function ClassRoster() {
     if (!schoolId) return;
     let isMounted = true;
 
-    const fallbackToStaffAssignment = async () => {
-      try {
-        const res = await getStaffMe();
-        if (!isMounted) return;
-        const profile = res?.data || res;
-        if (profile?.assignedClassId) {
-          setClassId(prev => (prev || profile.assignedClassId));
-        }
-      } catch (err) {
-        console.error('Error fetching staff assignment in ClassRoster:', err);
-      }
+    // Class Dashboard is only for CLASS TEACHERS: list just the classes/sections where this staff is
+    // class in-charge (subject-only classes are viewed from Attendance). The backend falls back to the
+    // normal scope when the teacher has no in-charge class, so we filter on the isClassTeacher flag here.
+    const isInCharge = (u) => {
+      const secFlag = u.rawSection?.isClassTeacher;
+      if (typeof secFlag === 'boolean') return secFlag;
+      return Boolean(u.rawClass?.isClassTeacher);
     };
 
-    // Load all assigned classes/sections so teachers handling multiple classes can switch classes,
-    // while defaulting initial selection to the teacher's primary Class Teacher section.
-    listMyClasses()
+    listMyClasses({ classTeacherOnly: true })
       .then(res => {
         if (!isMounted) return;
         const classes = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-        setClassList(classes);
-        const flattened = flattenClassesWithSections(classes);
-        if (flattened.length > 0) {
-          const matching = flattened.find(c => c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher)
-            || flattened.find(c => c.classId === userProfile?.assignedClassId);
-          const initial = matching || flattened[0];
+        const inChargeUnits = flattenClassesWithSections(classes).filter(isInCharge);
+        const inChargeKeys = new Set(inChargeUnits.map(u => u.key));
+        // Keep only in-charge sections inside each class so subject-only sections are never listed
+        const inChargeClasses = classes
+          .map(c => {
+            const secs = Array.isArray(c.sections) ? c.sections.filter(sec => inChargeKeys.has(`${c.id}:${sec?.id}`)) : [];
+            return Array.isArray(c.sections) && c.sections.length > 0 ? { ...c, sections: secs } : c;
+          })
+          .filter(c => !Array.isArray(c.sections) || c.sections.length === 0
+            ? inChargeKeys.has(c.id) || inChargeKeys.has(`${c.id}:all`) || Boolean(c.isClassTeacher)
+            : c.sections.length > 0);
+        setClassList(inChargeClasses);
+        if (inChargeUnits.length > 0) {
+          const initial = inChargeUnits[0];
           setClassId(initial.classId);
           setSectionId(initial.sectionId || null);
         } else {
           setClassId(null);
           setSectionId(null);
-          fallbackToStaffAssignment();
         }
       })
       .catch(err => {
         console.error('Error fetching teacher classes list in ClassRoster:', err);
-        fallbackToStaffAssignment();
+        if (isMounted) {
+          setClassList([]);
+          setClassId(null);
+          setSectionId(null);
+        }
+      })
+      .finally(() => {
+        if (isMounted) setClassListReady(true);
       });
 
     return () => {
@@ -399,7 +407,7 @@ export default function ClassRoster() {
   const currentOption = flattenedClassOptions.find(o => o.key === currentSelectedKey)
     || flattenedClassOptions.find(o => o.classId === classId);
 
-  if (loading) {
+  if (loading || !classListReady) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
@@ -414,7 +422,7 @@ export default function ClassRoster() {
           <Users size={32} className="text-slate-400 dark:text-slate-300" />
         </div>
         <p className="text-xl font-bold text-slate-900 dark:text-white mb-2">Not a Class Teacher</p>
-        <p className="text-slate-500 dark:text-slate-400">You must be assigned as a primary Class Teacher to view the class roster.</p>
+        <p className="text-slate-500 dark:text-slate-400">You are not a class teacher of any class. The Class Dashboard is available only for class in-charge teachers. You can view your subject classes' students from the Attendance page.</p>
       </div>
     );
   }

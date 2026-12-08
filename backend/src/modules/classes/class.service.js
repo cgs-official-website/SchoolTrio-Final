@@ -216,10 +216,11 @@ export async function getTeacherAssignments(schoolId, userId) {
       sectionIds.add(s.id);
     }
 
-    // A raw id that is a CLASS id: whole-class access only when the class has no sections,
-    // or when it was explicitly given as a subject class and this teacher is not the class
-    // teacher of one of its sections. A class teacher of V-B whose legacy assignedClassId
-    // points at class V must not see V-A.
+    // A raw id that is a CLASS id: whole-class access when the class has no sections,
+    // or when it was explicitly given as a subject class (even if the teacher is also
+    // class teacher of one of its sections — section-level classTeacherSectionIds still
+    // protects sibling sections for attendance/noticeboard, while legacy assignedClassId
+    // alone does not grant sibling-section access).
     const classIdsWithSections = matchingClasses.length > 0
       ? new Set((await prisma.section.findMany({
         where: { schoolId, classId: { in: matchingClasses.map(c => c.id) } },
@@ -231,6 +232,7 @@ export async function getTeacherAssignments(schoolId, userId) {
         if (c.id === primaryAssignedUnitId && !classTeacherClassIds.has(c.id)) {
           legacyClassTeacherClassIds.add(c.id);
         } else if (!classTeacherClassIds.has(c.id) && subjectClassIdSet.has(c.id)) {
+        if (subjectClassIdSet.has(c.id)) {
           wholeClassIds.add(c.id);
         }
       } else {

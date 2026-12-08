@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import usePermissions from '../../hooks/usePermissions';
+import { useTeacherScope } from '../../hooks/useTeacherScope';
 import {
   listStudents,
   updateStudentPerformanceStatus
@@ -13,7 +14,7 @@ import {
   listAssessments,
   getAssessmentGrades
 } from '../../api/assessments';
-import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown } from 'react-icons/lu';
+import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown, LuUsers } from 'react-icons/lu';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import toast from 'react-hot-toast';
@@ -220,6 +221,7 @@ export default function PerformanceTracking() {
   const { canEdit } = usePermissions();
   const hasEditPermission = canEdit('performance'); // change a student's performance status
   const schoolId = userProfile?.schoolId;
+  // Class + section the teacher is class teacher of. Teachers with several classes get a selector.
   const {
     classId: scopedClassId,
     sectionId,
@@ -230,6 +232,11 @@ export default function PerformanceTracking() {
   } = useTeacherScope();
   const classId = scopedClassId || (!scopeLoading ? userProfile?.assignedClassId : null);
   const currentUnitKey = unit?.key || (classId ? `${classId}:${sectionId || ''}` : '');
+    label: scopeLabel,
+    loading: scopeLoading
+  } = useTeacherScope();
+  const classId = scopeLoading ? null : scopedClassId;
+  const scopeKey = classId ? `${classId}:${sectionId || ''}` : null;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [students, setStudents] = useState([]);
@@ -245,6 +252,7 @@ export default function PerformanceTracking() {
 
   const mountedRef = useRef(true);
   const currentUnitKeyRef = useRef(currentUnitKey);
+  const currentClassIdRef = useRef(scopeKey);
 
   const availableFieldsList = [
     { key: 'admissionNo', label: 'Admission No' },
@@ -321,6 +329,7 @@ export default function PerformanceTracking() {
         ...(targetSectionId ? { sectionId: targetSectionId } : {}),
         limit: 100
       });
+      const res = await listAssessments({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
       const assessments = res?.data || [];
 
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
@@ -399,6 +408,10 @@ export default function PerformanceTracking() {
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
       const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const res = await listAttendanceSessions({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
+      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
+      const rawSessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+      const sessions = rawSessions.filter(s => sectionId ? s.sectionId === sectionId : true);
       const detailedSessions = await Promise.all(
         sessions.map(async (s) => {
           if (s.records && s.records.length > 0) return s;
@@ -435,6 +448,8 @@ export default function PerformanceTracking() {
         limit: 100
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
+      const res = await listStudents({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
+      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
       const studentList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       setStudents(studentList);
     } catch (err) {
@@ -449,6 +464,9 @@ export default function PerformanceTracking() {
   useEffect(() => {
     mountedRef.current = true;
     currentUnitKeyRef.current = currentUnitKey;
+    currentClassIdRef.current = scopeKey;
+
+    if (scopeLoading) return undefined;
 
     if (!schoolId || scopeLoading) {
       return;
@@ -456,10 +474,16 @@ export default function PerformanceTracking() {
 
     if (!classId) {
       setLoading(false);
-      return;
+      return undefined;
     }
 
+    // Clear previous class data so one class's students never flash under another
     setLoading(true);
+    setStudents([]);
+    setAttendanceData([]);
+    setAssessmentsData([]);
+    setGradesMap({});
+    setSearchTerm('');
 
     const loadAllClassData = async (targetClassId, targetSectionId, targetUnitKey) => {
       try {
@@ -470,17 +494,28 @@ export default function PerformanceTracking() {
         ]);
       } finally {
         if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
+    const loadAllClassData = async (targetKey) => {
+      try {
+        await Promise.allSettled([
+          fetchPerformanceData(targetKey),
+          fetchStudentsData(targetKey),
+          fetchAttendanceData(targetKey)
+        ]);
+      } finally {
+        if (mountedRef.current && currentClassIdRef.current === targetKey) {
           setLoading(false);
         }
       }
     };
 
     loadAllClassData(classId, sectionId, currentUnitKey);
+    loadAllClassData(scopeKey);
 
     return () => {
       mountedRef.current = false;
     };
   }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading]);
+  }, [schoolId, classId, sectionId, scopeLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Calculate dynamic metrics for each student
   const processedStudents = students.map(student => {
@@ -551,7 +586,7 @@ export default function PerformanceTracking() {
     return 'text-red-600';
   };
 
-  if (loading) {
+  if (loading || scopeLoading) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
@@ -582,6 +617,24 @@ export default function PerformanceTracking() {
                 </option>
               ))}
             </select>
+          {units && units.length > 1 ? (
+            <div className="relative">
+              <LuUsers className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300 pointer-events-none" size={16} />
+              <select
+                value={unit?.key || ''}
+                onChange={(e) => setUnitKey(e.target.value)}
+                aria-label="Select class"
+                className="pl-9 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none cursor-pointer"
+              >
+                {units.map((u) => (
+                  <option key={u.key} value={u.key}>{u.label}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            scopeLabel && (
+              <span className="px-3 py-2 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold uppercase tracking-wider">{scopeLabel}</span>
+            )
           )}
           <button
             onClick={() => {

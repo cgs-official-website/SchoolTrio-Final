@@ -109,6 +109,34 @@ export async function createMyLeave(payload = {}) {
 }
 
 /**
+ * Edits the authenticated staff member's own PENDING leave application.
+ * Calls PATCH /api/v1/staff/me/leaves/:id.
+ *
+ * @param {string} id - Leave application UUID
+ * @param {Object} payload - { leaveType, startDate, endDate, reason, supportingDoc? }
+ * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
+ */
+export async function updateMyLeave(id, payload = {}) {
+  return apiClient(`/api/v1/staff/me/leaves/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+/**
+ * Deletes the authenticated staff member's own PENDING leave application.
+ * Calls DELETE /api/v1/staff/me/leaves/:id.
+ *
+ * @param {string} id - Leave application UUID
+ * @returns {Promise<{ success: boolean, message?: string }>}
+ */
+export async function deleteMyLeave(id) {
+  return apiClient(`/api/v1/staff/me/leaves/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+/**
  * Lists student leave applications for the authenticated class teacher's own class(es).
  * Calls GET /api/v1/staff/me/class-leaves.
  *
@@ -244,6 +272,8 @@ export const leavesApi = {
   deleteLeave,
   getMyLeaves,
   createMyLeave,
+  updateMyLeave,
+  deleteMyLeave,
   getMyClassStudentLeaves,
   updateClassStudentLeaveStatus,
   getStudentLeaves,

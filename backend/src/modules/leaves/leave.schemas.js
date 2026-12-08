@@ -128,6 +128,19 @@ export const createStaffLeaveSchema = {
   })
 };
 
+export const updateStaffLeaveSchema = {
+  params: z.object({
+    id: z.string({ required_error: 'Leave ID is required' }).regex(REGEX.UUID, 'Invalid leave ID format')
+  }),
+  body: createStaffLeaveSchema.body
+};
+
+export const deleteStaffLeaveSchema = {
+  params: z.object({
+    id: z.string({ required_error: 'Leave ID is required' }).regex(REGEX.UUID, 'Invalid leave ID format')
+  })
+};
+
 // ============================================================
 // LEAVE APPROVAL RULE SCHEMAS
 // ============================================================

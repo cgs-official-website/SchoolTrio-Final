@@ -112,3 +112,20 @@ export async function cancelPtm(req, res, next) {
     return next(error);
   }
 }
+
+/**
+ * Controller for permanently deleting a PTM appointment.
+ * DELETE /api/v1/ptm/:id/permanent
+ */
+export async function deletePtm(req, res, next) {
+  try {
+    const actor = req.auth || req.user;
+    const result = await ptmService.deletePtm(req.schoolId, req.params.id, actor);
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      ...result
+    });
+  } catch (error) {
+    return next(error);
+  }
+}

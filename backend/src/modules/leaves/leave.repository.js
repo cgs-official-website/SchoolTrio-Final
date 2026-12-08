@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { getTeacherAssignments } from '../classes/class.service.js';
 
 /**
  * Leave Application Repository Layer
@@ -415,6 +416,67 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
 }
 
 /**
+ * Finds one leave application that belongs to the given staff profile.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID (applicant)
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function findStaffLeaveById(schoolId, staffProfileId, leaveId, tx = prisma) {
+  return tx.leaveApplication.findFirst({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId }
+  });
+}
+
+/**
+ * Updates a PENDING staff leave application owned by the staff profile.
+ * Returns the updated record, or null when it is no longer pending / not owned.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} data - { leaveType, startDate, endDate, reason, supportingDoc? (undefined = keep, null = remove) }
+ * @param {Object} existing - Existing record (used to preserve customData)
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function updateStaffLeave(schoolId, staffProfileId, leaveId, data, existing, tx = prisma) {
+  const prevCustom = existing?.customData && typeof existing.customData === 'object' ? { ...existing.customData } : {};
+  if (data.supportingDoc === null) {
+    delete prevCustom.supportingDoc;
+  } else if (data.supportingDoc) {
+    prevCustom.supportingDoc = data.supportingDoc;
+  }
+
+  const result = await tx.leaveApplication.updateMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' },
+    data: {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      customData: prevCustom
+    }
+  });
+  if (result.count === 0) return null;
+  return tx.leaveApplication.findFirst({ where: { id: leaveId, schoolId } });
+}
+
+/**
+ * Deletes a PENDING staff leave application owned by the staff profile.
+ *
+ * @returns {Promise<number>} Number of deleted rows
+ */
+export async function deleteStaffLeave(schoolId, staffProfileId, leaveId, tx = prisma) {
+  const result = await tx.leaveApplication.deleteMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' }
+  });
+  return result.count;
+}
+
+/**
  * Resolves the teaching scope (section or whole class) a class teacher is responsible for.
  *
  * The teacher's assignment is stored as a "teaching unit" in
@@ -487,7 +549,50 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
       sectionIdSet.add(section.id);
       labelMap.set(section.id, section.class?.name ? `${section.class.name} - ${section.name}` : section.name);
       continue;
+
+  // Multi-class support: a teacher can be class teacher of several sections / classes
+  // (Section.classTeacherId, Class.classTeacherId, class-level Staff Directory assignment).
+  // getTeacherAssignments is the same source of truth used by Attendance / Performance.
+  let sectionIdSet = new Set();
+  let classIdSet = new Set();
+  try {
+    const assignments = await getTeacherAssignments(schoolId, staffProfile.userId);
+    sectionIdSet = new Set(assignments.classTeacherSectionIds || []);
+    classIdSet = new Set(assignments.classTeacherWholeClassIds || []);
+  } catch (err) {
+    console.warn('[leaves] Failed to resolve class teacher assignments, using legacy scope:', err?.message || err);
+  }
+
+  // Legacy fallback: single assignedClassId (section or class) when nothing else resolved
+  if (sectionIdSet.size === 0 && classIdSet.size === 0) {
+    const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+    if (unitId) {
+      const section = await tx.section.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
+      if (section) {
+        sectionIdSet.add(section.id);
+      } else {
+        const cls = await tx.class.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
+        if (cls) classIdSet.add(cls.id);
+      }
     }
+  }
+
+  if (sectionIdSet.size > 0) {
+    const sections = await tx.section.findMany({
+      where: { schoolId, id: { in: Array.from(sectionIdSet) } },
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } },
+      orderBy: { name: 'asc' }
+    });
+    for (const sec of sections) {
+      scope.sectionIds.push(sec.id);
+      scope.labels.push({
+        id: sec.id,
+        classId: sec.classId,
+        sectionId: sec.id,
+        name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+      });
+    }
+  }
 
     if (sectionIdSet.size === 0) {
       const cls = await tx.class.findFirst({
@@ -569,6 +674,8 @@ export async function findLeavesForClassStudents(schoolId, scope, options = {}, 
       firstName: true,
       lastName: true,
       admissionNumber: true,
+      classId: true,
+      sectionId: true,
       class: { select: { name: true } },
       section: { select: { name: true } }
     }

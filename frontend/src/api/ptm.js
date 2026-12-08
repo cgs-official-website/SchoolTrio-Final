@@ -109,13 +109,27 @@ export async function cancelAppointment(id) {
   });
 }
 
+/**
+ * Permanently deletes a PTM appointment.
+ * Calls DELETE /api/v1/ptm/:id/permanent.
+ *
+ * @param {string} id - Appointment UUID
+ * @returns {Promise<{ success: boolean, message: string, id: string }>}
+ */
+export async function deleteAppointment(id) {
+  return apiClient(`/api/v1/ptm/${encodeURIComponent(id)}/permanent`, {
+    method: 'DELETE'
+  });
+}
+
 export const ptmApi = {
   getTeacherAppointments,
   getStudentAppointments,
   getAppointment,
   createAppointment,
   updateAppointmentStatus,
-  cancelAppointment
+  cancelAppointment,
+  deleteAppointment
 };
 
 export default ptmApi;

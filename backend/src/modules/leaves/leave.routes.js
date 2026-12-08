@@ -108,6 +108,44 @@ staffLeaveRouter.post(
 );
 
 /**
+ * Edit own PENDING leave application
+ * PATCH /api/v1/staff/me/leaves/:id
+ */
+staffLeaveRouter.patch(
+  '/me/leaves/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireRole(
+    SYSTEM_ROLES.SCHOOL_ADMIN,
+    SYSTEM_ROLES.PRINCIPAL,
+    SYSTEM_ROLES.TEACHER,
+    SYSTEM_ROLES.STAFF
+  ),
+  requirePermission('leaves', 'edit'),
+  validate(leaveSchemas.updateStaffLeaveSchema),
+  leaveController.updateStaffLeave
+);
+
+/**
+ * Delete own PENDING leave application
+ * DELETE /api/v1/staff/me/leaves/:id
+ */
+staffLeaveRouter.delete(
+  '/me/leaves/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireRole(
+    SYSTEM_ROLES.SCHOOL_ADMIN,
+    SYSTEM_ROLES.PRINCIPAL,
+    SYSTEM_ROLES.TEACHER,
+    SYSTEM_ROLES.STAFF
+  ),
+  requirePermission('leaves', 'delete'),
+  validate(leaveSchemas.deleteStaffLeaveSchema),
+  leaveController.deleteStaffLeave
+);
+
+/**
  * Class Teacher: Student Leave Requests of own class (read-only)
  * GET /api/v1/staff/me/class-leaves
  */

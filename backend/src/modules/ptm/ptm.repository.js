@@ -331,21 +331,21 @@ export async function checkAppointmentConflicts(schoolId, params, tx = prisma) {
   const [teacherExisting, studentExisting] = await Promise.all([
     teacherId
       ? tx.ptmAppointment.findFirst({
-          where: {
-            ...baseWhere,
-            teacherId
-          },
-          select: { id: true }
-        })
+        where: {
+          ...baseWhere,
+          teacherId
+        },
+        select: { id: true }
+      })
       : null,
     studentId
       ? tx.ptmAppointment.findFirst({
-          where: {
-            ...baseWhere,
-            studentId
-          },
-          select: { id: true }
-        })
+        where: {
+          ...baseWhere,
+          studentId
+        },
+        select: { id: true }
+      })
       : null
   ]);
 
@@ -494,6 +494,10 @@ function buildTeacherWhereClause(schoolId, filters) {
     where.classId = classId;
   } else if (Array.isArray(classIds) && classIds.length > 0) {
     where.classId = { in: classIds };
+  }
+
+  if (sectionId) {
+    where.student = { sectionId };
   }
 
   if (date) {
@@ -669,4 +673,17 @@ export async function findStudentAppointments(schoolId, filters, tx = prisma) {
 export async function countStudentAppointments(schoolId, filters, tx = prisma) {
   const where = buildStudentWhereClause(schoolId, filters);
   return tx.ptmAppointment.count({ where });
+}
+
+/**
+ * Permanently deletes a PTM appointment within tenant context.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} id - Appointment UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<boolean>} true when a row was deleted
+ */
+export async function deleteAppointment(schoolId, id, tx = prisma) {
+  const result = await tx.ptmAppointment.deleteMany({ where: { id, schoolId } });
+  return result.count > 0;
 }

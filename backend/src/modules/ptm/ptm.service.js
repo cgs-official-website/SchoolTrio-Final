@@ -1,3 +1,4 @@
+import { getTeacherScope } from '../classes/teacher-scope.js';
 import { prisma } from '../../database/prisma.client.js';
 import * as ptmRepository from './ptm.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
@@ -161,6 +162,45 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
       } else if (list.length > 1) {
         targetClassIds = list;
       }
+  let selfId = null;
+  let classTeacherClassIds = new Set();
+  const targetClassId = query.classId || null;
+  const targetSectionId = query.sectionId || null;
+
+  if (!isAdmin) {
+    const teacherProfile = await resolveTeacherProfile(schoolId, actor);
+    selfId = teacherProfile.id;
+
+    const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    classTeacherClassIds = new Set([
+      ...scope.classTeacherClassIds,
+      ...(teacherProfile.headedClasses || []).map((c) => c.id)
+    ]);
+
+    if (targetClassId) {
+      // Viewing one class: allowed for the class incharge AND for subject teachers of that
+      // class (view only). Shows the meetings scheduled by that class's incharge.
+      const inScope =
+        scope.classIds.has(targetClassId) ||
+        classTeacherClassIds.has(targetClassId) ||
+        teacherProfile.assignedClassId === targetClassId;
+      if (!inScope) {
+        throw new ForbiddenError('You can only view PTM meetings of classes you handle');
+      }
+      if (targetSectionId) {
+        const sectionOk =
+          scope.sectionIds.has(targetSectionId) ||
+          scope.wholeClassIds.has(targetClassId) ||
+          scope.classTeacherSectionIds.has(targetSectionId) ||
+          teacherProfile.assignedClassId === targetClassId;
+        if (!sectionOk) {
+          throw new ForbiddenError('You can only view PTM meetings of sections you handle');
+        }
+      }
+      teacherId = null; // class-wide view
+    } else {
+      // No class chosen: the teacher's own meetings across every class
+      teacherId = selfId;
     }
   }
 
@@ -174,6 +214,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
     teacherId,
     classId: targetClassId,
     classIds: targetClassIds,
+    sectionId: targetSectionId,
     tab: query.tab,
     date: query.date,
     status: query.status,
@@ -192,7 +233,11 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    data: appointments.map(formatPtm),
+    data: appointments.map((a) => ({
+      ...formatPtm(a),
+      // Only the meeting owner / class incharge may approve, decline or cancel. Others are view only.
+      canManage: isAdmin || a.teacherId === selfId || (a.classId ? classTeacherClassIds.has(a.classId) : false)
+    })),
     pagination: {
       page,
       limit,
@@ -342,6 +387,14 @@ export async function createPtm(schoolId, inputData, actor) {
       // Ensure student belongs to one of the teacher's headed sections or classes
       if (!isStudentInTeacherHeadedScope(teacherProfile, student)) {
         throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class/section');
+      // Ensure student belongs to teacher's class
+      const isAssigned = teacherProfile.assignedClassId && teacherProfile.assignedClassId === student.classId;
+      const isHeading = teacherProfile.headedClasses?.some((c) => c.id === student.classId);
+      // Class teacher of a SECTION (a teacher can head sections of several classes)
+      const isHeadingSection = teacherProfile.headedSections?.some((s) => s.classId === student.classId);
+
+      if (!isAssigned && !isHeading && !isHeadingSection) {
+        throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class');
       }
 
       classId = student.classId;
@@ -542,4 +595,60 @@ export async function cancelPtm(schoolId, id, actor) {
     id: updated.id,
     status: updated.status
   };
+}
+/**
+ * Permanently deletes a PTM appointment.
+ * Admins may delete any appointment. A teacher may delete only meetings they own or meetings of
+ * a class they are class incharge of. Parents can never hard-delete (they cancel instead).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} id - Appointment UUID
+ * @param {Object} actor - Authenticated user context
+ * @returns {Promise<{ message: string, id: string }>}
+ */
+export async function deletePtm(schoolId, id, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+  if (isParent(actor)) {
+    throw new ForbiddenError('Parents can only cancel appointments');
+  }
+
+  const appointment = await ptmRepository.findAppointmentById(schoolId, id);
+  if (!appointment) {
+    throw new NotFoundError('PTM Appointment');
+  }
+
+  if (!isAdministrator(actor)) {
+    const teacherProfile = await resolveTeacherProfile(schoolId, actor);
+    const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    const isOwner = appointment.teacherId === teacherProfile.id;
+    const isClassIncharge = appointment.classId
+      ? scope.classTeacherClassIds.has(appointment.classId) ||
+      (teacherProfile.headedClasses || []).some((c) => c.id === appointment.classId)
+      : false;
+    if (!isOwner && !isClassIncharge) {
+      throw new ForbiddenError('You are not authorized to delete this appointment');
+    }
+  }
+
+  const deleted = await ptmRepository.deleteAppointment(schoolId, id);
+  if (!deleted) {
+    throw new NotFoundError('PTM Appointment');
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'PtmAppointment',
+    entityId: id,
+    actionPerformed: 'DELETE_PTM',
+    userName: actor.name || actor.email || 'User',
+    userRole: actor.systemRole || actor.role,
+    modifiedFields: {
+      status: { old: appointment.status, new: null },
+      date: { old: appointment.date, new: null }
+    }
+  });
+
+  return { message: 'PTM appointment deleted successfully', id };
 }

@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { ptmApi } from '../../api/ptm';
 import { listStudents } from '../../api/students';
-import { LuCalendarClock, LuPlus, LuCalendarCheck, LuClock, LuUsers, LuCircleCheck, LuVideo, LuMapPin, LuCircleX, LuX } from 'react-icons/lu';
+import { LuCalendarClock, LuPlus, LuCalendarCheck, LuClock, LuUsers, LuCircleCheck, LuVideo, LuMapPin, LuCircleX, LuX, LuTrash2 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { whatsappService } from '../../services/whatsappService';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
+import ConfirmModal from '../../components/ConfirmModal';
+import { listMyClasses } from '../../api/classes';
+import { flattenClassesWithSections } from '../../utils/classSorting';
 
 const TimePicker12Hour = ({ value, onChange, required }) => {
   let initialHour12 = '';
@@ -81,9 +84,11 @@ const TimePicker12Hour = ({ value, onChange, required }) => {
 
 export default function PTMScheduler() {
   const { userProfile } = useAuth();
-  const { canCreate, canEdit } = usePermissions();
+  const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = canCreate('ptm'); // book a meeting
   const hasEditPermission = canEdit('ptm'); // approve / decline / cancel
+  const roleName = userProfile?.role?.toLowerCase();
+  const hasDeletePermission = roleName === 'admin' || roleName === 'superadmin' || canDelete('ptm'); // delete a meeting
   const schoolId = userProfile?.schoolId;
   const {
     classId: scopedClassId,
@@ -94,6 +99,50 @@ export default function PTMScheduler() {
     loading: scopeLoading
   } = useTeacherScope();
   const classId = scopeLoading ? null : scopedClassId;
+  // Every class/section the teacher handles (class incharge AND subject-only), from the backend.
+  // Each unit carries the backend flag isClassTeacher: true = class incharge, false = subject only.
+  const [scopeUnits, setScopeUnits] = useState([]);
+  const [scopeLoading, setScopeLoading] = useState(true);
+  useEffect(() => {
+    if (!schoolId) return undefined;
+    let active = true;
+    setScopeLoading(true);
+    listMyClasses()
+      .then((res) => {
+        if (!active) return;
+        const raw = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        setScopeUnits(flattenClassesWithSections(raw));
+      })
+      .catch((err) => {
+        console.error('[PTMScheduler] Failed to load assigned classes:', err);
+        if (active) setScopeUnits([]);
+      })
+      .finally(() => active && setScopeLoading(false));
+    return () => { active = false; };
+  }, [schoolId]);
+
+  const isUnitIncharge = (u) => (u.rawSection ? u.rawSection.isClassTeacher : u.rawClass?.isClassTeacher) !== false;
+  const inchargeUnits = useMemo(() => scopeUnits.filter(isUnitIncharge), [scopeUnits]);
+
+  // ---- Booking: only classes where the teacher is class incharge ----
+  const [selectedUnitKey, setSelectedUnitKey] = useState(null);
+  const unit = inchargeUnits.find(u => u.key === selectedUnitKey) || inchargeUnits[0] || null;
+  // Legacy fallback only when the backend returned no class/section data at all
+  const legacyClassId = scopeUnits.length === 0 ? (userProfile?.assignedClassId || null) : null;
+  const classId = unit?.classId || legacyClassId;
+  const sectionId = unit?.sectionId || null;
+  const setUnitKey = setSelectedUnitKey;
+  const hasMultipleClasses = inchargeUnits.length > 1;
+  // Subject-only teacher (no class incharge assignment) cannot book PTM meetings
+  const canBookMeeting = Boolean(classId);
+
+  // ---- Viewing: any class the teacher handles (incharge or subject) ----
+  const [viewKey, setViewKey] = useState('mine'); // 'mine' = my own meetings across all classes
+  const viewUnit = viewKey === 'mine' ? null : (scopeUnits.find(u => u.key === viewKey) || null);
+  const viewingSubjectOnlyClass = Boolean(viewUnit) && !isUnitIncharge(viewUnit);
+  const showViewDropdown = scopeUnits.length > 1 || scopeUnits.some(u => !isUnitIncharge(u));
+  const viewClassId = viewUnit?.classId || null;
+  const viewSectionId = viewUnit?.sectionId || null;
 
   const [activeTab, setActiveTab] = useState('upcoming');
   const [meetings, setMeetings] = useState([]);
@@ -104,6 +153,8 @@ export default function PTMScheduler() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [viewingMeeting, setViewingMeeting] = useState(null); // 'View Details' modal
   const [creating, setCreating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null); // meeting pending delete confirmation
+  const [deleting, setDeleting] = useState(false);
   const [newMeeting, setNewMeeting] = useState({
     studentId: '',
     date: '',
@@ -113,7 +164,11 @@ export default function PTMScheduler() {
 
   const fetchMeetings = useCallback(async () => {
     try {
-      const res = await ptmApi.getTeacherAppointments(classId ? { classId } : {});
+      // 'mine' -> own meetings across all classes; a class -> meetings scheduled for that class
+      // (by its class incharge). Backend verifies the class is one the teacher handles.
+      const res = await ptmApi.getTeacherAppointments(
+        viewClassId ? { classId: viewClassId, ...(viewSectionId ? { sectionId: viewSectionId } : {}) } : {}
+      );
       const data = res?.data || [];
       data.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
       setMeetings(data);
@@ -122,7 +177,7 @@ export default function PTMScheduler() {
       toast.error('Failed to load appointments');
       setMeetings([]);
     }
-  }, [classId]);
+  }, [viewClassId, viewSectionId]);
 
   const fetchStudents = useCallback(async () => {
     if (!classId) {
@@ -136,6 +191,7 @@ export default function PTMScheduler() {
         limit: 100,
         status: 'Active'
       });
+      const res = await listStudents({ classId, ...(sectionId ? { sectionId } : {}), limit: 100, status: 'Active' });
       setStudents(res?.data || []);
     } catch (err) {
       console.error('Failed to load students:', err);
@@ -147,8 +203,7 @@ export default function PTMScheduler() {
     if (scopeLoading) return undefined;
     let isMounted = true;
     const loadInitialData = async () => {
-      setLoading(true);
-      await Promise.all([fetchMeetings(), fetchStudents()]);
+      await fetchMeetings();
       if (isMounted) setLoading(false);
     };
 
@@ -158,6 +213,13 @@ export default function PTMScheduler() {
       isMounted = false;
     };
   }, [fetchMeetings, fetchStudents, scopeLoading]);
+  }, [fetchMeetings]);
+
+  // Reload the student list whenever the selected class changes (no full-page spinner)
+  useEffect(() => {
+    setNewMeeting(prev => (prev.studentId ? { ...prev, studentId: '' } : prev));
+    fetchStudents();
+  }, [fetchStudents]);
 
   // Event-driven live synchronization for PTM appointments and student roster
   useLiveDataRefresh(fetchMeetings, [fetchMeetings], 'ptm');
@@ -238,6 +300,23 @@ export default function PTMScheduler() {
     }
   };
 
+  const handleDeleteMeeting = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await ptmApi.deleteAppointment(deleteTarget.id);
+      toast.success('Meeting deleted');
+      setDeleteTarget(null);
+      notifyDataChanged('ptm');
+      await fetchMeetings();
+    } catch (error) {
+      console.error('Failed to delete meeting:', error);
+      toast.error(error?.message || 'Failed to delete meeting');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const getStatusBadge = (status) => {
     const s = status?.toLowerCase();
     switch (s) {
@@ -300,11 +379,38 @@ export default function PTMScheduler() {
           )}
           {hasCreatePermission && (
             <button onClick={() => setShowCreateModal(true)} className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2">
+        <div className="flex gap-3 flex-wrap items-center">
+          {showViewDropdown && (
+            <select
+              value={viewKey}
+              onChange={(e) => setViewKey(e.target.value)}
+              aria-label="View PTM meetings by class"
+              data-testid="ptm-view-class-select"
+              className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+            >
+              <option value="mine">My Meetings (All Classes)</option>
+              {scopeUnits.map(u => (
+                <option key={u.key} value={u.key}>
+                  {u.label} ({isUnitIncharge(u) ? 'Class Incharge' : 'Subject'})
+                </option>
+              ))}
+            </select>
+          )}
+          {hasCreatePermission && canBookMeeting && (
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-primary-600">
               <LuPlus size={18} /> Book Meeting
             </button>
           )}
         </div>
       </div>
+
+      {viewingSubjectOnlyClass && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl bg-indigo-50 dark:bg-slate-800 border border-indigo-100 dark:border-slate-700 text-sm font-medium text-indigo-700 dark:text-indigo-300 shrink-0">
+          Viewing meetings scheduled by the class incharge of {viewUnit?.label} (view only).
+        </div>
+      )}
 
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
         <div className="flex border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 px-6 pt-4 shrink-0">
@@ -339,7 +445,7 @@ export default function PTMScheduler() {
                   {getStatusBadge(meeting.status)}
                 </div>
 
-                <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-4 mb-4 flex-1">
+                <div className="bg-slate-50 dark:bg-slate-800 rounded-xl p-4 mb-3 flex-1">
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <p className="text-xs font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider mb-1">Date & Time</p>
@@ -355,18 +461,34 @@ export default function PTMScheduler() {
                   </div>
                 </div>
 
-                <div className="flex justify-between items-center pt-2">
-                  <span className="px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg">Class PTM</span>
+                <div>
+                  <span className="inline-block px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg">
+                    {meeting.className ? `${meeting.className} PTM` : 'Class PTM'}{meeting.canManage === false && meeting.teacherName ? ` · ${meeting.teacherName}` : ''}
+                  </span>
+                </div>
 
-                  {hasEditPermission && meeting.status?.toLowerCase() === 'pending' ? (
+                <div className="flex justify-between items-center gap-2 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  {hasEditPermission && meeting.canManage !== false && meeting.status?.toLowerCase() === 'pending' ? (
                     <div className="flex gap-2">
                       <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="px-4 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Decline</button>
                       <button onClick={() => updateMeetingStatus(meeting.id, 'confirmed')} className="px-4 py-1.5 bg-primary-600 text-white text-xs font-bold rounded-lg hover:bg-primary-700 transition-colors">Approve</button>
                     </div>
-                  ) : hasEditPermission && meeting.status?.toLowerCase() === 'confirmed' && activeTab === 'upcoming' ? (
+                  ) : hasEditPermission && meeting.canManage !== false && meeting.status?.toLowerCase() === 'confirmed' && activeTab === 'upcoming' ? (
                     <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="text-sm font-bold text-red-600 hover:text-red-700">Cancel</button>
                   ) : (
                     <button type="button" onClick={() => setViewingMeeting(meeting)} className="text-sm font-bold text-primary-600 hover:text-primary-700">View Details &rarr;</button>
+                  )}
+                  {hasDeletePermission && meeting.canManage !== false && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(meeting)}
+                      className="flex items-center gap-1.5 text-sm font-bold text-slate-400 dark:text-slate-300 hover:text-red-600 transition-colors"
+                      title="Delete Meeting"
+                      aria-label="Delete Meeting"
+                      data-testid={`delete-ptm-${meeting.id}`}
+                    >
+                      <LuTrash2 size={16} /> Delete
+                    </button>
                   )}
                 </div>
               </div>
@@ -379,6 +501,16 @@ export default function PTMScheduler() {
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        onConfirm={handleDeleteMeeting}
+        title="Delete Meeting"
+        message={deleteTarget ? `Are you sure you want to permanently delete the meeting for ${deleteTarget.studentName || 'this student'}? This cannot be undone.` : ''}
+        confirmText={deleting ? 'Deleting...' : 'Delete'}
+        type="danger"
+      />
 
       {/* View Details Modal */}
       {viewingMeeting && (() => {
@@ -438,6 +570,24 @@ export default function PTMScheduler() {
 
             <form onSubmit={handleBookMeeting}>
               <div className="p-6 space-y-4">
+                {/* Class dropdown - only for teachers who are class incharge of more than one class/section */}
+                {hasMultipleClasses && (
+                  <div>
+                    <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Select Class</label>
+                    <select
+                      required
+                      value={unit?.key || ''}
+                      onChange={(e) => setUnitKey(e.target.value)}
+                      data-testid="ptm-class-select"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
+                    >
+                      {inchargeUnits.map(u => (
+                        <option key={u.key} value={u.key}>{u.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Select Student</label>
                   <select
