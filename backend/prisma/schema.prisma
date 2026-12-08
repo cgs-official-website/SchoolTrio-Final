@@ -126,6 +126,7 @@ model User {
   supportTickets        SupportTicket[]
   supportTicketMessages SupportTicketMessage[]
   contactReplies        ContactMessageReply[]
+  createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
 
   @@unique([schoolId, email])
   @@index([schoolId])
@@ -771,16 +772,19 @@ model Assessment {
   passingMarks Decimal? @map("passing_marks") @db.Decimal(5, 2)
   weightage    Decimal? @default(100.0) @db.Decimal(5, 2)
   date         String?  @db.VarChar(10)
+  createdById  String?  @map("created_by_id") @db.Uuid
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
   exam             Examination?      @relation(fields: [examId], references: [id], onDelete: SetNull)
   class            Class             @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
   subject          Subject?          @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Cascade)
+  createdBy        User?             @relation("AssessmentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   assessmentGrades AssessmentGrade[]
 
   @@unique([schoolId, id])
   @@index([schoolId, classId])
+  @@index([createdById])
   @@map("assessments")
 }
 
