@@ -16,7 +16,6 @@ import {
 } from '../../api/assessments';
 import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown, LuUsers } from 'react-icons/lu';
 import { notifyDataChanged } from '../../utils/liveData';
-import { useTeacherScope } from '../../hooks/useTeacherScope';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 
@@ -227,16 +226,12 @@ export default function PerformanceTracking() {
     sectionId,
     units,
     unit,
+    label: scopeLabel,
     setUnitKey,
     loading: scopeLoading
   } = useTeacherScope();
-  const classId = scopedClassId || (!scopeLoading ? userProfile?.assignedClassId : null);
-  const currentUnitKey = unit?.key || (classId ? `${classId}:${sectionId || ''}` : '');
-    label: scopeLabel,
-    loading: scopeLoading
-  } = useTeacherScope();
   const classId = scopeLoading ? null : scopedClassId;
-  const scopeKey = classId ? `${classId}:${sectionId || ''}` : null;
+  const currentUnitKey = unit?.key || (classId ? `${classId}:${sectionId || ''}` : '');
 
   const [searchTerm, setSearchTerm] = useState('');
   const [students, setStudents] = useState([]);
@@ -252,7 +247,6 @@ export default function PerformanceTracking() {
 
   const mountedRef = useRef(true);
   const currentUnitKeyRef = useRef(currentUnitKey);
-  const currentClassIdRef = useRef(scopeKey);
 
   const availableFieldsList = [
     { key: 'admissionNo', label: 'Admission No' },
@@ -329,7 +323,6 @@ export default function PerformanceTracking() {
         ...(targetSectionId ? { sectionId: targetSectionId } : {}),
         limit: 100
       });
-      const res = await listAssessments({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
       const assessments = res?.data || [];
 
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
@@ -407,11 +400,8 @@ export default function PerformanceTracking() {
         limit: 100
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
-      const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      const res = await listAttendanceSessions({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
       const rawSessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      const sessions = rawSessions.filter(s => sectionId ? s.sectionId === sectionId : true);
+      const sessions = rawSessions.filter(s => targetSectionId ? s.sectionId === targetSectionId : true);
       const detailedSessions = await Promise.all(
         sessions.map(async (s) => {
           if (s.records && s.records.length > 0) return s;
@@ -448,8 +438,6 @@ export default function PerformanceTracking() {
         limit: 100
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
-      const res = await listStudents({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
       const studentList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       setStudents(studentList);
     } catch (err) {
@@ -464,15 +452,10 @@ export default function PerformanceTracking() {
   useEffect(() => {
     mountedRef.current = true;
     currentUnitKeyRef.current = currentUnitKey;
-    currentClassIdRef.current = scopeKey;
 
     if (scopeLoading) return undefined;
 
-    if (!schoolId || scopeLoading) {
-      return;
-    }
-
-    if (!classId) {
+    if (!schoolId || !classId) {
       setLoading(false);
       return undefined;
     }
@@ -494,28 +477,17 @@ export default function PerformanceTracking() {
         ]);
       } finally {
         if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
-    const loadAllClassData = async (targetKey) => {
-      try {
-        await Promise.allSettled([
-          fetchPerformanceData(targetKey),
-          fetchStudentsData(targetKey),
-          fetchAttendanceData(targetKey)
-        ]);
-      } finally {
-        if (mountedRef.current && currentClassIdRef.current === targetKey) {
           setLoading(false);
         }
       }
     };
 
     loadAllClassData(classId, sectionId, currentUnitKey);
-    loadAllClassData(scopeKey);
 
     return () => {
       mountedRef.current = false;
     };
-  }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading]);
-  }, [schoolId, classId, sectionId, scopeLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Calculate dynamic metrics for each student
   const processedStudents = students.map(student => {
@@ -604,19 +576,6 @@ export default function PerformanceTracking() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Track academic progress and attendance trends dynamically.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {units.length > 1 && (
-            <select
-              value={unit?.key || ''}
-              onChange={(e) => setUnitKey(e.target.value)}
-              aria-label="Select class or section"
-              className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-medium focus:ring-2 focus:ring-primary-500 focus:outline-none"
-            >
-              {units.map((u) => (
-                <option key={u.key} value={u.key}>
-                  {u.displayName}
-                </option>
-              ))}
-            </select>
           {units && units.length > 1 ? (
             <div className="relative">
               <LuUsers className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300 pointer-events-none" size={16} />
@@ -627,7 +586,7 @@ export default function PerformanceTracking() {
                 className="pl-9 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none cursor-pointer"
               >
                 {units.map((u) => (
-                  <option key={u.key} value={u.key}>{u.label}</option>
+                  <option key={u.key} value={u.key}>{u.label || u.displayName}</option>
                 ))}
               </select>
             </div>

@@ -147,21 +147,6 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
 
   const isAdmin = isAdministrator(actor);
   let teacherId = null;
-  let targetClassId = query.classId || null;
-  let targetClassIds = null;
-
-  if (!isAdmin) {
-    const teacherProfile = await resolveTeacherProfile(schoolId, actor);
-    teacherId = teacherProfile.id;
-
-    if (!targetClassId) {
-      const { classIds } = getTeacherHeadedScope(teacherProfile);
-      const list = Array.from(classIds);
-      if (list.length === 1) {
-        targetClassId = list[0];
-      } else if (list.length > 1) {
-        targetClassIds = list;
-      }
   let selfId = null;
   let classTeacherClassIds = new Set();
   const targetClassId = query.classId || null;
@@ -213,7 +198,6 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const filterOptions = {
     teacherId,
     classId: targetClassId,
-    classIds: targetClassIds,
     sectionId: targetSectionId,
     tab: query.tab,
     date: query.date,
@@ -387,14 +371,6 @@ export async function createPtm(schoolId, inputData, actor) {
       // Ensure student belongs to one of the teacher's headed sections or classes
       if (!isStudentInTeacherHeadedScope(teacherProfile, student)) {
         throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class/section');
-      // Ensure student belongs to teacher's class
-      const isAssigned = teacherProfile.assignedClassId && teacherProfile.assignedClassId === student.classId;
-      const isHeading = teacherProfile.headedClasses?.some((c) => c.id === student.classId);
-      // Class teacher of a SECTION (a teacher can head sections of several classes)
-      const isHeadingSection = teacherProfile.headedSections?.some((s) => s.classId === student.classId);
-
-      if (!isAssigned && !isHeading && !isHeadingSection) {
-        throw new ForbiddenError('Teachers are only authorized to book meetings for students in their assigned class');
       }
 
       classId = student.classId;

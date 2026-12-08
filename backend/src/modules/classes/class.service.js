@@ -231,7 +231,7 @@ export async function getTeacherAssignments(schoolId, userId) {
       if (classIdsWithSections.has(c.id)) {
         if (c.id === primaryAssignedUnitId && !classTeacherClassIds.has(c.id)) {
           legacyClassTeacherClassIds.add(c.id);
-        } else if (!classTeacherClassIds.has(c.id) && subjectClassIdSet.has(c.id)) {
+        }
         if (subjectClassIdSet.has(c.id)) {
           wholeClassIds.add(c.id);
         }
@@ -354,7 +354,7 @@ async function findClassLevelTeachers(schoolId, classes = []) {
     select: { id: true, name: true, status: true, customData: true }
   });
 
-  for (const st of staff) {
+  for (const st of (staff || [])) {
     if (st.status && String(st.status).toLowerCase() === 'inactive') continue;
     const classId = st.customData?.assignments?.assignedClassId;
     if (!classId) continue;
