@@ -763,3 +763,13 @@ export async function findCategoryIdsForClassesAndSections(schoolId, classIds = 
   });
   return Array.from(new Set(classes.map((c) => c.categoryId)));
 }
+
+/** Distinct class ids owning the given sections in the tenant school. */
+export async function findClassIdsBySectionIds(schoolId, sectionIds = [], tx = prisma) {
+  if (!Array.isArray(sectionIds) || sectionIds.length === 0) return [];
+  const sections = await tx.section.findMany({
+    where: { schoolId, id: { in: sectionIds } },
+    select: { classId: true }
+  });
+  return Array.from(new Set(sections.map((s) => s.classId).filter(Boolean)));
+}

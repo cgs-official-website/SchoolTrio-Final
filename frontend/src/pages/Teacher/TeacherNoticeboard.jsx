@@ -21,14 +21,40 @@ import ConfirmModal from '../../components/ConfirmModal';
 import { notifyDataChanged } from '../../utils/liveData.js';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
+import { useTeacherScope } from '../../hooks/useTeacherScope';
 
 export default function TeacherNoticeboard() {
   const { userProfile, currentUser } = useAuth();
-  const { canCreate, canEdit, canDelete } = usePermissions();
+  const {
+    canCreate,
+    canEdit,
+    canDelete,
+    isSuperAdmin,
+    isSchoolAdmin,
+    isUnrestricted,
+    systemRole
+  } = usePermissions();
+  const {
+    loading: scopeLoading,
+    unit: activeScopeUnit,
+    classId: scopedClassId,
+    sectionId: scopedSectionId,
+    isClassTeacher
+  } = useTeacherScope();
   const hasCreatePermission = canCreate('noticeboard');
   const hasEditPermission = canEdit('noticeboard');
   const hasDeletePermission = canDelete('noticeboard');
-  const classId = userProfile?.assignedClassId;
+  const normalizedRole = String(systemRole || userProfile?.systemRole || userProfile?.role || '').toUpperCase();
+  const isAdminActor = Boolean(
+    isSuperAdmin ||
+    isSchoolAdmin ||
+    isUnrestricted ||
+    ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ADMIN'].includes(normalizedRole) ||
+    userProfile?.loginPanel === 'admin'
+  );
+  const canManageClassNotice = isAdminActor || (isClassTeacher === true && Boolean(activeScopeUnit));
+  const classId = canManageClassNotice ? (activeScopeUnit?.classId || scopedClassId || null) : null;
+  const sectionId = canManageClassNotice ? (activeScopeUnit?.sectionId || scopedSectionId || null) : null;
 
   const [activeTab, setActiveTab] = useState('global');
   const [globalNotices, setGlobalNotices] = useState([]);
@@ -69,6 +95,14 @@ export default function TeacherNoticeboard() {
 
   // Fetch notices from REST API
   const fetchNotices = useCallback(async () => {
+    if (activeTab === 'class' && scopeLoading) {
+      return;
+    }
+    if (activeTab === 'class' && (!canManageClassNotice || (!isAdminActor && !classId))) {
+      setClassNotices([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       if (activeTab === 'global') {
@@ -92,7 +126,7 @@ export default function TeacherNoticeboard() {
     } finally {
       setLoading(false);
     }
-  }, [activeTab, classId, markUnreadAsViewed]);
+  }, [activeTab, scopeLoading, canManageClassNotice, isAdminActor, classId, markUnreadAsViewed]);
 
   // Load classes from REST API for ID-to-name lookup
   useEffect(() => {
@@ -134,12 +168,16 @@ export default function TeacherNoticeboard() {
   useEffect(() => {
     let isMounted = true;
     async function loadStudents() {
-      if (!classId) {
+      if (!canManageClassNotice || !classId) {
         setStudents([]);
         return;
       }
       try {
-        const res = await listStudents({ classId: classId, limit: 100 });
+        const res = await listStudents({
+          classId,
+          ...(sectionId ? { sectionId } : {}),
+          limit: 100
+        });
         if (isMounted && res.data) {
           const sorted = [...res.data].sort((a, b) => (a.firstName || '').localeCompare(b.firstName || ''));
           setStudents(sorted);
@@ -152,7 +190,7 @@ export default function TeacherNoticeboard() {
     return () => {
       isMounted = false;
     };
-  }, [classId]);
+  }, [canManageClassNotice, classId, sectionId]);
 
   // Refetch notices on tab or class changes
   useEffect(() => {
@@ -166,6 +204,10 @@ export default function TeacherNoticeboard() {
     e.preventDefault();
     if (editingNotice ? !hasEditPermission : !hasCreatePermission) {
       toast.error("You don't have permission to do this.");
+      return;
+    }
+    if (!canManageClassNotice) {
+      toast.error('Only class teachers can create class notices.');
       return;
     }
     if (!classId) {
@@ -259,7 +301,7 @@ export default function TeacherNoticeboard() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">View official announcements and broadcast messages to your class.</p>
         </div>
 
-        {activeTab === 'class' && hasCreatePermission && (
+        {activeTab === 'class' && hasCreatePermission && canManageClassNotice && (
           <button
             onClick={() => {
               setEditingNotice(null);
@@ -298,7 +340,13 @@ export default function TeacherNoticeboard() {
             <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 p-12 text-center text-slate-500 dark:text-slate-400">
               <Bell size={48} className="mx-auto mb-4 text-slate-300" />
               <p className="text-lg font-medium text-slate-900 dark:text-white">No active notices</p>
-              <p>{activeTab === 'global' ? "You're all caught up!" : "Create your first notice for your class."}</p>
+              <p>
+                {activeTab === 'global'
+                  ? "You're all caught up!"
+                  : canManageClassNotice
+                    ? 'Create your first notice for your class.'
+                    : 'Class notices are only available to the assigned class teacher.'}
+              </p>
             </div>
           ) : (
             displayedNotices.map((notice) => {

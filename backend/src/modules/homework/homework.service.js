@@ -255,11 +255,23 @@ export function formatHomeworkDetailWithRoster(assignment) {
     else if (status === 'In Progress') inProgressCount++;
     else notStartedCount++;
 
+    const rawRoll =
+      student.rollNumber ??
+      student.customData?.rollNumber ??
+      student.customData?.rollNo ??
+      student.customData?.roll_number ??
+      student.customData?.['Roll Number'] ??
+      null;
+    const resolvedRollNumber =
+      rawRoll !== null && rawRoll !== undefined && String(rawRoll).trim() !== ''
+        ? String(rawRoll).trim()
+        : null;
+
     return {
       studentId: student.id,
       studentName: `${student.firstName} ${student.lastName || ''}`.trim(),
       admissionNumber: student.admissionNumber || '',
-      rollNumber: student.rollNumber || null,
+      rollNumber: resolvedRollNumber,
       status,
       submittedAt: status === 'Submitted' && sub?.submittedAt ? sub.submittedAt : (sub?.submittedAt || null),
       grade: sub?.grade || null,
@@ -383,8 +395,22 @@ export async function getHomeworkById(schoolId, homeworkId, actor = null) {
 
   await authorizeTeacherHomework(schoolId, assignment, actor, 'view');
 
+  let access = { isClassTeacher: false, canEdit: true, canView: true };
+  if (actor && isTeacherActor(actor)) {
+    const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    if (scope) {
+      access = getAssessmentAccess(scope, {
+        classId: assignment.classId,
+        sectionId: assignment.sectionId,
+        subjectId: assignment.subjectId
+      });
+    }
+  }
 
-  return formatHomeworkDetailWithRoster(assignment);
+  return {
+    ...formatHomeworkDetailWithRoster(assignment),
+    access
+  };
 }
 
 /**

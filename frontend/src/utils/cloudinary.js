@@ -14,9 +14,12 @@ const withTimeout = (promise, message, ms = UPLOAD_TIMEOUT_MS) =>
   });
 
 // Server upload (same storage Resource Sharing uses: server Cloudinary env, else local disk)
-const uploadViaBackend = async (file) => {
+const uploadViaBackend = async (file, schoolId) => {
   const formData = new FormData();
   formData.append('file', file);
+  if (schoolId) {
+    formData.append('schoolId', schoolId);
+  }
   const res = await withTimeout(
     apiClient('/api/v1/uploads', { method: 'POST', body: formData }),
     'Upload timed out. Please check that the server is running and try again.'
@@ -27,7 +30,7 @@ const uploadViaBackend = async (file) => {
 };
 
 /**
- * Uploads a file to Cloudinary if configured, otherwise falls back to Firebase Storage.
+ * Uploads a file to Cloudinary if configured, otherwise falls back to backend / Firebase Storage.
  * @param {File} file - The file to upload
  * @param {string} schoolId - The school's ID to fetch settings
  * @param {string} firebaseFallbackPath - The storage path for Firebase if Cloudinary is not used
@@ -59,37 +62,38 @@ export const uploadFileToCloudinaryOrFirebase = async (file, schoolId, firebaseF
     const uploadPreset = cloudinaryConfig?.uploadPreset?.trim();
     const apiKey = cloudinaryConfig?.apiKey?.trim();
 
-    if (cloudinaryConfig && typeof cloudinaryConfig === 'object' && cloudName && (uploadPreset || apiKey)) {
-      console.log(`Uploading media to Cloudinary cloud '${cloudName}'...`);
+    if (cloudinaryConfig && typeof cloudinaryConfig === 'object' && cloudName && uploadPreset) {
+      try {
+        console.log(`Uploading media to Cloudinary cloud '${cloudName}'...`);
 
-      const formData = new FormData();
-      formData.append("file", file);
-      if (uploadPreset) {
+        const formData = new FormData();
+        formData.append("file", file);
         formData.append("upload_preset", uploadPreset);
+        if (apiKey) {
+          formData.append("api_key", apiKey);
+        }
+
+        const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/auto/upload`, {
+          method: "POST",
+          body: formData
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.secure_url) {
+          throw new Error(result.error?.message || "Failed to upload to Cloudinary");
+        }
+
+        return result.secure_url;
+      } catch (cloudErr) {
+        console.warn("Tenant Cloudinary upload failed, falling back to server upload:", cloudErr);
       }
-      if (apiKey) {
-        formData.append("api_key", apiKey);
-      }
-
-      const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/auto/upload`, {
-        method: "POST",
-        body: formData
-      });
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        console.error("Cloudinary upload failed:", result);
-        throw new Error(result.error?.message || "Failed to upload to Cloudinary");
-      }
-
-      return result.secure_url;
     }
 
     // 3. Server upload (uses the backend Cloudinary env, or local disk if not set)
     let serverError = null;
     try {
-      return await uploadViaBackend(file);
+      return await uploadViaBackend(file, schoolId);
     } catch (err) {
       serverError = err;
       console.warn("Server upload failed:", err);

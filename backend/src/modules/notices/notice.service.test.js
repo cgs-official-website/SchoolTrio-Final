@@ -1,9 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as noticeService from './notice.service.js';
 import * as noticeRepository from './notice.repository.js';
+import { getTeacherAssignments } from '../classes/class.service.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { ForbiddenError } from '../../utils/app-error.js';
 
 vi.mock('./notice.repository.js');
+vi.mock('../classes/class.service.js', () => ({
+  getTeacherAssignments: vi.fn()
+}));
 vi.mock('../audit/audit.repository.js', () => ({
   createAuditLog: vi.fn().mockResolvedValue({})
 }));
@@ -818,6 +823,226 @@ describe('Noticeboard Read Receipts - Multi-Student Parent Account (BUG-01)', ()
     expect(resolveClassLabel({ classId: class10Id, sectionId: sectionAId }, mockClassesMap)).toBe('Class 10-A');
     expect(resolveClassLabel({ classId: class10Id, sectionId: sectionBId }, mockClassesMap)).toBe('Class 10-B');
     expect(resolveClassLabel({ classId: class10Id }, mockClassesMap)).toBe('Class 10');
+  });
+});
+
+describe('Class Noticeboard - Class Teacher Authorization & Visibility Scoping', () => {
+  const schoolId = 'school-uuid-1';
+  const subjectTeacherUserId = 'subject-teacher-user-1';
+  const sectionClassTeacherUserId = 'section-class-teacher-user-1';
+  const wholeClassTeacherUserId = 'whole-class-teacher-user-1';
+  const parentUserId = 'parent-user-1';
+  const class1AId = 'class-1a-uuid';
+  const class2AId = 'class-2a-uuid';
+  const section1BId = 'section-1b-uuid';
+
+  const subjectTeacherActor = {
+    userId: subjectTeacherUserId,
+    systemRole: SYSTEM_ROLES.TEACHER,
+    permissions: { noticeboard: { canRead: true, canCreate: true } }
+  };
+
+  const sectionClassTeacherActor = {
+    userId: sectionClassTeacherUserId,
+    systemRole: SYSTEM_ROLES.TEACHER,
+    permissions: { noticeboard: { canRead: true, canCreate: true } }
+  };
+
+  const wholeClassTeacherActor = {
+    userId: wholeClassTeacherUserId,
+    systemRole: SYSTEM_ROLES.TEACHER,
+    permissions: { noticeboard: { canRead: true, canCreate: true } }
+  };
+
+  const parentActor = {
+    userId: parentUserId,
+    systemRole: SYSTEM_ROLES.PARENT
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    noticeRepository.findNoticesList.mockResolvedValue({ notices: [], total: 0 });
+    noticeRepository.findStaffProfilesByUserIds.mockResolvedValue([]);
+    noticeRepository.findParentProfilesByUserIds.mockResolvedValue([]);
+    noticeRepository.findCategoryIdsForClassesAndSections.mockResolvedValue([]);
+    noticeRepository.findCategoriesInTenant.mockResolvedValue([]);
+    noticeRepository.findClassIdsBySectionIds.mockResolvedValue([]);
+  });
+
+  it('prevents subject-only teachers from viewing any class notices in listNotices even with stale assignedClassId', async () => {
+    noticeRepository.findStaffProfileByUserId.mockResolvedValue({
+      id: 'staff-subj-1',
+      userId: subjectTeacherUserId,
+      assignedClassId: class1AId,
+      headedClasses: []
+    });
+    getTeacherAssignments.mockResolvedValue({
+      staffProfile: { id: 'staff-subj-1', userId: subjectTeacherUserId },
+      wholeClassIds: new Set(),
+      sectionIds: new Set(['section-subj-only']),
+      classTeacherWholeClassIds: new Set(),
+      classTeacherSectionIds: new Set()
+    });
+
+    await noticeService.listNotices(schoolId, { type: 'class', classId: class2AId }, subjectTeacherActor);
+
+    expect(noticeRepository.findNoticesList).toHaveBeenCalledTimes(1);
+    const [, passedQuery] = noticeRepository.findNoticesList.mock.calls[0];
+    expect(passedQuery.customWhere.OR).toEqual([
+      { type: 'global', audience: { in: ['all', 'teachers'] } }
+    ]);
+  });
+
+  it('denies subject-only teachers from verifyNoticeVisibility and createNotice for class notices', async () => {
+    noticeRepository.findStaffProfileByUserId.mockResolvedValue({
+      id: 'staff-subj-1',
+      userId: subjectTeacherUserId,
+      assignedClassId: class1AId,
+      headedClasses: []
+    });
+    getTeacherAssignments.mockResolvedValue({
+      staffProfile: { id: 'staff-subj-1', userId: subjectTeacherUserId },
+      wholeClassIds: new Set(),
+      sectionIds: new Set(['section-subj-only']),
+      classTeacherWholeClassIds: new Set(),
+      classTeacherSectionIds: new Set()
+    });
+    noticeRepository.findClassInTenant.mockResolvedValue({
+      id: class1AId,
+      name: 'Class 1',
+      classTeacherId: null
+    });
+
+    const visible = await noticeService.verifyNoticeVisibility(
+      schoolId,
+      { id: 'n-1', type: 'class', classId: class2AId, attachments: {} },
+      subjectTeacherActor
+    );
+    expect(visible).toBe(false);
+
+    await expect(
+      noticeService.createNotice(
+        schoolId,
+        { title: 'Subj notice', content: 'Hello', type: 'class', classId: class1AId, audience: 'all' },
+        subjectTeacherActor
+      )
+    ).rejects.toThrow(ForbiddenError);
+    expect(noticeRepository.createNotice).not.toHaveBeenCalled();
+  });
+
+  it('allows section class teachers to list, verify, and create notices ONLY for their section owning class', async () => {
+    noticeRepository.findStaffProfileByUserId.mockResolvedValue({
+      id: 'staff-sec-ct',
+      userId: sectionClassTeacherUserId,
+      assignedClassId: null,
+      headedClasses: []
+    });
+    getTeacherAssignments.mockResolvedValue({
+      staffProfile: { id: 'staff-sec-ct', userId: sectionClassTeacherUserId },
+      wholeClassIds: new Set(),
+      sectionIds: new Set([section1BId]),
+      classTeacherWholeClassIds: new Set(),
+      classTeacherSectionIds: new Set([section1BId])
+    });
+    noticeRepository.findClassIdsBySectionIds.mockResolvedValue([class1AId]);
+
+    await noticeService.listNotices(schoolId, { type: 'class' }, sectionClassTeacherActor);
+    const [, passedQuery] = noticeRepository.findNoticesList.mock.calls[0];
+    expect(passedQuery.customWhere.OR).toContainEqual({
+      type: 'class',
+      classId: { in: [class1AId] }
+    });
+
+    expect(
+      await noticeService.verifyNoticeVisibility(
+        schoolId,
+        { id: 'n-own', type: 'class', classId: class1AId, attachments: {} },
+        sectionClassTeacherActor
+      )
+    ).toBe(true);
+    expect(
+      await noticeService.verifyNoticeVisibility(
+        schoolId,
+        { id: 'n-other', type: 'class', classId: class2AId, attachments: {} },
+        sectionClassTeacherActor
+      )
+    ).toBe(false);
+
+    noticeRepository.findClassInTenant.mockResolvedValue({ id: class2AId, name: 'Class 2' });
+    await expect(
+      noticeService.createNotice(
+        schoolId,
+        { title: 'Wrong class', content: 'Test', type: 'class', classId: class2AId, audience: 'all' },
+        sectionClassTeacherActor
+      )
+    ).rejects.toThrow(ForbiddenError);
+
+    noticeRepository.findClassInTenant.mockResolvedValue({ id: class1AId, name: 'Class 1' });
+    noticeRepository.findStaffProfileByUserId.mockResolvedValue({
+      id: 'staff-sec-ct',
+      userId: sectionClassTeacherUserId,
+      name: 'Class Teacher 1B'
+    });
+    noticeRepository.createNotice.mockResolvedValue({
+      id: 'created-notice-1',
+      schoolId,
+      title: '1B Update',
+      content: 'Bring diary',
+      type: 'class',
+      classId: class1AId,
+      audience: 'all',
+      attachments: { priority: 'normal', authorId: sectionClassTeacherUserId, authorName: 'Class Teacher 1B' }
+    });
+
+    const created = await noticeService.createNotice(
+      schoolId,
+      { title: '1B Update', content: 'Bring diary', type: 'class', classId: class1AId, audience: 'all' },
+      sectionClassTeacherActor
+    );
+    expect(created.classId).toBe(class1AId);
+    expect(noticeRepository.createNotice).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows whole-class teacher to view own class notices and keeps parent visibility intact', async () => {
+    noticeRepository.findStaffProfileByUserId.mockResolvedValue({
+      id: 'staff-whole-ct',
+      userId: wholeClassTeacherUserId,
+      assignedClassId: class2AId,
+      headedClasses: [{ id: class2AId }]
+    });
+    getTeacherAssignments.mockResolvedValue({
+      staffProfile: { id: 'staff-whole-ct', userId: wholeClassTeacherUserId },
+      wholeClassIds: new Set([class2AId]),
+      sectionIds: new Set(),
+      classTeacherWholeClassIds: new Set([class2AId]),
+      classTeacherSectionIds: new Set()
+    });
+
+    await noticeService.listNotices(schoolId, { type: 'class' }, wholeClassTeacherActor);
+    const [, passedQuery] = noticeRepository.findNoticesList.mock.calls[0];
+    expect(passedQuery.customWhere.OR).toContainEqual({
+      type: 'class',
+      classId: { in: [class2AId] }
+    });
+
+    noticeRepository.findParentStudentsAndClasses.mockResolvedValue({
+      studentIds: ['stu-1'],
+      classIds: [class1AId]
+    });
+    expect(
+      await noticeService.verifyNoticeVisibility(
+        schoolId,
+        { id: 'n-parent-own', type: 'class', classId: class1AId, audience: 'all', attachments: {} },
+        parentActor
+      )
+    ).toBe(true);
+    expect(
+      await noticeService.verifyNoticeVisibility(
+        schoolId,
+        { id: 'n-parent-other', type: 'class', classId: class2AId, audience: 'all', attachments: {} },
+        parentActor
+      )
+    ).toBe(false);
   });
 });
 

@@ -400,6 +400,32 @@ async function getTeacherCategoryIds(schoolId, userId, staffProfile) {
 }
 
 /**
+ * Resolves the authoritative class IDs where the teacher is an assigned class teacher
+ * (sectionless Class.classTeacherId or Section.classTeacherId).
+ * Falls back to basic staffProfile fields only when assignment resolution fails or has no staffProfile.
+ */
+async function resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile) {
+  try {
+    const assignments = await getTeacherAssignments(schoolId, userId);
+    if (assignments?.staffProfile) {
+      const classIds = new Set(assignments.classTeacherWholeClassIds || []);
+      const sectionIds = Array.from(assignments.classTeacherSectionIds || []);
+      if (sectionIds.length > 0) {
+        const sectionClassIds = await noticeRepository.findClassIdsBySectionIds(schoolId, sectionIds);
+        sectionClassIds.forEach((id) => classIds.add(id));
+      }
+      return Array.from(classIds);
+    }
+  } catch {
+    // fall back to basic staffProfile fields when assignment lookup fails
+  }
+
+  return Array.from(
+    new Set([staffProfile?.assignedClassId, ...(staffProfile?.headedClasses || []).map((c) => c.id)].filter(Boolean))
+  );
+}
+
+/**
  * Lists notices for the authenticated user, applying strict tenant isolation and role-specific visibility rules.
  *
  * @param {string} schoolId - Tenant UUID
@@ -445,12 +471,10 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
 
   if (isTeacherOrStaff && systemRole !== SYSTEM_ROLES.PARENT) {
     const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-    const assignedClassId = staffProfile?.assignedClassId || null;
-    const headedClassIds = staffProfile?.headedClasses?.map((c) => c.id) || [];
-    const teacherClassIds = [assignedClassId, ...headedClassIds].filter(Boolean);
+    const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
     const teacherCategoryIds = await getTeacherCategoryIds(schoolId, userId, staffProfile);
 
-    // Build teacher visibility conditions
+    // Build teacher visibility conditions: global notices + class notices ONLY for classes where they are class teacher
     const teacherConditions = [
       {
         type: 'global',
@@ -462,15 +486,6 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
       teacherConditions.push({
         type: 'class',
         classId: { in: teacherClassIds }
-      });
-    } else if (query.classId) {
-      teacherConditions.push({
-        type: 'class',
-        classId: query.classId
-      });
-    } else {
-      teacherConditions.push({
-        type: 'class'
       });
     }
 
@@ -663,9 +678,7 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
     }
     if (notice.type === 'class') {
       const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const assignedClassId = staffProfile?.assignedClassId || null;
-      const headedClassIds = staffProfile?.headedClasses?.map((c) => c.id) || [];
-      const teacherClassIds = [assignedClassId, ...headedClassIds].filter(Boolean);
+      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
       return teacherClassIds.includes(notice.classId);
     }
     return false;
@@ -788,13 +801,12 @@ export async function createNotice(schoolId, payload, actor = {}) {
       throw new NotFoundError('Class');
     }
 
-    // If author is a teacher without institutional admin rights, verify teacher authority for this class
+    // If author is a teacher without institutional admin rights, verify class-teacher authority for this class
     if (!isInstitutionalAdmin) {
       const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const isAssigned = staffProfile?.assignedClassId === classId || classRecord.classTeacherId === staffProfile?.id;
-      const isHeaded = staffProfile?.headedClasses?.some((c) => c.id === classId);
+      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
 
-      if (!isAssigned && !isHeaded) {
+      if (!teacherClassIds.includes(classId)) {
         throw new ForbiddenError('You are not authorized to post notices for this class');
       }
     }
@@ -924,11 +936,11 @@ export async function updateNotice(schoolId, noticeId, payload, actor = {}) {
       }
     }
 
-    if (payload.classId && payload.classId !== existingNotice.classId) {
+    const targetClassId = payload.classId !== undefined ? payload.classId : existingNotice.classId;
+    if (type === 'class' && targetClassId && (payload.type === 'class' || payload.classId !== existingNotice.classId)) {
       const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const isAssigned = staffProfile?.assignedClassId === payload.classId;
-      const isHeaded = staffProfile?.headedClasses?.some((c) => c.id === payload.classId);
-      if (!isAssigned && !isHeaded) {
+      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
+      if (!teacherClassIds.includes(targetClassId)) {
         throw new ForbiddenError('You are not authorized to reassign notices to this class');
       }
     }

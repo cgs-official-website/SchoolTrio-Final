@@ -30,28 +30,7 @@ export default function ClassRoster() {
     if (!schoolId) return;
     let isMounted = true;
 
-    // Load assigned classes for dropdown selection
-    // classTeacherOnly: a class teacher of V-B must only see V-B (never sibling section V-A)
-    listMyClasses({ classTeacherOnly: true })
-      .then(res => {
-        if (!isMounted) return;
-        const classes = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-        setClassList(classes);
-        const flattened = flattenClassesWithSections(classes);
-        if (flattened.length > 0) {
-          const matching = flattened.find(c => c.rawSection?.isClassTeacher)
-            || flattened.find(c => c.classId === userProfile?.assignedClassId);
-          const initial = matching || flattened[0];
-          setClassId(initial.classId);
-          setSectionId(initial.sectionId || null);
-        } else {
-          setClassId(null);
-          setSectionId(null);
-        }
-      })
-      .catch(err => console.error('Error fetching teacher classes list in ClassRoster:', err));
-
-    const fetchStaffAssignment = async () => {
+    const fallbackToStaffAssignment = async () => {
       try {
         const res = await getStaffMe();
         if (!isMounted) return;
@@ -63,11 +42,36 @@ export default function ClassRoster() {
         console.error('Error fetching staff assignment in ClassRoster:', err);
       }
     };
-    fetchStaffAssignment();
+
+    // Load all assigned classes/sections so teachers handling multiple classes can switch classes,
+    // while defaulting initial selection to the teacher's primary Class Teacher section.
+    listMyClasses()
+      .then(res => {
+        if (!isMounted) return;
+        const classes = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        setClassList(classes);
+        const flattened = flattenClassesWithSections(classes);
+        if (flattened.length > 0) {
+          const matching = flattened.find(c => c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher)
+            || flattened.find(c => c.classId === userProfile?.assignedClassId);
+          const initial = matching || flattened[0];
+          setClassId(initial.classId);
+          setSectionId(initial.sectionId || null);
+        } else {
+          setClassId(null);
+          setSectionId(null);
+          fallbackToStaffAssignment();
+        }
+      })
+      .catch(err => {
+        console.error('Error fetching teacher classes list in ClassRoster:', err);
+        fallbackToStaffAssignment();
+      });
+
     return () => {
       isMounted = false;
     };
-  }, [schoolId]);
+  }, [schoolId, userProfile?.assignedClassId]);
 
   // Load today's timetable (teaching periods + class periods) for the AI briefing
   useEffect(() => {
@@ -157,6 +161,95 @@ export default function ClassRoster() {
     setSelectedFields(updated);
   };
 
+  const getStudentExportValue = (student, fieldKey) => {
+    const cd = student?.customData && typeof student.customData === 'object' ? student.customData : {};
+    const linkedParent = Array.isArray(student?.parents) ? student.parents[0]?.parent : null;
+
+    switch (fieldKey) {
+      case 'admissionNumber':
+        return student?.admissionNumber || '';
+      case 'firstName':
+        return student?.firstName || cd.firstName || '';
+      case 'lastName':
+        return student?.lastName || cd.lastName || '';
+      case 'rollNumber': {
+        const roll = student?.rollNumber ?? cd.rollNumber ?? cd.rollNo;
+        return roll !== undefined && roll !== null && String(roll).trim() !== '' ? String(roll).trim() : '';
+      }
+      case 'gender':
+        return student?.gender || cd.gender || '';
+      case 'dob': {
+        const rawDob = student?.dob || cd.dob || cd.dateOfBirth || '';
+        if (!rawDob) return '';
+        const str = String(rawDob).trim();
+        const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (isoMatch) return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+        return str;
+      }
+      case 'email':
+        return (
+          student?.email ||
+          student?.studentEmail ||
+          cd.studentEmail ||
+          cd.studentMail ||
+          cd.email ||
+          student?.parentEmail ||
+          cd.parentEmail ||
+          cd.motherEmail ||
+          linkedParent?.email ||
+          ''
+        );
+      case 'phone':
+        return (
+          student?.phone ||
+          student?.studentPhone ||
+          cd.studentPhone ||
+          cd.phone ||
+          student?.parentPhone ||
+          cd.parentPhone ||
+          cd.emergencyContact ||
+          cd.motherPhone ||
+          linkedParent?.phone ||
+          ''
+        );
+      case 'address': {
+        const directAddress = student?.address || student?.homeAddress || cd.homeAddress || cd.address || cd.addressLine1 || '';
+        if (directAddress) {
+          const extras = [cd.addressLine2, cd.city, cd.district, cd.state, cd.pincode]
+            .filter((part) => part && !String(directAddress).includes(String(part)));
+          return extras.length > 0 ? `${directAddress}, ${extras.join(', ')}` : directAddress;
+        }
+        return [cd.addressLine1, cd.addressLine2, cd.city, cd.district, cd.state, cd.pincode].filter(Boolean).join(', ');
+      }
+      case 'guardianName':
+        return (
+          student?.guardianName ||
+          cd.guardianName ||
+          student?.parentName ||
+          cd.parentName ||
+          cd.fatherName ||
+          cd.motherName ||
+          linkedParent?.name ||
+          ''
+        );
+      case 'guardianPhone':
+        return (
+          student?.guardianPhone ||
+          cd.guardianPhone ||
+          student?.parentPhone ||
+          cd.parentPhone ||
+          cd.emergencyContact ||
+          cd.motherPhone ||
+          linkedParent?.phone ||
+          ''
+        );
+      case 'bloodGroup':
+        return student?.bloodGroup || cd.bloodGroup || '';
+      default:
+        return student?.[fieldKey] ?? cd[fieldKey] ?? '';
+    }
+  };
+
   const handleExport = () => {
     if (students.length === 0) {
       toast.error("No student data available to export.");
@@ -173,7 +266,7 @@ export default function ClassRoster() {
       const row = { "S.No": index + 1 };
       availableFieldsList.forEach(field => {
         if (selectedFields[field.key]) {
-          row[field.label] = student[field.key] || '';
+          row[field.label] = getStudentExportValue(student, field.key);
         }
       });
       return row;
@@ -183,7 +276,13 @@ export default function ClassRoster() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Class Roster");
 
-    const rawName = exportFileName.trim() || (classDetails ? `${classDetails.name}_Section_${getSectionName(classDetails)}_Students` : "Class_Roster_Students");
+    const activeSectionName = sectionId
+      ? (classDetails?.sections?.find((s) => s.id === sectionId)?.name || currentOption?.rawSection?.name || '')
+      : getSectionName(classDetails);
+    const defaultExportBase = classDetails
+      ? `${classDetails.name}${activeSectionName ? `_Section_${activeSectionName}` : ''}_Students`
+      : 'Class_Roster_Students';
+    const rawName = exportFileName.trim() || defaultExportBase;
     const finalFileName = rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`;
 
     XLSX.writeFile(workbook, finalFileName);
@@ -381,11 +480,14 @@ export default function ClassRoster() {
                 }}
                 className="w-full md:w-auto px-4 py-2.5 bg-white/10 text-white rounded-xl border border-white/20 font-bold text-sm focus:outline-none focus:ring-2 focus:ring-primary-400 backdrop-blur-sm"
               >
-                {flattenedClassOptions.map((c) => (
-                  <option key={c.key} value={c.key} className="text-slate-900 bg-white">
-                    {c.label}
-                  </option>
-                ))}
+                {flattenedClassOptions.map((c) => {
+                  const isCt = Boolean(c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher);
+                  return (
+                    <option key={c.key} value={c.key} className="text-slate-900 bg-white">
+                      {c.label}{isCt ? ' (Class Teacher)' : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}

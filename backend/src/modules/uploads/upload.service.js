@@ -80,7 +80,7 @@ export async function storeUploadFile(file, schoolId = 'general', req) {
   const filename = `${Date.now()}-${crypto.randomUUID()}${safeExtension(file.originalname)}`;
   await fs.writeFile(path.join(dir, filename), file.buffer);
 
-  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').toString().split(',')[0];
-  const host = req.get('host') || 'localhost:5000';
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').toString().split(',')[0].trim();
+  const host = (req.get('host') || 'localhost:5000').trim();
   return `${proto}://${host}/uploads/files/${cleanSchoolId}/${filename}`;
 }

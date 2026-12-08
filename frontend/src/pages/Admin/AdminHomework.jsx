@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { listHomework, getHomework } from '../../api/homework';
+import { listHomework, getHomework, deleteHomework } from '../../api/homework';
 import { listClasses } from '../../api/classes';
 import {
   LuFileText as FileText,
@@ -10,14 +10,25 @@ import {
   LuRefreshCw as RefreshCw,
   LuAward as Award,
   LuPaperclip as Paperclip,
-  LuMessageSquare as MessageSquare
+  LuMessageSquare as MessageSquare,
+  LuTrash2 as Trash2
 } from 'react-icons/lu';
 import { TableSkeleton } from '../../components/Skeleton';
+import ConfirmModal from '../../components/ConfirmModal';
+import { useAuth } from '../../context/AuthContext';
+import usePermissions from '../../hooks/usePermissions';
 import { sortClassesAscending } from '../../utils/classSorting';
+import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import toast from 'react-hot-toast';
 
 export default function AdminHomework() {
+  const { userProfile } = useAuth();
+  const { canCreate, canEdit, canDelete } = usePermissions();
+  const roleLower = (userProfile?.role || userProfile?.systemRole || '').toLowerCase();
+  const isAdminActor = ['admin', 'school_admin', 'principal', 'superadmin', 'super_admin'].includes(roleLower);
+  const hasDeletePermission = isAdminActor || canDelete('homework') || canEdit('homework') || canCreate('homework');
+
   const [classes, setClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
   const [homeworks, setHomeworks] = useState([]);
@@ -27,6 +38,9 @@ export default function AdminHomework() {
   const [showTrackingModal, setShowTrackingModal] = useState(false);
   const [selectedHomework, setSelectedHomework] = useState(null);
   const [trackingLoading, setTrackingLoading] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const mountedRef = useRef(true);
   const currentClassRef = useRef(selectedClassId);
@@ -136,6 +150,35 @@ export default function AdminHomework() {
   const handleRefresh = () => {
     setRefreshing(true);
     fetchHomeworkList(selectedClassId, false);
+  };
+
+  const confirmDelete = (hwId) => {
+    setDeletingId(hwId);
+    setShowDeleteModal(true);
+  };
+
+  const handleDelete = async () => {
+    if (!deletingId) return;
+    setDeleting(true);
+    try {
+      await deleteHomework(deletingId);
+      setHomeworks((prev) => prev.filter((h) => h.id !== deletingId));
+      if (selectedHomework?.id === deletingId) {
+        setShowTrackingModal(false);
+        setSelectedHomework(null);
+      }
+      notifyDataChanged('homework');
+      toast.success('Homework assignment deleted successfully!');
+      setShowDeleteModal(false);
+      setDeletingId(null);
+    } catch (error) {
+      console.error('[AdminHomework] Error deleting homework:', error);
+      toast.error(error?.message || 'Failed to delete homework assignment.');
+    } finally {
+      if (mountedRef.current) {
+        setDeleting(false);
+      }
+    }
   };
 
   if (loading && homeworks.length === 0) {
@@ -269,9 +312,24 @@ export default function AdminHomework() {
                     <span className="text-sm font-medium text-emerald-600 flex items-center gap-1">
                       <CheckCircle size={16} /> Active
                     </span>
-                    <span className="text-xs font-bold text-primary-600 dark:text-primary-400 group-hover:underline">
-                      View Tracking &rarr;
-                    </span>
+                    <div className="flex items-center gap-3">
+                      {hasDeletePermission && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            confirmDelete(hw.id);
+                          }}
+                          className="text-xs font-bold text-red-500 hover:text-red-700 flex items-center gap-1"
+                          title="Delete homework assignment"
+                        >
+                          <Trash2 size={13} /> Delete
+                        </button>
+                      )}
+                      <span className="text-xs font-bold text-primary-600 dark:text-primary-400 group-hover:underline">
+                        View Tracking &rarr;
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -294,12 +352,24 @@ export default function AdminHomework() {
                   Student Progress Tracking • {selectedHomework.className || 'Class'}{selectedHomework.sectionName ? ` - ${selectedHomework.sectionName}` : ''}
                 </p>
               </div>
-              <button
-                onClick={() => setShowTrackingModal(false)}
-                className="text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-white transition-colors"
-              >
-                <X size={24} />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {hasDeletePermission && (
+                  <button
+                    type="button"
+                    onClick={() => confirmDelete(selectedHomework.id)}
+                    className="px-3 py-1.5 text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-950/50 dark:hover:bg-red-950 rounded-xl border border-red-200 dark:border-red-800 flex items-center gap-1.5 transition-colors"
+                    title="Delete homework assignment"
+                  >
+                    <Trash2 size={14} /> Delete
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowTrackingModal(false)}
+                  className="text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-white transition-colors"
+                >
+                  <X size={24} />
+                </button>
+              </div>
             </div>
 
             {/* Modal Content / Student Roster */}
@@ -400,6 +470,21 @@ export default function AdminHomework() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={showDeleteModal}
+        onClose={() => {
+          if (!deleting) {
+            setShowDeleteModal(false);
+            setDeletingId(null);
+          }
+        }}
+        onConfirm={handleDelete}
+        title="Delete Homework"
+        message="Are you sure you want to delete this homework assignment? All associated student submission records will be permanently removed."
+        confirmText={deleting ? 'Deleting...' : 'Delete Assignment'}
+        type="danger"
+      />
     </div>
   );
 }
