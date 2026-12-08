@@ -17,16 +17,19 @@ import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData';
 import { sortClassesAscending } from '../../utils/classSorting';
-import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil } from 'react-icons/lu';
+import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil, LuTrash2 as Trash2 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { findLayoutRow } from '../../utils/reportLayout';
 import { computeColumns, resolveColumns, resolveTotalConfig } from '../../utils/column-roles';
+import { deleteAssessment } from '../../api/assessments';
 
 export default function Grades() {
   const { userProfile } = useAuth();
-  const { canCreate, canEdit } = usePermissions();
+  const { canCreate, canEdit, canDelete } = usePermissions();
+  const hasDeletePermission = canDelete('exams'); // delete an assessment
+  const [deletingId, setDeletingId] = useState(null);
   const hasCreatePermission = canCreate('exams'); // create a new assessment
   const hasEditPermission = canEdit('exams'); // enter / save / submit marks
   const schoolId = userProfile?.schoolId;
@@ -410,6 +413,27 @@ export default function Grades() {
       if (selectedAssessmentIdRef.current === assessment.id) {
         setLoadingGrades(false);
       }
+    }
+  };
+
+  const handleDeleteAssessment = async (assessment) => {
+    if (!hasDeletePermission) return;
+    if (!window.confirm(`Delete "${assessment.title}"? This cannot be undone.`)) return;
+    setDeletingId(assessment.id);
+    try {
+      await deleteAssessment(assessment.id);
+      setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
+      if (activeAssessment?.id === assessment.id) {
+        setActiveAssessment(null);
+        selectedAssessmentIdRef.current = null;
+      }
+      toast.success('Assessment deleted');
+      notifyDataChanged('exams');
+      notifyDataChanged('marks');
+    } catch (error) {
+      toast.error(error?.message || 'Failed to delete assessment.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -839,9 +863,18 @@ export default function Grades() {
                 const totalStudents = students.length;
                 const isComplete = totalStudents > 0 && gradedCount === totalStudents;
 
+                const hasMarks = (assessment._count?.assessmentGrades || 0) > 0;
+                const examLocked = exams.find((e) => e.id === assessment.examId)?.status === 'FINALIZED';
+                const canDeleteThis = hasDeletePermission
+                  && Boolean(assessment.access?.canEdit)
+                  && !hasMarks
+                  && !examLocked
+                  && assessment.status !== 'LOCKED'
+                  && assessment.status !== 'SUBMITTED';
+
                 return (
+                  <div key={assessment.id} className="relative group">
                   <button
-                    key={assessment.id}
                     onClick={() => handleSelectAssessment(assessment)}
                     className={`w-full text-left p-4 rounded-2xl border transition-all ${isActive
                       ? 'bg-white dark:bg-slate-900 border-primary-500 shadow-md ring-1 ring-primary-500'
@@ -866,6 +899,18 @@ export default function Grades() {
                       </span>
                     </div>
                   </button>
+                  {canDeleteThis && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAssessment(assessment)}
+                      disabled={deletingId === assessment.id}
+                      title="Delete assessment"
+                      className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all disabled:opacity-50"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                  </div>
                 );
               })}
             </div>
