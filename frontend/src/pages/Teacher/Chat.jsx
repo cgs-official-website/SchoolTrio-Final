@@ -92,9 +92,7 @@ export default function TeacherChat() {
   }, [schoolId]);
 
   const hasClassTeacherAssignment = isAdmin || scopeIsClassTeacher === true || assignedUnits.some((u) => u.isClassTeacher);
-  const activeUnit = hasClassTeacherAssignment
-    ? (assignedUnits.find((u) => u.key === selectedUnitKey) || assignedUnits.find((u) => u.isClassTeacher) || assignedUnits[0] || null)
-    : null;
+  const activeUnit = assignedUnits.find((u) => u.key === selectedUnitKey) || assignedUnits.find((u) => u.isClassTeacher) || assignedUnits[0] || null;
   const isScopeBusy = scopeLoading || loadingAssignedUnits;
   const classId = isScopeBusy ? null : (activeUnit?.classId || scopedClassId || null);
   const sectionId = isScopeBusy ? null : (activeUnit ? (activeUnit.sectionId || null) : scopedSectionId);
@@ -747,13 +745,13 @@ export default function TeacherChat() {
                 </button>
               )}
             </div>
-            {hasClassTeacherAssignment && assignedUnits.length > 0 && (
+            {assignedUnits.length > 0 && (
               <div>
                 <label
                   htmlFor="teacher-chat-class-select"
                   className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
                 >
-                  Select Class
+                  Class / Section
                 </label>
                 <select
                   id="teacher-chat-class-select"
