@@ -8,9 +8,11 @@ describe('Teacher Class Dashboard (ClassRoster) - Multi-Class Selection & Studen
 
   it('loads all assigned classes via listMyClasses() so class teachers with additional subject classes can switch classes', () => {
     expect(fileContent).toContain('listMyClasses()');
-    expect(fileContent).not.toContain('listMyClasses({ classTeacherOnly: true })');
-    expect(fileContent).toContain('flattened.find(c => c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher)');
+    expect(fileContent).toContain('const isInCharge = (u) => {');
+    expect(fileContent).toContain('inChargeUnits');
+    expect(fileContent).toContain('setClassList(classes)');
     expect(fileContent).toContain('{flattenedClassOptions.length > 1 && (');
+    expect(fileContent).toContain('const isCt = Boolean(c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher);');
     expect(fileContent).toContain("{c.label}{isCt ? ' (Class Teacher)' : ''}");
   });
 

@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { getTeacherAssignments } from '../classes/class.service.js';
 
 /**
  * Leave Application Repository Layer
@@ -431,41 +432,63 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
  */
 export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma) {
   const scope = { classIds: [], sectionIds: [], labels: [] };
-  const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
 
-  if (unitId) {
-    const section = await tx.section.findFirst({
-      where: { id: unitId, schoolId },
-      select: { id: true, name: true, class: { select: { name: true } } }
-    });
-    if (section) {
-      scope.sectionIds.push(section.id);
-      scope.labels.push({
-        id: section.id,
-        name: section.class?.name ? `${section.class.name} - ${section.name}` : section.name
-      });
-      return scope;
-    }
+  // Multi-class support: a teacher can be class teacher of several sections / classes
+  // (Section.classTeacherId, Class.classTeacherId, class-level Staff Directory assignment).
+  // getTeacherAssignments is the same source of truth used by Attendance / Performance.
+  let sectionIdSet = new Set();
+  let classIdSet = new Set();
+  try {
+    const assignments = await getTeacherAssignments(schoolId, staffProfile.userId);
+    sectionIdSet = new Set(assignments.classTeacherSectionIds || []);
+    classIdSet = new Set(assignments.classTeacherWholeClassIds || []);
+  } catch (err) {
+    console.warn('[leaves] Failed to resolve class teacher assignments, using legacy scope:', err?.message || err);
+  }
 
-    const cls = await tx.class.findFirst({
-      where: { id: unitId, schoolId },
-      select: { id: true, name: true }
-    });
-    if (cls) {
-      scope.classIds.push(cls.id);
-      scope.labels.push({ id: cls.id, name: cls.name });
-      return scope;
+  // Legacy fallback: single assignedClassId (section or class) when nothing else resolved
+  if (sectionIdSet.size === 0 && classIdSet.size === 0) {
+    const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+    if (unitId) {
+      const section = await tx.section.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
+      if (section) {
+        sectionIdSet.add(section.id);
+      } else {
+        const cls = await tx.class.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
+        if (cls) classIdSet.add(cls.id);
+      }
     }
   }
 
-  const headed = await tx.class.findMany({
-    where: { schoolId, classTeacherId: staffProfile.id },
-    select: { id: true, name: true }
-  });
-  headed.forEach(c => {
-    scope.classIds.push(c.id);
-    scope.labels.push({ id: c.id, name: c.name });
-  });
+  if (sectionIdSet.size > 0) {
+    const sections = await tx.section.findMany({
+      where: { schoolId, id: { in: Array.from(sectionIdSet) } },
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } },
+      orderBy: { name: 'asc' }
+    });
+    for (const sec of sections) {
+      scope.sectionIds.push(sec.id);
+      scope.labels.push({
+        id: sec.id,
+        classId: sec.classId,
+        sectionId: sec.id,
+        name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+      });
+    }
+  }
+
+  if (classIdSet.size > 0) {
+    const classes = await tx.class.findMany({
+      where: { schoolId, id: { in: Array.from(classIdSet) } },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' }
+    });
+    for (const c of classes) {
+      scope.classIds.push(c.id);
+      scope.labels.push({ id: c.id, classId: c.id, sectionId: null, name: c.name });
+    }
+  }
+
   return scope;
 }
 
@@ -519,6 +542,8 @@ export async function findLeavesForClassStudents(schoolId, scope, options = {}, 
       firstName: true,
       lastName: true,
       admissionNumber: true,
+      classId: true,
+      sectionId: true,
       class: { select: { name: true } },
       section: { select: { name: true } }
     }
