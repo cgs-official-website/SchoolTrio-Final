@@ -130,6 +130,7 @@ export const getPtmByIdSchema = {
 export const listTeacherPtmsSchema = {
   query: z.object({
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
+    sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
     tab: z.enum(['upcoming', 'past']).optional(),
     date: z.string().regex(REGEX.DATE_ISO, 'Invalid date format').optional(),
     status: z.string().trim().optional(),

@@ -118,6 +118,15 @@ router.patch(
  * DELETE /api/v1/ptm/:id
  */
 router.delete(
+  '/:id/permanent',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('ptm', 'delete'),
+  validate(ptmSchemas.deletePtmSchema),
+  ptmController.deletePtm
+);
+
+router.delete(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
