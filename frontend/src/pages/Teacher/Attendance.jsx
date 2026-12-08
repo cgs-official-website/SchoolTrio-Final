@@ -64,7 +64,7 @@ export default function Attendance() {
     isClassTeacher,
     // true when the teacher only teaches subjects in the selected class (NOT its class teacher)
     isViewOnly: isScopeViewOnly
-  } = useTeacherScope();
+  } = useTeacherScope({ includeSubjectClasses: true });
   const classId = scopeLoading ? null : scopedClassId;
   const { canCreate, canEdit, isSuperAdmin, isSchoolAdmin, isUnrestricted, systemRole } = usePermissions();
   const normalizedRole = String(systemRole || userProfile?.systemRole || userProfile?.role || '').toUpperCase();
@@ -838,6 +838,7 @@ export default function Attendance() {
                   {units.map((u) => (
                     <option key={u.key} value={u.key} className="text-slate-900 bg-white dark:bg-slate-800 dark:text-white">
                       {u.label}
+                      {(u.rawSection ? u.rawSection.canMarkAttendance : u.rawClass?.canMarkAttendance) === false ? ' (View only)' : ''}
                     </option>
                   ))}
                 </select>

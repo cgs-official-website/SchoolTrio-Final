@@ -147,6 +147,44 @@ export async function findSectionInTenant(schoolId, sectionId, classId = null, t
 }
 
 /**
+ * Finds sections by id (with their class) within a tenant.
+ */
+export async function findSectionsByIds(schoolId, sectionIds = [], tx = prisma) {
+  if (!Array.isArray(sectionIds) || sectionIds.length === 0) return [];
+  return tx.section.findMany({
+    where: { schoolId, id: { in: sectionIds } },
+    select: {
+      id: true,
+      name: true,
+      classId: true,
+      class: { select: { id: true, name: true, gradeLevel: true } }
+    },
+    orderBy: [{ classId: 'asc' }, { name: 'asc' }]
+  });
+}
+
+/**
+ * Finds every section a staff member is CLASS TEACHER of (a teacher may head several).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffId - StaffProfile UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<{id: string, name: string, classId: string, class: {id: string, name: string}}>>}
+ */
+export async function findSectionsHeadedByStaff(schoolId, staffId, tx = prisma) {
+  return tx.section.findMany({
+    where: { schoolId, classTeacherId: staffId },
+    select: {
+      id: true,
+      name: true,
+      classId: true,
+      class: { select: { id: true, name: true, gradeLevel: true } }
+    },
+    orderBy: [{ classId: 'asc' }, { name: 'asc' }]
+  });
+}
+
+/**
  * Finds the class teacher of a section.
  *
  * @param {string} schoolId - Tenant UUID
@@ -454,7 +492,7 @@ export async function replaceClassTimetable(schoolId, classId, periodsData, tx, 
   // 2. Insert validated periods
   if (periodsData.length > 0) {
     await tx.timetablePeriod.createMany({
-        data: periodsData.map((p) => ({
+      data: periodsData.map((p) => ({
         schoolId,
         classId,
         sectionId: sectionId || p.sectionId || null,

@@ -1,4 +1,5 @@
 import * as timetableRepository from './timetable.repository.js';
+import { getTeacherAssignments } from '../classes/class.service.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import {
@@ -812,8 +813,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
       teacherId: teacherIds
     });
     const existingTeacherPeriods = allTeacherPeriods.filter((e) => {
-      if (e.classId !== classId) return true;           
-      if (!targetSection) return false;                 
+      if (e.classId !== classId) return true;
+      if (!targetSection) return false;
       return Boolean(e.sectionId) && e.sectionId !== targetSection.id;
     });
 
@@ -893,41 +894,107 @@ export async function getMySchedule(schoolId, actor) {
     teacherId: teacherProfile.id
   });
 
-  // 2. Fetch Class Teacher Periods (if assigned as class teacher)
-  let classPeriods = [];
-  let assignedClassName = null;
+  // 2. Fetch Class Teacher Periods. A teacher can be class teacher of SEVERAL sections
+  //    (e.g. XI-A + XI-B), so build one "unit" per headed section / class.
+  const unitMap = new Map(); // key -> { key, classId, className, sectionId, sectionName }
+  const addUnit = (u) => {
+    const key = `${u.classId}:${u.sectionId || 'all'}`;
+    if (!unitMap.has(key)) unitMap.set(key, { key, ...u });
+  };
 
-  if (teacherProfile.assignedClassId) {
-    classPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
-      classId: teacherProfile.assignedClassId
+  // Source of truth: Section.classTeacherId
+  // Use the same class-teacher scope as the dashboard / attendance (covers section-level AND
+  // class-level assignments such as "XI - A, XI - B (CLASS)").
+  const scope = await getTeacherAssignments(schoolId, actor?.id || actor?.userId);
+  const headedSectionIds = Array.from(scope?.classTeacherSectionIds || []);
+  const headedSections = (await timetableRepository.findSectionsByIds(schoolId, headedSectionIds)) || [];
+  for (const sec of headedSections) {
+    addUnit({
+      classId: sec.classId,
+      className: sec.class?.name || null,
+      sectionId: sec.id,
+      sectionName: sec.name || null
     });
-    assignedClassName = teacherProfile.assignedClass?.name || null;
+  }
 
-    // A class teacher heads ONE section (stored as the section id in assignments): show that
-    // section's timetable, not the merged timetable of every section of the class.
+  // Legacy single assignment (kept for data created before multi-section support)
+  if (teacherProfile.assignedClassId) {
     const assignedUnitId = teacherProfile.customData?.assignments?.assignedClassId;
+    let legacySection = null;
     if (assignedUnitId && assignedUnitId !== teacherProfile.assignedClassId && UUID_RE.test(assignedUnitId)) {
-      const headedSection = await timetableRepository.findSectionInTenant(
+      legacySection = await timetableRepository.findSectionInTenant(
         schoolId,
         assignedUnitId,
         teacherProfile.assignedClassId
       );
-      if (headedSection) {
-        classPeriods = pickSectionPeriods(classPeriods, [headedSection.id]);
-      }
+    }
+    if (legacySection) {
+      addUnit({
+        classId: teacherProfile.assignedClassId,
+        className: teacherProfile.assignedClass?.name || null,
+        sectionId: legacySection.id,
+        sectionName: legacySection.name || null
+      });
+    } else if (headedSections.length === 0) {
+      // Class without sections (or legacy whole-class assignment)
+      addUnit({
+        classId: teacherProfile.assignedClassId,
+        className: teacherProfile.assignedClass?.name || null,
+        sectionId: null,
+        sectionName: null
+      });
     }
   }
+
+  const classUnits = Array.from(unitMap.values());
+
+  // Load each class's periods once, then narrow to each unit's own section
+  const periodsByClass = new Map();
+  for (const classId of new Set(classUnits.map((u) => u.classId))) {
+    periodsByClass.set(classId, await timetableRepository.findTimetablePeriods(schoolId, { classId }));
+  }
+
+  const classSchedulesByUnit = {};
+  const classPeriodsByUnit = {};
+  for (const unit of classUnits) {
+    const all = periodsByClass.get(unit.classId) || [];
+    const unitPeriods = unit.sectionId ? pickSectionPeriods(all, [unit.sectionId]) : all;
+    classSchedulesByUnit[unit.key] = formatScheduleGrid(unitPeriods);
+    classPeriodsByUnit[unit.key] = unitPeriods.map(formatPeriod);
+  }
+
+  // Primary unit = the section recorded as the teacher's main class (falls back to the first)
+  const primaryUnitId = teacherProfile.customData?.assignments?.assignedClassId || null;
+  const primaryUnit = classUnits.find((u) => u.sectionId && u.sectionId === primaryUnitId) || classUnits[0] || null;
+  const primaryPeriods = primaryUnit
+    ? (primaryUnit.sectionId
+      ? pickSectionPeriods(periodsByClass.get(primaryUnit.classId) || [], [primaryUnit.sectionId])
+      : (periodsByClass.get(primaryUnit.classId) || []))
+    : [];
 
   return {
     teacherId: teacherProfile.id,
     teacherName: teacherProfile.name,
-    isClassTeacher: Boolean(teacherProfile.assignedClassId),
-    assignedClassId: teacherProfile.assignedClassId || null,
-    assignedClassName,
+    isClassTeacher: classUnits.length > 0,
+    assignedClassId: primaryUnit?.classId || teacherProfile.assignedClassId || null,
+    assignedClassName: primaryUnit?.className || teacherProfile.assignedClass?.name || null,
     subjectSchedule: formatScheduleGrid(subjectPeriods),
-    classSchedule: formatScheduleGrid(classPeriods),
+    // Backward compatible: the primary class's timetable
+    classSchedule: formatScheduleGrid(primaryPeriods),
+    // Multi-class support: every class/section this teacher is class teacher of
+    classUnits: classUnits.map((u) => ({
+      key: u.key,
+      classId: u.classId,
+      className: u.className,
+      sectionId: u.sectionId,
+      sectionName: u.sectionName,
+      label: [u.className, u.sectionName].filter(Boolean).join(' - '),
+      isPrimary: primaryUnit ? u.key === primaryUnit.key : false
+    })),
+    classSchedulesByUnit,
+    classPeriodsByUnit,
     subjectPeriods: subjectPeriods.map(formatPeriod),
-    classPeriods: classPeriods.map(formatPeriod)
+    classPeriods: primaryPeriods.map(formatPeriod)
   };
 }
 

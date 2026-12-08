@@ -452,14 +452,48 @@ export default function ClassRoster() {
                 {currentOption ? currentOption.label : (classDetails ? formatClassSection(classDetails) : 'Loading Class...')}
               </p>
               {(() => {
-                // Class teacher of the SELECTED section (falls back to the class-level teacher)
-                const sectionTeacher = sectionId
-                  ? classDetails?.sections?.find(sec => sec.id === sectionId)?.classTeacher
+                // Class teacher of the SELECTED class/section. Works for teachers who head SEVERAL
+                // classes: the name comes from the selected option itself (my-classes), then from the
+                // class detail, then - when the logged-in teacher is the class teacher of that
+                // section - from their own profile.
+                const selectedSection = sectionId
+                  ? (currentOption?.rawSection || classDetails?.sections?.find(sec => sec.id === sectionId))
                   : null;
-                const shownTeacher = sectionTeacher || (sectionId && classDetails?.sections?.length > 1 ? null : classDetails?.classTeacher);
-                return shownTeacher?.name ? (
+                const detailSection = sectionId
+                  ? classDetails?.sections?.find(sec => sec.id === sectionId)
+                  : null;
+
+                // 1) every class teacher of the selected section (shared class-level in-charge => several names)
+                let teacherNames = Array.isArray(selectedSection?.classTeachers)
+                  ? selectedSection.classTeachers.map(t => t?.name).filter(Boolean)
+                  : [];
+
+                // 2) single section-level teacher from my-classes / class detail
+                if (teacherNames.length === 0) {
+                  const single = selectedSection?.classTeacher?.name
+                    ? selectedSection.classTeacher
+                    : detailSection?.classTeacher;
+                  if (single?.name) teacherNames = [single.name];
+                }
+
+                // 3) class-level teacher of a class that has a single section / no sections
+                if (teacherNames.length === 0) {
+                  const classLevelTeacher = (sectionId && classDetails?.sections?.length > 1) ? null : classDetails?.classTeacher;
+                  if (classLevelTeacher?.name) teacherNames = [classLevelTeacher.name];
+                }
+
+                // 4) the logged-in teacher is the class teacher of this unit
+                if (teacherNames.length === 0) {
+                  const iAmClassTeacherHere = Boolean(
+                    currentOption?.rawSection?.isClassTeacher || (!sectionId && currentOption?.rawClass?.isClassTeacher)
+                  );
+                  const ownName = userProfile?.name || userProfile?.displayName || userProfile?.fullName || '';
+                  if (iAmClassTeacherHere && ownName) teacherNames = [ownName];
+                }
+
+                return teacherNames.length > 0 ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-primary-500/30 text-white border border-primary-400/40 backdrop-blur-sm">
-                    <GraduationCap size={14} /> Class Teacher: {shownTeacher.name}
+                    <GraduationCap size={14} /> Class Teacher: {teacherNames.join(', ')}
                   </span>
                 ) : null;
               })()}
