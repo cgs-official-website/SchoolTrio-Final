@@ -245,8 +245,6 @@ export async function getAllowedTargets(schoolId, actor) {
     targets.push({ classId, sectionId, allSubjects: isClassTeacher, subjectIds: Array.from(subjectIds) });
   }
   for (const classId of access.wholeClassIds) {
-    const alreadyViaSection = targets.some(t => t.classId === classId);
-    if (alreadyViaSection) continue;
     targets.push({
       classId,
       sectionId: null,
