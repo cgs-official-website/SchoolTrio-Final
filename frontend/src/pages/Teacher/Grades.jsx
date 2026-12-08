@@ -35,6 +35,12 @@ const isBeforeAssessmentDate = (date) => {
   return String(date).slice(0, 10) > todayLocal();
 };
 
+const getAssessmentCreatorName = (assessment) =>
+  assessment?.createdByName ||
+  assessment?.createdBy?.staffProfile?.name ||
+  assessment?.createdBy?.email ||
+  '';
+
 export default function Grades() {
   const { userProfile } = useAuth();
   const { canCreate, canEdit, canDelete } = usePermissions();
@@ -94,6 +100,7 @@ export default function Grades() {
   const [exemptMap, setExemptMap] = useState({}); // { studentId: boolean }
   const [remarksMap, setRemarksMap] = useState({});
   const [initialGrades, setInitialGrades] = useState({}); // Baseline for clear-grade delta detection
+  const [loadedGradeStudentIds, setLoadedGradeStudentIds] = useState(() => new Set());
   const [savingGrades, setSavingGrades] = useState(false);
   const [submittingMarks, setSubmittingMarks] = useState(false);
   const [editingSubmitted, setEditingSubmitted] = useState(false); // teacher clicked "Enable Editing" on a submitted assessment
@@ -371,6 +378,7 @@ export default function Grades() {
     setExemptMap(defaultExempt);
     setRemarksMap({});
     setInitialGrades(defaultMap);
+    setLoadedGradeStudentIds(new Set());
 
     if (!assessment.id) return;
 
@@ -415,6 +423,7 @@ export default function Grades() {
       setExemptMap(loadedExempt);
       setRemarksMap(loadedRemarks);
       setInitialGrades({ ...loadedGrades });
+      setLoadedGradeStudentIds(new Set(gradesList.map(item => item.studentId).filter(Boolean)));
     } catch (error) {
       if (selectedAssessmentIdRef.current === assessment.id) {
         console.error("Error fetching assessment grades:", error);
@@ -475,7 +484,18 @@ const confirmDeleteAssessment = async () => {
         throw new Error("Failed to create assessment on server");
       }
 
-      const withAccess = { ...createdAssessment, access: { canEdit: true, isClassTeacher, canView: true } };
+      const withAccess = {
+        ...createdAssessment,
+        createdByName:
+          createdAssessment.createdByName ||
+          createdAssessment.createdBy?.staffProfile?.name ||
+          userProfile?.name ||
+          userProfile?.displayName ||
+          userProfile?.fullName ||
+          userProfile?.email ||
+          null,
+        access: { canEdit: true, isClassTeacher, canView: true }
+      };
 
       setAssessments(prev => [withAccess, ...prev]);
       setShowCreateModal(false);
@@ -653,8 +673,32 @@ const confirmDeleteAssessment = async () => {
         });
       }
 
+      const upsertedIds = new Set(gradesToUpsert.map((g) => g.studentId));
+      const clearedStudentIds = [...loadedGradeStudentIds].filter((sId) => !upsertedIds.has(sId));
+      let deletedCleared = false;
+      if (clearedStudentIds.length > 0 && hasDeletePermission) {
+        await Promise.all(clearedStudentIds.map((sId) => deleteAssessmentGrade(activeAssessment.id, sId)));
+        deletedCleared = true;
+      }
+
       // Update baseline after successful save
+      const nextLoadedIds = deletedCleared
+        ? upsertedIds
+        : new Set([...loadedGradeStudentIds, ...upsertedIds]);
       setInitialGrades({ ...grades });
+      setLoadedGradeStudentIds(nextLoadedIds);
+      const nextCount = nextLoadedIds.size;
+      setAssessments((prev) =>
+        prev.map((a) =>
+          a.id === activeAssessment.id
+            ? {
+                ...a,
+                status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
+                _count: { ...(a._count || {}), assessmentGrades: nextCount }
+              }
+            : a
+        )
+      );
       setSuccessMsg(isDraft ? 'Draft saved successfully!' : 'Marks submitted to Admin successfully!');
       toast.success(isDraft ? 'Draft saved!' : 'Marks submitted!');
       notifyDataChanged('exams');
@@ -662,7 +706,15 @@ const confirmDeleteAssessment = async () => {
       setTimeout(() => setSuccessMsg(''), 4000);
 
       // Update active assessment status locally
-      setActiveAssessment(prev => prev ? { ...prev, status: isDraft ? 'IN_PROGRESS' : 'SUBMITTED' } : null);
+      setActiveAssessment((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
+              _count: { ...(prev._count || {}), assessmentGrades: nextCount }
+            }
+          : null
+      );
       setEditingSubmitted(false);
     } catch (error) {
       console.error("Error saving grades:", error);
@@ -892,6 +944,15 @@ const confirmDeleteAssessment = async () => {
                   && !examLocked
                   && assessment.status !== 'LOCKED'
                   && assessment.status !== 'SUBMITTED';
+                const showDeleteControl = hasDeletePermission && Boolean(assessment.access?.canEdit);
+                const deleteDisabledReason = hasMarks
+                  ? 'Cannot delete: marks already entered'
+                  : (examLocked || assessment.status === 'LOCKED')
+                    ? 'Cannot delete: assessment is locked'
+                    : assessment.status === 'SUBMITTED'
+                      ? 'Cannot delete: assessment is submitted'
+                      : '';
+                const creatorName = getAssessmentCreatorName(assessment);
 
                 return (
                   <div key={assessment.id} className="relative group">
@@ -902,7 +963,7 @@ const confirmDeleteAssessment = async () => {
                       : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 shadow-sm opacity-80 hover:opacity-100'
                       }`}
                   >
-                    <div className="font-bold text-slate-900 dark:text-white truncate">{assessment.title}</div>
+                    <div className="font-bold text-slate-900 dark:text-white truncate pr-7">{assessment.title}</div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex justify-between">
                       <span>{assessment.date || 'No Date'}</span>
                       <span className="font-mono">{assessment.totalMarks} Marks</span>
@@ -910,6 +971,11 @@ const confirmDeleteAssessment = async () => {
                     {assessment.subject && (
                       <div className="text-xs font-semibold text-primary-600 dark:text-primary-400 mt-1">
                         {assessment.subject.name}
+                      </div>
+                    )}
+                    {creatorName && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
+                        Created by {creatorName}
                       </div>
                     )}
 
@@ -920,13 +986,17 @@ const confirmDeleteAssessment = async () => {
                       </span>
                     </div>
                   </button>
-                  {canDeleteThis && (
+                  {showDeleteControl && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteAssessment(assessment)}
-                      disabled={deletingId === assessment.id}
-                      title="Delete assessment"
-                      className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all disabled:opacity-50"
+                      onClick={() => canDeleteThis && handleDeleteAssessment(assessment)}
+                      disabled={!canDeleteThis || deletingId === assessment.id}
+                      title={canDeleteThis ? 'Delete assessment' : deleteDisabledReason}
+                      className={`absolute top-3 right-3 p-1.5 rounded-lg transition-all ${
+                        canDeleteThis
+                          ? 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 disabled:opacity-50'
+                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed sm:opacity-0 sm:group-hover:opacity-70 focus:opacity-70'
+                      }`}
                     >
                       <Trash2 size={15} />
                     </button>
@@ -998,6 +1068,7 @@ const confirmDeleteAssessment = async () => {
                           {activeAssessment.weightage !== null && activeAssessment.weightage !== undefined && ` • Weightage: ${Number(activeAssessment.weightage)}%`}
                           {linkedExam && ` • Linked to ${linkedExam.name}`}
                           {activeAssessment.subject && ` • Subject: ${activeAssessment.subject.name}`}
+                          {getAssessmentCreatorName(activeAssessment) && ` • Created by ${getAssessmentCreatorName(activeAssessment)}`}
                         </p>
                       </div>
 
