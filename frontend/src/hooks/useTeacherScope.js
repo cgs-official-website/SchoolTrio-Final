@@ -55,7 +55,7 @@ export function useTeacherScope({ includeSubjectClasses = false } = {}) {
     const unit = useMemo(() => {
         if (units.length === 0) return null;
         return units.find((u) => u.key === selectedKey)
-            || units.find((u) => u.rawSection?.isClassTeacher || (!u.rawSection && u.rawClass?.isClassTeacher))
+            || units.find((u) => u.rawSection?.isClassTeacher || u.rawClass?.isClassTeacher)
             || units[0];
     }, [units, selectedKey]);
 
@@ -68,10 +68,14 @@ export function useTeacherScope({ includeSubjectClasses = false } = {}) {
     // Backend flags (GET /classes/my-classes): section.canMarkAttendance / class.canMarkAttendance.
     // Subject-only teachers get `false`; admin-panel roles get no flag (undefined) and are unaffected.
     const markFlag = unit
-        ? (unit.rawSection ? unit.rawSection.canMarkAttendance : unit.rawClass?.canMarkAttendance)
+        ? (unit.rawSection
+            ? (typeof unit.rawSection.canMarkAttendance === 'boolean' ? unit.rawSection.canMarkAttendance : unit.rawClass?.canMarkAttendance)
+            : unit.rawClass?.canMarkAttendance)
         : undefined;
     const classTeacherFlag = unit
-        ? (unit.rawSection ? unit.rawSection.isClassTeacher : unit.rawClass?.isClassTeacher)
+        ? (unit.rawSection
+            ? (typeof unit.rawSection.isClassTeacher === 'boolean' ? unit.rawSection.isClassTeacher : unit.rawClass?.isClassTeacher)
+            : unit.rawClass?.isClassTeacher)
         : undefined;
     const isViewOnly = markFlag === false;
     const isClassTeacher = typeof classTeacherFlag === 'boolean' ? classTeacherFlag : null;

@@ -123,7 +123,7 @@ academicResourceRouter.delete(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
-  requirePermission('resources', 'delete'),
+  requirePermission('resources', 'read'),
   validate(academicResourceSchemas.academicResourceIdParamSchema),
   academicResourceController.deleteAcademicResource
 );

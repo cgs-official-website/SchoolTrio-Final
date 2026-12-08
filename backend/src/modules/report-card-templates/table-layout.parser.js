@@ -2,17 +2,39 @@ import * as cheerio from 'cheerio';
 
 const clean = (s) => String(s || '').replace(/[\u00a0\s]+/g, ' ').trim();
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-const isMarkText = (x) => /\/\s*\d+/.test(x);
+const isMarkText = (x) => /[\/(\[]\s*\d+/.test(x) || /^out\s*of\s*\d+/i.test(x);
+
+const MAX_AT_END = [
+  /^(.*?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/,       
+  /^(.*?)\s*\(\s*(\d+(?:\.\d+)?)\s*\)\s*$/,  
+  /^(.*?)\s*\[\s*(\d+(?:\.\d+)?)\s*\]\s*$/   
+];
+const OUT_OF = /^out\s*of\s*(\d+(?:\.\d+)?)\s*$/i;
+const HIGHEST_NAME = /highest|top\s*(mark|score)/i;
 
 function parseColumn(text, idx) {
-  const m = text.match(/^(.*?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/);
-  const label = (m ? m[1] : text).trim();
+  let label = text.trim();
+  let maxMarks = 0; 
+  const outOf = label.match(OUT_OF);
+  if (outOf) {
+    maxMarks = Number(outOf[1]); 
+  } else {
+    for (const re of MAX_AT_END) {
+      const m = label.match(re);
+      if (m && m[1]) { label = m[1].trim(); maxMarks = Number(m[2]); break; }
+    }
+  }
   const lower = label.toLowerCase();
   let type = 'mark';
-  if (/highest|top\s*(mark|score)/.test(lower)) type = 'highest';
-  else if (lower.startsWith('grade')) type = 'grade';
-  else if (lower.startsWith('total')) type = 'total';
-  return { key: slug(label) || `col_${idx}`, label, text, type, maxMarks: m ? Number(m[2]) : null };
+  if (lower.startsWith('grade')) type = 'grade';
+  else if (/^(total|overall|aggregate)/.test(lower)) type = 'total';
+  return {
+    key: slug(label) || `col_${idx}`,
+    label,
+    text,
+    type,
+    maxMarks,
+  };
 }
 
 export function parseTableLayout(html = '') {
@@ -60,7 +82,15 @@ export function parseTableLayout(html = '') {
     columns.push(col);
   });
 
-  const markSum = columns.filter((c) => c.type === 'mark').reduce((s, c) => s + (c.maxMarks || 0), 0);
+  const marks = columns.filter((c) => c.type === 'mark');
+  const counted = marks.filter((c) => !HIGHEST_NAME.test(c.label));
+  const totalCol = columns.find((c) => c.type === 'total');
+  const outOfCol = marks.find((c) => OUT_OF.test(c.label));
+  const totalConfig = outOfCol && !totalCol
+    ? { method: 'tick', sources: [outOfCol.key], max: Number(outOfCol.maxMarks) || 0 }
+    : { method: 'formula', sources: counted.map((c) => c.key), max: Number(totalCol?.maxMarks) || 0 };
+
+  const markSum = counted.reduce((s, c) => s + (c.maxMarks || 0), 0);
   const totalMax = columns.find((c) => c.type === 'total')?.maxMarks || markSum;
   const factor = markSum > 0 ? totalMax / markSum : 1;
 
@@ -103,6 +133,6 @@ export function parseTableLayout(html = '') {
 
   return {
     version: 1, title, headerBand: headerBand || 'REPORT CARD', nameLabel, subjectHeader,
-    columns, rows: layoutRows, signatures, scale: { markSum, totalMax, factor }
+    columns, rows: layoutRows, signatures, totalConfig, scale: { markSum, totalMax, factor }
   };
 }

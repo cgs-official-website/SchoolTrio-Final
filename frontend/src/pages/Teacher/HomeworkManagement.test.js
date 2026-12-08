@@ -69,5 +69,6 @@ describe('BUG-001: Teacher Portal Homework Status Read-Only Verification', () =>
     expect(fileContent).toContain("HOMEWORK_ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt'");
     expect(fileContent).toContain("handleAttachmentFileSelect(e, 'create')");
     expect(fileContent).toContain("handleAttachmentFileSelect(e, 'edit')");
+    expect(fileContent).toContain("useLiveDataRefresh(() => fetchHomeworkList(true), [fetchHomeworkList], 'homework');");
   });
 });

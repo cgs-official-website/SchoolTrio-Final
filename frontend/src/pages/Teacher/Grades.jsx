@@ -17,15 +17,19 @@ import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData';
 import { sortClassesAscending } from '../../utils/classSorting';
-import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil } from 'react-icons/lu';
+import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil, LuTrash2 as Trash2 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { findLayoutRow, layoutMarkColumns, layoutScale } from '../../utils/reportLayout';
+import { findLayoutRow } from '../../utils/reportLayout';
+import { computeColumns, resolveColumns, resolveTotalConfig } from '../../utils/column-roles';
+import { deleteAssessment } from '../../api/assessments';
 
 export default function Grades() {
   const { userProfile } = useAuth();
-  const { canCreate, canEdit } = usePermissions();
+  const { canCreate, canEdit, canDelete } = usePermissions();
+  const hasDeletePermission = canDelete('exams'); // delete an assessment
+  const [deletingId, setDeletingId] = useState(null);
   const hasCreatePermission = canCreate('exams'); // create a new assessment
   const hasEditPermission = canEdit('exams'); // enter / save / submit marks
   const schoolId = userProfile?.schoolId;
@@ -233,22 +237,31 @@ export default function Grades() {
     [reportTemplate, activeAssessment?.subjectId]
   );
   const textMode = layoutRow?.type === 'text';
-  const markSum = layoutMarkColumns(reportTemplate)
-    .filter((c) => !c.excludeFromTotal)
-    .reduce((s, c) => s + (Number(c.maxMarks) || 0), 0);
-  const scaleFactor = layoutRow?.type === 'subject' && markSum > 0
-    ? (Number(activeAssessment?.totalMarks) || 100) / markSum
-    : 1;
-
+  const layoutCols = useMemo(
+    () => (layoutRow?.type === 'subject' && reportTemplate?.tableLayout)
+      ? resolveColumns(reportTemplate.tableLayout.columns)
+      : null,
+    [layoutRow, reportTemplate]
+  );
+  const totalCfg = useMemo(
+    () => (layoutCols ? resolveTotalConfig(layoutCols, reportTemplate.tableLayout.totalConfig) : null),
+    [layoutCols, reportTemplate]
+  );
+  const layoutMax = layoutCols ? computeColumns(layoutCols, {}, totalCfg).max : null;
+    
   // Derive active assessment components from assessment or template config (only manual mark entry components)
   const activeComponents = useMemo(() => {
     let list = [];
     if (layoutRow?.type === 'text') return [];
-    if (layoutRow?.type === 'subject') {
-      const subjectMax = Number(activeAssessment?.totalMarks) || 100;
-      return layoutMarkColumns(reportTemplate).map((c) =>
-        c.excludeFromTotal ? { ...c, maxMarks: subjectMax } : c
-      );
+    if (layoutCols) {
+      return layoutCols
+        .filter((c) => c.type === 'mark' || c.type === 'highest')
+        .map((c) => ({
+          key: c.key,
+          label: c.label,
+          type: c.type,
+          maxMarks: Number(c.maxMarks) || layoutMax || Number(activeAssessment?.totalMarks) || 100
+        }));
     }
     if (Array.isArray(activeAssessment?.components) && activeAssessment.components.length > 0) {
       list = activeAssessment.components;
@@ -299,7 +312,23 @@ export default function Grades() {
       }
     }
     return filtered;
-  }, [activeAssessment, reportTemplate, layoutRow]);
+  }, [activeAssessment, reportTemplate, layoutRow, layoutCols, layoutMax]);
+
+  useEffect(() => {
+    if (!layoutCols) return;
+    const examMax = Number(activeAssessment?.totalMarks) || 0;
+    setGrades((prev) => {
+      const next = { ...prev };
+      students.forEach((s) => {
+        if (absentMap[s.id] || exemptMap[s.id]) return;
+        const r = computeColumns(layoutCols, componentGrades[s.id] || {}, totalCfg);
+        next[s.id] = r.obtained !== null && r.max && examMax
+          ? Math.round((r.obtained / r.max) * examMax * 100) / 100
+          : '';
+      });
+      return next;
+    });
+  }, [layoutCols, totalCfg, componentGrades, absentMap, exemptMap, students, activeAssessment?.totalMarks]);
 
   // Handle auto-selecting the first assessment when data is ready
   useEffect(() => {
@@ -387,6 +416,27 @@ export default function Grades() {
     }
   };
 
+  const handleDeleteAssessment = async (assessment) => {
+    if (!hasDeletePermission) return;
+    if (!window.confirm(`Delete "${assessment.title}"? This cannot be undone.`)) return;
+    setDeletingId(assessment.id);
+    try {
+      await deleteAssessment(assessment.id);
+      setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
+      if (activeAssessment?.id === assessment.id) {
+        setActiveAssessment(null);
+        selectedAssessmentIdRef.current = null;
+      }
+      toast.success('Assessment deleted');
+      notifyDataChanged('exams');
+      notifyDataChanged('marks');
+    } catch (error) {
+      toast.error(error?.message || 'Failed to delete assessment.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const handleCreateAssessment = async (e) => {
     e.preventDefault();
     if (!hasCreatePermission) return;
@@ -458,33 +508,14 @@ export default function Grades() {
   };
 
   const handleComponentGradeChange = (studentId, compKey, value, compMaxMarks) => {
-    // Only allow numbers
     if (value !== '' && isNaN(Number(value))) return;
     if (value !== '' && Number(value) < 0) return;
+    if (value !== '' && compMaxMarks && Number(value) > compMaxMarks) value = compMaxMarks;
 
-    // Prevent entering more than component max marks
-    if (value !== '' && compMaxMarks && Number(value) > compMaxMarks) {
-      value = compMaxMarks;
-    }
-
-    setComponentGrades(prev => {
-      const studentComps = { ...(prev[studentId] || {}), [compKey]: value === '' ? '' : Number(value) };
-
-      // Auto-compute student total marks from ONLY activeComponents
-      let sum = 0;
-      let hasAnyValue = false;
-      activeComponents.filter(c => !c.excludeFromTotal).forEach(c => {
-        const v = studentComps[c.key];
-        if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
-          sum += Number(v);
-          hasAnyValue = true;
-        }
-      });
-
-      setGrades(gPrev => ({ ...gPrev, [studentId]: hasAnyValue ? Math.round(sum * scaleFactor * 100) / 100 : '' }));
-
-      return { ...prev, [studentId]: studentComps };
-    });
+    setComponentGrades((prev) => ({
+      ...prev,
+      [studentId]: { ...(prev[studentId] || {}), [compKey]: value === '' ? '' : Number(value) }
+    }));
   };
 
   const calculateGrade = (obtained, total) => {
@@ -500,17 +531,18 @@ export default function Grades() {
     return 'E';
   };
 
-  // A student counts as "done" when marked absent / exempt, or a mark (or any component mark) is entered
   const isStudentMarkEntered = (sId) => {
     if (absentMap[sId] || exemptMap[sId]) return true;
     if (textMode && (remarksMap[sId] || '').trim()) return true;
+    if (layoutCols) {
+      const comp = componentGrades[sId] || {};
+        return (totalCfg?.sources || [])
+        .every((k) => comp[k] !== '' && comp[k] !== undefined && comp[k] !== null);
+    }
     const v = grades[sId];
     if (v !== '' && v !== undefined && v !== null) return true;
     const comp = componentGrades[sId];
-    const skip = new Set(activeComponents.filter((c) => c.excludeFromTotal).map((c) => c.key));
-    return !!comp && Object.entries(comp).some(
-      ([k, x]) => !skip.has(k) && x !== '' && x !== undefined && x !== null
-    );
+    return !!comp && Object.values(comp).some((x) => x !== '' && x !== undefined && x !== null);
   };
   const pendingMarksCount = students.filter((st) => !isStudentMarkEntered(st.id)).length;
   const allMarksEntered = students.length > 0 && pendingMarksCount === 0;
@@ -831,9 +863,18 @@ export default function Grades() {
                 const totalStudents = students.length;
                 const isComplete = totalStudents > 0 && gradedCount === totalStudents;
 
+                const hasMarks = (assessment._count?.assessmentGrades || 0) > 0;
+                const examLocked = exams.find((e) => e.id === assessment.examId)?.status === 'FINALIZED';
+                const canDeleteThis = hasDeletePermission
+                  && Boolean(assessment.access?.canEdit)
+                  && !hasMarks
+                  && !examLocked
+                  && assessment.status !== 'LOCKED'
+                  && assessment.status !== 'SUBMITTED';
+
                 return (
+                  <div key={assessment.id} className="relative group">
                   <button
-                    key={assessment.id}
                     onClick={() => handleSelectAssessment(assessment)}
                     className={`w-full text-left p-4 rounded-2xl border transition-all ${isActive
                       ? 'bg-white dark:bg-slate-900 border-primary-500 shadow-md ring-1 ring-primary-500'
@@ -858,6 +899,18 @@ export default function Grades() {
                       </span>
                     </div>
                   </button>
+                  {canDeleteThis && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAssessment(assessment)}
+                      disabled={deletingId === assessment.id}
+                      title="Delete assessment"
+                      className="absolute top-3 right-3 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all disabled:opacity-50"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                  </div>
                 );
               })}
             </div>
@@ -967,6 +1020,13 @@ export default function Grades() {
                       ) : null}
                     </div>
 
+                    {layoutCols && layoutMax && Number(activeAssessment.totalMarks) !== layoutMax && (
+                      <div className="bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 px-6 py-2 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                        This template's Total is out of {layoutMax}, but this exam subject is out of {activeAssessment.totalMarks}.
+                        Marks are saved scaled to {activeAssessment.totalMarks}.
+                      </div>
+                    )}
+
                     {/* Data Table */}
                     <div className="flex-1 overflow-y-auto overflow-x-auto w-full min-w-0">
                       {loadingGrades ? (
@@ -981,7 +1041,22 @@ export default function Grades() {
                               <th className="p-4 min-w-[130px]">Admission No.</th>
                               <th className="p-4 text-center w-20">Absent</th>
                               <th className="p-4 text-center w-20">Exempt</th>
-                              {activeComponents.length > 0 ? (
+                              {layoutCols ? (
+                                <>
+                                  {layoutCols.map((c) => (
+                                    <th key={c.key} className="p-4 text-center min-w-[110px]">
+                                      <div className="font-bold text-slate-800 dark:text-slate-100">{c.label}</div>
+                                        {c.type !== 'grade' && (
+                                        <div className="text-[10px] text-slate-400 font-normal">
+                                          Max {c.type === 'total'
+                                            ? (layoutMax || '')
+                                            : (activeComponents.find((x) => x.key === c.key)?.maxMarks ?? '')}
+                                        </div>
+                                      )}
+                                    </th>
+                                  ))}
+                                </>
+                              ) : activeComponents.length > 0 ? (
                                 <>
                                   {activeComponents.map((comp) => (
                                     <th key={comp.key} className="p-4 text-center min-w-[110px]">
@@ -1005,7 +1080,7 @@ export default function Grades() {
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                             {students.length === 0 ? (
                               <tr>
-                                <td colSpan={activeComponents.length > 0 ? activeComponents.length + 6 : 5} className="p-16 text-center text-slate-500 dark:text-slate-400">
+                                <td colSpan={layoutCols ? layoutCols.length + 4 : activeComponents.length > 0 ? activeComponents.length + 6 : 5} className="p-16 text-center text-slate-500 dark:text-slate-400">
                                   <GraduationCap size={40} className="mx-auto mb-4 text-slate-300" />
                                   <p className="font-bold text-slate-900 dark:text-white">No students enrolled</p>
                                 </td>
@@ -1020,6 +1095,10 @@ export default function Grades() {
                                   : null;
                                 const studentGrade = (!isAbsent && !isExempt && val !== '' && val !== undefined && val !== null)
                                   ? calculateGrade(val, activeAssessment.totalMarks)
+                                  : null;
+
+                                const layoutResult = layoutCols
+                                  ? computeColumns(layoutCols, componentGrades[student.id] || {}, totalCfg)
                                   : null;
 
                                 return (
@@ -1070,7 +1149,54 @@ export default function Grades() {
                                       />
                                     </td>
 
-                                    {activeComponents.length > 0 ? (
+                                    {layoutCols ? (
+                                      <>
+                                        {layoutCols.map((c) => {
+                                          if (c.type === 'mark' || c.type === 'highest') {
+                                            const comp = activeComponents.find((x) => x.key === c.key);
+                                            const compVal = componentGrades[student.id]?.[c.key];
+                                            const hasVal = compVal !== undefined && compVal !== '' && compVal !== null;
+                                            return (
+                                              <td key={c.key} className="p-4 text-center">
+                                                {isAbsent ? (
+                                                  <span className="text-[10px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded">ABS</span>
+                                                ) : isExempt ? (
+                                                  <span className="text-[10px] font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-0.5 rounded">EXM</span>
+                                                ) : (
+                                                  <input
+                                                    type="number"
+                                                    min="0"
+                                                    max={comp?.maxMarks}
+                                                    disabled={marksReadOnly}
+                                                    value={hasVal ? compVal : ''}
+                                                    onChange={(e) => handleComponentGradeChange(student.id, c.key, e.target.value, comp?.maxMarks)}
+                                                    placeholder="--"
+                                                    className={`w-20 px-2 py-1.5 text-center rounded-lg border font-mono font-bold focus:ring-2 focus:ring-primary-500 transition-colors disabled:opacity-60 disabled:bg-slate-100 ${hasVal
+                                                      ? 'border-green-300 bg-green-50 text-green-900 dark:bg-green-950/30 dark:text-green-200'
+                                                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}
+                                                  />
+                                                )}
+                                              </td>
+                                            );
+                                          }
+                                          const v = layoutResult?.values?.[c.key];
+                                          const has = v !== '' && v !== undefined && v !== null;
+                                          return (
+                                            <td key={c.key} className="p-4 text-center">
+                                              {isAbsent ? (
+                                                <span className="text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded border border-rose-200 dark:border-rose-900">ABSENT</span>
+                                              ) : isExempt ? (
+                                                <span className="text-xs font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-900">EXEMPT</span>
+                                              ) : has ? (
+                                                <span className="px-2.5 py-1 rounded-lg font-mono font-black text-sm bg-primary-50 text-primary-700 dark:bg-primary-950/40 dark:text-primary-300 border border-primary-200 dark:border-primary-800">{v}</span>
+                                              ) : (
+                                                <span className="text-slate-400 text-xs">--</span>
+                                              )}
+                                            </td>
+                                          );
+                                        })}
+                                      </>
+                                    ) : activeComponents.length > 0 ? (
                                       <>
                                         {/* Individual Assessment Component Columns */}
                                         {activeComponents.map((comp) => {

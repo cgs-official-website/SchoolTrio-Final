@@ -194,7 +194,8 @@ export default function ResourceSharing() {
       : [{ key: `${c.id}:`, classId: c.id, sectionId: null, label: formatClassSection({ name: c.name }) }];
     for (const opt of candidates) {
       if (!effectiveTargets) { targetOptions.push({ ...opt, allSubjects: true, subjectIds: [] }); continue; }
-      const match = effectiveTargets.find(t => t.classId === opt.classId && (t.sectionId || null) === opt.sectionId);
+      const match = effectiveTargets.find(t => t.classId === opt.classId && (t.sectionId || null) === opt.sectionId)
+        || effectiveTargets.find(t => t.classId === opt.classId && !t.sectionId);
       if (match) targetOptions.push({ ...opt, allSubjects: !!match.allSubjects, subjectIds: match.subjectIds || [] });
     }
   }
@@ -573,7 +574,7 @@ export default function ResourceSharing() {
                 const resourceDate = resource.createdAt || resource.date;
                 // Delete follows the role's 'resources -> Delete' permission (admins always pass).
                 // The server additionally limits non-admins to their own uploads.
-                const canDeleteThis = hasDeletePermission;
+                const canDeleteThis = hasDeletePermission || (hasCreatePermission && resource.uploaderId === currentUserId);
 
                 return (
                   <div key={resource.id} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 hover:shadow-md transition-all group flex flex-col">
@@ -711,7 +712,7 @@ export default function ResourceSharing() {
                     setFormData({ ...formData, type: e.target.value, url: '' });
                     setSelectedFile(null);
                   }}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   <option value="document">Document (PDF/Doc)</option>
                   <option value="video">Video Explainer</option>
@@ -738,7 +739,7 @@ export default function ResourceSharing() {
                 <select
                   value={formData.subjectId}
                   onChange={(e) => setFormData({ ...formData, subjectId: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                 >
                   {canUseGeneral
                     ? <option value="">General / None</option>
