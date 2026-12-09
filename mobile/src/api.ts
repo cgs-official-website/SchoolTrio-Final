@@ -101,6 +101,64 @@ export async function apiFetch(path: string, options: any = {}) {
   return res.json();
 }
 
+const MIME_BY_EXT: Record<string, string> = {
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain',
+};
+
+export function guessMimeType(name: string): string {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+/**
+ * Uploads one picked file to POST /api/v1/uploads (same endpoint the web app uses for notice / homework attachments)
+ * and returns { url, name, size, type } ready to be sent as an `attachments[]` item.
+ * apiFetch() forces JSON headers, so multipart uploads go through this helper instead.
+ */
+export async function uploadFile(file: { uri: string; name: string; type?: string }): Promise<{ url: string; name: string; size?: number; type: string }> {
+  const type = file.type || guessMimeType(file.name);
+  const send = async (token: string | null) => {
+    const form = new FormData();
+    form.append('file', { uri: file.uri, name: file.name, type } as any);
+    try {
+      return await fetch(BASE_URL + '/api/v1/uploads', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) }, // no Content-Type: fetch sets the multipart boundary
+        body: form,
+      });
+    } catch (e: any) {
+      throw new ApiError('Cannot reach server (' + (e?.message || 'network error') + ')', 0);
+    }
+  };
+  let token = await AsyncStorage.getItem(TOKEN_KEY);
+  let res = await send(token);
+  if (res.status === 401) {
+    token = await refreshAccessToken();
+    res = await send(token);
+  }
+  const body: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = body?.message || body?.error?.message || 'Upload failed (' + res.status + ')';
+    throw new ApiError(typeof msg === 'string' ? msg : 'Upload failed', res.status);
+  }
+  const url = body?.data?.fileUrl || body?.data?.url;
+  if (!url) throw new ApiError('Upload failed: server did not return a file URL.', 500);
+  return { url, name: body?.data?.originalName || file.name, size: body?.data?.size, type: body?.data?.mimeType || type };
+}
+
 // List endpoints-la backend shape maarinaalum app crash aagama, eppavum array-a tharum.
 // Handles: [..] | {data:[..]} | {data:{items|records|rows|results|list:[..]}} | {items:[..]}
 export function toArr(res: any): any[] {

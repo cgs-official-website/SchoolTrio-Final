@@ -28,7 +28,7 @@ import {
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as XLSX from 'xlsx';
-import { BASE_URL, MARK_CUBAN_SIGNATURE_DATA_URI, apiFetch, toArr } from './api';
+import { BASE_URL, MARK_CUBAN_SIGNATURE_DATA_URI, apiFetch, toArr, uploadFile } from './api';
 import {
   ProfileAvatar,
   loadSavedAvatar,
@@ -932,6 +932,11 @@ export default function TeacherPortal({
   const [scheduleNoticeEnabled, setScheduleNoticeEnabled] = useState(false);
   const [noticeScheduleDate, setNoticeScheduleDate] = useState('');
   const [noticeScheduleTime, setNoticeScheduleTime] = useState('09:00');
+  // Class / Section picker inside the Create / Edit Class Notice modal (class teacher's own sections only)
+  const [noticeUnitKey, setNoticeUnitKey] = useState('');
+  const [showNoticeUnitMenu, setShowNoticeUnitMenu] = useState(false);
+  const [noticeModalStudents, setNoticeModalStudents] = useState<any[]>([]);
+  const [noticeFilterUnitKey, setNoticeFilterUnitKey] = useState('all'); // Class Noticeboard list filter
   const [showTeacherAddEventModal, setShowTeacherAddEventModal] = useState(false);
   const [teacherEventTitle, setTeacherEventTitle] = useState('');
   const [teacherEventDate, setTeacherEventDate] = useState('');
@@ -1974,6 +1979,36 @@ export default function TeacherPortal({
       ];
     }, [scopeUnits, Ae, qm, de, ie]);
   useEffect(() => {
+    // Class Notice modal: load students of the selected class / section only
+    const unit: any = (Array.isArray(Te) ? Te : []).find(
+      (u: any) => `${u?.classId || ''}:${u?.sectionId || ''}` === noticeUnitKey
+    );
+    if (!Ci || !unit?.classId) {
+      setNoticeModalStudents([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const sec = unit.sectionId ? `&sectionId=${unit.sectionId}` : '';
+        const res = await apiFetch(`/api/v1/students?limit=200&classId=${unit.classId}${sec}`);
+        const list = toArr(res).map((s: any, i: number) => ({
+          ...s,
+          id: s.id,
+          name: s.name || `${s.firstName || ''} ${s.lastName || ''}`.trim() || `Student ${i + 1}`,
+          parentName: s.parentName || s.customData?.parentName || 'Parent',
+        }));
+        if (!cancelled) setNoticeModalStudents(list);
+      } catch (err) {
+        console.error('Failed to load students for notice modal:', err);
+        if (!cancelled) setNoticeModalStudents([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [Ci, Te, noticeUnitKey]);
+  useEffect(() => {
     if (scopeUnits.length > 0) return;
     Km.length > 0 && ((Gs && Km.some((e) => e.id === Gs)) || qs(Km[0].id));
   }, [scopeUnits.length, Km, Gs]);
@@ -2593,6 +2628,16 @@ export default function TeacherPortal({
               if (r) {
                 Ro(true);
                 try {
+                  let uploadedAttachment: any = null;
+                  if (La?.uri) {
+                    try {
+                      uploadedAttachment = await uploadFile({ uri: La.uri, name: La.name, type: La.type });
+                    } catch (upErr: any) {
+                      Alert.alert('Attachment Upload Failed', upErr?.message || 'Could not upload the attachment. Please try again.');
+                      Ro(false);
+                      return;
+                    }
+                  }
                   var o = Ae.find((t) => t.id === e || t.sectionId === e),
                     a = Me.find((t) => t.id === r || t.subjectId === r),
                     resolvedClassId = o?.classId || e,
@@ -2607,7 +2652,12 @@ export default function TeacherPortal({
                       dueDate: F(ka.dueDate),
                       maxMarks: Number(ka.maxMarks) || 100,
                       remarks: ka.remarks?.trim() || '',
-                      attachmentUrl: La ? `https://schooltrio.storage/${La.name}` : undefined,
+                      ...(uploadedAttachment
+                        ? {
+                          attachments: [uploadedAttachment],
+                          attachmentUrl: uploadedAttachment.url,
+                        }
+                        : {}),
                     },
                     n = await apiFetch('/api/v1/homework', {
                       method: 'POST',
@@ -2618,7 +2668,8 @@ export default function TeacherPortal({
                       ...s,
                       className: s.className || (o ? o.displayName || o.name : 'Class 10'),
                       subjectName: s.subjectName || (a ? a.name : 'tamil'),
-                      attachmentUrl: i.attachmentUrl,
+                      attachments: s.attachments || i.attachments || [],
+                      attachmentUrl: s.attachmentUrl || i.attachmentUrl,
                       submittedCount: 0,
                       completedCount: 0,
                       inProgressCount: 0,
@@ -2667,6 +2718,8 @@ export default function TeacherPortal({
         dueDate: e.dueDate ? F(e.dueDate) : A(),
         maxMarks: String(e.maxMarks || '100'),
         remarks: e.remarks || '',
+        attachments: Array.isArray(e.attachments) ? e.attachments : [],
+        attachmentUrl: e.attachmentUrl || e.attachments?.[0]?.url || '',
       }),
         So(true);
     },
@@ -2686,6 +2739,10 @@ export default function TeacherPortal({
                   dueDate: F(ei.dueDate),
                   maxMarks: Number(ei.maxMarks) || 100,
                   remarks: ei.remarks.trim() || '',
+                  // keep the existing attachment(s) - editing text fields must not drop the file
+                  ...(Array.isArray((ei as any).attachments) && (ei as any).attachments.length > 0
+                    ? { attachments: (ei as any).attachments, attachmentUrl: (ei as any).attachmentUrl || (ei as any).attachments[0]?.url }
+                    : {}),
                 },
                 a = await apiFetch(`/api/v1/homework/${ei.id}`, {
                   method: 'PUT',
@@ -2953,25 +3010,35 @@ export default function TeacherPortal({
     fg = (function () {
       var e = async () => {
         if (La) return $a(null), void showToast('Attachment removed');
-        if (f)
-          try {
-            var e = await f.pickFile({
-              type: 'all',
+        if (!f || 'function' != typeof f.pickFile) {
+          Alert.alert('Not Supported', 'File picker is not available on this device.');
+          return;
+        }
+        try {
+          var e = await f.pickFile({
+            type: 'all',
+          });
+          if (e && e.name) {
+            if (!/\.(pdf|jpe?g|png|webp)$/i.test(e.name)) {
+              Alert.alert('Unsupported File Type', 'Allowed: PDF, JPG, PNG, WEBP.');
+              return;
+            }
+            const bytes = Number(e.size);
+            if (Number.isFinite(bytes) && bytes > 3 * 1024 * 1024) {
+              Alert.alert('File Too Large', `"${e.name}" exceeds the 3MB limit. Please choose a smaller file.`);
+              return;
+            }
+            $a({
+              name: e.name,
+              size: e.size,
+              uri: e.uri,
+              type: e.mimeType || e.type,
             });
-            if (e && e.name)
-              return (
-                $a({
-                  name: e.name,
-                  size: e.size || '1.2 MB',
-                }),
-                void showToast(`Attached: ${e.name}`)
-              );
-          } catch (e) { }
-        $a({
-          name: 'Worksheet_Chapter4.pdf',
-          size: '1.2 MB',
-        }),
-          showToast('Attached: Worksheet_Chapter4.pdf');
+            showToast(`Attached: ${e.name}`);
+          }
+        } catch (err: any) {
+          Alert.alert('Could not pick file', err?.message || 'Please try again.');
+        }
       };
       return function () {
         return e.apply(this, arguments);
@@ -3346,20 +3413,39 @@ export default function TeacherPortal({
       }
       return r;
     },
+    noticeUnitKeyOf = (u: any) => `${u?.classId || ''}:${u?.sectionId || ''}`,
+    noticeUnits: any[] = (Array.isArray(Te) ? Te : []).filter((u: any) => u && u.classId),
+    selectedNoticeUnit: any = noticeUnits.find((u: any) => noticeUnitKeyOf(u) === noticeUnitKey) || null,
+    noticeMatchesFilter = (n: any) => {
+      if ('all' === noticeFilterUnitKey) return true;
+      const [fc, fs] = noticeFilterUnitKey.split(':');
+      const nc = n.classId || n.class?.id || '';
+      const ns = n.sectionId || n.section?.id || '';
+      return nc === fc && (!ns || ns === fs); // class-wide (no section) notices show for every section of that class
+    },
+    openNewNoticeModal = () => {
+      Xi(null), Ri(''), Hi(''), _i('parents'), Ji('normal'), ol([]);
+      setNoticeUnitKey(noticeUnits.length === 1 ? noticeUnitKeyOf(noticeUnits[0]) : '');
+      Si(true);
+    },
     Sg = (e) => {
       Xi(e),
         Ri(e.title || ''),
         Hi(e.content || e.message || ''),
-        _i(e.audience || 'all'),
+        _i('specific_parents' === e.audience ? 'specific_parents' : 'parents'),
         Ji(e.priority || 'normal'),
-        ol(Array.isArray(e.targetStudentIds) ? e.targetStudentIds : []),
-        Si(true);
+        ol(Array.isArray(e.targetStudentIds) ? e.targetStudentIds : []);
+      const match = noticeUnits.find(
+        (u: any) => u.classId === (e.classId || e.class?.id) && (u.sectionId || null) === (e.sectionId || e.section?.id || null)
+      ) || noticeUnits.find((u: any) => u.classId === (e.classId || e.class?.id));
+      setNoticeUnitKey(match ? noticeUnitKeyOf(match) : '');
+      Si(true);
     },
     Bg = (function () {
       var e = async () => {
         if (zi.trim()) {
           if (Wi.trim()) {
-            if (w(de)) {
+            if (selectedNoticeUnit && w(selectedNoticeUnit.classId)) {
               Pi(true);
               try {
                 var e: any = {
@@ -3367,7 +3453,8 @@ export default function TeacherPortal({
                   content: Wi.trim(),
                   message: Wi.trim(),
                   type: 'class',
-                  classId: de,
+                  classId: selectedNoticeUnit.classId,
+                  sectionId: selectedNoticeUnit.sectionId || null,
                   audience: Ui,
                   priority: Ki,
                   targetStudentIds: 'specific_parents' === Ui ? rl : [],
@@ -3407,7 +3494,7 @@ export default function TeacherPortal({
                         : t
                     )
                   );
-                  sendTestGlobalNotification('Notice Updated', `${zi.trim()} — updated for ${ie || 'Class'}`).catch(() => { });
+                  sendTestGlobalNotification('Notice Updated', `${zi.trim()} — updated for ${selectedNoticeUnit?.label || ie || 'Class'}`).catch(() => { });
                   showToast('Notice updated & parents notified!');
                 } else {
                   var r = await apiFetch('/api/v1/notices', {
@@ -3418,13 +3505,13 @@ export default function TeacherPortal({
                   wi((e) => [o, ...e]),
                     showToast(scheduleNoticeEnabled ? `Notice scheduled for ${noticeScheduleDate} ${noticeScheduleTime}` : 'Class notice published successfully!');
                 }
-                Si(false), Xi(null), Ri(''), Hi(''), _i('all'), Ji('normal'), ol([]), setScheduleNoticeEnabled(false), setNoticeScheduleDate(''), setNoticeScheduleTime('09:00');
+                Si(false), Xi(null), Ri(''), Hi(''), _i('parents'), Ji('normal'), ol([]), setNoticeUnitKey(''), setScheduleNoticeEnabled(false), setNoticeScheduleDate(''), setNoticeScheduleTime('09:00');
               } catch (e) {
                 Alert.alert('Broadcast Failed', e?.message || 'Could not publish notice.');
               } finally {
                 Pi(false);
               }
-            } else Alert.alert('Class Not Linked', 'Please assign a valid class from the server.');
+            } else Alert.alert('Class / Section Required', 'Please select a class / section.');
           } else Alert.alert('Required', 'Please enter a message.');
         } else Alert.alert('Required', 'Please enter a notice title.');
       };
@@ -8228,7 +8315,7 @@ export default function TeacherPortal({
                             <TouchableOpacity
                               style={Tl.createClassNoticeBtn}
                               onPress={() => {
-                                Xi(null), Ri(''), Hi(''), _i('all'), Ji('normal'), ol([]), Si(true);
+                                openNewNoticeModal();
                               }}
                             >
                               <O name="add" size={16} color="#FFFFFF" />
@@ -8270,7 +8357,29 @@ export default function TeacherPortal({
                             </Text>
                           </TouchableOpacity>
                         </View>
-                        {0 === ('Global' === ui ? gi : Ti).length ? (
+                        {'Class' === ui && noticeUnits.length > 1 && (
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }} contentContainerStyle={{ gap: 8 }}>
+                            {[{ key: 'all', label: 'All Classes / Sections' }, ...noticeUnits.map((u: any) => ({ key: noticeUnitKeyOf(u), label: u.label }))].map((c) => (
+                              <TouchableOpacity
+                                key={c.key}
+                                onPress={() => setNoticeFilterUnitKey(c.key)}
+                                style={{
+                                  paddingHorizontal: 12,
+                                  paddingVertical: 6,
+                                  borderRadius: 16,
+                                  borderWidth: 1,
+                                  borderColor: noticeFilterUnitKey === c.key ? '#B07FA8' : fl ? '#334155' : '#E2E8F0',
+                                  backgroundColor: noticeFilterUnitKey === c.key ? '#B07FA8' : fl ? '#0F172A' : '#FFFFFF',
+                                }}
+                              >
+                                <Text style={{ fontSize: 12, fontWeight: '700', color: noticeFilterUnitKey === c.key ? '#FFFFFF' : fl ? '#CBD5E1' : '#334155' }}>
+                                  {c.label}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </ScrollView>
+                        )}
+                        {0 === ('Global' === ui ? gi : Ti.filter(noticeMatchesFilter)).length ? (
                           <View style={Tl.webEmptyStateCard}>
                             <View style={Tl.webEmptyBellCircle}>
                               <O name="notifications-outline" size={38} color="#94A3B8" />
@@ -8291,7 +8400,7 @@ export default function TeacherPortal({
                                   },
                                 ]}
                                 onPress={() => {
-                                  Xi(null), Ri(''), Hi(''), _i('all'), Ji('normal'), ol([]), Si(true);
+                                  openNewNoticeModal();
                                 }}
                               >
                                 <O name="add" size={16} color="#FFFFFF" />
@@ -8305,7 +8414,7 @@ export default function TeacherPortal({
                               gap: 12,
                             }}
                           >
-                            {('Global' === ui ? gi : Ti).map((e, r) => {
+                            {('Global' === ui ? gi : Ti.filter(noticeMatchesFilter)).map((e, r) => {
                               var o = 'high' === e.priority,
                                 a =
                                   e.viewedBy?.length ||
@@ -8348,6 +8457,21 @@ export default function TeacherPortal({
                                           {jg(e.audience, e.targetStudentIds?.length || 0)}
                                         </Text>
                                       </View>
+                                      {'Class' === ui &&
+                                        (() => {
+                                          const u: any = noticeUnits.find(
+                                            (x: any) => x.classId === (e.classId || e.class?.id) && (x.sectionId || null) === (e.sectionId || e.section?.id || null)
+                                          );
+                                          const lbl =
+                                            u?.label ||
+                                            [e.class?.name || e.className, e.section?.name || e.sectionName].filter(Boolean).join(' - ');
+                                          return lbl ? (
+                                            <View style={Tl.noticeAudienceCapsule}>
+                                              <O name="school-outline" size={12} color={fl ? '#CBD5E1' : '#334155'} />
+                                              <Text style={Tl.noticeAudienceCapsuleText}>{String(lbl).toUpperCase()}</Text>
+                                            </View>
+                                          ) : null;
+                                        })()}
                                       {'' !== n && <Text style={Tl.noticeCardDateText}>{n}</Text>}
                                     </View>
                                     <View style={Tl.viewsBadgePill}>
@@ -16513,7 +16637,7 @@ export default function TeacherPortal({
                   }}
                 >
                   {'Post an announcement for '}
-                  {ie}
+                  {selectedNoticeUnit?.label || 'your class / section'}
                 </Text>
               </View>
               <TouchableOpacity
@@ -16541,6 +16665,19 @@ export default function TeacherPortal({
                   paddingVertical: 12,
                 }}
               >
+                <View>
+                  <Text style={[Tl.broadcastLabel, fl && { color: '#E2E8F0' }]}>Class / Section *</Text>
+                  <TouchableOpacity
+                    style={[Tl.broadcastDropdownBtn, fl && { backgroundColor: '#0F172A', borderColor: '#334155' }]}
+                    disabled={noticeUnits.length === 1}
+                    onPress={() => setShowNoticeUnitMenu(true)}
+                  >
+                    <Text style={[Tl.broadcastDropdownText, fl && { color: '#F8FAFC' }]} numberOfLines={1}>
+                      {selectedNoticeUnit?.label || '-- Select Class / Section --'}
+                    </Text>
+                    {noticeUnits.length !== 1 && <O name="chevron-down-outline" size={14} color="#64748B" />}
+                  </TouchableOpacity>
+                </View>
                 <View>
                   <Text
                     style={[
@@ -16639,11 +16776,7 @@ export default function TeacherPortal({
                         ]}
                         numberOfLines={1}
                       >
-                        {'all' === Ui
-                          ? 'All (Students & Parents)'
-                          : 'parents' === Ui
-                            ? 'Parents Only'
-                            : 'Specific Parents'}
+                        {'specific_parents' === Ui ? 'Specific Parents' : 'All Parents'}
                       </Text>
                       <O name="chevron-down-outline" size={14} color="#64748B" />
                     </TouchableOpacity>
@@ -16699,7 +16832,12 @@ export default function TeacherPortal({
                       }}
                       nestedScrollEnabled
                     >
-                      {Nm.map((e) => {
+                      {0 === noticeModalStudents.length && (
+                        <Text style={{ fontSize: 12, color: '#64748B', padding: 8 }}>
+                          {selectedNoticeUnit ? 'No students found in this section.' : 'Select a class / section first.'}
+                        </Text>
+                      )}
+                      {noticeModalStudents.map((e) => {
                         var t = rl.includes(e.id);
                         return (
                           <TouchableOpacity
@@ -16785,15 +16923,39 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
+      <Modal visible={showNoticeUnitMenu} transparent animationType="fade">
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => setShowNoticeUnitMenu(false)}>
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Select Class / Section</Text>
+            <ScrollView style={{ maxHeight: 300 }}>
+              {noticeUnits.map((u: any) => {
+                const k = noticeUnitKeyOf(u);
+                return (
+                  <TouchableOpacity
+                    key={k}
+                    style={[Tl.dropdownMenuItem, noticeUnitKey === k && Tl.dropdownMenuItemActive]}
+                    onPress={() => {
+                      setNoticeUnitKey(k);
+                      ol([]); // students belong to the previous section
+                      setShowNoticeUnitMenu(false);
+                    }}
+                  >
+                    <Text style={[Tl.dropdownMenuItemText, noticeUnitKey === k && Tl.dropdownMenuItemTextActive]}>
+                      {u.label}
+                    </Text>
+                    {noticeUnitKey === k && <O name="checkmark" size={16} color="#B07FA8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
       <Modal visible={ll} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => nl(false)}>
           <View style={Tl.dropdownMenuModal}>
             <Text style={Tl.dropdownMenuTitle}>Target Audience</Text>
             {[
-              {
-                label: 'Everyone in Class',
-                val: 'all',
-              },
               {
                 label: 'All Parents',
                 val: 'parents',
