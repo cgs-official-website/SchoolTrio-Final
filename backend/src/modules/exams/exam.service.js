@@ -544,7 +544,7 @@ export async function getExamProgress(schoolId, id) {
       }
     });
 
-    const assessmentIds = assessments.map((a) => a.id);
+        const assessmentIds = assessments.map((a) => a.id);
     const classIds = [...new Set(assessments.map((a) => a.classId))];
 
     const [studentGroups, enteredRows] = await Promise.all([

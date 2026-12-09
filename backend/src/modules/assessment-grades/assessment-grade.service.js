@@ -115,6 +115,9 @@ export function isClassTeacherOf(profile, classId) {
   return false;
 }
 
+/**
+ * Resolves who is saving marks, for the "entered by" record.
+ */
 async function resolveEnteredBy(schoolId, actor) {
   const userId = actor ? (actor.id || actor.userId) : null;
   if (!userId) return { enteredById: null, enteredByName: null };
@@ -123,7 +126,10 @@ async function resolveEnteredBy(schoolId, actor) {
     const profile = await assessmentGradeRepository.findStaffProfileByUserId(schoolId, userId);
     name = profile?.name || null;
   }
-  return { enteredById: userId, enteredByName: (name || actor.email || null)?.slice(0, 200) || null };
+  return {
+    enteredById: userId,
+    enteredByName: (name || actor.email || null)?.slice(0, 200) || null
+  };
 }
 
 /**
@@ -161,8 +167,8 @@ async function authorizeTeacherGradeReadAccess(
 
 /**
  * Verifies that the authenticated teacher is authorized to UPDATE/MUTATE marks for an assessment.
- * - Subject teacher: can update their subject mark only.
- * - Class teacher: can only update marks if they are ALSO the assigned subject teacher for that subject.
+ * - Subject teacher: can update marks for their assigned subject.
+ * - Class teacher: can update marks for every subject in the class/section they head.
  */
 async function authorizeTeacherGradeMutationAccess(schoolId, classId, subjectId, sectionId, actor) {
   if (!isTeacherActor(actor)) return;
@@ -514,7 +520,6 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
   // 2. Authorize Teacher class/subject mutation access (subject teacher only or authorized class teacher who is also subject teacher)
   await authorizeTeacherGradeMutationAccess(schoolId, assessment.classId, assessment.subjectId, assessment.sectionId, actor);
   const entered = await resolveEnteredBy(schoolId, actor);
-
   const maxMarks = Number(assessment.totalMarks);
 
   // Check for duplicate student IDs in the same request payload to prevent accidental overwrites

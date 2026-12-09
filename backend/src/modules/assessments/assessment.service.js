@@ -30,6 +30,7 @@ function withCreatorMeta(assessment) {
   return { ...assessment, createdByName };
 }
 
+// Class teachers get full control inside the class/section they head
 const withClassTeacherEdit = (access) => ({
   ...access,
   canEdit: Boolean(access.canEdit || access.isClassTeacher)
@@ -500,7 +501,6 @@ export async function deleteAssessment(schoolId, id, actor = null) {
 
   // Authorize teacher access
   await authorizeTeacherEdit(schoolId, existing, actor);
-
   if (!canDeleteAssessment(existing, actor)) {
     throw new ForbiddenError('Only the person who created this assessment can delete it.');
   }
