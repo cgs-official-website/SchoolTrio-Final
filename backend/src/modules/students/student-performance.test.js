@@ -6,8 +6,13 @@ import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { prisma } from '../../database/prisma.client.js';
 import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { ForbiddenError, NotFoundError, TenantAccessError } from '../../utils/app-error.js';
+import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../classes/class.service.js';
 
 vi.mock('./student.repository.js');
+vi.mock('../classes/class.service.js', () => ({
+  verifyTeacherClassAccess: vi.fn(),
+  verifyTeacherClassTeacherAccess: vi.fn()
+}));
 vi.mock('../../database/prisma.client.js', () => ({
   prisma: {
     staffProfile: {
@@ -29,6 +34,9 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
   const otherSchoolId = '99999999-9999-4999-8999-999999999999';
   const classId = '22222222-2222-4222-8222-222222222222';
   const otherClassId = '33333333-3333-4333-8333-333333333333';
+  const section11AId = 'aaaa1111-1111-4111-8111-111111111111';
+  const section11BId = 'bbbb2222-2222-4222-8222-222222222222';
+  const otherSectionId = 'cccc3333-3333-4333-8333-333333333333';
   const studentId = '44444444-4444-4444-8444-444444444444';
   const teacherUserId = '55555555-5555-4555-8555-555555555555';
 
@@ -51,9 +59,10 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
     userId: teacherUserId,
     schoolId,
     assignedClassId: classId,
+    sectionClassTeacherLinks: [{ sectionId: section11AId }],
     customData: {
       assignments: {
-        assignedClassId: classId
+        assignedClassId: section11AId
       }
     },
     headedClasses: [{ id: classId }]
@@ -63,6 +72,7 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
     id: studentId,
     schoolId,
     classId,
+    sectionId: section11AId,
     admissionNumber: 'STU-001',
     firstName: 'Alice',
     lastName: 'Smith',
@@ -324,10 +334,11 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
     it('5. prevents teacher from updating student outside their assigned class scope', async () => {
       const studentInOtherClass = {
         ...mockStudent,
-        classId: otherClassId
+        classId: otherClassId,
+        sectionId: otherSectionId
       };
       studentRepository.findStudentById.mockResolvedValue(studentInOtherClass);
-      prisma.staffProfile.findFirst.mockResolvedValue(mockTeacherStaffProfile); // assigned to classId, not otherClassId
+      prisma.staffProfile.findFirst.mockResolvedValue(mockTeacherStaffProfile); // heads section11AId only
 
       await expect(
         studentService.updateStudentPerformanceStatus(
@@ -391,7 +402,8 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
     it('9. allows school administrator to update student performance status across classes', async () => {
       const studentInAnyClass = {
         ...mockStudent,
-        classId: otherClassId
+        classId: otherClassId,
+        sectionId: otherSectionId
       };
       studentRepository.findStudentById.mockResolvedValue(studentInAnyClass);
       studentRepository.updateStudent.mockImplementation(async (sId, stId, payload) => ({
@@ -408,6 +420,132 @@ describe('BUG-PERF-004: Student Performance Trend Status Update (Backend Tests)'
 
       expect(res.customData.performanceStatus).toBe('critical');
       expect(studentRepository.updateStudent).toHaveBeenCalled();
+    });
+
+    it('10. allows a class teacher of 2 sections (11-A and 11-B) to update performance status for students in both sections', async () => {
+      const multiSectionProfile = {
+        id: 'staff-profile-uuid',
+        userId: teacherUserId,
+        schoolId,
+        sectionClassTeacherLinks: [{ sectionId: section11AId }, { sectionId: section11BId }]
+      };
+      const studentA = { ...mockStudent, id: 'stu-11a', sectionId: section11AId };
+      const studentB = { ...mockStudent, id: 'stu-11b', sectionId: section11BId };
+
+      prisma.staffProfile.findFirst.mockResolvedValue(multiSectionProfile);
+      studentRepository.updateStudent.mockImplementation(async (_sId, stId, payload) => ({
+        id: stId,
+        customData: payload.customData
+      }));
+
+      studentRepository.findStudentById.mockResolvedValueOnce(studentA);
+      const resA = await studentService.updateStudentPerformanceStatus(schoolId, 'stu-11a', 'improving', teacherActor);
+      expect(resA.customData.performanceStatus).toBe('improving');
+
+      studentRepository.findStudentById.mockResolvedValueOnce(studentB);
+      const resB = await studentService.updateStudentPerformanceStatus(schoolId, 'stu-11b', 'excellent', teacherActor);
+      expect(resB.customData.performanceStatus).toBe('excellent');
+      expect(studentRepository.updateStudent).toHaveBeenCalledTimes(2);
+    });
+
+    it('11. denies a subject-only teacher (no SectionClassTeacher link for student section) with 403 Forbidden', async () => {
+      studentRepository.findStudentById.mockResolvedValue({ ...mockStudent, sectionId: section11AId });
+      prisma.staffProfile.findFirst.mockResolvedValue({
+        id: 'subject-teacher-staff',
+        userId: teacherUserId,
+        schoolId,
+        assignedClassId: classId,
+        sectionClassTeacherLinks: [],
+        headedClasses: [{ id: classId }],
+        customData: { assignments: { subjectClassIds: [classId] } }
+      });
+
+      await expect(
+        studentService.updateStudentPerformanceStatus(schoolId, studentId, 'improving', teacherActor)
+      ).rejects.toThrow(ForbiddenError);
+      expect(studentRepository.updateStudent).not.toHaveBeenCalled();
+    });
+
+    it('12. prevents class teacher of 11-A from updating a student of 11-B in the same class', async () => {
+      const studentIn11B = { ...mockStudent, id: 'stu-11b', classId, sectionId: section11BId };
+      studentRepository.findStudentById.mockResolvedValue(studentIn11B);
+      prisma.staffProfile.findFirst.mockResolvedValue({
+        id: 'staff-11a',
+        userId: teacherUserId,
+        schoolId,
+        assignedClassId: classId,
+        sectionClassTeacherLinks: [{ sectionId: section11AId }]
+      });
+
+      await expect(
+        studentService.updateStudentPerformanceStatus(schoolId, 'stu-11b', 'warning', teacherActor)
+      ).rejects.toThrow(ForbiddenError);
+      expect(studentRepository.updateStudent).not.toHaveBeenCalled();
+    });
+  });
+
+  // ============================================================
+  // 4. LIST STUDENTS WITH classTeacherOnly PERFORMANCE SCOPING
+  // ============================================================
+  describe('Service Layer (listStudents with classTeacherOnly)', () => {
+    it('allows class teacher to list students of their headed section and applies classId + sectionId filters', async () => {
+      verifyTeacherClassTeacherAccess.mockResolvedValue({
+        allowed: true,
+        sectionIds: new Set([section11AId]),
+        wholeClassIds: new Set(),
+        allowedSectionIds: new Set([section11AId])
+      });
+      studentRepository.findStudents.mockResolvedValue([mockStudent]);
+      studentRepository.countStudents.mockResolvedValue(1);
+
+      const res = await studentService.listStudents(
+        schoolId,
+        { classId, sectionId: section11AId, classTeacherOnly: true },
+        teacherActor
+      );
+
+      expect(res.students).toHaveLength(1);
+      expect(studentRepository.findStudents).toHaveBeenCalledWith(
+        schoolId,
+        expect.objectContaining({ classId, sectionId: section11AId })
+      );
+    });
+
+    it('rejects subject-only or wrong-section teacher with 403 Forbidden when classTeacherOnly=true', async () => {
+      verifyTeacherClassTeacherAccess.mockResolvedValue({
+        allowed: false,
+        sectionIds: new Set(),
+        wholeClassIds: new Set(),
+        allowedSectionIds: new Set()
+      });
+
+      await expect(
+        studentService.listStudents(
+          schoolId,
+          { classId, sectionId: section11BId, classTeacherOnly: true },
+          teacherActor
+        )
+      ).rejects.toThrow(ForbiddenError);
+      expect(studentRepository.findStudents).not.toHaveBeenCalled();
+    });
+
+    it('preserves existing listStudents access for subject teachers when classTeacherOnly is not set', async () => {
+      verifyTeacherClassAccess.mockResolvedValue({
+        allowed: true,
+        allowedSectionIds: new Set([section11BId])
+      });
+      studentRepository.findStudents.mockResolvedValue([{ ...mockStudent, sectionId: section11BId }]);
+      studentRepository.countStudents.mockResolvedValue(1);
+
+      const res = await studentService.listStudents(
+        schoolId,
+        { classId, sectionId: section11BId },
+        teacherActor
+      );
+
+      expect(res.students).toHaveLength(1);
+      expect(verifyTeacherClassAccess).toHaveBeenCalledWith(schoolId, teacherUserId, classId);
+      expect(verifyTeacherClassTeacherAccess).not.toHaveBeenCalled();
     });
   });
 });

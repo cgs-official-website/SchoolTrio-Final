@@ -5,12 +5,8 @@ import { SYSTEM_ROLES } from '../../config/constants.js';
 
 vi.mock('../../database/prisma.client.js', () => ({
   prisma: {
-    staffProfile: { findFirst: vi.fn() },
-    sectionClassTeacher: { findMany: vi.fn() },
-
-vi.mock('../../database/prisma.client.js', () => ({
-  prisma: {
     staffProfile: { findFirst: vi.fn(), findMany: vi.fn() },
+    sectionClassTeacher: { findMany: vi.fn() },
     section: { findMany: vi.fn(), groupBy: vi.fn() },
     class: { findMany: vi.fn() },
     timetablePeriod: { findMany: vi.fn() },
@@ -24,6 +20,10 @@ vi.mock('./class.repository.js', () => ({
     classTeachers: Array.isArray(sec.classTeachers) ? sec.classTeachers.map((ct) => ct?.staff || ct).filter(Boolean) : [],
     classTeacher: sec.classTeacher || null
   })
+}));
+
+vi.mock('../../utils/access-scope.js', () => ({
+  hasAdminPanelScope: vi.fn(() => false)
 }));
 
 describe('class.service - getTeacherAssignments & getMyTeacherClasses (multi-section class teachers)', () => {
@@ -45,6 +45,7 @@ describe('class.service - getTeacherAssignments & getMyTeacherClasses (multi-sec
 
   beforeEach(() => {
     vi.clearAllMocks();
+    prisma.staffProfile.findMany.mockResolvedValue([]);
     prisma.timetablePeriod.findMany.mockResolvedValue([]);
     prisma.userRoleAssignment.findMany.mockResolvedValue([]);
     prisma.section.groupBy.mockResolvedValue([]);
@@ -54,21 +55,6 @@ describe('class.service - getTeacherAssignments & getMyTeacherClasses (multi-sec
   });
 
   it('sets isClassTeacher=true on every section in SectionClassTeacher and false on subject-only sections', async () => {
-vi.mock('../../utils/access-scope.js', () => ({
-  hasAdminPanelScope: vi.fn(() => false)
-}));
-
-describe('Teacher Multi-Class Scope - Section Class Teacher with Sibling Subject Class Assignment', () => {
-  const schoolId = 'school-1';
-  const userId = 'user-kanimozhi';
-  const staffId = 'staff-kanimozhi';
-  const classNnlp3Id = 'class-nnlp3';
-  const secAId = 'sec-nnlp3-a';
-  const secBId = 'sec-nnlp3-b';
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-
     prisma.staffProfile.findFirst.mockResolvedValue({
       id: staffId,
       schoolId,
@@ -186,6 +172,24 @@ describe('Teacher Multi-Class Scope - Section Class Teacher with Sibling Subject
     // Subject-only class 9 must NOT be promoted to class teacher
     expect(assignments.classTeacherSectionIds.has(sec9AId)).toBe(false);
     expect(assignments.classTeacherWholeClassIds.has(class9Id)).toBe(false);
+  });
+});
+
+describe('Teacher Multi-Class Scope - Section Class Teacher with Sibling Subject Class Assignment', () => {
+  const schoolId = 'school-1';
+  const userId = 'user-kanimozhi';
+  const staffId = 'staff-kanimozhi';
+  const classNnlp3Id = 'class-nnlp3';
+  const secAId = 'sec-nnlp3-a';
+  const secBId = 'sec-nnlp3-b';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+
+    prisma.staffProfile.findFirst.mockResolvedValue({
+      id: staffId,
+      schoolId,
+      userId,
       name: 'Kanimozhi P',
       assignedClassId: classNnlp3Id,
       headedClasses: [],

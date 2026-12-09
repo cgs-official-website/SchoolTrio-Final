@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import usePermissions from '../../hooks/usePermissions';
-import { useTeacherScope } from '../../hooks/useTeacherScope';
+import { listMyClasses } from '../../api/classes';
+import { flattenClassesWithSections } from '../../utils/classSorting';
 import {
   listStudents,
   updateStudentPerformanceStatus
@@ -16,7 +17,6 @@ import {
 } from '../../api/assessments';
 import { LuTrendingUp, LuSearch, LuDownload, LuAward, LuX, LuFileDown, LuUsers } from 'react-icons/lu';
 import { notifyDataChanged } from '../../utils/liveData';
-import { useTeacherScope } from '../../hooks/useTeacherScope';
 import toast from 'react-hot-toast';
 import * as XLSX from 'xlsx';
 
@@ -152,7 +152,7 @@ export function calculateStudentGrades(studentId, assessmentsData, gradesMap) {
 /**
  * Paginates through all pages for an assessment grade endpoint to retrieve the complete grade roster.
  */
-export async function fetchAllGradesForAssessment(assessmentId, fetchFn = getAssessmentGrades) {
+export async function fetchAllGradesForAssessment(assessmentId, fetchFn = getAssessmentGrades, extraQuery = {}) {
   let allGrades = [];
   let page = 1;
   const limit = 100;
@@ -160,7 +160,7 @@ export async function fetchAllGradesForAssessment(assessmentId, fetchFn = getAss
   const maxPages = 50;
 
   while (hasMore && page <= maxPages) {
-    const res = await fetchFn(assessmentId, { page, limit });
+    const res = await fetchFn(assessmentId, { ...extraQuery, page, limit });
     const items = Array.isArray(res?.data) ? res.data : [];
     allGrades = allGrades.concat(items);
 
@@ -216,27 +216,75 @@ export function calculateClassAverageMetrics(processedStudents) {
   return { classAvgPerc, classAvgGrade };
 }
 
+function formatUnitDisplay(unit) {
+  if (!unit) return '';
+  const className = (unit.className || unit.name || '').toString().trim();
+  const secName = (unit.sectionName || unit.section || '').toString().replace(/^(section|sec)\s+/i, '').trim();
+  if (className && secName) {
+    return `${className} - ${secName}`;
+  }
+  return unit.label || className;
+}
+
 export default function PerformanceTracking() {
   const { userProfile } = useAuth();
-  const { canEdit } = usePermissions();
-  const hasEditPermission = canEdit('performance'); // change a student's performance status
-  const schoolId = userProfile?.schoolId;
-  // Class + section the teacher is class teacher of. Teachers with several classes get a selector.
   const {
-    classId: scopedClassId,
-    sectionId,
-    units,
-    unit,
-    setUnitKey,
-    loading: scopeLoading
-  } = useTeacherScope();
-  const classId = scopedClassId || (!scopeLoading ? userProfile?.assignedClassId : null);
-  const currentUnitKey = unit?.key || (classId ? `${classId}:${sectionId || ''}` : '');
-    label: scopeLabel,
-    loading: scopeLoading
-  } = useTeacherScope();
-  const classId = scopeLoading ? null : scopedClassId;
-  const scopeKey = classId ? `${classId}:${sectionId || ''}` : null;
+    canEdit,
+    isSuperAdmin,
+    isSchoolAdmin,
+    isUnrestricted,
+    systemRole
+  } = usePermissions();
+  const hasEditPermission = canEdit('performance'); // change a student's performance status
+  const normalizedRole = String(systemRole || userProfile?.systemRole || userProfile?.role || '').toUpperCase();
+  const isAdminActor = Boolean(
+    isSuperAdmin ||
+    isSchoolAdmin ||
+    isUnrestricted ||
+    ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ADMIN'].includes(normalizedRole) ||
+    userProfile?.loginPanel === 'admin'
+  );
+  const schoolId = userProfile?.schoolId;
+
+  const [allUnits, setAllUnits] = useState([]);
+  const [scopeLoading, setScopeLoading] = useState(true);
+  const [selectedUnitKey, setSelectedUnitKey] = useState('');
+
+  useEffect(() => {
+    if (!schoolId) {
+      setAllUnits([]);
+      setScopeLoading(false);
+      return undefined;
+    }
+    let isCancelled = false;
+    setScopeLoading(true);
+    listMyClasses()
+      .then((res) => {
+        if (isCancelled) return;
+        const rawClasses = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        const flattened = flattenClassesWithSections(rawClasses).map((u) => ({
+          ...u,
+          isClassTeacher: Boolean(u.rawSection ? u.rawSection.isClassTeacher : u.rawClass?.isClassTeacher)
+        }));
+        setAllUnits(flattened);
+      })
+      .catch((err) => {
+        console.error('Error fetching assigned classes for performance tracking:', err);
+        if (!isCancelled) setAllUnits([]);
+      })
+      .finally(() => {
+        if (!isCancelled) setScopeLoading(false);
+      });
+    return () => {
+      isCancelled = true;
+    };
+  }, [schoolId]);
+
+  const units = isAdminActor ? allUnits : allUnits.filter((u) => u.isClassTeacher === true);
+  const unit = units.find((u) => u.key === selectedUnitKey) || units[0] || null;
+  const classId = scopeLoading ? null : (unit?.classId || null);
+  const sectionId = scopeLoading ? null : (unit?.sectionId || null);
+  const currentUnitKey = unit?.key || '';
 
   const [searchTerm, setSearchTerm] = useState('');
   const [students, setStudents] = useState([]);
@@ -252,7 +300,6 @@ export default function PerformanceTracking() {
 
   const mountedRef = useRef(true);
   const currentUnitKeyRef = useRef(currentUnitKey);
-  const currentClassIdRef = useRef(scopeKey);
 
   const availableFieldsList = [
     { key: 'admissionNo', label: 'Admission No' },
@@ -323,13 +370,14 @@ export default function PerformanceTracking() {
 
   const fetchPerformanceData = async (targetClassId, targetSectionId, targetUnitKey) => {
     setPartialError(false);
+    const scopeQuery = !isAdminActor ? { classTeacherOnly: 'true' } : {};
     try {
       const res = await listAssessments({
         classId: targetClassId,
         ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        ...scopeQuery,
         limit: 100
       });
-      const res = await listAssessments({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
       const assessments = res?.data || [];
 
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
@@ -338,7 +386,10 @@ export default function PerformanceTracking() {
       const gradesResults = await Promise.all(
         assessments.map(async (a) => {
           try {
-            const grades = await fetchAllGradesForAssessment(a.id);
+            const grades = await fetchAllGradesForAssessment(a.id, getAssessmentGrades, {
+              ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+              ...scopeQuery
+            });
             return { assessmentId: a.id, grades, failed: false };
           } catch (err) {
             console.warn(`[PerformanceTracking] Failed to load grades for assessment ${a.id}:`, err?.message || err);
@@ -400,23 +451,23 @@ export default function PerformanceTracking() {
   };
 
   const fetchAttendanceData = async (targetClassId, targetSectionId, targetUnitKey) => {
+    const scopeQuery = !isAdminActor ? { classTeacherOnly: 'true' } : {};
     try {
       const res = await listAttendanceSessions({
         classId: targetClassId,
         ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        includeRecords: true,
+        ...scopeQuery,
         limit: 100
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
-      const sessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      const res = await listAttendanceSessions({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
       const rawSessions = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
-      const sessions = rawSessions.filter(s => sectionId ? s.sectionId === sectionId : true);
+      const sessions = rawSessions.filter(s => targetSectionId ? s.sectionId === targetSectionId : true);
       const detailedSessions = await Promise.all(
         sessions.map(async (s) => {
           if (s.records && s.records.length > 0) return s;
           try {
-            const det = await getAttendanceSession(s.id);
+            const det = await getAttendanceSession(s.id, scopeQuery);
             return det?.data || det?.session || det || s;
           } catch {
             return s;
@@ -441,15 +492,15 @@ export default function PerformanceTracking() {
   };
 
   const fetchStudentsData = async (targetClassId, targetSectionId, targetUnitKey) => {
+    const scopeQuery = !isAdminActor ? { classTeacherOnly: 'true' } : {};
     try {
       const res = await listStudents({
         classId: targetClassId,
         ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        ...scopeQuery,
         limit: 100
       });
       if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;
-      const res = await listStudents({ classId, ...(sectionId ? { sectionId } : {}), limit: 100 });
-      if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;
       const studentList = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
       setStudents(studentList);
     } catch (err) {
@@ -464,26 +515,25 @@ export default function PerformanceTracking() {
   useEffect(() => {
     mountedRef.current = true;
     currentUnitKeyRef.current = currentUnitKey;
-    currentClassIdRef.current = scopeKey;
-
-    if (scopeLoading) return undefined;
 
     if (!schoolId || scopeLoading) {
-      return;
+      return undefined;
     }
+
+    // Always clear previous class/section data on unit switch or when unassigned
+    setStudents([]);
+    setAttendanceData([]);
+    setAssessmentsData([]);
+    setGradesMap({});
+    setSearchTerm('');
+    setPartialError(false);
 
     if (!classId) {
       setLoading(false);
       return undefined;
     }
 
-    // Clear previous class data so one class's students never flash under another
     setLoading(true);
-    setStudents([]);
-    setAttendanceData([]);
-    setAssessmentsData([]);
-    setGradesMap({});
-    setSearchTerm('');
 
     const loadAllClassData = async (targetClassId, targetSectionId, targetUnitKey) => {
       try {
@@ -494,28 +544,17 @@ export default function PerformanceTracking() {
         ]);
       } finally {
         if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {
-    const loadAllClassData = async (targetKey) => {
-      try {
-        await Promise.allSettled([
-          fetchPerformanceData(targetKey),
-          fetchStudentsData(targetKey),
-          fetchAttendanceData(targetKey)
-        ]);
-      } finally {
-        if (mountedRef.current && currentClassIdRef.current === targetKey) {
           setLoading(false);
         }
       }
     };
 
     loadAllClassData(classId, sectionId, currentUnitKey);
-    loadAllClassData(scopeKey);
 
     return () => {
       mountedRef.current = false;
     };
-  }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading]);
-  }, [schoolId, classId, sectionId, scopeLoading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [schoolId, classId, sectionId, currentUnitKey, scopeLoading, isAdminActor]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Calculate dynamic metrics for each student
   const processedStudents = students.map(student => {
@@ -559,8 +598,13 @@ export default function PerformanceTracking() {
     : 0;
 
 
+  const canEditSelectedSection = hasEditPermission && (isAdminActor || Boolean(unit?.isClassTeacher));
+  const canEditStudentStatus = (student) =>
+    canEditSelectedSection && (!sectionId || !student?.sectionId || student.sectionId === sectionId);
+
   const handleStatusChange = async (studentId, newStatus) => {
-    if (!hasEditPermission) return;
+    const targetStudent = students.find(s => s.id === studentId);
+    if (!canEditSelectedSection || (targetStudent && !canEditStudentStatus(targetStudent))) return;
     if (updatingId === studentId) return;
     setUpdatingId(studentId);
     try {
@@ -586,7 +630,7 @@ export default function PerformanceTracking() {
     return 'text-red-600';
   };
 
-  if (loading || scopeLoading) {
+  if (scopeLoading || (Boolean(classId) && loading)) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
@@ -604,53 +648,48 @@ export default function PerformanceTracking() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Track academic progress and attendance trends dynamically.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          {units.length > 1 && (
-            <select
-              value={unit?.key || ''}
-              onChange={(e) => setUnitKey(e.target.value)}
-              aria-label="Select class or section"
-              className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-medium focus:ring-2 focus:ring-primary-500 focus:outline-none"
-            >
-              {units.map((u) => (
-                <option key={u.key} value={u.key}>
-                  {u.displayName}
-                </option>
-              ))}
-            </select>
-          {units && units.length > 1 ? (
+          {units.length > 0 && (
             <div className="relative">
               <LuUsers className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300 pointer-events-none" size={16} />
               <select
                 value={unit?.key || ''}
-                onChange={(e) => setUnitKey(e.target.value)}
-                aria-label="Select class"
-                className="pl-9 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none cursor-pointer"
+                onChange={(e) => setSelectedUnitKey(e.target.value)}
+                aria-label="Class / Section"
+                className="pl-9 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none cursor-pointer"
               >
                 {units.map((u) => (
-                  <option key={u.key} value={u.key}>{u.label}</option>
+                  <option key={u.key} value={u.key}>{formatUnitDisplay(u)}</option>
                 ))}
               </select>
             </div>
-          ) : (
-            scopeLabel && (
-              <span className="px-3 py-2 rounded-xl bg-primary-50 text-primary-700 text-xs font-bold uppercase tracking-wider">{scopeLabel}</span>
-            )
           )}
-          <button
-            onClick={() => {
-              if (students.length === 0) {
-                toast.error("No student data available to export.");
-                return;
-              }
-              setExportFileName('Student_Performance_Report');
-              setShowExportModal(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-600 text-white rounded-xl text-sm font-bold hover:bg-primary-700 shadow-md shadow-primary-600/10 transition-all active:scale-[0.98]"
-          >
-            <LuDownload size={18} /> Export
-          </button>
+          {units.length > 0 && (
+            <button
+              onClick={() => {
+                if (students.length === 0) {
+                  toast.error("No student data available to export.");
+                  return;
+                }
+                setExportFileName('Student_Performance_Report');
+                setShowExportModal(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-primary-600 text-white rounded-xl text-sm font-bold hover:bg-primary-700 shadow-md shadow-primary-600/10 transition-all active:scale-[0.98]"
+            >
+              <LuDownload size={18} /> Export
+            </button>
+          )}
         </div>
       </div>
+
+      {!isAdminActor && units.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-12 text-center my-4">
+          <LuUsers className="mx-auto text-slate-400 dark:text-slate-500 mb-3" size={40} />
+          <p className="text-base font-semibold text-slate-700 dark:text-slate-200">
+            Student performance is available for class teachers only.
+          </p>
+        </div>
+      ) : (
+        <>
 
       {partialError && (
         <div className="mb-6 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-sm flex items-center gap-3 shrink-0">
@@ -731,11 +770,11 @@ export default function PerformanceTracking() {
                   </td>
                   <td className="p-4 pr-6 text-right flex justify-end">
                     <select
-                      disabled={!hasEditPermission || updatingId === student.id}
-                      title={hasEditPermission ? undefined : 'View only - you do not have permission to edit'}
+                      disabled={!canEditStudentStatus(student) || updatingId === student.id}
+                      title={canEditStudentStatus(student) ? undefined : 'View only - only the assigned class teacher can edit'}
                       value={student.status}
                       onChange={(e) => handleStatusChange(student.id, e.target.value)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider border-0 appearance-none text-center ${hasEditPermission ? 'cursor-pointer' : 'cursor-not-allowed opacity-80'} ${getStatusColor(student.status)}`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider border-0 appearance-none text-center ${canEditStudentStatus(student) ? 'cursor-pointer' : 'cursor-not-allowed opacity-80'} ${getStatusColor(student.status)}`}
                       style={{ textAlignLast: 'center' }}
                     >
                       <option value="excellent">Excellent</option>
@@ -756,6 +795,8 @@ export default function PerformanceTracking() {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Export Field Selector Modal */}
       {showExportModal && (

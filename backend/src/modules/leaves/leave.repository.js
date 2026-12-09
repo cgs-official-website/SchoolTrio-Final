@@ -1,5 +1,4 @@
 import { prisma } from '../../database/prisma.client.js';
-import { getTeacherAssignments } from '../classes/class.service.js';
 
 /**
  * Leave Application Repository Layer
@@ -549,50 +548,7 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
       sectionIdSet.add(section.id);
       labelMap.set(section.id, section.class?.name ? `${section.class.name} - ${section.name}` : section.name);
       continue;
-
-  // Multi-class support: a teacher can be class teacher of several sections / classes
-  // (Section.classTeacherId, Class.classTeacherId, class-level Staff Directory assignment).
-  // getTeacherAssignments is the same source of truth used by Attendance / Performance.
-  let sectionIdSet = new Set();
-  let classIdSet = new Set();
-  try {
-    const assignments = await getTeacherAssignments(schoolId, staffProfile.userId);
-    sectionIdSet = new Set(assignments.classTeacherSectionIds || []);
-    classIdSet = new Set(assignments.classTeacherWholeClassIds || []);
-  } catch (err) {
-    console.warn('[leaves] Failed to resolve class teacher assignments, using legacy scope:', err?.message || err);
-  }
-
-  // Legacy fallback: single assignedClassId (section or class) when nothing else resolved
-  if (sectionIdSet.size === 0 && classIdSet.size === 0) {
-    const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
-    if (unitId) {
-      const section = await tx.section.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
-      if (section) {
-        sectionIdSet.add(section.id);
-      } else {
-        const cls = await tx.class.findFirst({ where: { id: unitId, schoolId }, select: { id: true } });
-        if (cls) classIdSet.add(cls.id);
-      }
     }
-  }
-
-  if (sectionIdSet.size > 0) {
-    const sections = await tx.section.findMany({
-      where: { schoolId, id: { in: Array.from(sectionIdSet) } },
-      select: { id: true, name: true, classId: true, class: { select: { name: true } } },
-      orderBy: { name: 'asc' }
-    });
-    for (const sec of sections) {
-      scope.sectionIds.push(sec.id);
-      scope.labels.push({
-        id: sec.id,
-        classId: sec.classId,
-        sectionId: sec.id,
-        name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
-      });
-    }
-  }
 
     if (sectionIdSet.size === 0) {
       const cls = await tx.class.findFirst({

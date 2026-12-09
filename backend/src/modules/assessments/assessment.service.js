@@ -112,14 +112,33 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
 
   let scope = null;
   let scopeFilter = null;
+  const classTeacherOnly = query.classTeacherOnly === true || query.classTeacherOnly === 'true';
   if (isTeacherActor(actor)) {
     scope = await getTeacherScope(schoolId, actor.id || actor.userId);
-    scopeFilter = scope ? buildScopeFilter(scope) : null;
-    if (!scopeFilter) {
-      return { assessments: [], pagination: buildPaginationMetadata(0, 1, 20) };
-    }
-    if (query.classId && !getAssessmentAccess(scope, { classId: query.classId }).canView) {
-      throw new ForbiddenError('Teachers can only access assessments for classes assigned to them');
+    if (classTeacherOnly) {
+      const headedUnits = scope?.headedUnits || [];
+      if (headedUnits.length === 0) {
+        throw new ForbiddenError('Teachers can only access performance assessments for sections they are class teacher of');
+      }
+      if (query.classId || query.sectionId) {
+        const matchesHeadedTarget = headedUnits.some(
+          (u) =>
+            (!query.classId || u.classId === query.classId) &&
+            (!query.sectionId || !u.sectionId || u.sectionId === query.sectionId)
+        );
+        if (!matchesHeadedTarget) {
+          throw new ForbiddenError('Teachers can only access performance assessments for sections they are class teacher of');
+        }
+      }
+      scopeFilter = buildScopeFilter({ headedUnits, teachingUnits: [] });
+    } else {
+      scopeFilter = scope ? buildScopeFilter(scope) : null;
+      if (!scopeFilter) {
+        return { assessments: [], pagination: buildPaginationMetadata(0, 1, 20) };
+      }
+      if (query.classId && !getAssessmentAccess(scope, { classId: query.classId }).canView) {
+        throw new ForbiddenError('Teachers can only access assessments for classes assigned to them');
+      }
     }
   }
 

@@ -32,6 +32,10 @@ export const listStudentsSchema = {
     admissionNumber: z.string().trim().max(100).optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
+    classTeacherOnly: z.preprocess(
+      (v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'),
+      z.boolean()
+    ).optional(),
     status: z.enum(STUDENT_STATUSES, {
       errorMap: () => ({ message: `Status must be one of: ${STUDENT_STATUSES.join(', ')}` })
     }).optional(),

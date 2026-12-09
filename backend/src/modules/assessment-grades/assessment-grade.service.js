@@ -118,13 +118,32 @@ export function isClassTeacherOf(profile, classId) {
  * - Class teacher: can view all marks/subjects of their class students.
  * - Subject teacher: can view marks for their assigned subject.
  */
-async function authorizeTeacherGradeReadAccess(schoolId, classId, subjectId, sectionId, actor) {
-  if (!isTeacherActor(actor)) return;
+async function authorizeTeacherGradeReadAccess(
+  schoolId,
+  classId,
+  subjectId,
+  sectionId,
+  actor,
+  { classTeacherOnly = false, targetSectionId = null } = {}
+) {
+  if (!isTeacherActor(actor)) return null;
   const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
   if (!scope) throw new ForbiddenError('Staff profile not found for authenticated teacher');
+  if (classTeacherOnly) {
+    const effectiveSectionId = targetSectionId || sectionId || null;
+    const headedUnits = scope.headedUnits || [];
+    const isClassTeacher = headedUnits.some(
+      (u) => u.classId === classId && (!u.sectionId || !effectiveSectionId || u.sectionId === effectiveSectionId)
+    );
+    if (!isClassTeacher) {
+      throw new ForbiddenError('Teachers can only view performance grades for sections they are class teacher of');
+    }
+    return scope;
+  }
   if (!getAssessmentAccess(scope, { classId, sectionId, subjectId }).canView) {
     throw new ForbiddenError('You are only authorized to view marks for classes you teach or lead');
   }
+  return scope;
 }
 
 /**
@@ -165,7 +184,24 @@ export async function listAssessmentGrades(schoolId, assessmentId, query = {}, a
     throw new NotFoundError(`Assessment with ID '${assessmentId}' not found`);
   }
 
-  await authorizeTeacherGradeReadAccess(schoolId, assessment.classId, assessment.subjectId, assessment.sectionId, actor);
+  const classTeacherOnly = query.classTeacherOnly === true || query.classTeacherOnly === 'true';
+  const scope = await authorizeTeacherGradeReadAccess(
+    schoolId,
+    assessment.classId,
+    assessment.subjectId,
+    assessment.sectionId,
+    actor,
+    { classTeacherOnly, targetSectionId: query.sectionId || null }
+  );
+
+  let scopedSectionIds;
+  if (classTeacherOnly && scope && !query.sectionId && !assessment.sectionId) {
+    const matching = (scope.headedUnits || []).filter((u) => u.classId === assessment.classId);
+    const hasWholeClass = matching.some((u) => !u.sectionId);
+    if (!hasWholeClass) {
+      scopedSectionIds = matching.map((u) => u.sectionId).filter(Boolean);
+    }
+  }
 
   const paginationParams = parsePagination(query, {
     defaultSort: 'createdAt',
@@ -174,6 +210,8 @@ export async function listAssessmentGrades(schoolId, assessmentId, query = {}, a
 
   const options = {
     search: query.search ? query.search.trim() : undefined,
+    sectionId: query.sectionId || undefined,
+    sectionIds: scopedSectionIds,
     page: paginationParams.page,
     limit: paginationParams.limit,
     skip: paginationParams.skip,

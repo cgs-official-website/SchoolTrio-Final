@@ -8,7 +8,6 @@ import { whatsappService } from '../../services/whatsappService';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
-import { useTeacherScope } from '../../hooks/useTeacherScope';
 import ConfirmModal from '../../components/ConfirmModal';
 import { listMyClasses } from '../../api/classes';
 import { flattenClassesWithSections } from '../../utils/classSorting';
@@ -90,15 +89,6 @@ export default function PTMScheduler() {
   const roleName = userProfile?.role?.toLowerCase();
   const hasDeletePermission = roleName === 'admin' || roleName === 'superadmin' || canDelete('ptm'); // delete a meeting
   const schoolId = userProfile?.schoolId;
-  const {
-    classId: scopedClassId,
-    sectionId,
-    units,
-    unit,
-    setUnitKey,
-    loading: scopeLoading
-  } = useTeacherScope();
-  const classId = scopeLoading ? null : scopedClassId;
   // Every class/section the teacher handles (class incharge AND subject-only), from the backend.
   // Each unit carries the backend flag isClassTeacher: true = class incharge, false = subject only.
   const [scopeUnits, setScopeUnits] = useState([]);
@@ -191,7 +181,6 @@ export default function PTMScheduler() {
         limit: 100,
         status: 'Active'
       });
-      const res = await listStudents({ classId, ...(sectionId ? { sectionId } : {}), limit: 100, status: 'Active' });
       setStudents(res?.data || []);
     } catch (err) {
       console.error('Failed to load students:', err);
@@ -213,7 +202,6 @@ export default function PTMScheduler() {
       isMounted = false;
     };
   }, [fetchMeetings, fetchStudents, scopeLoading]);
-  }, [fetchMeetings]);
 
   // Reload the student list whenever the selected class changes (no full-page spinner)
   useEffect(() => {
@@ -364,21 +352,6 @@ export default function PTMScheduler() {
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Manage Parent-Teacher Meetings and set your availability.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {units && units.length > 1 && (
-            <select
-              value={unit?.key || ''}
-              onChange={(e) => setUnitKey(e.target.value)}
-              className="px-4 py-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-bold focus:ring-2 focus:ring-primary-500 focus:outline-none"
-              aria-label="Select Class / Section"
-            >
-              {units.map((u) => (
-                <option key={u.key} value={u.key}>{u.label}</option>
-              ))}
-            </select>
-          )}
-          {hasCreatePermission && (
-            <button onClick={() => setShowCreateModal(true)} className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2">
         <div className="flex gap-3 flex-wrap items-center">
           {showViewDropdown && (
             <select

@@ -13,7 +13,8 @@ import { HTTP_STATUS } from '../../config/constants.js';
 export async function listSessions(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    const { sessions, pagination } = await attendanceService.listSessions(schoolId, req.query);
+    const actor = req.user || req.auth;
+    const { sessions, pagination } = await attendanceService.listSessions(schoolId, req.query, actor);
     return ApiResponse.paginated(res, sessions, pagination, 'Attendance sessions retrieved successfully');
   } catch (error) {
     return next(error);
@@ -27,7 +28,8 @@ export async function listSessions(req, res, next) {
 export async function getSession(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    const session = await attendanceService.getSessionById(schoolId, req.params.id);
+    const actor = req.user || req.auth;
+    const session = await attendanceService.getSessionById(schoolId, req.params.id, req.query, actor);
     return ApiResponse.success(res, session, 'Attendance session retrieved successfully');
   } catch (error) {
     return next(error);

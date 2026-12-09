@@ -133,6 +133,10 @@ export async function findStudents(schoolId, options = {}, tx = prisma) {
     where.sectionId = { in: options.sectionIds };
   }
 
+  if (Array.isArray(options.orScopes) && options.orScopes.length > 0) {
+    where.AND = [...(where.AND || []), { OR: options.orScopes }];
+  }
+
   if (options.status) {
     where.status = options.status;
   }
@@ -204,6 +208,10 @@ export async function countStudents(schoolId, options = {}, tx = prisma) {
     where.sectionId = options.sectionId;
   } else if (Array.isArray(options.sectionIds) && options.sectionIds.length > 0) {
     where.sectionId = { in: options.sectionIds };
+  }
+
+  if (Array.isArray(options.orScopes) && options.orScopes.length > 0) {
+    where.AND = [...(where.AND || []), { OR: options.orScopes }];
   }
 
   if (options.status) {
