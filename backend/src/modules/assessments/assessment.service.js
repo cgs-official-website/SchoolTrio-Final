@@ -21,8 +21,6 @@ import {
  * including class-based teacher authorization, deletion safety, and audit tracking.
  */
 
-<<<<<<< Updated upstream
-=======
 function withCreatorMeta(assessment) {
   if (!assessment) return assessment;
   const createdByName =
@@ -66,7 +64,6 @@ async function logAssessmentAudit(schoolId, actor, actionPerformed, entityId, mo
   }
 }
 
->>>>>>> Stashed changes
 /**
  * Helper to get assigned subject IDs for a teacher profile.
  */
@@ -238,12 +235,6 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
   const pagination = buildPaginationMetadata(result.total, paginationParams.page, paginationParams.limit);
 
   const items = result.items.map((a) => ({
-<<<<<<< Updated upstream
-    ...a,
-    access: scope
-      ? getAssessmentAccess(scope, a)
-      : { canEdit: !isStudentOrParent, isClassTeacher: false, canView: true }
-=======
     ...withCreatorMeta(a),
     access: {
       ...(scope
@@ -251,7 +242,6 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
         : { canEdit: !isStudentOrParent, isClassTeacher: false, canView: true }),
       canDelete: !isStudentOrParent && canDeleteAssessment(a, actor)
     }
->>>>>>> Stashed changes
   }));
   return { assessments: items, pagination };
 

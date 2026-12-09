@@ -126,11 +126,8 @@ model User {
   supportTickets        SupportTicket[]
   supportTicketMessages SupportTicketMessage[]
   contactReplies        ContactMessageReply[]
-<<<<<<< Updated upstream
-=======
   createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
   enteredGrades AssessmentGrade[] @relation("AssessmentGradeEnteredBy")
->>>>>>> Stashed changes
 
   @@unique([schoolId, email])
   @@index([schoolId])

@@ -475,9 +475,6 @@ const confirmDeleteAssessment = async () => {
         throw new Error("Failed to create assessment on server");
       }
 
-<<<<<<< Updated upstream
-      const withAccess = { ...createdAssessment, access: { canEdit: true, isClassTeacher, canView: true } };
-=======
       const withAccess = {
         ...createdAssessment,
         createdByName:
@@ -490,7 +487,6 @@ const confirmDeleteAssessment = async () => {
           null,
         access: { canEdit: true, canDelete: true, isClassTeacher, canView: true }
       };
->>>>>>> Stashed changes
 
       setAssessments(prev => [withAccess, ...prev]);
       setShowCreateModal(false);
@@ -906,8 +902,6 @@ const confirmDeleteAssessment = async () => {
                   && !examLocked
                   && assessment.status !== 'LOCKED'
                   && assessment.status !== 'SUBMITTED';
-<<<<<<< Updated upstream
-=======
                 const showDeleteControl = hasDeletePermission && Boolean(assessment.access?.canDelete);
                 const deleteDisabledReason = hasMarks
                   ? 'Cannot delete: marks already entered'
@@ -917,7 +911,6 @@ const confirmDeleteAssessment = async () => {
                       ? 'Cannot delete: assessment is submitted'
                       : '';
                 const creatorName = getAssessmentCreatorName(assessment);
->>>>>>> Stashed changes
 
                 return (
                   <div key={assessment.id} className="relative group">
