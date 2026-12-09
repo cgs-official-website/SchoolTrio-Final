@@ -632,14 +632,66 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
   };
 }
 
+function isAdminActor(actor) {
+  const role = actor ? (actor.systemRole || actor.role || '').toUpperCase() : '';
+  return (
+    role === SYSTEM_ROLES.SUPER_ADMIN ||
+    role === SYSTEM_ROLES.SCHOOL_ADMIN ||
+    role === 'SUPER_ADMIN' ||
+    role === 'SCHOOL_ADMIN' ||
+    role === 'ADMIN'
+  );
+}
+
+async function ensureAssessmentMutableForClear(schoolId, assessment, actor) {
+  const exam = assessment.examId
+    ? await prisma.examination.findFirst({ where: { id: assessment.examId, schoolId } })
+    : null;
+
+  const isLocked = assessment.status === 'LOCKED' || exam?.status === 'FINALIZED';
+  if (isLocked && !isAdminActor(actor)) {
+    throw new ForbiddenError('Marks for this assessment/exam are locked and finalized. Only an administrator can clear marks.');
+  }
+
+  await authorizeTeacherGradeMutationAccess(
+    schoolId,
+    assessment.classId,
+    assessment.subjectId,
+    assessment.sectionId,
+    actor
+  );
+
+  return { isLocked };
+}
+
+async function logGradeMutationAudit(schoolId, actor, actionPerformed, entityId, modifiedFields) {
+  try {
+    const userId = actor ? (actor.id || actor.userId) : null;
+    const userName = actor?.staffProfile?.name || actor?.email || null;
+    if (!userId && !userName) return;
+    await createAuditLog({
+      schoolId,
+      entityType: 'AssessmentGrade',
+      entityId,
+      actionPerformed,
+      userName: userName || 'System',
+      userRole: actor?.systemRole || actor?.role || null,
+      modifiedFields
+    });
+  } catch (auditErr) {
+    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record grade deletion audit log', error: auditErr.message });
+  }
+}
+
 /**
  * Clears/deletes a single student's recorded grade for an assessment.
+ * Resets assessment status to PENDING when no grades remain (unless locked).
  *
  * @param {string} schoolId - Tenant school UUID
  * @param {string} assessmentId - Assessment UUID
  * @param {string} studentId - Student UUID
  * @param {Object} [actor=null] - Authenticated user identity
- * @returns {Promise<{ message: string, assessmentId: string, studentId: string }>}
+ * @returns {Promise<{ message: string, assessmentId: string, studentId: string, status: string }>}
  */
 export async function deleteAssessmentGrade(schoolId, assessmentId, studentId, actor = null) {
   if (!schoolId) {
@@ -651,39 +703,102 @@ export async function deleteAssessmentGrade(schoolId, assessmentId, studentId, a
     throw new NotFoundError(`Assessment with ID '${assessmentId}' not found`);
   }
 
-  await authorizeTeacherGradeMutationAccess(schoolId, assessment.classId, assessment.subjectId, assessment.sectionId, actor);
+  const { isLocked } = await ensureAssessmentMutableForClear(schoolId, assessment, actor);
 
   const existingGrade = await assessmentGradeRepository.findGrade(schoolId, assessmentId, studentId);
   if (!existingGrade) {
     throw new NotFoundError(`Grade record not found for student '${studentId}' on assessment '${assessmentId}'`);
   }
 
-  await assessmentGradeRepository.deleteGrade(schoolId, assessmentId, studentId);
-
-  // Non-blocking Audit Logging
-  try {
-    const userId = actor ? (actor.id || actor.userId) : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'DELETE_ASSESSMENT_GRADE',
-        resource: 'AssessmentGrade',
-        resourceId: existingGrade.id,
-        details: {
-          assessmentId,
-          studentId,
-          previousMarks: Number(existingGrade.marksObtained)
-        }
-      });
+  const { remainingCount, nextStatus } = await assessmentGradeRepository.executeInTransaction(async (tx) => {
+    await assessmentGradeRepository.deleteGrade(schoolId, assessmentId, studentId, tx);
+    const remaining = await assessmentGradeRepository.countGradesForAssessment(schoolId, assessmentId, tx);
+    let updatedStatus = assessment.status;
+    if (remaining === 0 && !isLocked && assessment.status !== 'PENDING') {
+      await assessmentGradeRepository.updateAssessmentStatus(schoolId, assessmentId, 'PENDING', tx);
+      updatedStatus = 'PENDING';
     }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record grade deletion audit log', error: auditErr.message });
+    return { remainingCount: remaining, nextStatus: updatedStatus };
+  });
+
+  try {
+    realtimeService.emitToSchool(schoolId, 'marks:updated', {
+      assessmentId,
+      examId: assessment.examId,
+      classId: assessment.classId,
+      count: remainingCount,
+      status: nextStatus
+    });
+  } catch (err) {
+    logger.warn({ msg: '[REALTIME EVENT WARNING] Failed to emit marks:updated', error: err.message });
   }
+
+  await logGradeMutationAudit(schoolId, actor, 'DELETE_ASSESSMENT_GRADE', existingGrade.id, {
+    assessmentId,
+    studentId,
+    previousMarks: Number(existingGrade.marksObtained),
+    status: nextStatus
+  });
 
   return {
     message: 'Assessment grade cleared successfully',
     assessmentId,
-    studentId
+    studentId,
+    status: nextStatus
+  };
+}
+
+/**
+ * Clears/deletes all recorded student grades for an assessment and resets its status to PENDING.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} assessmentId - Assessment UUID
+ * @param {Object} [actor=null] - Authenticated user identity
+ * @returns {Promise<{ message: string, assessmentId: string, deletedCount: number, status: string }>}
+ */
+export async function clearAssessmentGrades(schoolId, assessmentId, actor = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to clear assessment marks');
+  }
+
+  const assessment = await assessmentGradeRepository.findAssessmentForGradeOperation(schoolId, assessmentId);
+  if (!assessment) {
+    throw new NotFoundError(`Assessment with ID '${assessmentId}' not found`);
+  }
+
+  const { isLocked } = await ensureAssessmentMutableForClear(schoolId, assessment, actor);
+
+  const { deletedCount, nextStatus } = await assessmentGradeRepository.executeInTransaction(async (tx) => {
+    const res = await assessmentGradeRepository.deleteAllGradesForAssessment(schoolId, assessmentId, tx);
+    const updatedStatus = isLocked ? assessment.status : 'PENDING';
+    if (!isLocked && assessment.status !== 'PENDING') {
+      await assessmentGradeRepository.updateAssessmentStatus(schoolId, assessmentId, 'PENDING', tx);
+    }
+    return { deletedCount: res?.count || 0, nextStatus: updatedStatus };
+  });
+
+  try {
+    realtimeService.emitToSchool(schoolId, 'marks:updated', {
+      assessmentId,
+      examId: assessment.examId,
+      classId: assessment.classId,
+      count: 0,
+      status: nextStatus
+    });
+  } catch (err) {
+    logger.warn({ msg: '[REALTIME EVENT WARNING] Failed to emit marks:updated', error: err.message });
+  }
+
+  await logGradeMutationAudit(schoolId, actor, 'CLEAR_ASSESSMENT_GRADES', assessmentId, {
+    assessmentId,
+    deletedCount,
+    status: nextStatus
+  });
+
+  return {
+    message: 'All assessment marks cleared successfully',
+    assessmentId,
+    deletedCount,
+    status: nextStatus
   };
 }

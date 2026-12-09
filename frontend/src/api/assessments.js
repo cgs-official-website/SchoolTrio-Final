@@ -145,6 +145,18 @@ export async function deleteAssessmentGrade(assessmentId, studentId) {
   });
 }
 
+/**
+ * Clears/deletes all recorded student grades for an assessment.
+ *
+ * @param {string} assessmentId - PostgreSQL Assessment UUID
+ * @returns {Promise<{ success: boolean, data: { message: string, assessmentId: string, deletedCount: number, status: string }, message?: string }>}
+ */
+export async function clearAssessmentGrades(assessmentId) {
+  return apiClient(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/grades`, {
+    method: 'DELETE'
+  });
+}
+
 export async function getMyAssessmentScope() {
   return apiClient('/api/v1/assessments/my-scope', { method: 'GET' });
 }
@@ -159,6 +171,7 @@ export const assessmentsApi = {
   getStudentAssessmentGrade,
   bulkUpsertAssessmentGrades,
   deleteAssessmentGrade,
+  clearAssessmentGrades,
   getMyAssessmentScope
 };
 

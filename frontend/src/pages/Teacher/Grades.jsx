@@ -7,6 +7,7 @@ import {
   getAssessmentGrades,
   bulkUpsertAssessmentGrades,
   deleteAssessmentGrade,
+  clearAssessmentGrades,
   getMyAssessmentScope
 } from '../../api/assessments';
 import { publishReportCards } from '../../api/reportCards';
@@ -17,7 +18,7 @@ import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData';
 import { sortClassesAscending } from '../../utils/classSorting';
-import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil, LuTrash2 as Trash2 } from 'react-icons/lu';
+import { LuPlus as Plus, LuFileText as FileText, LuCircleCheck as CheckCircle2, LuSave as Save, LuX as X, LuBookOpen as BookOpen, LuGraduationCap as GraduationCap, LuPrinter as Printer, LuSend as Send, LuLock as Lock, LuPencil as Pencil, LuTrash2 as Trash2, LuRotateCcw as RotateCcw } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -103,9 +104,14 @@ export default function Grades() {
   const [loadedGradeStudentIds, setLoadedGradeStudentIds] = useState(() => new Set());
   const [savingGrades, setSavingGrades] = useState(false);
   const [submittingMarks, setSubmittingMarks] = useState(false);
+  const [clearingMarks, setClearingMarks] = useState(false);
+  const [confirmClearModal, setConfirmClearModal] = useState(false);
   const [editingSubmitted, setEditingSubmitted] = useState(false); // teacher clicked "Enable Editing" on a submitted assessment
   const activeAssessmentId = activeAssessment?.id;
-  useEffect(() => { setEditingSubmitted(false); }, [activeAssessmentId]);
+  useEffect(() => {
+    setEditingSubmitted(false);
+    setConfirmClearModal(false);
+  }, [activeAssessmentId]);
   const [loadingGrades, setLoadingGrades] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const selectedAssessmentIdRef = useRef(null);
@@ -462,6 +468,59 @@ const confirmDeleteAssessment = async () => {
     setDeletingId(null);
   }
 };
+
+  const confirmClearMarks = async () => {
+    if (!activeAssessment || !hasDeletePermission || clearingMarks) return;
+    setClearingMarks(true);
+    try {
+      const hasSavedOnServer = loadedGradeStudentIds.size > 0 || (activeAssessment._count?.assessmentGrades || 0) > 0;
+      if (hasSavedOnServer) {
+        await clearAssessmentGrades(activeAssessment.id);
+      }
+
+      const emptyGrades = {};
+      const emptyFlags = {};
+      const emptyComp = {};
+      students.forEach((student) => {
+        emptyGrades[student.id] = '';
+        emptyFlags[student.id] = false;
+        emptyComp[student.id] = {};
+      });
+
+      setGrades(emptyGrades);
+      setComponentGrades(emptyComp);
+      setAbsentMap(emptyFlags);
+      setExemptMap(emptyFlags);
+      setRemarksMap({});
+      setInitialGrades(emptyGrades);
+      setLoadedGradeStudentIds(new Set());
+      setEditingSubmitted(false);
+
+      setAssessments((prev) =>
+        prev.map((a) =>
+          a.id === activeAssessment.id
+            ? { ...a, status: 'PENDING', _count: { ...(a._count || {}), assessmentGrades: 0 } }
+            : a
+        )
+      );
+      setActiveAssessment((prev) =>
+        prev
+          ? { ...prev, status: 'PENDING', _count: { ...(prev._count || {}), assessmentGrades: 0 } }
+          : null
+      );
+
+      setConfirmClearModal(false);
+      setSuccessMsg('All marks cleared.');
+      toast.success('All marks cleared. You can now delete this assessment if needed.');
+      notifyDataChanged('exams');
+      notifyDataChanged('marks');
+      setTimeout(() => setSuccessMsg(''), 4000);
+    } catch (error) {
+      toast.error(error?.message || 'Failed to clear assessment marks.');
+    } finally {
+      setClearingMarks(false);
+    }
+  };
 
   const handleCreateAssessment = async (e) => {
     e.preventDefault();
@@ -1089,10 +1148,22 @@ const confirmDeleteAssessment = async () => {
                           </button>
                         </div>
                       ) : !isLocked && canEditMarks ? (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {hasDeletePermission && !loadingGrades && (loadedGradeStudentIds.size > 0 || (activeAssessment._count?.assessmentGrades || 0) > 0 || students.some((s) => isStudentMarkEntered(s.id))) && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearModal(true)}
+                              disabled={clearingMarks || savingGrades || submittingMarks}
+                              title="Clear all entered marks so you can re-enter marks or delete this assessment"
+                              className="flex justify-center items-center gap-2 px-4 py-2 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-xl text-sm font-semibold hover:bg-rose-100 dark:hover:bg-rose-900/40 shadow-sm disabled:opacity-50 transition-colors"
+                            >
+                              <RotateCcw size={16} />
+                              Clear Marks
+                            </button>
+                          )}
                           <button
                             onClick={() => handleSaveGrades(true)}
-                            disabled={savingGrades || submittingMarks || loadingGrades || students.length === 0}
+                            disabled={savingGrades || submittingMarks || clearingMarks || loadingGrades || students.length === 0}
                             className="flex justify-center items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-sm font-semibold hover:bg-slate-200 dark:hover:bg-slate-600 shadow-sm disabled:opacity-50 transition-colors"
                           >
                             {savingGrades ? <div className="h-4 w-4 animate-spin rounded-full border-2 border-slate-600 border-t-transparent"></div> : <Save size={16} />}
@@ -1101,7 +1172,7 @@ const confirmDeleteAssessment = async () => {
                           {allMarksEntered ? (
                             <button
                               onClick={() => handleSaveGrades(false)}
-                              disabled={savingGrades || submittingMarks || loadingGrades || students.length === 0}
+                              disabled={savingGrades || submittingMarks || clearingMarks || loadingGrades || students.length === 0}
                               className="flex justify-center items-center gap-2 px-4 py-2 bg-primary-600 text-white rounded-xl text-sm font-semibold hover:bg-primary-700 shadow-sm disabled:opacity-50 transition-colors"
                             >
                               {submittingMarks ? <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div> : <Send size={16} />}
@@ -1594,6 +1665,61 @@ const confirmDeleteAssessment = async () => {
                   <Trash2 size={16} />
                 )}
                 {deletingId ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Clear All Marks Confirmation Modal */}
+      {confirmClearModal && activeAssessment && (
+        <div
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          onClick={() => !clearingMarks && setConfirmClearModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-fade-in-up"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="h-12 w-12 rounded-2xl bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center shrink-0">
+                  <RotateCcw size={22} className="text-rose-600" />
+                </div>
+                <h2 className="text-xl font-bold text-slate-900 dark:text-white">Clear all marks?</h2>
+              </div>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 mb-4">
+                You're about to clear all entered marks, absent/exempt flags, and remarks for{' '}
+                <span className="font-bold text-slate-900 dark:text-white">{activeAssessment.title}</span>
+                {activeAssessment.subject?.name ? ` (${activeAssessment.subject.name})` : ''}.
+              </p>
+
+              <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+                This action cannot be undone. Once cleared, the assessment resets to Pending and can be deleted.
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmClearModal(false)}
+                disabled={clearingMarks}
+                className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-semibold hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmClearMarks}
+                disabled={clearingMarks}
+                className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-sm transition-colors disabled:opacity-60"
+              >
+                {clearingMarks ? (
+                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div>
+                ) : (
+                  <RotateCcw size={16} />
+                )}
+                {clearingMarks ? 'Clearing...' : 'Clear All Marks'}
               </button>
             </div>
           </div>
