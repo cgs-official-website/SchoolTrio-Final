@@ -542,33 +542,60 @@ export async function getExamProgress(schoolId, id) {
       }
     });
 
-    const progressList = [];
+    const assessmentIds = assessments.map((a) => a.id);
+    const classIds = [...new Set(assessments.map((a) => a.classId))];
 
-    for (const a of assessments) {
-      // Total students in this class
-      const totalStudents = await prisma.student.count({
-        where: {
-          schoolId,
-          classId: a.classId,
-          ...(a.sectionId ? { sectionId: a.sectionId } : {})
-        }
-      });
+    const [studentGroups, enteredRows] = await Promise.all([
+      classIds.length
+        ? prisma.student.groupBy({
+            by: ['classId', 'sectionId'],
+            where: { schoolId, classId: { in: classIds } },
+            _count: { _all: true }
+          })
+        : [],
+      assessmentIds.length
+        ? prisma.assessmentGrade.groupBy({
+            by: ['assessmentId', 'enteredByName'],
+            where: { schoolId, assessmentId: { in: assessmentIds }, enteredByName: { not: null } },
+            _count: { _all: true }
+          })
+        : []
+    ]);
+
+    const enteredByAssessment = new Map();
+    for (const r of enteredRows) {
+      const list = enteredByAssessment.get(r.assessmentId) || [];
+      list.push({ name: r.enteredByName, n: r._count._all });
+      enteredByAssessment.set(r.assessmentId, list);
+    }
+
+    const progressList = assessments.map((a) => {
+      const totalStudents = studentGroups
+        .filter((g) => g.classId === a.classId && (!a.sectionId || g.sectionId === a.sectionId))
+        .reduce((sum, g) => sum + g._count._all, 0);
 
       const gradesEntered = a.assessmentGrades.length;
       const percentage = totalStudents > 0 ? Math.round((gradesEntered / totalStudents) * 100) : 0;
 
-      // Identify assigned staff
       const assignedStaff = staffProfiles.find(sp => {
         const custom = sp.customData || {};
         const assignments = custom.assignments || {};
         const subjectIds = assignments.assignedSubjectIds || [];
-        const classIds = assignments.subjectClassIds || [];
+        const classIdsAssigned = assignments.subjectClassIds || [];
         const matchesSubject = a.subjectId && subjectIds.includes(a.subjectId);
-        const matchesClass = classIds.includes(a.classId) || (a.sectionId && classIds.includes(a.sectionId)) || sp.assignedClassId === a.classId;
+        const matchesClass = classIdsAssigned.includes(a.classId) || (a.sectionId && classIdsAssigned.includes(a.sectionId)) || sp.assignedClassId === a.classId;
         return matchesSubject && matchesClass;
       }) || staffProfiles.find(sp => sp.assignedClassId === a.classId) || null;
 
-      progressList.push({
+      const enteredByNames = (enteredByAssessment.get(a.id) || [])
+        .sort((x, y) => y.n - x.n || x.name.localeCompare(y.name))
+        .map((x) => x.name);
+      const assignedName = assignedStaff?.name || null;
+      const staffDisplay = enteredByNames.length
+        ? enteredByNames.join(', ')
+        : assignedName ? `${assignedName} (assigned)` : 'Unassigned';
+
+      return {
         assessmentId: a.id,
         title: a.title,
         subjectId: a.subjectId,
@@ -582,11 +609,13 @@ export async function getExamProgress(schoolId, id) {
         totalStudents,
         gradesEntered,
         completionPercentage: percentage,
-        assignedStaffName: assignedStaff?.name || 'Unassigned',
+        assignedStaffName: assignedName || 'Unassigned',
         assignedStaffEmail: assignedStaff?.email || null,
+        enteredByNames,
+        staffDisplay,
         lastUpdated: a.updatedAt
-      });
-    }
+      };
+    });
 
     return {
       examId: exam.id,

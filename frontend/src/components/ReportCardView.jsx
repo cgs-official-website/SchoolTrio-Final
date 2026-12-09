@@ -363,14 +363,22 @@ const ReportCardView = React.forwardRef(function ReportCardView(
 
       {/* Footer */}
       <div className="px-10 pt-16 pb-8 mt-auto flex flex-col font-sans">
-        <div className="flex justify-between w-full mb-8">
-          {(t.footer?.signatures || []).map((sig, i) => (
-            <div key={i} className="flex flex-col items-center">
-              <div className="w-32 border-b-2 border-slate-900 mb-2"></div>
-              <span className="text-xs font-bold text-slate-600 uppercase">{sig}</span>
+        {(() => {
+          const sigs = layout?.signatures?.length ? layout.signatures : (t.footer?.signatures || []);
+          return (
+            <div
+              className="grid w-full mb-8 gap-4"
+              style={{ gridTemplateColumns: `repeat(${Math.max(sigs.length, 1)}, minmax(0, 1fr))` }}
+            >
+              {sigs.map((sig, i) => (
+                <div key={i} className="flex flex-col items-center">
+                  <div className="w-full max-w-[8rem] border-b-2 border-slate-900 mb-2"></div>
+                  <span className="text-xs font-bold text-slate-600 uppercase text-center">{sig}</span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          );
+        })()}
         {t.footer?.gradingScaleText && (
           <div className="border-t border-slate-300 pt-4 text-center">
             <span className="text-xs font-bold text-slate-500 uppercase tracking-widest block mb-1">Grading Scale</span>

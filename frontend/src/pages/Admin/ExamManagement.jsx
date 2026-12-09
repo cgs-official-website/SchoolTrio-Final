@@ -1263,8 +1263,10 @@ export default function ExamManagement() {
                               <span className="block text-xs font-normal text-slate-500">{row.className} (Max: {row.totalMarks}m)</span>
                             </td>
                             <td className="p-3.5 font-medium text-slate-700 dark:text-slate-300">
-                              {row.assignedStaffName}
-                              {row.assignedStaffEmail && <span className="block text-xs text-slate-400">{row.assignedStaffEmail}</span>}
+                              {row.staffDisplay ?? row.assignedStaffName}
+                              {!(row.enteredByNames?.length) && row.assignedStaffEmail && (
+                                <span className="block text-xs text-slate-400">{row.assignedStaffEmail}</span>
+                              )}
                             </td>
                             <td className="p-3.5 text-center">
                               <span className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider ${row.status === 'LOCKED'

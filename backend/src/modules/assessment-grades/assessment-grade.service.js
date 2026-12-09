@@ -56,6 +56,8 @@ export function serializeGrade(grade) {
     isExempt: Boolean(grade.isExempt),
     grade: grade.grade || null,
     remarks: cleanRemarks,
+    enteredById: grade.enteredById || null,
+    enteredByName: grade.enteredByName || null,
     createdAt: grade.createdAt,
     updatedAt: grade.updatedAt,
     student: grade.student
@@ -113,6 +115,17 @@ export function isClassTeacherOf(profile, classId) {
   return false;
 }
 
+async function resolveEnteredBy(schoolId, actor) {
+  const userId = actor ? (actor.id || actor.userId) : null;
+  if (!userId) return { enteredById: null, enteredByName: null };
+  let name = actor.staffProfile?.name || null;
+  if (!name) {
+    const profile = await assessmentGradeRepository.findStaffProfileByUserId(schoolId, userId);
+    name = profile?.name || null;
+  }
+  return { enteredById: userId, enteredByName: (name || actor.email || null)?.slice(0, 200) || null };
+}
+
 /**
  * Verifies that the authenticated teacher is authorized to READ/VIEW marks for an assessment.
  * - Class teacher: can view all marks/subjects of their class students.
@@ -137,12 +150,8 @@ async function authorizeTeacherGradeMutationAccess(schoolId, classId, subjectId,
   const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
   if (!scope) throw new ForbiddenError('Staff profile not found for authenticated teacher');
   const access = getAssessmentAccess(scope, { classId, sectionId, subjectId });
-  if (!access.canEdit) {
-    throw new ForbiddenError(
-      access.isClassTeacher
-        ? 'Class teachers have read-only access to marks. Only the assigned subject teacher or an administrator can change them.'
-        : 'You are only authorized to enter marks for subjects and classes assigned to you'
-    );
+  if (!access.canEdit && !access.isClassTeacher) {
+    throw new ForbiddenError('You are only authorized to enter marks for subjects and classes assigned to you');
   }
 }
 
@@ -363,11 +372,13 @@ export async function upsertSingleGrade(schoolId, assessmentId, studentId, data,
   }
 
   // 5. Execute atomic upsert
+  const entered = await resolveEnteredBy(schoolId, actor);
   const savedGrade = await assessmentGradeRepository.upsertGrade(schoolId, assessmentId, studentId, {
     marksObtained: numericMarks,
     isAbsent,
     isExempt,
-    remarks: remarksPayload
+    remarks: remarksPayload,
+    ...entered
   });
 
   // 6. Update assessment status if needed
@@ -464,6 +475,7 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
 
   // 2. Authorize Teacher class/subject mutation access (subject teacher only or authorized class teacher who is also subject teacher)
   await authorizeTeacherGradeMutationAccess(schoolId, assessment.classId, assessment.subjectId, assessment.sectionId, actor);
+  const entered = await resolveEnteredBy(schoolId, actor);
 
   const maxMarks = Number(assessment.totalMarks);
 
@@ -571,7 +583,8 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
           marksObtained: numericMarks,
           isAbsent,
           isExempt,
-          remarks: remarksPayload
+          remarks: remarksPayload,
+          ...entered
         },
         tx
       );

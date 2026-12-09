@@ -739,7 +739,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 <div>
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-2">Signature Labels (Left to Right)</label>
                   <div className="space-y-2">
-                    {(template.footer?.signatures || ['Class Teacher', 'Principal', 'Parent']).map((sig, sIdx) => (
+                                        {(template.footer?.signatures || ['Class Teacher', 'Principal', 'Parent']).map((sig, sIdx) => (
                       <div key={sIdx} className="flex items-center gap-2">
                         <span className="text-xs font-bold text-slate-400 w-5 text-right">{sIdx + 1}.</span>
                         <input
@@ -752,8 +752,23 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                           }}
                           className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs focus:ring-2 focus:ring-primary-500"
                         />
+                        <button
+                          type="button"
+                          title="Remove signature"
+                          onClick={() => updateFooter('signatures', (template.footer?.signatures || []).filter((_, i) => i !== sIdx))}
+                          className="p-1 text-slate-400 hover:text-rose-500 text-sm"
+                        >
+                          &times;
+                        </button>
                       </div>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => updateFooter('signatures', [...(template.footer?.signatures || []), ''])}
+                      className="text-xs font-bold text-primary-600 hover:text-primary-700"
+                    >
+                      + Add signature
+                    </button>
                   </div>
                 </div>
                 <div>

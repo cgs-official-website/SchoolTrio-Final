@@ -126,6 +126,11 @@ model User {
   supportTickets        SupportTicket[]
   supportTicketMessages SupportTicketMessage[]
   contactReplies        ContactMessageReply[]
+<<<<<<< Updated upstream
+=======
+  createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
+  enteredGrades AssessmentGrade[] @relation("AssessmentGradeEnteredBy")
+>>>>>>> Stashed changes
 
   @@unique([schoolId, email])
   @@index([schoolId])
@@ -794,11 +799,14 @@ model AssessmentGrade {
   isExempt      Boolean  @default(false) @map("is_exempt")
   grade         String?  @db.VarChar(10)
   remarks       String?  @db.Text
+  enteredById   String?  @map("entered_by_id") @db.Uuid
+  enteredByName String?  @map("entered_by_name") @db.VarChar(200)
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
 
   assessment Assessment @relation(fields: [schoolId, assessmentId], references: [schoolId, id], onDelete: Cascade)
   student    Student    @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Cascade)
+  enteredBy  User?      @relation("AssessmentGradeEnteredBy", fields: [enteredById], references: [id], onDelete: SetNull)
 
   @@unique([schoolId, id])
   @@unique([schoolId, assessmentId, studentId])

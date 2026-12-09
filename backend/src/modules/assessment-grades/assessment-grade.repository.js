@@ -191,7 +191,9 @@ export async function upsertGrade(schoolId, assessmentId, studentId, data, tx = 
       isAbsent: data.isAbsent !== undefined ? data.isAbsent : false,
       isExempt: data.isExempt !== undefined ? data.isExempt : false,
       remarks: data.remarks !== undefined ? data.remarks : undefined,
-      grade: data.grade !== undefined ? data.grade : undefined
+      grade: data.grade !== undefined ? data.grade : undefined,
+      ...(data.enteredById !== undefined && { enteredById: data.enteredById }),
+      ...(data.enteredByName !== undefined && { enteredByName: data.enteredByName })
     },
     create: {
       schoolId,
@@ -201,7 +203,9 @@ export async function upsertGrade(schoolId, assessmentId, studentId, data, tx = 
       isAbsent: data.isAbsent || false,
       isExempt: data.isExempt || false,
       remarks: data.remarks || null,
-      grade: data.grade || null
+      grade: data.grade || null,
+      enteredById: data.enteredById || null,
+      enteredByName: data.enteredByName || null
     },
     include: {
       student: {
