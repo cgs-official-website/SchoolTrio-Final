@@ -528,12 +528,13 @@ export async function createChatMessage(messageData, tx = prisma) {
  * @returns {Promise<Array<Object>>}
  */
 export async function findMessagesByRoom(schoolId, chatRoomId, options = {}, tx = prisma) {
-  const { skip = 0, limit = 50, sort = 'createdAt', order = 'asc' } = options;
+  const { skip = 0, limit = 50, sort = 'createdAt', order = 'asc', hiddenForUserId = null } = options;
 
   return tx.chatMessage.findMany({
     where: {
       schoolId,
-      chatRoomId
+      chatRoomId,
+      ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
     },
     orderBy: {
       [sort]: order
@@ -548,16 +549,224 @@ export async function findMessagesByRoom(schoolId, chatRoomId, options = {}, tx 
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} chatRoomId - ChatRoom UUID
+ * @param {Object} [options={}]
  * @param {Object} [tx=prisma]
  * @returns {Promise<number>}
  */
-export async function countMessagesByRoom(schoolId, chatRoomId, tx = prisma) {
-  return tx.chatMessage.count({
+export async function countMessagesByRoom(schoolId, chatRoomId, options = {}, tx = prisma) {
+  const hiddenForUserId = typeof options === 'object' && options ? options.hiddenForUserId : null;
+  const client = options && typeof options === 'object' && '$queryRaw' in options ? options : tx;
+  return client.chatMessage.count({
     where: {
+      schoolId,
+      chatRoomId,
+      ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
+    }
+  });
+}
+
+/**
+ * Finds a single ChatMessage within a room and tenant.
+ */
+export async function findMessageByIdInRoom(schoolId, chatRoomId, messageId, tx = prisma) {
+  return tx.chatMessage.findFirst({
+    where: {
+      id: messageId,
       schoolId,
       chatRoomId
     }
   });
+}
+
+/**
+ * Updates text and editedAt on a ChatMessage within a tenant.
+ */
+export async function updateChatMessageText(schoolId, messageId, { text, editedAt }, tx = prisma) {
+  return tx.chatMessage.update({
+    where: {
+      schoolId_id: {
+        schoolId,
+        id: messageId
+      }
+    },
+    data: {
+      text,
+      editedAt
+    }
+  });
+}
+
+/**
+ * Soft-deletes a ChatMessage (preserves row, clears text & media, sets deletedAt).
+ */
+export async function softDeleteChatMessage(schoolId, messageId, deletedAt, tx = prisma) {
+  return tx.chatMessage.update({
+    where: {
+      schoolId_id: {
+        schoolId,
+        id: messageId
+      }
+    },
+    data: {
+      deletedAt,
+      text: null,
+      mediaUrl: null,
+      mediaType: null
+    }
+  });
+}
+
+/**
+ * Hides a ChatMessage for a specific user (idempotent).
+ */
+export async function hideMessageForUser(schoolId, messageId, userId, tx = prisma) {
+  return tx.chatMessageHidden.upsert({
+    where: {
+      messageId_userId: {
+        messageId,
+        userId
+      }
+    },
+    create: {
+      schoolId,
+      messageId,
+      userId
+    },
+    update: {}
+  });
+}
+
+/**
+ * Updates ChatRoom lastMessage preview metadata without altering unread counters.
+ */
+export async function updateRoomPreview(schoolId, chatRoomId, { lastMessage, lastMessageTime }, tx = prisma) {
+  return tx.chatRoom.update({
+    where: {
+      schoolId_id: {
+        schoolId,
+        id: chatRoomId
+      }
+    },
+    data: {
+      lastMessage,
+      ...(lastMessageTime !== undefined ? { lastMessageTime } : {})
+    },
+    include: ROOM_INCLUDE
+  });
+}
+
+/**
+ * Finds the latest message in a room (optionally excluding messages hidden for userId).
+ */
+export async function findLatestMessageInRoom(schoolId, chatRoomId, hiddenForUserId = null, tx = prisma) {
+  return tx.chatMessage.findFirst({
+    where: {
+      schoolId,
+      chatRoomId,
+      ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }]
+  });
+}
+
+/**
+ * Returns per-room hidden-message adjustments (latest visible message + hidden message IDs)
+ * for a set of rooms and a requesting user.
+ */
+export async function findHiddenAdjustmentsForUserRooms(schoolId, roomIds = [], userId, tx = prisma) {
+  const result = {
+    hiddenMsgIdsByRoom: new Map(),
+    latestVisibleByRoom: new Map(),
+    incomingMessagesByRoom: new Map()
+  };
+
+  if (!schoolId || !userId || !Array.isArray(roomIds) || roomIds.length === 0 || !tx.chatMessageHidden?.findMany) {
+    return result;
+  }
+
+  const hiddenRows = await tx.chatMessageHidden.findMany({
+    where: {
+      schoolId,
+      userId,
+      message: {
+        schoolId,
+        chatRoomId: { in: roomIds }
+      }
+    },
+    select: {
+      messageId: true,
+      message: {
+        select: {
+          chatRoomId: true
+        }
+      }
+    }
+  });
+
+  if (hiddenRows.length === 0) {
+    return result;
+  }
+
+  const affectedRoomIds = new Set();
+  for (const row of hiddenRows) {
+    const rId = row.message?.chatRoomId;
+    if (!rId) continue;
+    affectedRoomIds.add(rId);
+    if (!result.hiddenMsgIdsByRoom.has(rId)) {
+      result.hiddenMsgIdsByRoom.set(rId, new Set());
+    }
+    result.hiddenMsgIdsByRoom.get(rId).add(row.messageId);
+  }
+
+  const affectedList = Array.from(affectedRoomIds);
+  if (affectedList.length === 0) {
+    return result;
+  }
+
+  const [latestVisibleList, incomingMsgs] = await Promise.all([
+    tx.chatMessage.findMany({
+      where: {
+        schoolId,
+        chatRoomId: { in: affectedList },
+        hiddenBy: { none: { userId } }
+      },
+      distinct: ['chatRoomId'],
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        chatRoomId: true,
+        text: true,
+        mediaType: true,
+        deletedAt: true,
+        createdAt: true
+      }
+    }),
+    tx.chatMessage.findMany({
+      where: {
+        schoolId,
+        chatRoomId: { in: affectedList },
+        senderId: { not: userId }
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        chatRoomId: true
+      }
+    })
+  ]);
+
+  for (const m of latestVisibleList) {
+    result.latestVisibleByRoom.set(m.chatRoomId, m);
+  }
+
+  for (const m of incomingMsgs) {
+    if (!result.incomingMessagesByRoom.has(m.chatRoomId)) {
+      result.incomingMessagesByRoom.set(m.chatRoomId, []);
+    }
+    result.incomingMessagesByRoom.get(m.chatRoomId).push(m.id);
+  }
+
+  return result;
 }
 
 /**
@@ -665,6 +874,48 @@ export async function getUnreadCountForParent(schoolId, studentIds, tx = prisma)
     }
   });
   return aggregate._sum.unreadCountParent || 0;
+}
+
+/**
+ * Counts how many currently-unread incoming messages in the user's rooms are hidden for `userId`.
+ */
+export async function countHiddenUnreadForUser(schoolId, userId, role, { studentIds = [], teacherId = null } = {}, tx = prisma) {
+  if (!schoolId || !userId || !tx.chatMessageHidden?.findMany) return 0;
+
+  const isParentRole = role === 'parent';
+  const roomWhere = isParentRole
+    ? { schoolId, studentId: { in: studentIds }, unreadCountParent: { gt: 0 } }
+    : { schoolId, teacherId, unreadCountTeacher: { gt: 0 } };
+
+  if (isParentRole && studentIds.length === 0) return 0;
+  if (!isParentRole && !teacherId) return 0;
+
+  const rooms = await tx.chatRoom.findMany({
+    where: roomWhere,
+    select: {
+      id: true,
+      unreadCountParent: true,
+      unreadCountTeacher: true
+    }
+  });
+  if (rooms.length === 0) return 0;
+
+  const roomIds = rooms.map((r) => r.id);
+  const adjustments = await findHiddenAdjustmentsForUserRooms(schoolId, roomIds, userId, tx);
+  if (adjustments.hiddenMsgIdsByRoom.size === 0) return 0;
+
+  let hiddenUnreadTotal = 0;
+  for (const r of rooms) {
+    const stored = isParentRole ? (r.unreadCountParent || 0) : (r.unreadCountTeacher || 0);
+    if (stored <= 0) continue;
+    const hiddenSet = adjustments.hiddenMsgIdsByRoom.get(r.id);
+    if (!hiddenSet) continue;
+    const incoming = adjustments.incomingMessagesByRoom.get(r.id) || [];
+    const hiddenInWindow = incoming.slice(0, stored).filter((id) => hiddenSet.has(id)).length;
+    hiddenUnreadTotal += hiddenInWindow;
+  }
+
+  return hiddenUnreadTotal;
 }
 
 // ============================================================
