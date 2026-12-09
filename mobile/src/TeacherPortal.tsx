@@ -46,6 +46,18 @@ import { sendTestGlobalNotification, useGlobalNotifications } from './GlobalNoti
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
 import MarqueeText from './MarqueeText';
+import { computeColumns, findLayoutRow, resolveColumns, resolveTotalConfig } from './utils/columnRoles';
+
+// ---- Grades helpers (website parity) ----
+const todayLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// Marks cannot be entered before the assessment date.
+const isBeforeAssessmentDate = (date: any) => {
+  if (!date) return false;
+  return String(date).slice(0, 10) > todayLocal();
+};
 
 export type StaffTab = 'Dashboard' | 'Timetable' | 'Attendance' | 'Homework' | 'All Modules';
 
@@ -369,6 +381,10 @@ export default function TeacherPortal({
   const [editingSubmitted, setEditingSubmitted] = useState(false);
   const [clearingMarks, setClearingMarks] = useState(false);
   const [deletingAssessmentId, setDeletingAssessmentId] = useState<string | null>(null);
+  // student ids that already have a grade row on the server (needed to delete rows the teacher blanks out)
+  const [loadedGradeIds, setLoadedGradeIds] = useState<Set<string>>(new Set());
+  // true once the class-teacher (in-charge) classes have been resolved from /classes/my-classes
+  const [inChargeReady, setInChargeReady] = useState(false);
 
   // ---- Assessment helpers (website parity: Clear Marks / Delete Assessment / Created by) ----
   const getAssessmentCreatorName = (a: any): string =>
@@ -1385,14 +1401,20 @@ export default function TeacherPortal({
             ]),
             Ie(C);
           var I = v(b);
-          if ((we(I), I.length > 0)) {
+          // Class Dashboard / Performance are for CLASS TEACHERS only: keep just the in-charge sections.
+          var inCh = I.filter((u) => {
+            var secFlag = u.rawSection?.isClassTeacher;
+            return typeof secFlag === 'boolean' ? secFlag : Boolean(u.rawClass?.isClassTeacher);
+          });
+          var pool = inCh.length > 0 ? inCh : I;
+          if ((we(inCh), pool.length > 0)) {
             var k =
-              I.find(
+              pool.find(
                 (t) =>
                   (e && (t.sectionId === e || t.classId === e)) ||
                   (f && t.sectionId === f) ||
                   (y && (t.sectionId === y || t.classId === y))
-              ) || I[0];
+              ) || pool[0];
             k &&
               ((y = k.classId),
                 (f = k.sectionId || null),
@@ -1406,6 +1428,7 @@ export default function TeacherPortal({
                 })));
           }
         } catch (e) { }
+        setInChargeReady(true);
         try {
           var D = await apiFetch('/api/v1/subjects?limit=100'),
             M = toArr(D);
@@ -1775,8 +1798,31 @@ export default function TeacherPortal({
             return 'upcoming' === vh ? r >= e : r < e;
           }).sort((e, t) => new Date(t.date).getTime() - new Date(e.date).getTime());
         }, [Dh, vh])),
+    layoutRow = useMemo(() => findLayoutRow(reportTemplate, as?.subjectId), [reportTemplate, as?.subjectId]),
+    layoutCols = useMemo(
+      () =>
+        layoutRow?.type === 'subject' && Array.isArray(reportTemplate?.tableLayout?.columns)
+          ? resolveColumns(reportTemplate.tableLayout.columns)
+          : null,
+      [layoutRow, reportTemplate]
+    ),
+    totalCfg = useMemo(
+      () => (layoutCols ? resolveTotalConfig(layoutCols, reportTemplate?.tableLayout?.totalConfig) : null),
+      [layoutCols, reportTemplate]
+    ),
+    layoutMax = layoutCols ? computeColumns(layoutCols, {}, totalCfg).max : null,
     Gm = useMemo(() => {
       const linkedExam = es.find((ex) => ex.id === as?.examId);
+      // Report-card template drives the columns (same as website): only typed "mark" columns are entered.
+      if (layoutCols) {
+        return layoutCols
+          .filter((c: any) => c.type === 'mark')
+          .map((c: any) => ({
+            key: c.key,
+            label: c.label || c.text || c.key,
+            maxMarks: Number(c.maxMarks) || Number(layoutMax) || Number(as?.totalMarks) || 100,
+          }));
+      }
       let rawList: any[] = [];
       if (Array.isArray(as?.components) && as.components.length > 0) {
         rawList = as.components;
@@ -1827,7 +1873,7 @@ export default function TeacherPortal({
         }
       }
       return filtered;
-    }, [as, es, reportTemplate]);
+    }, [as, es, reportTemplate, layoutCols, layoutMax]);
   useEffect(() => {
     apiFetch('/api/v1/exams?limit=100')
       .then((e) => {
@@ -2070,13 +2116,16 @@ export default function TeacherPortal({
                       o && (s[e.id] = r);
                   }
                 }),
+                setLoadedGradeIds(
+                  new Set(n.filter((x: any) => x && x.studentId).map((x: any) => x.studentId))
+                ),
                 ds(s),
                 xs(d),
                 ys(c),
                 ws(h);
             })
             .catch(() => {
-              ds(e), xs(r), ys(o), ws(a);
+              setLoadedGradeIds(new Set()), ds(e), xs(r), ys(o), ws(a);
             });
         else {
           var i = {
@@ -2120,6 +2169,25 @@ export default function TeacherPortal({
         }
       }
     }, [as, Xm, Gm]),
+    useEffect(() => {
+      if (!layoutCols) return;
+      const examMax = Number(as?.totalMarks) || 0;
+      ds((prev: any) => {
+        const next = { ...prev };
+        Xm.forEach((st: any) => {
+          if (gs[st.id] || Ts[st.id]) return;
+          const comps = us[st.id];
+          // legacy rows that only have a total (no component marks) keep their saved total
+          if (!comps || Object.keys(comps).length === 0) return;
+          const r = computeColumns(layoutCols, comps, totalCfg);
+          next[st.id] =
+            r.obtained !== null && r.max && examMax
+              ? Math.round((r.obtained / r.max) * examMax * 100) / 100
+              : '';
+        });
+        return next;
+      });
+    }, [layoutCols, totalCfg, us, gs, Ts, Xm, as?.totalMarks]),
     useEffect(() => {
       apiFetch('/api/v1/attendance/settings')
         .then((e) => {
@@ -3514,6 +3582,7 @@ export default function TeacherPortal({
                   totalMarks: e,
                   date: F(ed.date),
                 };
+                selectedScopeSectionId && (o.sectionId = selectedScopeSectionId);
                 w(ed.examId) && (o.examId = ed.examId),
                   w(ed.subjectId) && (o.subjectId = ed.subjectId),
                   ed.manualExamLink?.trim() && (o.examUrl = ed.manualExamLink.trim());
@@ -3521,7 +3590,21 @@ export default function TeacherPortal({
                   method: 'POST',
                   body: JSON.stringify(o),
                 }),
-                  i = { ...(a?.data ?? a), ...(ed.manualExamLink?.trim() ? { examUrl: ed.manualExamLink.trim() } : {}) };
+                  created = a?.data ?? a,
+                  i = {
+                    ...created,
+                    createdByName:
+                      created?.createdByName ||
+                      created?.createdBy?.staffProfile?.name ||
+                      te?.name ||
+                      currentUser?.staffProfile?.name ||
+                      currentUser?.name ||
+                      currentUser?.email ||
+                      userEmail ||
+                      null,
+                    access: { canEdit: true, canDelete: true, isClassTeacher: Boolean(Zm), canView: true },
+                    ...(ed.manualExamLink?.trim() ? { examUrl: ed.manualExamLink.trim() } : {}),
+                  };
                 return (
                   Qn((e) => [i, ...e]),
                   is(i),
@@ -3536,8 +3619,10 @@ export default function TeacherPortal({
                   }),
                   void showToast('Assessment created successfully!')
                 );
-              } catch (e) {
-                console.log('Error creating assessment on server:', e);
+              } catch (e: any) {
+                // Do not fake a local assessment (it can never be saved) - tell the teacher what the server said.
+                Alert.alert('Create Failed', e?.message || 'Failed to create assessment.');
+                return;
               }
             var n = {
               id: `asm-${Date.now()}`,
@@ -3572,6 +3657,34 @@ export default function TeacherPortal({
     Dg = (function () {
       var e = async (e = true) => {
         if (as?.id) {
+          if (isBeforeAssessmentDate(as.date)) {
+            Alert.alert(
+              'Mark entry not open yet',
+              `Marks can be entered only on or after ${String(as.date).slice(0, 10)}.`
+            );
+            return;
+          }
+          if (!e) {
+            const pendingCount = Xm.filter((st: any) => {
+              if (gs[st.id] || Ts[st.id]) return false;
+              const comps = us[st.id] || {};
+              if (layoutCols) {
+                return !(totalCfg?.sources || []).every(
+                  (k: string) => comps[k] !== '' && comps[k] !== undefined && comps[k] !== null
+                );
+              }
+              const v = ss[st.id];
+              const anyComp = Object.values(comps).some((x: any) => x !== '' && x !== undefined && x !== null);
+              return (v === '' || v === undefined || v === null) && !anyComp;
+            }).length;
+            if (pendingCount > 0) {
+              Alert.alert(
+                'Marks pending',
+                `Enter marks (or mark Absent / Exempt) for all students before submitting. ${pendingCount} pending.`
+              );
+              return;
+            }
+          }
           e ? Ss(true) : Is(true);
           try {
             var r = [];
@@ -3619,27 +3732,38 @@ export default function TeacherPortal({
                   isDraft: e,
                 }),
               }));
-            var o = e ? 'IN_PROGRESS' : 'SUBMITTED';
-            is((e) =>
-              e
-                ? {
-                  ...e,
-                  status: o,
-                }
-                : null
-            ),
-              Qn((e) =>
-                e.map((e) =>
-                  e.id === as.id
-                    ? {
-                      ...e,
-                      status: o,
-                    }
-                    : e
+            // Students whose marks were blanked out must be removed from the server too.
+            var upsertedIds = new Set(r.map((g: any) => g.studentId));
+            var clearedIds = w(as.id) ? [...loadedGradeIds].filter((sId) => !upsertedIds.has(sId)) : [];
+            var deletedCleared = false;
+            if (clearedIds.length > 0) {
+              var delResults = await Promise.allSettled(
+                clearedIds.map((sId) =>
+                  apiFetch(`/api/v1/assessments/${as.id}/grades/${encodeURIComponent(sId)}`, { method: 'DELETE' })
                 )
-              ),
-              showToast(e ? 'Draft saved successfully!' : 'Assessment submitted successfully to Admin!');
-            if (!e) {
+              );
+              deletedCleared = delResults.every((x: any) => x.status === 'fulfilled');
+            }
+            var nextIds = deletedCleared ? upsertedIds : new Set([...loadedGradeIds, ...upsertedIds]);
+            w(as.id) && setLoadedGradeIds(nextIds as Set<string>);
+            var nextCount = w(as.id) ? nextIds.size : r.length;
+            var o = nextCount > 0 ? (e ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING';
+            var patchAsm = (a: any) => ({
+              ...a,
+              status: o,
+              _count: { ...(a?._count || {}), assessmentGrades: nextCount },
+            });
+            setEditingSubmitted(false);
+            is((cur: any) => (cur ? patchAsm(cur) : null)),
+              Qn((list: any[]) => list.map((a: any) => (a.id === as.id ? patchAsm(a) : a))),
+              showToast(
+                nextCount === 0
+                  ? 'Marks cleared'
+                  : e
+                    ? 'Draft saved successfully!'
+                    : 'Assessment submitted successfully to Admin!'
+              );
+            if (!e && nextCount > 0) {
               Alert.alert('Submitted to Admin', 'Assessment submitted successfully to Admin.');
             }
           } catch (e) {
@@ -5433,8 +5557,8 @@ export default function TeacherPortal({
       var r = (function () {
         var r = async () => {
           try {
-            var r = await apiFetch(`/api/v1/assessments?classId=${de}&limit=100`),
-              o = toArr(r);
+            var r = await apiFetch(`/api/v1/assessments?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100`),
+              o = toArr(r).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
             e && qp(o);
             var a = {},
               i = function* (e) {
@@ -5464,8 +5588,8 @@ export default function TeacherPortal({
               };
             for (var n of o.slice(0, 20)) await i(n);
             e && Qp(a);
-            var s = await apiFetch(`/api/v1/attendance/sessions?classId=${de}&limit=100`),
-              d = toArr(s).map((e) => {
+            var s = await apiFetch(`/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100`),
+              d = toArr(s).filter((x) => !xe || !x.sectionId || x.sectionId === xe).map((e) => {
                 var t = {};
                 return (
                   (e.records || []).forEach((e) => {
@@ -5496,7 +5620,7 @@ export default function TeacherPortal({
         }
       );
     }
-  }, [q, de]);
+  }, [q, de, xe, Te.length]);
   var uy = [
     {
       key: 'admissionNo',
@@ -6099,461 +6223,475 @@ export default function TeacherPortal({
                   </TouchableOpacity>
                 </View>
               </View>
-              <View style={Tl.assignedClassHeroCard}>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginBottom: 8,
-                  }}
-                >
-                  <View style={Tl.assignedClassPill}>
-                    <O name="people-outline" size={12} color="#FFFFFF" />
-                    <Text style={Tl.assignedClassPillText}>Class Roster & Overview</Text>
-                  </View>
-                  {Te.length > 1 && (
-                    <TouchableOpacity
-                      style={Tl.heroClassSelectBtn}
-                      onPress={() => Se(true)}
-                      activeOpacity={0.8}
+              {!inChargeReady ? (
+                <ActivityIndicator style={{ marginTop: 30 }} color="#B07FA8" />
+              ) : Te.length === 0 ? (
+                <View style={{ alignItems: 'center', padding: 28, marginTop: 20, borderRadius: 16, borderWidth: 1, borderColor: fl ? '#334155' : '#E2E8F0', backgroundColor: fl ? '#1E293B' : '#FFFFFF' }}>
+                  <O name="people-outline" size={40} color="#94A3B8" />
+                  <Text style={{ fontSize: 18, fontWeight: '800', marginTop: 12, color: fl ? '#F8FAFC' : '#0F172A' }}>Not a Class Teacher</Text>
+                  <Text style={{ fontSize: 13, textAlign: 'center', marginTop: 6, lineHeight: 19, color: fl ? '#94A3B8' : '#64748B' }}>
+                    You are not a class teacher of any class. The Class Dashboard is available only for class in-charge teachers. You can view your subject classes from Attendance.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View style={Tl.assignedClassHeroCard}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 8,
+                      }}
                     >
-                      <Text style={Tl.heroClassSelectBtnText} numberOfLines={1}>
-                        {ie}
-                      </Text>
-                      <O name="chevron-down" size={12} color="#FFFFFF" />
-                    </TouchableOpacity>
-                  )}
-                </View>
-                <Text style={Tl.assignedClassTitle}>Class Dashboard</Text>
-                <View style={Tl.heroSubRow}>
-                  <Text style={Tl.assignedClassSubtitle}>{ie}</Text>
-                  {Boolean($d.fullName || currentUser?.name || userEmail) && (
-                    <View style={Tl.heroTeacherBadge}>
-                      <O name="school-outline" size={11} color="#FFFFFF" />
-                      <Text style={Tl.heroTeacherBadgeText}>
-                        {'Class Teacher: '}
-                        {$d.fullName || currentUser?.name || userEmail.split('@')[0] || 'Teacher'}
-                      </Text>
-                    </View>
-                  )}
-                  {Boolean($d.subjectSpecialization || Me.length > 0 || currentUser?.subjectSpecialization) && (
-                    <View style={[Tl.heroTeacherBadge, { backgroundColor: 'rgba(16, 185, 129, 0.25)' }]}>
-                      <O name="book-outline" size={11} color="#FFFFFF" />
-                      <Text style={Tl.heroTeacherBadgeText}>
-                        {'Subject: '}
-                        {$d.subjectSpecialization || (Me.length > 0 ? Me.map((s) => s.name).filter(Boolean).join(', ') : '') || currentUser?.subjectSpecialization}
-                      </Text>
-                    </View>
-                  )}
-                </View>
-              </View>
-              <View
-                style={{
-                  gap: 10,
-                  marginBottom: 14,
-                }}
-              >
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    gap: 10,
-                  }}
-                >
-                  <View style={Tl.kpiCard}>
-                    <View style={Tl.kpiHeaderRow}>
-                      <Text style={Tl.kpiLabel}>Class Strength</Text>
-                      <View
-                        style={[
-                          Tl.kpiIconCircle,
-                          {
-                            backgroundColor: fl ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
-                          },
-                        ]}
-                      >
-                        <O name="people-outline" size={13} color={fl ? '#D8B4D2' : '#B07FA8'} />
+                      <View style={Tl.assignedClassPill}>
+                        <O name="people-outline" size={12} color="#FFFFFF" />
+                        <Text style={Tl.assignedClassPillText}>Class Roster & Overview</Text>
                       </View>
+                      {Te.length > 1 && (
+                        <TouchableOpacity
+                          style={Tl.heroClassSelectBtn}
+                          onPress={() => Se(true)}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={Tl.heroClassSelectBtnText} numberOfLines={1}>
+                            {ie}
+                          </Text>
+                          <O name="chevron-down" size={12} color="#FFFFFF" />
+                        </TouchableOpacity>
+                      )}
                     </View>
-                    <Text style={Tl.kpiValue}>{Nm.length}</Text>
-                  </View>
-                  <View style={Tl.kpiCard}>
-                    <View style={Tl.kpiHeaderRow}>
-                      <Text style={Tl.kpiLabel}>Boys</Text>
-                      <View
-                        style={[
-                          Tl.kpiIconCircle,
-                          {
-                            backgroundColor: fl ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
-                          },
-                        ]}
-                      >
-                        <O name="person-outline" size={13} color={fl ? '#D8B4D2' : '#B07FA8'} />
-                      </View>
+                    <Text style={Tl.assignedClassTitle}>Class Dashboard</Text>
+                    <View style={Tl.heroSubRow}>
+                      <Text style={Tl.assignedClassSubtitle}>{ie}</Text>
+                      {Boolean($d.fullName || currentUser?.name || userEmail) && (
+                        <View style={Tl.heroTeacherBadge}>
+                          <O name="school-outline" size={11} color="#FFFFFF" />
+                          <Text style={Tl.heroTeacherBadgeText}>
+                            {'Class Teacher: '}
+                            {$d.fullName || currentUser?.name || userEmail.split('@')[0] || 'Teacher'}
+                          </Text>
+                        </View>
+                      )}
+                      {Boolean($d.subjectSpecialization || Me.length > 0 || currentUser?.subjectSpecialization) && (
+                        <View style={[Tl.heroTeacherBadge, { backgroundColor: 'rgba(16, 185, 129, 0.25)' }]}>
+                          <O name="book-outline" size={11} color="#FFFFFF" />
+                          <Text style={Tl.heroTeacherBadgeText}>
+                            {'Subject: '}
+                            {$d.subjectSpecialization || (Me.length > 0 ? Me.map((s) => s.name).filter(Boolean).join(', ') : '') || currentUser?.subjectSpecialization}
+                          </Text>
+                        </View>
+                      )}
                     </View>
-                    <Text style={Tl.kpiValue}>{Lm}</Text>
                   </View>
-                </View>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    gap: 10,
-                  }}
-                >
-                  <View style={Tl.kpiCard}>
-                    <View style={Tl.kpiHeaderRow}>
-                      <Text style={Tl.kpiLabel}>Girls</Text>
-                      <View
-                        style={[
-                          Tl.kpiIconCircle,
-                          {
-                            backgroundColor: fl ? 'rgba(236, 72, 153, 0.2)' : '#FCE7F3',
-                          },
-                        ]}
-                      >
-                        <O
-                          name="person-circle-outline"
-                          size={13}
-                          color={fl ? '#F472B6' : '#DB2777'}
-                        />
-                      </View>
-                    </View>
-                    <Text style={Tl.kpiValue}>{$m}</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={Tl.kpiCard}
-                    onPress={() => U('Attendance')}
-                    activeOpacity={0.8}
+                  <View
+                    style={{
+                      gap: 10,
+                      marginBottom: 14,
+                    }}
                   >
                     <View
-                      style={[
-                        Tl.kpiHeaderRow,
-                        {
-                          alignItems: 'flex-start',
-                        },
-                      ]}
+                      style={{
+                        flexDirection: 'row',
+                        gap: 10,
+                      }}
                     >
-                      <Text
-                        style={[
-                          Tl.kpiLabel,
-                          {
-                            flex: 1,
-                            marginRight: 4,
-                          },
-                        ]}
-                        numberOfLines={2}
-                      >
-                        Today's Attendance
-                      </Text>
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          gap: 4,
-                          flexShrink: 0,
-                        }}
-                      >
-                        <View
-                          style={[
-                            Tl.kpiIconCircle,
-                            {
-                              backgroundColor: fl ? 'rgba(16, 185, 129, 0.2)' : '#ECFDF5',
-                            },
-                          ]}
-                        >
-                          <O
-                            name="checkmark-circle-outline"
-                            size={13}
-                            color={fl ? '#34D399' : '#059669'}
-                          />
+                      <View style={Tl.kpiCard}>
+                        <View style={Tl.kpiHeaderRow}>
+                          <Text style={Tl.kpiLabel}>Class Strength</Text>
+                          <View
+                            style={[
+                              Tl.kpiIconCircle,
+                              {
+                                backgroundColor: fl ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
+                              },
+                            ]}
+                          >
+                            <O name="people-outline" size={13} color={fl ? '#D8B4D2' : '#B07FA8'} />
+                          </View>
                         </View>
-                        <View
-                          style={[
-                            Tl.kpiIconCircle,
-                            {
-                              backgroundColor: fl ? 'rgba(239, 68, 68, 0.2)' : '#FEF2F2',
-                            },
-                          ]}
-                        >
-                          <O
-                            name="close-circle-outline"
-                            size={13}
-                            color={fl ? '#F87171' : '#DC2626'}
-                          />
+                        <Text style={Tl.kpiValue}>{Nm.length}</Text>
+                      </View>
+                      <View style={Tl.kpiCard}>
+                        <View style={Tl.kpiHeaderRow}>
+                          <Text style={Tl.kpiLabel}>Boys</Text>
+                          <View
+                            style={[
+                              Tl.kpiIconCircle,
+                              {
+                                backgroundColor: fl ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
+                              },
+                            ]}
+                          >
+                            <O name="person-outline" size={13} color={fl ? '#D8B4D2' : '#B07FA8'} />
+                          </View>
                         </View>
+                        <Text style={Tl.kpiValue}>{Lm}</Text>
                       </View>
                     </View>
                     <View
                       style={{
                         flexDirection: 'row',
-                        alignItems: 'baseline',
-                        gap: 6,
+                        gap: 10,
                       }}
                     >
-                      <Text
-                        style={[
-                          Tl.kpiValue,
-                          {
-                            color: '#10B981',
-                          },
-                        ]}
-                      >
-                        {Um.presentCount}
-                      </Text>
-                      <Text
-                        style={{
-                          fontSize: 18,
-                          fontWeight: '700',
-                          color: fl ? '#64748B' : '#94A3B8',
-                        }}
-                      >
-                        /
-                      </Text>
-                      <Text
-                        style={[
-                          Tl.kpiValue,
-                          {
-                            color: '#EF4444',
-                          },
-                        ]}
-                      >
-                        {Um.absentCount}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                </View>
-              </View>
-              <View style={Tl.cardContainer}>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: 12,
-                  }}
-                >
-                  <View style={Tl.searchBarWrapper}>
-                    <O name="search-outline" size={16} color="#94A3B8" />
-                    <TextInput
-                      style={Tl.searchTextInput}
-                      placeholder="Search students, modules, or items..."
-                      placeholderTextColor="#94A3B8"
-                      value={We}
-                      onChangeText={He}
-                    />
-                    {We.length > 0 && (
-                      <TouchableOpacity onPress={() => He('')}>
-                        <O name="close-circle" size={16} color="#94A3B8" />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                  <TouchableOpacity
-                    style={Tl.exportPrimaryBtn}
-                    onPress={async () => {
-                      var e = Nm.map((e) => ({
-                        'Admission No': e.admissionNo,
-                        'Student Name': e.name,
-                        Gender: e.gender,
-                        Class: e.gradeClass,
-                      }));
-                      await P(
-                        `Class_Roster_${ie.replace(/[\s\-_]/g, '_')}`,
-                        'Students',
-                        e,
-                        [14, 24, 12, 20]
-                      ),
-                        showToast('Class roster exported successfully!');
-                    }}
-                  >
-                    <O name="download-outline" size={14} color="#FFFFFF" />
-                    <Text style={Tl.exportPrimaryBtnText}>Export</Text>
-                  </TouchableOpacity>
-                </View>
-                {'' !== We.trim() &&
-                  ((By = Am.filter((e) => e.name.toLowerCase().includes(We.toLowerCase()))),
-                    0 === By.length ? null : (
-                      <View style={Tl.matchingModulesBox}>
-                        <Text style={Tl.matchingModulesTitle}>Matching Modules ({By.length})</Text>
-                        {By.map((e) => (
-                          <TouchableOpacity
-                            key={e.id}
-                            style={Tl.matchingModuleItem}
-                            onPress={() => {
-                              'Timetable' === e.name
-                                ? U('Timetable')
-                                : 'Attendance' === e.name
-                                  ? U('Attendance')
-                                  : 'Homework' === e.name
-                                    ? U('Homework')
-                                    : K(e.name);
-                            }}
+                      <View style={Tl.kpiCard}>
+                        <View style={Tl.kpiHeaderRow}>
+                          <Text style={Tl.kpiLabel}>Girls</Text>
+                          <View
+                            style={[
+                              Tl.kpiIconCircle,
+                              {
+                                backgroundColor: fl ? 'rgba(236, 72, 153, 0.2)' : '#FCE7F3',
+                              },
+                            ]}
                           >
-                            <View
-                              style={[
-                                Tl.moduleIconBox,
-                                {
-                                  backgroundColor: `${e.color}15`,
-                                },
-                              ]}
-                            >
-                              <O name={e.icon} size={16} color={e.color} />
-                            </View>
-                            <View
-                              style={{
-                                flex: 1,
-                              }}
-                            >
-                              <Text style={Tl.moduleItemTitle}>{e.name}</Text>
-                            </View>
-                            <O name="chevron-forward-outline" size={14} color="#94A3B8" />
-                          </TouchableOpacity>
-                        ))}
+                            <O
+                              name="person-circle-outline"
+                              size={13}
+                              color={fl ? '#F472B6' : '#DB2777'}
+                            />
+                          </View>
+                        </View>
+                        <Text style={Tl.kpiValue}>{$m}</Text>
                       </View>
-                    ))}
-                <View
-                  style={{
-                    gap: 8,
-                  }}
-                >
-                  {0 === Nm.length ? (
-                    <View
-                      style={{
-                        padding: 28,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <O name="people-outline" size={36} color={fl ? '#475569' : '#CBD5E1'} />
-                      <Text
-                        style={{
-                          marginTop: 10,
-                          fontSize: 15,
-                          fontWeight: '700',
-                          color: fl ? '#94A3B8' : '#64748B',
-                        }}
+                      <TouchableOpacity
+                        style={Tl.kpiCard}
+                        onPress={() => U('Attendance')}
+                        activeOpacity={0.8}
                       >
-                        No Students Found
-                      </Text>
-                      <Text
-                        style={{
-                          marginTop: 4,
-                          fontSize: 12,
-                          color: fl ? '#64748B' : '#94A3B8',
-                          textAlign: 'center',
-                        }}
-                      >
-                        {'No students are currently enrolled in '}
-                        {ie}.
-                      </Text>
-                    </View>
-                  ) : (
-                    Nm.filter(
-                      (e) =>
-                        !We ||
-                        e.name.toLowerCase().includes(We.toLowerCase()) ||
-                        e.admissionNo.toLowerCase().includes(We.toLowerCase())
-                    ).map((e) => (
-                      <View key={e.id} style={Tl.studentCardRow}>
                         <View
-                          style={{
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            marginBottom: 8,
-                          }}
+                          style={[
+                            Tl.kpiHeaderRow,
+                            {
+                              alignItems: 'flex-start',
+                            },
+                          ]}
                         >
+                          <Text
+                            style={[
+                              Tl.kpiLabel,
+                              {
+                                flex: 1,
+                                marginRight: 4,
+                              },
+                            ]}
+                            numberOfLines={2}
+                          >
+                            Today's Attendance
+                          </Text>
                           <View
                             style={{
                               flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 10,
+                              gap: 4,
+                              flexShrink: 0,
                             }}
                           >
                             <View
                               style={[
-                                Tl.studentAvatarCircle,
-                                fl && {
-                                  backgroundColor: 'rgba(176, 127, 168, 0.25)',
+                                Tl.kpiIconCircle,
+                                {
+                                  backgroundColor: fl ? 'rgba(16, 185, 129, 0.2)' : '#ECFDF5',
                                 },
                               ]}
                             >
-                              <Text
-                                style={[
-                                  Tl.studentAvatarText,
-                                  fl && {
-                                    color: '#D8B4D2',
-                                  },
-                                ]}
-                              >
-                                {e.initials}
-                              </Text>
+                              <O
+                                name="checkmark-circle-outline"
+                                size={13}
+                                color={fl ? '#34D399' : '#059669'}
+                              />
                             </View>
-                            <View>
+                            <View
+                              style={[
+                                Tl.kpiIconCircle,
+                                {
+                                  backgroundColor: fl ? 'rgba(239, 68, 68, 0.2)' : '#FEF2F2',
+                                },
+                              ]}
+                            >
+                              <O
+                                name="close-circle-outline"
+                                size={13}
+                                color={fl ? '#F87171' : '#DC2626'}
+                              />
+                            </View>
+                          </View>
+                        </View>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'baseline',
+                            gap: 6,
+                          }}
+                        >
+                          <Text
+                            style={[
+                              Tl.kpiValue,
+                              {
+                                color: '#10B981',
+                              },
+                            ]}
+                          >
+                            {Um.presentCount}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 18,
+                              fontWeight: '700',
+                              color: fl ? '#64748B' : '#94A3B8',
+                            }}
+                          >
+                            /
+                          </Text>
+                          <Text
+                            style={[
+                              Tl.kpiValue,
+                              {
+                                color: '#EF4444',
+                              },
+                            ]}
+                          >
+                            {Um.absentCount}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  <View style={Tl.cardContainer}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 8,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <View style={Tl.searchBarWrapper}>
+                        <O name="search-outline" size={16} color="#94A3B8" />
+                        <TextInput
+                          style={Tl.searchTextInput}
+                          placeholder="Search students, modules, or items..."
+                          placeholderTextColor="#94A3B8"
+                          value={We}
+                          onChangeText={He}
+                        />
+                        {We.length > 0 && (
+                          <TouchableOpacity onPress={() => He('')}>
+                            <O name="close-circle" size={16} color="#94A3B8" />
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      <TouchableOpacity
+                        style={Tl.exportPrimaryBtn}
+                        onPress={async () => {
+                          var e = Nm.map((e) => ({
+                            'Admission No': e.admissionNo,
+                            'Student Name': e.name,
+                            Gender: e.gender,
+                            Class: e.gradeClass,
+                          }));
+                          await P(
+                            `Class_Roster_${ie.replace(/[\s\-_]/g, '_')}`,
+                            'Students',
+                            e,
+                            [14, 24, 12, 20]
+                          ),
+                            showToast('Class roster exported successfully!');
+                        }}
+                      >
+                        <O name="download-outline" size={14} color="#FFFFFF" />
+                        <Text style={Tl.exportPrimaryBtnText}>Export</Text>
+                      </TouchableOpacity>
+                    </View>
+                    {'' !== We.trim() &&
+                      ((By = Am.filter((e) => e.name.toLowerCase().includes(We.toLowerCase()))),
+                        0 === By.length ? null : (
+                          <View style={Tl.matchingModulesBox}>
+                            <Text style={Tl.matchingModulesTitle}>Matching Modules ({By.length})</Text>
+                            {By.map((e) => (
+                              <TouchableOpacity
+                                key={e.id}
+                                style={Tl.matchingModuleItem}
+                                onPress={() => {
+                                  'Timetable' === e.name
+                                    ? U('Timetable')
+                                    : 'Attendance' === e.name
+                                      ? U('Attendance')
+                                      : 'Homework' === e.name
+                                        ? U('Homework')
+                                        : K(e.name);
+                                }}
+                              >
+                                <View
+                                  style={[
+                                    Tl.moduleIconBox,
+                                    {
+                                      backgroundColor: `${e.color}15`,
+                                    },
+                                  ]}
+                                >
+                                  <O name={e.icon} size={16} color={e.color} />
+                                </View>
+                                <View
+                                  style={{
+                                    flex: 1,
+                                  }}
+                                >
+                                  <Text style={Tl.moduleItemTitle}>{e.name}</Text>
+                                </View>
+                                <O name="chevron-forward-outline" size={14} color="#94A3B8" />
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        ))}
+                    <View
+                      style={{
+                        gap: 8,
+                      }}
+                    >
+                      {0 === Nm.length ? (
+                        <View
+                          style={{
+                            padding: 28,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <O name="people-outline" size={36} color={fl ? '#475569' : '#CBD5E1'} />
+                          <Text
+                            style={{
+                              marginTop: 10,
+                              fontSize: 15,
+                              fontWeight: '700',
+                              color: fl ? '#94A3B8' : '#64748B',
+                            }}
+                          >
+                            No Students Found
+                          </Text>
+                          <Text
+                            style={{
+                              marginTop: 4,
+                              fontSize: 12,
+                              color: fl ? '#64748B' : '#94A3B8',
+                              textAlign: 'center',
+                            }}
+                          >
+                            {'No students are currently enrolled in '}
+                            {ie}.
+                          </Text>
+                        </View>
+                      ) : (
+                        Nm.filter(
+                          (e) =>
+                            !We ||
+                            e.name.toLowerCase().includes(We.toLowerCase()) ||
+                            e.admissionNo.toLowerCase().includes(We.toLowerCase())
+                        ).map((e) => (
+                          <View key={e.id} style={Tl.studentCardRow}>
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                marginBottom: 8,
+                              }}
+                            >
                               <View
                                 style={{
                                   flexDirection: 'row',
                                   alignItems: 'center',
-                                  gap: 6,
+                                  gap: 10,
                                 }}
                               >
-                                <Text style={Tl.studentNameText}>{e.name}</Text>
-                                <Text
+                                <View
                                   style={[
-                                    Tl.activeDotText,
+                                    Tl.studentAvatarCircle,
                                     fl && {
-                                      color: '#34D399',
+                                      backgroundColor: 'rgba(176, 127, 168, 0.25)',
                                     },
                                   ]}
                                 >
-                                  ● Active
-                                </Text>
+                                  <Text
+                                    style={[
+                                      Tl.studentAvatarText,
+                                      fl && {
+                                        color: '#D8B4D2',
+                                      },
+                                    ]}
+                                  >
+                                    {e.initials}
+                                  </Text>
+                                </View>
+                                <View>
+                                  <View
+                                    style={{
+                                      flexDirection: 'row',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                    }}
+                                  >
+                                    <Text style={Tl.studentNameText}>{e.name}</Text>
+                                    <Text
+                                      style={[
+                                        Tl.activeDotText,
+                                        fl && {
+                                          color: '#34D399',
+                                        },
+                                      ]}
+                                    >
+                                      ● Active
+                                    </Text>
+                                  </View>
+                                  <Text style={Tl.studentSubText}>
+                                    {'Adm: '}
+                                    {e.admissionNo}
+                                    {' \u2022 '}
+                                    {e.gender}
+                                  </Text>
+                                </View>
                               </View>
-                              <Text style={Tl.studentSubText}>
-                                {'Adm: '}
-                                {e.admissionNo}
-                                {' \u2022 '}
-                                {e.gender}
-                              </Text>
+                              <Text style={Tl.studentClassBadge}>{e.gradeClass}</Text>
+                            </View>
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                gap: 8,
+                                marginTop: 4,
+                              }}
+                            >
+                              <TouchableOpacity
+                                style={Tl.studentActionBtn}
+                                onPress={() => {
+                                  K('Grades & Exams'),
+                                    showToast(`Opening Grades & Exams for ${e.name}`);
+                                }}
+                              >
+                                <Text style={Tl.studentActionBtnText}>Add Grade</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={Tl.studentActionBtn}
+                                onPress={() => {
+                                  U('Attendance'), showToast(`Opening Attendance for ${e.name}`);
+                                }}
+                              >
+                                <Text style={Tl.studentActionBtnText}>Attendance</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={Tl.studentActionBtn}
+                                onPress={() => {
+                                  Cu(e), K('Messages');
+                                }}
+                              >
+                                <Text style={Tl.studentActionBtnText}>Message</Text>
+                              </TouchableOpacity>
                             </View>
                           </View>
-                          <Text style={Tl.studentClassBadge}>{e.gradeClass}</Text>
-                        </View>
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            gap: 8,
-                            marginTop: 4,
-                          }}
-                        >
-                          <TouchableOpacity
-                            style={Tl.studentActionBtn}
-                            onPress={() => {
-                              K('Grades & Exams'),
-                                showToast(`Opening Grades & Exams for ${e.name}`);
-                            }}
-                          >
-                            <Text style={Tl.studentActionBtnText}>Add Grade</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={Tl.studentActionBtn}
-                            onPress={() => {
-                              U('Attendance'), showToast(`Opening Attendance for ${e.name}`);
-                            }}
-                          >
-                            <Text style={Tl.studentActionBtnText}>Attendance</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={Tl.studentActionBtn}
-                            onPress={() => {
-                              Cu(e), K('Messages');
-                            }}
-                          >
-                            <Text style={Tl.studentActionBtnText}>Message</Text>
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    ))
-                  )}
-                </View>
-              </View>
+                        ))
+                      )}
+                    </View>
+                  </View>
+                </>
+              )}
             </ScrollView>
           )}
           {'Timetable' === H && (
@@ -9112,8 +9250,8 @@ export default function TeacherPortal({
                           const isLockedAsm = Boolean(as.isLocked || as.status === 'LOCKED' || as.exam?.isLocked || linkedEx?.isLocked || linkedEx?.status === 'FINALIZED');
                           const canEditMarks = as.access?.canEdit !== undefined ? Boolean(as.access.canEdit) : true;
                           const isSubmittedAsm = as.status === 'SUBMITTED';
-                          const isViewOnlyClassTeacher = !canEditMarks && Boolean(as.access?.isClassTeacher || Zm);
-                          const marksReadOnly = isLockedAsm || !canEditMarks || (isSubmittedAsm && !editingSubmitted);
+                          const notYetOpen = isBeforeAssessmentDate(as.date);
+                          const marksReadOnly = isLockedAsm || notYetOpen || !canEditMarks || (isSubmittedAsm && !editingSubmitted);
                           const hasMarksNow = Number(as._count?.assessmentGrades || 0) > 0 || Xm.some((st: any) => (ss[st.id] !== '' && ss[st.id] != null) || gs[st.id] || Ts[st.id]);
                           const showClearMarks = hasMarksNow && as.access?.canDelete !== false;
                           const passMarksVal = as.passingMarks ?? as.passMarks ?? as.exam?.passMarks ?? linkedEx?.passMarks;
@@ -9129,14 +9267,21 @@ export default function TeacherPortal({
                                   </Text>
                                 </View>
                               )}
-                              {!isLockedAsm && isViewOnlyClassTeacher && (
+                              {!isLockedAsm && notYetOpen && (
                                 <View style={{ backgroundColor: '#F0F9FF', borderBottomWidth: 1, borderBottomColor: '#BAE6FD', paddingHorizontal: 14, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                                  <O name="book-outline" size={15} color="#0284C7" />
+                                  <O name="lock-closed-outline" size={15} color="#0284C7" />
                                   <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: '#075985', lineHeight: 17 }}>
-                                    Class Teacher Overview: Marks for this subject are entered by the assigned subject teacher ({subjectLabel}). You can review student marks in read-only mode.
+                                    Mark entry opens on {String(as.date).slice(0, 10)}. You can enter marks on or after this date.
                                   </Text>
                                 </View>
                               )}
+                              {layoutCols && layoutMax && Number(as.totalMarks) !== Number(layoutMax) ? (
+                                <View style={{ backgroundColor: '#FFFBEB', borderBottomWidth: 1, borderBottomColor: '#FDE68A', paddingHorizontal: 14, paddingVertical: 8 }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '600', color: '#92400E', lineHeight: 16 }}>
+                                    This template's Total is out of {layoutMax}, but this exam subject is out of {as.totalMarks}. Marks are saved scaled to {as.totalMarks}.
+                                  </Text>
+                                </View>
+                              ) : null}
                               <View style={Tl.gradesActiveCardHeader}>
                                 <View
                                   style={{
@@ -9188,7 +9333,13 @@ export default function TeacherPortal({
                                     {getAssessmentCreatorName(as) ? ` \u2022 Created by ${getAssessmentCreatorName(as)}` : ''}
                                   </Text>
                                 </View>
-                                {!isLockedAsm && canEditMarks && isSubmittedAsm && !editingSubmitted ? (
+                                {!isLockedAsm && canEditMarks && notYetOpen ? (
+                                  <View style={[Tl.gradesActiveActionsRow, { alignItems: 'center' }]}>
+                                    <View style={{ backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}>
+                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>Opens on {String(as.date).slice(0, 10)}</Text>
+                                    </View>
+                                  </View>
+                                ) : !isLockedAsm && canEditMarks && isSubmittedAsm && !editingSubmitted ? (
                                   <View style={[Tl.gradesActiveActionsRow, { alignItems: 'center' }]}>
                                     <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}>
                                       <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>Marks submitted to Admin</Text>
@@ -9240,10 +9391,10 @@ export default function TeacherPortal({
                                       </Text>
                                     </TouchableOpacity>
                                   </View>
-                                ) : !isLockedAsm && isViewOnlyClassTeacher ? (
+                                ) : !isLockedAsm && !canEditMarks ? (
                                   <View style={Tl.gradesActiveActionsRow}>
                                     <View style={{ backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10 }}>
-                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>Read-Only (Class Teacher)</Text>
+                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>View only</Text>
                                     </View>
                                   </View>
                                 ) : null}
@@ -11465,12 +11616,37 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
-                    {'Performance' === q && (
+                    {'Performance' === q && inChargeReady && Te.length === 0 && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
                           <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
                           <Text style={Tl.attBackToModulesText}>Back to Modules</Text>
                         </TouchableOpacity>
+                        <View style={{ alignItems: 'center', padding: 28, marginTop: 20, borderRadius: 16, borderWidth: 1, borderColor: fl ? '#334155' : '#E2E8F0', backgroundColor: fl ? '#1E293B' : '#FFFFFF' }}>
+                          <O name="people-outline" size={40} color="#94A3B8" />
+                          <Text style={{ fontSize: 18, fontWeight: '800', marginTop: 12, color: fl ? '#F8FAFC' : '#0F172A' }}>Not a Class Teacher</Text>
+                          <Text style={{ fontSize: 13, textAlign: 'center', marginTop: 6, lineHeight: 19, color: fl ? '#94A3B8' : '#64748B' }}>
+                            You are not a class teacher of any class. The Class Dashboard is available only for class in-charge teachers. Performance tracking is only for the class in-charge.
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                    {'Performance' === q && !(inChargeReady && Te.length === 0) && (
+                      <View>
+                        <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
+                          <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
+                          <Text style={Tl.attBackToModulesText}>Back to Modules</Text>
+                        </TouchableOpacity>
+                        {Te.length > 1 && (
+                          <TouchableOpacity
+                            style={[Tl.heroClassSelectBtn, { alignSelf: 'flex-start', backgroundColor: '#B07FA8', marginBottom: 10 }]}
+                            onPress={() => Se(true)}
+                            activeOpacity={0.8}
+                          >
+                            <Text style={Tl.heroClassSelectBtnText} numberOfLines={1}>{ie}</Text>
+                            <O name="chevron-down" size={12} color="#FFFFFF" />
+                          </TouchableOpacity>
+                        )}
                         <View style={Tl.perfHeaderContainer}>
                           <View
                             style={{
