@@ -5,7 +5,7 @@ import { listMyClasses } from '../../api/classes';
 import { studentsApi } from '../../api/students';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { flattenClassesWithSections } from '../../utils/classSorting';
-import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuCircleCheck as CheckCircle, LuClock as Clock, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
+import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuPencil as Pencil, LuCircleCheck as CheckCircle, LuClock as Clock, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ChatInput from '../../components/ChatInput';
 import usePermissions from '../../hooks/usePermissions';
@@ -14,6 +14,21 @@ import ConfirmModal from '../../components/ConfirmModal';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import * as XLSX from 'xlsx';
+
+const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+
+function isWithinEditWindow(createdAt) {
+  if (!createdAt) return false;
+  return Date.now() - new Date(createdAt).getTime() <= MESSAGE_EDIT_WINDOW_MS;
+}
+
+function getPreviewFromMessage(msg) {
+  if (!msg) return null;
+  if (msg.deleted || msg.isDeletedForEveryone) return 'This message was deleted';
+  if (msg.text) return msg.text;
+  if (msg.mediaType) return `[${msg.mediaType}]`;
+  return '[Attachment]';
+}
 
 function areMessagesEqual(prev, next) {
   if (prev === next) return true;
@@ -27,6 +42,8 @@ function areMessagesEqual(prev, next) {
       a.text !== b.text ||
       a.mediaUrl !== b.mediaUrl ||
       a.mediaType !== b.mediaType ||
+      a.editedAt !== b.editedAt ||
+      a.deleted !== b.deleted ||
       a.isDeletedForEveryone !== b.isDeletedForEveryone
     ) {
       return false;
@@ -126,6 +143,9 @@ export default function TeacherChat() {
   const [linkedParentId, setLinkedParentId] = useState(null);
   const [previewFile, setPreviewFile] = useState(null); // { url, type }
   const [deleteModal, setDeleteModal] = useState({ isOpen: false, msgId: null, isMe: false });
+  const [deletingMessage, setDeletingMessage] = useState(false);
+  const [editingMessage, setEditingMessage] = useState(null); // { id, text }
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [roomError, setRoomError] = useState('');
   const [parentName, setParentName] = useState('');
@@ -314,6 +334,7 @@ export default function TeacherChat() {
         setLinkedParentId(activeStudent.parentId || null);
         setParentLinked(Boolean(activeStudent.parentId));
         setRoomError('');
+        setEditingMessage(null);
 
         // Show cached messages instantly when re-opening a chat (no spinner)
         const cached = (activeStudent.roomId ? messagesCacheRef.current.get(activeStudent.roomId) : null);
@@ -534,9 +555,115 @@ export default function TeacherChat() {
     }
   };
 
-  const handleDeleteAction = async (_type) => {
-    setDeleteModal({ isOpen: false, msgId: null, isMe: false });
-    toast.success("Message removed from view");
+  const handleDeleteAction = async (type) => {
+    const targetMsgId = deleteModal.msgId;
+    const roomId = chatRoomData?.id;
+    if (!targetMsgId || !roomId || deletingMessage) return;
+
+    const scope = type === 'for_everyone' ? 'everyone' : 'me';
+    setDeletingMessage(true);
+    try {
+      const res = await chatsApi.deleteChatMessage(roomId, targetMsgId, scope);
+      const data = res?.data || res;
+
+      if (scope === 'everyone') {
+        const nextMessages = messagesRef.current.map((m) =>
+          m.id === targetMsgId
+            ? {
+                ...m,
+                text: null,
+                mediaUrl: null,
+                mediaType: null,
+                deleted: true,
+                isDeletedForEveryone: true,
+                deletedAt: data?.deletedAt || new Date().toISOString()
+              }
+            : m
+        );
+        messagesCacheRef.current.set(roomId, nextMessages);
+        setMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1];
+        if (latestMsg?.id === targetMsgId) {
+          setChatRoomData((prev) => (prev ? { ...prev, lastMessage: 'This message was deleted' } : prev));
+        }
+        toast.success('Message deleted for everyone');
+      } else {
+        const nextMessages = messagesRef.current.filter((m) => m.id !== targetMsgId);
+        messagesCacheRef.current.set(roomId, nextMessages);
+        setMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1] || null;
+        setChatRoomData((prev) =>
+          prev
+            ? {
+                ...prev,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null
+              }
+            : prev
+        );
+        toast.success('Message removed from your view');
+      }
+
+      setDeleteModal({ isOpen: false, msgId: null, isMe: false });
+      notifyDataChanged('chats');
+    } catch (error) {
+      console.error('Error deleting message:', error);
+      toast.error(error?.message || 'Failed to delete message');
+    } finally {
+      setDeletingMessage(false);
+    }
+  };
+
+  const handleStartEdit = (msg) => {
+    const isDeleted = Boolean(msg?.deleted || msg?.isDeletedForEveryone);
+    const hasMedia = Boolean(msg?.mediaUrl || msg?.mediaType);
+    if (!msg || isDeleted || hasMedia || !isWithinEditWindow(msg.createdAt)) return;
+    setEditingMessage({ id: msg.id, text: msg.text || '' });
+  };
+
+  const handleCancelEdit = () => {
+    if (savingEdit) return;
+    setEditingMessage(null);
+  };
+
+  const handleSaveEdit = async () => {
+    const roomId = chatRoomData?.id;
+    if (!editingMessage || !roomId || savingEdit) return;
+    const trimmedText = editingMessage.text.trim();
+    if (!trimmedText) {
+      toast.error('Message text cannot be empty');
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const res = await chatsApi.editChatMessage(roomId, editingMessage.id, trimmedText);
+      const updated = res?.data || res;
+
+      const nextMessages = messagesRef.current.map((m) =>
+        m.id === editingMessage.id ? { ...m, ...updated } : m
+      );
+      messagesCacheRef.current.set(roomId, nextMessages);
+      setMessages(nextMessages);
+      const latestMsg = nextMessages[nextMessages.length - 1];
+      if (latestMsg?.id === editingMessage.id) {
+        setChatRoomData((prev) => (prev ? { ...prev, lastMessage: updated?.text || trimmedText } : prev));
+      }
+      setEditingMessage(null);
+      notifyDataChanged('chats');
+      toast.success('Message updated');
+    } catch (error) {
+      console.error('Error editing message:', error);
+      toast.error(error?.message || 'Failed to edit message');
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const promptDeleteChannel = (channel, e) => {
@@ -596,7 +723,7 @@ export default function TeacherChat() {
   };
 
   const renderMessageContent = (msg, isMe) => {
-    if (msg.isDeletedForEveryone) {
+    if (msg.deleted || msg.isDeletedForEveryone) {
       return (
         <p className="text-sm italic flex items-center gap-1 opacity-70">
           <Ban size={14} /> This message was deleted
@@ -937,6 +1064,12 @@ export default function TeacherChat() {
 
                     return messages.map(msg => {
                       const isMe = msg.senderRole === 'teacher' || msg.senderId === currentUserId;
+                      const isActualSender = msg.senderId ? msg.senderId === currentUserId : isMe;
+                      const isDeleted = Boolean(msg.deleted || msg.isDeletedForEveryone);
+                      const hasMedia = Boolean(msg.mediaUrl || msg.mediaType);
+                      const canEdit = isActualSender && !isDeleted && !hasMedia && isWithinEditWindow(msg.createdAt);
+                      const canDeleteEveryone = isActualSender || isAdmin;
+                      const isEditingThis = editingMessage?.id === msg.id;
                       const msgDate = new Date(msg.createdAt).toDateString();
                       const showDateSeparator = msgDate !== lastDateString;
                       if (showDateSeparator) {
@@ -955,21 +1088,71 @@ export default function TeacherChat() {
                           <div className={`flex ${isMe ? 'justify-end' : 'justify-start'} group items-center gap-2`}>
 
                             {/* Message Options (Me) */}
-                            {isMe && !msg.isDeletedForEveryone && (
-                              <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
+                            {isMe && !isDeleted && (
+                              <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
                                 {msg.text && <button onClick={() => handleCopy(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Copy"><Copy size={14} /></button>}
                                 {msg.text && <button onClick={() => handleForward(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Forward"><Forward size={14} /></button>}
-                                <button onClick={() => setDeleteModal({ isOpen: true, msgId: msg.id, isMe: true })} className="p-1.5 bg-white dark:bg-slate-900 text-red-500 rounded-full hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-700 shadow-sm border border-slate-200 dark:border-slate-700" title="Delete"><Trash2 size={14} /></button>
+                                {isActualSender && (
+                                  <button
+                                    type="button"
+                                    disabled={!canEdit}
+                                    onClick={() => handleStartEdit(msg)}
+                                    className="p-1.5 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-primary-600 shadow-sm border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                                    title={hasMedia ? 'Media messages cannot be edited' : !isWithinEditWindow(msg.createdAt) ? 'Edit window expired (15 min)' : 'Edit'}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                )}
+                                <button onClick={() => setDeleteModal({ isOpen: true, msgId: msg.id, isMe: canDeleteEveryone })} className="p-1.5 bg-white dark:bg-slate-900 text-red-500 rounded-full hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-700 shadow-sm border border-slate-200 dark:border-slate-700" title="Delete"><Trash2 size={14} /></button>
                               </div>
                             )}
 
                             <div className={`max-w-[85%] md:max-w-[75%] rounded-2xl p-4 ${isMe
-                              ? (msg.isDeletedForEveryone ? 'bg-primary-500 text-white/80 rounded-tr-sm' : 'bg-gradient-to-br from-primary-500 to-primary-600 text-white rounded-tr-sm shadow-md shadow-primary-500/20')
-                              : (msg.isDeletedForEveryone ? 'bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-tl-sm shadow-sm' : 'bg-white dark:bg-slate-900 border-0 text-slate-800 dark:text-slate-100 rounded-tl-sm shadow-md shadow-slate-200/50 dark:shadow-none')
+                              ? (isDeleted ? 'bg-primary-500 text-white/80 rounded-tr-sm' : 'bg-gradient-to-br from-primary-500 to-primary-600 text-white rounded-tr-sm shadow-md shadow-primary-500/20')
+                              : (isDeleted ? 'bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-tl-sm shadow-sm' : 'bg-white dark:bg-slate-900 border-0 text-slate-800 dark:text-slate-100 rounded-tl-sm shadow-md shadow-slate-200/50 dark:shadow-none')
                               } relative`}>
 
-                              {renderMessageContent(msg, isMe)}
+                              {isEditingThis ? (
+                                <div className="flex flex-col gap-2 min-w-[220px]">
+                                  <textarea
+                                    rows={2}
+                                    value={editingMessage.text}
+                                    onChange={(e) => setEditingMessage((prev) => prev ? { ...prev, text: e.target.value } : prev)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        handleSaveEdit();
+                                      } else if (e.key === 'Escape') {
+                                        handleCancelEdit();
+                                      }
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl text-sm text-slate-900 dark:text-white bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-primary-400 resize-none"
+                                    autoFocus
+                                  />
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={handleCancelEdit}
+                                      disabled={savingEdit}
+                                      className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white/20 hover:bg-white/30 text-white disabled:opacity-50"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={handleSaveEdit}
+                                      disabled={savingEdit || !editingMessage.text.trim()}
+                                      className="px-2.5 py-1 text-xs font-bold rounded-lg bg-white text-primary-600 hover:bg-primary-50 disabled:opacity-50"
+                                    >
+                                      {savingEdit ? 'Saving...' : 'Save'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                renderMessageContent(msg, isMe)
+                              )}
                               <span className={`text-[10px] mt-1 flex items-center gap-1 ${isMe ? 'text-primary-200 justify-end' : 'text-slate-400 dark:text-slate-300 justify-start'}`}>
+                                {msg.editedAt && !isDeleted && <span className="italic opacity-80">edited ·</span>}
                                 {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                 {isMe && (
                                   <span title="Delivered" className="font-bold ml-1 tracking-tighter">
@@ -980,11 +1163,11 @@ export default function TeacherChat() {
                             </div>
 
                             {/* Message Options (Non-Me) */}
-                            {!isMe && !msg.isDeletedForEveryone && (
-                              <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
+                            {!isMe && !isDeleted && (
+                              <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
                                 {msg.text && <button onClick={() => handleCopy(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Copy"><Copy size={14} /></button>}
                                 {msg.text && <button onClick={() => handleForward(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Forward"><Forward size={14} /></button>}
-                                <button onClick={() => setDeleteModal({ isOpen: true, msgId: msg.id, isMe: false })} className="p-1.5 bg-white dark:bg-slate-900 text-red-500 rounded-full hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-700 shadow-sm border border-slate-200 dark:border-slate-700" title="Delete"><Trash2 size={14} /></button>
+                                <button onClick={() => setDeleteModal({ isOpen: true, msgId: msg.id, isMe: canDeleteEveryone })} className="p-1.5 bg-white dark:bg-slate-900 text-red-500 rounded-full hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-700 shadow-sm border border-slate-200 dark:border-slate-700" title="Delete"><Trash2 size={14} /></button>
                               </div>
                             )}
                           </div>
@@ -1160,21 +1343,27 @@ export default function TeacherChat() {
             <div className="flex flex-col gap-2">
               {deleteModal.isMe && (
                 <button
+                  type="button"
+                  disabled={deletingMessage}
                   onClick={() => handleDeleteAction('for_everyone')}
-                  className="w-full py-3 px-4 bg-red-50 text-red-700 hover:bg-red-100 rounded-xl font-bold transition-colors"
+                  className="w-full py-3 px-4 bg-red-50 text-red-700 hover:bg-red-100 rounded-xl font-bold transition-colors disabled:opacity-50"
                 >
                   Delete for Everyone
                 </button>
               )}
               <button
+                type="button"
+                disabled={deletingMessage}
                 onClick={() => handleDeleteAction('for_me')}
-                className="w-full py-3 px-4 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl font-bold transition-colors"
+                className="w-full py-3 px-4 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl font-bold transition-colors disabled:opacity-50"
               >
                 Delete for Me
               </button>
               <button
+                type="button"
+                disabled={deletingMessage}
                 onClick={() => setDeleteModal({ isOpen: false, msgId: null, isMe: false })}
-                className="w-full py-3 px-4 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-bold transition-colors mt-2"
+                className="w-full py-3 px-4 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-bold transition-colors mt-2 disabled:opacity-50"
               >
                 Cancel
               </button>
