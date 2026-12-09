@@ -415,7 +415,226 @@ export async function countParentRooms(schoolId, studentIds, options = {}, tx = 
 }
 
 /**
+ * Resolves the class incharge (class teacher) staff ids for a class / section filter.
+ * Source of truth is the same as the Classes & Sections module:
+ *   section_class_teachers links -> sections.class_teacher_id -> classes.class_teacher_id.
+ *
+ * @param {string|null} schoolId - Tenant UUID
+ * @param {string} classId - Class UUID
+ * @param {string} [sectionId] - Section UUID (omit for the whole class)
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<{ sectionId: string|null, teacherIds: string[] }>>}
+ *          One entry per section (or one with sectionId null for students without a section).
+ */
+async function resolveClassInchargeScopes(schoolId, classId, sectionId, tx = prisma) {
+  const schoolFilter = schoolId ? { schoolId } : {};
+  const [cls, sections] = await Promise.all([
+    tx.class.findFirst({
+      where: { id: classId, ...schoolFilter },
+      select: { id: true, classTeacherId: true }
+    }),
+    tx.section.findMany({
+      where: { classId, ...schoolFilter, ...(sectionId ? { id: sectionId } : {}) },
+      select: {
+        id: true,
+        classTeacherId: true,
+        classTeachers: { select: { staffId: true } }
+      }
+    })
+  ]);
+  if (!cls) return [];
+
+  const scopes = sections.map((sec) => {
+    const ids = new Set((sec.classTeachers || []).map((ct) => ct.staffId).filter(Boolean));
+    if (ids.size === 0 && sec.classTeacherId) ids.add(sec.classTeacherId);
+    if (ids.size === 0 && cls.classTeacherId) ids.add(cls.classTeacherId);
+    return { sectionId: sec.id, teacherIds: [...ids] };
+  });
+
+  // Students of this class that have no section are handled by the class-level teacher.
+  if (!sectionId) {
+    scopes.push({ sectionId: null, teacherIds: cls.classTeacherId ? [cls.classTeacherId] : [] });
+  }
+  return scopes;
+}
+
+/**
+ * Builds the Prisma `where` for admin chat monitoring.
+ * When a class / section filter is applied, only chats between the students of that
+ * class / section and their class incharge are returned.
+ */
+async function buildAdminRoomsWhere(schoolId, options = {}, tx = prisma) {
+  const { teacherId, studentId, classId, sectionId, search, status } = options;
+  const targetSchoolId = schoolId || options.schoolId || null;
+
+  const and = [];
+
+  if (classId) {
+    const scopes = await resolveClassInchargeScopes(targetSchoolId, classId, sectionId, tx);
+    const conditions = scopes
+      .filter((sc) => sc.teacherIds.length > 0)
+      .map((sc) => ({
+        student: { classId, sectionId: sc.sectionId },
+        teacherId: { in: sc.teacherIds }
+      }));
+    // No class incharge assigned -> nothing to monitor for this selection.
+    and.push({ OR: conditions.length > 0 ? conditions : [{ id: { in: [] } }] });
+  } else if (sectionId) {
+    const sec = await tx.section.findFirst({
+      where: { id: sectionId, ...(targetSchoolId ? { schoolId: targetSchoolId } : {}) },
+      select: { classId: true }
+    });
+    if (!sec) {
+      and.push({ id: { in: [] } });
+    } else {
+      const scopes = await resolveClassInchargeScopes(targetSchoolId, sec.classId, sectionId, tx);
+      const conditions = scopes
+        .filter((sc) => sc.teacherIds.length > 0)
+        .map((sc) => ({
+          student: { classId: sec.classId, sectionId: sc.sectionId },
+          teacherId: { in: sc.teacherIds }
+        }));
+      and.push({ OR: conditions.length > 0 ? conditions : [{ id: { in: [] } }] });
+    }
+  }
+
+  if (search) {
+    and.push({
+      OR: [
+        { lastMessage: { contains: search, mode: 'insensitive' } },
+        { student: { firstName: { contains: search, mode: 'insensitive' } } },
+        { student: { lastName: { contains: search, mode: 'insensitive' } } },
+        { teacher: { name: { contains: search, mode: 'insensitive' } } }
+      ]
+    });
+  }
+
+  return {
+    ...(targetSchoolId ? { schoolId: targetSchoolId } : {}),
+    ...(teacherId ? { teacherId } : {}),
+    ...(studentId ? { studentId } : {}),
+    ...(status ? { status } : {}),
+    ...(and.length > 0 ? { AND: and } : {})
+  };
+}
+
+/**
+ * Builds the full monitoring roster for a class / section filter: every student of the
+ * class / section paired with the class incharge. If the pair already has a ChatRoom the
+ * real room is used, otherwise a read-only placeholder (id prefixed "pending:") is
+ * returned so the admin still sees the student. Sorted alphabetically by student name.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {Object} options - { classId, sectionId, search, status, teacherId, studentId }
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<Object>>} room-like objects (room.hasThread tells real vs placeholder)
+ */
+export async function findAdminMonitorRoster(schoolId, options = {}, tx = prisma) {
+  const { classId, sectionId, search, status, teacherId, studentId } = options;
+  const targetSchoolId = schoolId || options.schoolId || null;
+  const schoolFilter = targetSchoolId ? { schoolId: targetSchoolId } : {};
+
+  let effectiveClassId = classId;
+  if (!effectiveClassId && sectionId) {
+    const sec = await tx.section.findFirst({ where: { id: sectionId, ...schoolFilter }, select: { classId: true } });
+    effectiveClassId = sec?.classId;
+  }
+  if (!effectiveClassId) return [];
+
+  const scopes = (await resolveClassInchargeScopes(targetSchoolId, effectiveClassId, sectionId, tx))
+    .filter((sc) => sc.teacherIds.length > 0);
+  if (scopes.length === 0) return [];
+
+  const teacherIds = [...new Set(scopes.flatMap((sc) => sc.teacherIds))];
+
+  const [students, teachers] = await Promise.all([
+    tx.student.findMany({
+      where: {
+        ...schoolFilter,
+        ...(studentId ? { id: studentId } : {}),
+        OR: scopes.map((sc) => ({ classId: effectiveClassId, sectionId: sc.sectionId }))
+      },
+      select: ROOM_INCLUDE.student.select
+    }),
+    tx.staffProfile.findMany({
+      where: { ...schoolFilter, id: { in: teacherIds } },
+      select: ROOM_INCLUDE.teacher.select
+    })
+  ]);
+
+  const teacherById = new Map(teachers.map((t) => [t.id, t]));
+  const studentById = new Map(students.map((st) => [st.id, st]));
+  // Rooms only need their own columns here: student / teacher details are already loaded.
+  const rawRooms = students.length === 0 ? [] : await tx.chatRoom.findMany({
+    where: {
+      ...schoolFilter,
+      studentId: { in: students.map((st) => st.id) },
+      teacherId: { in: teacherIds },
+      ...(status ? { status } : {})
+    }
+  });
+  const roomByPair = new Map(rawRooms.map((r) => [`${r.studentId}|${r.teacherId}`, r]));
+  const scopeBySection = new Map(scopes.map((sc) => [sc.sectionId, sc]));
+
+  const time = (e) => (e.lastMessageTime ? new Date(e.lastMessageTime).getTime() : 0);
+  const byTeacherName = (a, b) => (a.teacher.name || '').localeCompare(b.teacher.name || '', undefined, { sensitivity: 'base' });
+
+  // One row per student; every class incharge of that student's section is attached.
+  let rows = [];
+  for (const student of students) {
+    const scope = scopeBySection.get(student.sectionId || null);
+    if (!scope) continue;
+    const entries = [];
+    for (const tId of scope.teacherIds) {
+      if (teacherId && tId !== teacherId) continue;
+      const teacher = teacherById.get(tId);
+      if (!teacher) continue;
+      const existing = roomByPair.get(`${student.id}|${tId}`);
+      if (existing) {
+        entries.push({ ...existing, student: studentById.get(student.id), teacher, hasThread: true });
+      } else if (!status || status === 'active') {
+        entries.push({
+          id: `pending:${student.id}:${tId}`,
+          schoolId: targetSchoolId,
+          studentId: student.id,
+          teacherId: tId,
+          status: 'active',
+          lastMessage: null,
+          lastMessageTime: null,
+          unreadCountParent: 0,
+          unreadCountTeacher: 0,
+          createdAt: null,
+          updatedAt: null,
+          student,
+          teacher,
+          hasThread: false
+        });
+      }
+    }
+    if (entries.length === 0) continue;
+    entries.sort(byTeacherName);
+    // Default thread = the incharge with the most recent chat, else the first one.
+    const primary = [...entries].sort((a, b) => time(b) - time(a))[0];
+    rows.push({ ...primary, entries });
+  }
+
+  if (search) {
+    const q = String(search).trim().toLowerCase();
+    rows = rows.filter((row) =>
+      `${row.student.firstName} ${row.student.lastName || ''}`.toLowerCase().includes(q) ||
+      row.entries.some((e) => (e.teacher.name || '').toLowerCase().includes(q) || (e.lastMessage || '').toLowerCase().includes(q))
+    );
+  }
+
+  const nameOf = (r) => `${r.student.firstName || ''} ${r.student.lastName || ''}`.trim();
+  rows.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base' }));
+  return rows;
+}
+
+/**
  * Finds all ChatRooms for admin monitoring within tenant context.
+ * With a class / section filter only the class incharge's chats with that
+ * class / section's students are returned.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {Object} options
@@ -423,26 +642,8 @@ export async function countParentRooms(schoolId, studentIds, options = {}, tx = 
  * @returns {Promise<Array<Object>>}
  */
 export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, classId, sectionId, search, status, skip = 0, limit = 50, sort = 'lastMessageTime', order = 'desc' } = options;
-
-  const targetSchoolId = schoolId || options.schoolId || null;
-
-  const where = {
-    ...(targetSchoolId ? { schoolId: targetSchoolId } : {}),
-    ...(teacherId ? { teacherId } : {}),
-    ...(studentId ? { studentId } : {}),
-    ...(status ? { status } : {}),
-    ...((classId || sectionId) ? { student: { ...(classId ? { classId } : {}), ...(sectionId ? { sectionId } : {}) } } : {})
-  };
-
-  if (search) {
-    where.OR = [
-      { lastMessage: { contains: search, mode: 'insensitive' } },
-      { student: { firstName: { contains: search, mode: 'insensitive' } } },
-      { student: { lastName: { contains: search, mode: 'insensitive' } } },
-      { teacher: { name: { contains: search, mode: 'insensitive' } } }
-    ];
-  }
+  const { skip = 0, limit = 50, sort = 'lastMessageTime', order = 'desc' } = options;
+  const where = await buildAdminRoomsWhere(schoolId, options, tx);
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
@@ -460,7 +661,7 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
 }
 
 /**
- * Counts all ChatRooms for admin monitoring.
+ * Counts all ChatRooms for admin monitoring (same filters as findAdminRooms).
  *
  * @param {string} schoolId - Tenant UUID
  * @param {Object} options
@@ -468,27 +669,7 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
  * @returns {Promise<number>}
  */
 export async function countAdminRooms(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, classId, sectionId, search, status } = options;
-
-  const targetSchoolId = schoolId || options.schoolId || null;
-
-  const where = {
-    ...(targetSchoolId ? { schoolId: targetSchoolId } : {}),
-    ...(teacherId ? { teacherId } : {}),
-    ...(studentId ? { studentId } : {}),
-    ...(status ? { status } : {}),
-    ...((classId || sectionId) ? { student: { ...(classId ? { classId } : {}), ...(sectionId ? { sectionId } : {}) } } : {})
-  };
-
-  if (search) {
-    where.OR = [
-      { lastMessage: { contains: search, mode: 'insensitive' } },
-      { student: { firstName: { contains: search, mode: 'insensitive' } } },
-      { student: { lastName: { contains: search, mode: 'insensitive' } } },
-      { teacher: { name: { contains: search, mode: 'insensitive' } } }
-    ];
-  }
-
+  const where = await buildAdminRoomsWhere(schoolId, options, tx);
   return tx.chatRoom.count({ where });
 }
 
