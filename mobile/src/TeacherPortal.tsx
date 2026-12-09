@@ -100,6 +100,8 @@ export default function TeacherPortal({
   const [xe, pe] = useState(null);
   const [, ye] = useState([]);
   const [Te, we] = useState([]);
+  // every class/section the teacher handles (class in-charge AND subject-only), from /classes/my-classes
+  const [myUnitsAll, setMyUnitsAll] = useState<any[]>([]);
   const [Ce, Se] = useState(false);
   const [Ae, Ie] = useState([
     {
@@ -163,7 +165,7 @@ export default function TeacherPortal({
   const [kr, Dr] = useState(false);
   const [Vr, Er] = useState({});
   const [Nr, Or] = useState({});
-  const [, Lr] = useState(true);
+  const [ttIsClassTeacher, Lr] = useState(true);
   const [_r, Gr] = useState(false);
   const [Jr, Yr] = useState('My_Subject_Timetable');
   const [Xr, eo] = useState({
@@ -208,6 +210,9 @@ export default function TeacherPortal({
   const [Va, Ea] = useState(false);
   const [Na, Oa] = useState(false);
   const [La, $a] = useState(null);
+  const [editHwAttachment, setEditHwAttachment] = useState<any>(null);
+  const formatRollNumber = (val: any) =>
+    val !== null && val !== undefined && String(val).trim() !== '' ? String(val).trim() : 'N/A';
   const [Ga, qa] = useState(null);
   const [Ya, Qa] = useState(false);
   const [ei, ti] = useState({
@@ -501,6 +506,11 @@ export default function TeacherPortal({
   const [ad, id] = useState([]);
   const [sd, dd] = useState([]);
   const [ud, xd] = useState('');
+  const [leaveClassInfo, setLeaveClassInfo] = useState<any[]>([]);
+  const [leaveClassFilter, setLeaveClassFilter] = useState<string>('ALL');
+  const [editingLeave, setEditingLeave] = useState<any>(null);
+  const [customLeaveType, setCustomLeaveType] = useState<string>('');
+  const [deletingLeaveId, setDeletingLeaveId] = useState<string | null>(null);
   const [gd, yd] = useState(null);
   const [Td, wd] = useState(false);
   const [Cd, Sd] = useState(false);
@@ -516,26 +526,28 @@ export default function TeacherPortal({
   const [Nd, Od] = useState(false);
   var Wd = (function () {
     var e = async () => {
-      if (f)
-        try {
-          var e = await f.pickFile({
-            type: 'all',
+      if (!f || 'function' != typeof f.pickFile) {
+        Alert.alert('Unavailable', 'File picker is not available on this device.');
+        return;
+      }
+      try {
+        var picked = await f.pickFile({
+          type: 'all',
+        });
+        if (picked && picked.name) {
+          Dd({
+            name: picked.name,
+            size: picked.size || 'Attached',
+            uri: picked.uri,
+            type: picked.type || 'application/octet-stream',
           });
-          if (e && e.name)
-            return (
-              Dd({
-                name: e.name,
-                size: e.size || '1.5 MB',
-                uri: e.uri,
-              }),
-              void showToast(`Attached: ${e.name}`)
-            );
-        } catch (e) { }
-      Dd({
-        name: 'Medical_Certificate.pdf',
-        size: '1.2 MB',
-      }),
-        showToast('Attached: Medical_Certificate.pdf');
+          showToast(`Attached: ${picked.name}`);
+        }
+      } catch (err: any) {
+        if ('CANCELLED' !== err?.code) {
+          Alert.alert('Attachment Error', err?.message || 'Could not select supporting document.');
+        }
+      }
     };
     return function () {
       return e.apply(this, arguments);
@@ -764,6 +776,164 @@ export default function TeacherPortal({
   const [jh, Ch] = useState(false);
   const [vh, Ah] = useState('upcoming');
   const [Dh, Mh] = useState([]);
+  // ---- PTM (website parity) ----
+  // view filter: 'mine' = own meetings across classes, else a scope unit id
+  const [ptmViewKey, setPtmViewKey] = useState<string>('mine');
+  // booking class (only classes where teacher is class incharge)
+  const [ptmBookKey, setPtmBookKey] = useState<string | null>(null);
+  const [ptmBookStudents, setPtmBookStudents] = useState<any[]>([]);
+  const [ptmDetail, setPtmDetail] = useState<any>(null);
+  const ptmInchargeUnits = scopeUnits.filter((u: any) => Boolean(u?.isClassTeacher));
+  const ptmBookUnit: any = ptmInchargeUnits.find((u: any) => u.id === ptmBookKey) || ptmInchargeUnits[0] || null;
+  const ptmViewUnit: any = ptmViewKey === 'mine' ? null : scopeUnits.find((u: any) => u.id === ptmViewKey) || null;
+  const ptmViewSubjectOnly = Boolean(ptmViewUnit) && !ptmViewUnit.isClassTeacher;
+  const ptmShowViewFilter = scopeUnits.length > 1 || scopeUnits.some((u: any) => !u?.isClassTeacher);
+  // subject-only teachers cannot book; if scope is unknown (empty) keep the old behaviour
+  const ptmCanBook = scopeUnits.length === 0 || ptmInchargeUnits.length > 0;
+  const ptmUnitLabel = (u: any) => u?.label || `${u?.className || u?.name || 'Class'}${u?.sectionName ? ` - ${u.sectionName}` : ''}`;
+  const ptmFmtTime = (t: any) => {
+    if (!t || typeof t !== 'string') return '';
+    if (/am|pm/i.test(t)) return t;
+    const [h, m] = t.split(':');
+    const hh = parseInt(h, 10);
+    if (Number.isNaN(hh)) return t;
+    return `${String(hh % 12 || 12).padStart(2, '0')}:${m || '00'} ${hh >= 12 ? 'PM' : 'AM'}`;
+  };
+  // ============ 4a / 4b: multi-class scope helpers ============
+  const unitIsIncharge = (u: any) => {
+    const f = u?.rawSection?.isClassTeacher;
+    return typeof f === 'boolean' ? f : Boolean(u?.rawClass?.isClassTeacher);
+  };
+  // true / false when the backend says, undefined when unknown
+  const unitMarkFlag = (u: any) => {
+    if (!u) return undefined;
+    if (u.rawSection) {
+      return typeof u.rawSection.canMarkAttendance === 'boolean' ? u.rawSection.canMarkAttendance : u.rawClass?.canMarkAttendance;
+    }
+    return u.rawClass?.canMarkAttendance;
+  };
+  const attUnit: any =
+    myUnitsAll.find((u: any) => u.classId === de && (u.sectionId || null) === (xe || null)) ||
+    myUnitsAll.find((u: any) => u.classId === de) ||
+    null;
+  // Subject-only teachers are view-only for attendance (same rule as the website)
+  const attViewOnly =
+    myUnitsAll.length > 0 &&
+    (!attUnit || unitMarkFlag(attUnit) === false || (!unitIsIncharge(attUnit) && unitMarkFlag(attUnit) !== true));
+  const attPrevRef = useRef<any>(null);
+  const attSelectUnit = (u: any) => {
+    if (!attPrevRef.current) attPrevRef.current = { classId: de, sectionId: xe, label: ie };
+    ce(u.classId);
+    pe(u.sectionId || null);
+    le(u.label);
+    Da((t: any) => ({ ...t, classId: u.classId, className: u.label }));
+    Rm(u.classId, u.sectionId || null);
+  };
+  // leaving Attendance restores the class-teacher class so Class Dashboard stays class-teacher-only
+  useEffect(() => {
+    if (H !== 'Attendance' && attPrevRef.current) {
+      const p0 = attPrevRef.current;
+      attPrevRef.current = null;
+      ce(p0.classId);
+      pe(p0.sectionId || null);
+      le(p0.label);
+      Da((t: any) => ({ ...t, classId: p0.classId, className: p0.label }));
+      if (p0.classId) Rm(p0.classId, p0.sectionId || null);
+    }
+  }, [H]);
+
+  // ---- Timetable: teachers who are class teacher of several sections ----
+  const [ttUnits, setTtUnits] = useState<any[]>([]);
+  const [ttByUnit, setTtByUnit] = useState<any>({});
+  const [ttUnitKey, setTtUnitKey] = useState<string>('');
+  const ttSetFromSchedule = (q0: any) => {
+    const rawUnits = Array.isArray(q0?.classUnits) ? q0.classUnits : [];
+    if (rawUnits.length > 0) {
+      setTtUnits(rawUnits);
+      setTtByUnit(q0.classSchedulesByUnit || {});
+      return;
+    }
+    const sections = Array.isArray(q0?.headedSections) ? q0.headedSections : [];
+    const units = sections.map((x: any, idx: number) => ({
+      key: `${x.classId}:${x.sectionId || 'all'}`,
+      label: x.label,
+      isPrimary: idx === 0,
+    }));
+    const map: any = {};
+    sections.forEach((x: any) => {
+      map[`${x.classId}:${x.sectionId || 'all'}`] = x.classSchedule || {};
+    });
+    setTtUnits(units);
+    setTtByUnit(map);
+  };
+  const ttActiveKey =
+    ttUnits.length < 2
+      ? null
+      : ttUnitKey === 'all' || ttUnits.some((u: any) => u.key === ttUnitKey)
+        ? ttUnitKey
+        : (ttUnits.find((u: any) => u.isPrimary) || ttUnits[0]).key;
+  useEffect(() => {
+    if (!ttIsClassTeacher && Br === 'class') vr('subject');
+  }, [ttIsClassTeacher, Br]);
+
+  // ---- Chat: class / section selector ----
+  const [chatUnitKey, setChatUnitKey] = useState<string>('');
+  const [chatStudents, setChatStudents] = useState<any[]>([]);
+  const chatUnit: any =
+    myUnitsAll.find((u: any) => u.key === chatUnitKey) ||
+    myUnitsAll.find((u: any) => unitIsIncharge(u)) ||
+    myUnitsAll[0] ||
+    null;
+  useEffect(() => {
+    if ('Messages' !== q || !chatUnit?.classId) {
+      setChatStudents([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const sec = chatUnit.sectionId ? `&sectionId=${chatUnit.sectionId}` : '';
+        const res = await apiFetch(`/api/v1/students?limit=200&classId=${chatUnit.classId}${sec}`);
+        const list = toArr(res).map((t: any, i: number) => {
+          const nm = t.name || `${t.firstName || ''} ${t.lastName || ''}`.trim() || `Student ${i + 1}`;
+          const parts = nm.split(' ');
+          return {
+            ...t,
+            id: t.id,
+            name: nm,
+            admissionNo: t.admissionNumber || t.admissionNo || '',
+            initials: ((parts[0]?.[0] || 'S') + (parts[1]?.[0] || '')).toUpperCase().slice(0, 2),
+            classId: t.classId || t.class?.id || chatUnit.classId,
+            sectionId: t.sectionId || t.section?.id || chatUnit.sectionId || '',
+            parentName: t.parentName || t.customData?.parentName || 'Parent',
+          };
+        });
+        if (!cancelled) setChatStudents(list);
+      } catch (err) {
+        if (!cancelled) setChatStudents([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [q, chatUnit?.key]);
+  const ptmChip = (key: string, label: string, active: boolean, onPress: () => void) => (
+    <TouchableOpacity
+      key={key}
+      onPress={onPress}
+      style={{
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginRight: 8,
+        borderColor: active ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#334155' : '#E2E8F0'),
+        backgroundColor: active ? (fl ? 'rgba(216,180,210,0.15)' : '#F5EBF3') : 'transparent',
+      }}
+    >
+      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#CBD5E1' : '#475569') }}>{label}</Text>
+    </TouchableOpacity>
+  );
   const [Eh, zh] = useState(false);
   const [Oh, Wh] = useState(false);
   const [$h, Uh] = useState({
@@ -790,6 +960,7 @@ export default function TeacherPortal({
   const [Du, Mu] = useState('');
   const [Eu, zu] = useState(false);
   const [Ou, Wu] = useState([]);
+  const chatChannels = chatUnit ? Ou.filter((ch: any) => !ch.classId || ch.classId === chatUnit.classId) : Ou;
   const [$u, Uu] = useState([]);
   const [qu, Ku] = useState(false);
   const [Qu, Zu] = useState(false);
@@ -838,6 +1009,40 @@ export default function TeacherPortal({
     name: '',
     targetClass: 'class',
   });
+  const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+  const [editingChatMsg, setEditingChatMsg] = useState<{ id: string; text: string } | null>(null);
+  const [savingChatEdit, setSavingChatEdit] = useState(false);
+  const [chatDeleteModalMsg, setChatDeleteModalMsg] = useState<any>(null);
+  const [deletingChatMsg, setDeletingChatMsg] = useState(false);
+  const isTeacherAdminRole = ['admin', 'school_admin', 'super_admin'].includes(
+    String(currentUser?.role || '').toLowerCase()
+  );
+  const chatChannelClassOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: { id: string; name: string }[] = [];
+    (myUnitsAll || []).forEach((u: any) => {
+      if (u?.classId && !seen.has(u.classId)) {
+        seen.add(u.classId);
+        opts.push({ id: u.classId, name: u.className || u.label || 'Class' });
+      }
+    });
+    if (opts.length === 0 && de) {
+      opts.push({ id: de, name: ie || 'My Assigned Class' });
+    }
+    return opts;
+  }, [myUnitsAll, de, ie]);
+  const isActualChatSender = (msg: any) =>
+    msg?.senderId ? msg.senderId === userId : 'Teacher' === msg?.sender;
+  const canEditChatMsg = (msg: any) => {
+    if (!msg || msg.deleted || msg.isDeletedForEveryone) return false;
+    if (!isActualChatSender(msg)) return false;
+    if (msg.mediaType || msg.mediaUrl) return false;
+    if (!String(msg.text || '').trim()) return false;
+    if (!msg.id || String(msg.id).startsWith('msg_')) return false;
+    if (!msg.createdAt) return false;
+    const ageMs = Date.now() - new Date(msg.createdAt).getTime();
+    return ageMs >= -60000 && ageMs <= MESSAGE_EDIT_WINDOW_MS;
+  };
   const [op, ap] = useState(null);
   var ip = useRef({
     showNotificationCenterModal: false,
@@ -1406,6 +1611,7 @@ export default function TeacherPortal({
             ]),
             Ie(C);
           var I = v(b);
+          setMyUnitsAll(I);
           // Class Dashboard / Performance are for CLASS TEACHERS only: keep just the in-charge sections.
           var inCh = I.filter((u) => {
             var secFlag = u.rawSection?.isClassTeacher;
@@ -1513,7 +1719,8 @@ export default function TeacherPortal({
           q &&
             (Lr(Boolean(q.isClassTeacher)),
               q.classSchedule && Er(q.classSchedule),
-              q.subjectSchedule && Or(q.subjectSchedule));
+              q.subjectSchedule && Or(q.subjectSchedule),
+              ttSetFromSchedule(q));
         } catch (e) { }
         try {
           var K = await apiFetch('/api/v1/notices?limit=100'),
@@ -1552,15 +1759,17 @@ export default function TeacherPortal({
           } catch (e) { }
         }
         try {
-          var ae = await apiFetch('/api/v1/staff/me/class-leaves?limit=100');
+          var ae = await apiFetch('/api/v1/staff/me/class-leaves?limit=500');
           ae && ae.success && Array.isArray(ae.data)
             ? (dd(ae.data),
+              setLeaveClassInfo(Array.isArray(ae.classes) ? ae.classes : []),
               Array.isArray(ae.classes) &&
               ae.classes.length > 0 &&
-              xd(ae.classes.map((e) => e.name).join(', ')))
-            : dd(toArr(ae));
+              xd(ae.classes.map((e) => (e.sectionName ? `${e.name} - ${e.sectionName}` : e.name)).join(', ')))
+            : (dd(toArr(ae)), setLeaveClassInfo([]));
         } catch (e) {
           dd([]);
+          setLeaveClassInfo([]);
         }
         try {
           var ie = await apiFetch('/api/v1/academic-resources?limit=100');
@@ -1948,7 +2157,7 @@ export default function TeacherPortal({
       if (scopeUnits.length > 0) {
         return scopeUnits.map((u: any) => {
           const baseName = `${u.className || u.label || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`;
-          const roleTag = `${u.isClassTeacher ? ' (Class Teacher)' : ''}${u.canEnterMarks ? ' (Subject Teacher)' : ''}`;
+          const roleTag = u.isClassTeacher ? ' (Class Teacher)' : u.canEnterMarks ? ' (Subject Teacher)' : '';
           const fullLabel = u.label || `${baseName}${roleTag}`;
           return {
             id: u.id,
@@ -2224,6 +2433,28 @@ export default function TeacherPortal({
       });
     }, [layoutCols, totalCfg, us, gs, Ts, Xm, as?.totalMarks]),
     useEffect(() => {
+      if (layoutCols || Gm.length === 0) return;
+      ds((prev: any) => {
+        const next = { ...prev };
+        Xm.forEach((st: any) => {
+          if (gs[st.id] || Ts[st.id]) return;
+          const comps = us[st.id];
+          if (!comps || Object.keys(comps).length === 0) return;
+          let sum = 0;
+          let hasAny = false;
+          Gm.forEach((c: any) => {
+            const v = comps[c.key];
+            if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
+              sum += Number(v);
+              hasAny = true;
+            }
+          });
+          next[st.id] = hasAny ? sum : '';
+        });
+        return next;
+      });
+    }, [layoutCols, Gm, us, gs, Ts, Xm]),
+    useEffect(() => {
       apiFetch('/api/v1/attendance/settings')
         .then((e) => {
           var t = e?.data || e;
@@ -2405,6 +2636,7 @@ export default function TeacherPortal({
       }
     }, [Zt, at, Nm]);
   var rg = (e, t) => {
+    if (attViewOnly) return;
     xt((r) => ({
       ...r,
       [e]: t,
@@ -2412,6 +2644,7 @@ export default function TeacherPortal({
       _t((t) => (t.includes(e) ? t : [...t, e]));
   },
     og = (e) => {
+      if (attViewOnly) return;
       var t = e || [];
       if (t.length > 0 && t.every((e) => Ut.includes(e.id))) {
         var r = new Set(t.map((e) => e.id));
@@ -2444,6 +2677,7 @@ export default function TeacherPortal({
       }
     },
     ag = (e) => {
+      if (attViewOnly) return;
       0 !== Ut.length &&
         (xt((t) => {
           var r = {
@@ -2460,6 +2694,10 @@ export default function TeacherPortal({
     },
     ig = (function () {
       var e = async () => {
+        if (attViewOnly) {
+          Alert.alert('View only', 'You are a subject teacher for this class. Only the class teacher can mark attendance.');
+          return;
+        }
         if (!gt)
           if (de) {
             var e = Nm.filter((e) => !!ut[e.id]);
@@ -2720,7 +2958,9 @@ export default function TeacherPortal({
         remarks: e.remarks || '',
         attachments: Array.isArray(e.attachments) ? e.attachments : [],
         attachmentUrl: e.attachmentUrl || e.attachments?.[0]?.url || '',
+        canEdit: false !== e.access?.canEdit,
       }),
+        setEditHwAttachment(null),
         So(true);
     },
     ug = (function () {
@@ -2730,20 +2970,45 @@ export default function TeacherPortal({
             Ho(true);
             try {
               var e = Ae.find((e) => e.id === ei.classId),
-                r = Me.find((e) => e.id === ei.subjectId),
-                o = {
-                  title: ei.title.trim(),
-                  description: ei.description.trim() || null,
-                  classId: ei.classId,
-                  subjectId: ei.subjectId,
-                  dueDate: F(ei.dueDate),
-                  maxMarks: Number(ei.maxMarks) || 100,
-                  remarks: ei.remarks.trim() || '',
-                  // keep the existing attachment(s) - editing text fields must not drop the file
-                  ...(Array.isArray((ei as any).attachments) && (ei as any).attachments.length > 0
-                    ? { attachments: (ei as any).attachments, attachmentUrl: (ei as any).attachmentUrl || (ei as any).attachments[0]?.url }
-                    : {}),
-                },
+                r = Me.find((e) => e.id === ei.subjectId);
+              let finalAttachments = Array.isArray((ei as any).attachments) ? [...(ei as any).attachments] : [];
+              let finalAttachmentUrl: string | null = (ei as any).attachmentUrl || finalAttachments[0]?.url || null;
+              if (editHwAttachment?.uri) {
+                try {
+                  const uploaded = await uploadFile({
+                    uri: editHwAttachment.uri,
+                    name: editHwAttachment.name,
+                    type: editHwAttachment.type,
+                  });
+                  if (uploaded?.url || uploaded?.fileUrl) {
+                    const upUrl = uploaded.url || uploaded.fileUrl;
+                    finalAttachmentUrl = upUrl;
+                    finalAttachments = [
+                      {
+                        name: uploaded.name || editHwAttachment.name,
+                        url: upUrl,
+                        size: uploaded.size || editHwAttachment.size,
+                        mimeType: editHwAttachment.type,
+                      },
+                    ];
+                  }
+                } catch (upErr: any) {
+                  Alert.alert('Upload Failed', upErr?.message || 'Could not upload new attachment.');
+                  Ho(false);
+                  return;
+                }
+              }
+              var o: any = {
+                title: ei.title.trim(),
+                description: ei.description.trim() || null,
+                classId: ei.classId,
+                subjectId: ei.subjectId,
+                dueDate: F(ei.dueDate),
+                maxMarks: Number(ei.maxMarks) || 100,
+                remarks: ei.remarks.trim() || '',
+                attachments: finalAttachments,
+                attachmentUrl: finalAttachmentUrl,
+              },
                 a = await apiFetch(`/api/v1/homework/${ei.id}`, {
                   method: 'PUT',
                   body: JSON.stringify(o),
@@ -2755,12 +3020,25 @@ export default function TeacherPortal({
                     ? {
                       ...t,
                       ...i,
+                      attachments: i?.attachments ?? finalAttachments,
+                      attachmentUrl: i?.attachmentUrl ?? finalAttachmentUrl,
                       className: (e ? e.name : t.className) || 'Class 10',
                       subjectName: (r ? r.name : t.subjectName) || 'tamil',
                     }
                     : t
                 )
               ),
+                Jo((prev: any) =>
+                  prev && prev.id === ei.id
+                    ? {
+                      ...prev,
+                      ...i,
+                      attachments: i?.attachments ?? finalAttachments,
+                      attachmentUrl: i?.attachmentUrl ?? finalAttachmentUrl,
+                    }
+                    : prev
+                ),
+                setEditHwAttachment(null),
                 So(false),
                 showToast('Homework updated successfully!');
             } catch (e) {
@@ -2792,6 +3070,8 @@ export default function TeacherPortal({
                   method: 'DELETE',
                 }),
                   ao((t) => t.filter((t) => t.id !== e)),
+                  Co && ei.id === e && (So(false), setEditHwAttachment(null)),
+                  Ko?.id === e && (Po(false), Jo(null), ha(null)),
                   showToast('Homework deleted successfully.');
               } catch (e) {
                 Alert.alert('Could Not Delete', e?.message || 'Failed to delete homework.');
@@ -2910,6 +3190,7 @@ export default function TeacherPortal({
                 'Student Name': e.studentName || e.name || `Student ${r + 1}`,
                 'Admission Number':
                   e.admissionNumber || e.admissionNo || `ADM-${String(r + 1).padStart(3, '0')}`,
+                'Roll Number': formatRollNumber(e.rollNumber),
                 'Status (Read Only)': e.status || 'Completed',
                 Grade: e.grade || '',
                 Feedback: e.feedback || '',
@@ -2919,6 +3200,7 @@ export default function TeacherPortal({
                   'Homework Title': 'Mathematics Chapter 5 Assignment',
                   'Student Name': 'Rahul Sharma',
                   'Admission Number': 'ADM1001',
+                  'Roll Number': '1',
                   'Status (Read Only)': 'Completed',
                   Grade: 'A',
                   Feedback: 'Great effort and accurate calculations.',
@@ -2927,6 +3209,7 @@ export default function TeacherPortal({
                   'Homework Title': 'Mathematics Chapter 5 Assignment',
                   'Student Name': 'Priya Patel',
                   'Admission Number': 'ADM1002',
+                  'Roll Number': '2',
                   'Status (Read Only)': 'Completed',
                   Grade: 'B+',
                   Feedback: 'Good work, review question 4.',
@@ -2935,6 +3218,7 @@ export default function TeacherPortal({
                   'Homework Title': 'Mathematics Chapter 5 Assignment',
                   'Student Name': 'Dhanush D',
                   'Admission Number': 'AMD003',
+                  'Roll Number': '3',
                   'Status (Read Only)': 'Completed',
                   Grade: 'A',
                   Feedback: 'Well structured and clearly written.',
@@ -2943,7 +3227,7 @@ export default function TeacherPortal({
           var a = `${(e?.title || 'Homework')
             .replace(/[^a-zA-Z0-9_-]/g, '_')
             .replace(/__+/g, '_')}_Evaluation_Template`,
-            i = await P(a, 'Evaluations', o, [28, 22, 18, 18, 10, 34]);
+            i = await P(a, 'Evaluations', o, [28, 22, 18, 12, 18, 10, 34]);
           i &&
             Alert.alert(
               'Downloaded to Phone Storage',
@@ -3019,8 +3303,11 @@ export default function TeacherPortal({
             type: 'all',
           });
           if (e && e.name) {
-            if (!/\.(pdf|jpe?g|png|webp)$/i.test(e.name)) {
-              Alert.alert('Unsupported File Type', 'Allowed: PDF, JPG, PNG, WEBP.');
+            if (!/\.(pdf|jpe?g|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i.test(e.name)) {
+              Alert.alert(
+                'Unsupported File Type',
+                'Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.'
+              );
               return;
             }
             const bytes = Number(e.size);
@@ -3251,7 +3538,7 @@ export default function TeacherPortal({
               'Student Name': e.studentName || e.name || `Student ${t + 1}`,
               'Admission Number':
                 e.admissionNumber || e.admissionNo || `ADM-${String(t + 1).padStart(3, '0')}`,
-              'Roll No': e.rollNumber || String(t + 1),
+              'Roll Number': formatRollNumber(e.rollNumber),
               Status: e.status || 'Pending',
               Grade: e.grade || '-',
               Marks: e.marks ?? '-',
@@ -3415,6 +3702,15 @@ export default function TeacherPortal({
     },
     noticeUnitKeyOf = (u: any) => `${u?.classId || ''}:${u?.sectionId || ''}`,
     noticeUnits: any[] = (Array.isArray(Te) ? Te : []).filter((u: any) => u && u.classId),
+    noticeViewUnits: any[] = ((Array.isArray(myUnitsAll) && myUnitsAll.length > 0 ? myUnitsAll : Te) || []).filter(
+      (u: any) => u && u.classId
+    ),
+    canManageNotice = (n: any) =>
+      noticeUnits.some(
+        (u: any) =>
+          u.classId === (n?.classId || n?.class?.id) &&
+          (!u.sectionId || !n?.sectionId || u.sectionId === (n.sectionId || n.section?.id))
+      ),
     selectedNoticeUnit: any = noticeUnits.find((u: any) => noticeUnitKeyOf(u) === noticeUnitKey) || null,
     noticeMatchesFilter = (n: any) => {
       if ('all' === noticeFilterUnitKey) return true;
@@ -3937,15 +4233,17 @@ export default function TeacherPortal({
             } catch (e) { }
           }
           try {
-            var a = await apiFetch('/api/v1/staff/me/class-leaves?limit=100');
+            var a = await apiFetch('/api/v1/staff/me/class-leaves?limit=500');
             a && a.success && Array.isArray(a.data)
               ? (dd(a.data),
+                setLeaveClassInfo(Array.isArray(a.classes) ? a.classes : []),
                 Array.isArray(a.classes) &&
                 a.classes.length > 0 &&
-                xd(a.classes.map((e) => e.name).join(', ')))
-              : dd(toArr(a));
+                xd(a.classes.map((e) => (e.sectionName ? `${e.name} - ${e.sectionName}` : e.name)).join(', ')))
+              : (dd(toArr(a)), setLeaveClassInfo([]));
           } catch (e) {
             dd([]);
+            setLeaveClassInfo([]);
           }
         };
         return function () {
@@ -3955,6 +4253,46 @@ export default function TeacherPortal({
       e();
     }
   }, [q, apiFetch, toArr]);
+  const LEAVE_TYPES_LIST = ['Annual Leave', 'Sick Leave', 'Maternity Leave', 'Paternity Leave', 'Casual Leave', 'Others'];
+  const handleOpenEditLeave = (leave: any) => {
+    setEditingLeave(leave);
+    const rawType = leave.leaveType || 'Annual Leave';
+    const isStd = LEAVE_TYPES_LIST.includes(rawType);
+    Ed({
+      leaveType: isStd ? rawType : 'Others',
+      startDate: leave.startDate ? String(leave.startDate).slice(0, 10) : A(),
+      endDate: leave.endDate ? String(leave.endDate).slice(0, 10) : A(),
+      reason: leave.reason || '',
+    });
+    setCustomLeaveType(isStd ? '' : rawType);
+    Dd(null);
+    wd(true);
+  };
+  const handleDeleteMyLeave = (leave: any) => {
+    Alert.alert(
+      'Delete Leave Request',
+      'Are you sure you want to delete this pending leave request?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingLeaveId(leave.id);
+            try {
+              await apiFetch(`/api/v1/staff/me/leaves/${leave.id}`, { method: 'DELETE' });
+              id((prev: any[]) => prev.filter((item: any) => item.id !== leave.id));
+              showToast('Leave request deleted successfully!');
+            } catch (err: any) {
+              Alert.alert('Delete Failed', err?.message || 'Failed to delete leave request.');
+            } finally {
+              setDeletingLeaveId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
   var Pg = (function () {
     var e = async (e, r) => {
       yd(e);
@@ -4008,66 +4346,89 @@ export default function TeacherPortal({
   })(),
     Vg = (function () {
       var e = async () => {
-        if (Vd.reason.trim()) {
-          if (Vd.startDate && Vd.endDate) {
-            Sd(true);
-            try {
-              var e = {
-                leaveType: Vd.leaveType,
-                customLeaveType: 'Others' === Vd.leaveType ? Vd.reason : undefined,
-                startDate: F(Vd.startDate),
-                endDate: F(Vd.endDate),
-                reason: Vd.reason.trim(),
-              };
-              kd &&
-                (e.supportingDoc = {
-                  name: kd.name,
-                  size: kd.size || '1.0 MB',
-                  url: kd.uri || '',
-                });
-              var r = null;
+        if (!Vd.reason.trim()) {
+          Alert.alert('Required', 'Please enter a reason for leave.');
+          return;
+        }
+        if (!Vd.startDate || !Vd.endDate) {
+          Alert.alert('Required', 'Please select start and end dates.');
+          return;
+        }
+        if (F(Vd.endDate) < F(Vd.startDate)) {
+          Alert.alert('Invalid Dates', 'End date must be on or after the start date.');
+          return;
+        }
+        Sd(true);
+        try {
+          var payload: any = {
+            leaveType: Vd.leaveType,
+            customLeaveType: 'Others' === Vd.leaveType ? (customLeaveType.trim() || Vd.reason.trim()) : undefined,
+            startDate: F(Vd.startDate),
+            endDate: F(Vd.endDate),
+            reason: Vd.reason.trim(),
+          };
+          if (kd) {
+            let docUrl = kd.uri || '';
+            if (docUrl && !String(docUrl).startsWith('http')) {
               try {
-                var o = await apiFetch('/api/v1/staff/me/leaves', {
-                  method: 'POST',
-                  body: JSON.stringify(e),
-                });
-                r = o?.data ?? o;
-              } catch (o) {
-                try {
-                  var a = await apiFetch('/api/v1/leaves', {
-                    method: 'POST',
-                    body: JSON.stringify(e),
-                  });
-                  r = a?.data ?? a;
-                } catch (t) {
-                  r = {
-                    id: `lv_${Date.now()}`,
-                    leaveType: Vd.leaveType,
-                    startDate: F(Vd.startDate),
-                    endDate: F(Vd.endDate),
-                    reason: Vd.reason.trim(),
-                    status: 'Pending',
-                    supportingDoc: e.supportingDoc,
-                  };
-                }
-              }
-              r && id((e) => [r, ...e]),
-                wd(false),
-                Ed({
-                  leaveType: 'Annual Leave',
-                  startDate: A(),
-                  endDate: A(),
-                  reason: '',
-                }),
-                Dd(null),
-                showToast('Leave request submitted successfully!');
-            } catch (e) {
-              Alert.alert('Request Failed', e?.message || 'Could not submit leave application.');
-            } finally {
-              Sd(false);
+                const up = await uploadFile({ uri: docUrl, name: kd.name, type: kd.type });
+                docUrl = up?.url || up?.fileUrl || docUrl;
+              } catch { }
             }
-          } else Alert.alert('Required', 'Please select start and end dates.');
-        } else Alert.alert('Required', 'Please enter a reason for leave.');
+            payload.supportingDoc = {
+              name: kd.name,
+              size: kd.size || '1.0 MB',
+              url: docUrl,
+            };
+          }
+          if (editingLeave?.id) {
+            var updRes = await apiFetch(`/api/v1/staff/me/leaves/${editingLeave.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify(payload),
+            });
+            var updatedLeave = updRes?.data ?? updRes;
+            if (updatedLeave) {
+              id((prev: any[]) => prev.map((x: any) => (x.id === editingLeave.id ? updatedLeave : x)));
+            }
+            showToast('Leave request updated successfully!');
+          } else {
+            var savedLeave: any = null;
+            try {
+              var o = await apiFetch('/api/v1/staff/me/leaves', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+              });
+              savedLeave = o?.data ?? o;
+            } catch {
+              var a = await apiFetch('/api/v1/leaves', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+              });
+              savedLeave = a?.data ?? a;
+            }
+            if (savedLeave) {
+              id((e: any[]) => [savedLeave, ...e]);
+            }
+            showToast('Leave request submitted successfully!');
+          }
+          wd(false);
+          setEditingLeave(null);
+          setCustomLeaveType('');
+          Ed({
+            leaveType: 'Annual Leave',
+            startDate: A(),
+            endDate: A(),
+            reason: '',
+          });
+          Dd(null);
+        } catch (err: any) {
+          Alert.alert(
+            editingLeave ? 'Update Failed' : 'Request Failed',
+            err?.message || (editingLeave ? 'Could not update leave application.' : 'Could not submit leave application.')
+          );
+        } finally {
+          Sd(false);
+        }
       };
       return function () {
         return e.apply(this, arguments);
@@ -4386,17 +4747,27 @@ export default function TeacherPortal({
             try {
               const resolvedClassId = e.classId || e.id;
               const resolvedSectionId = hh.sectionId || e.sectionId || (w(xe) ? xe : undefined);
+              let finalFileUrl = hh.url.trim();
+              if (!finalFileUrl && nh?.uri) {
+                if (String(nh.uri).startsWith('http')) {
+                  finalFileUrl = nh.uri;
+                } else {
+                  const up = await uploadFile({ uri: nh.uri, name: nh.name, type: nh.type });
+                  finalFileUrl = up?.url || up?.fileUrl || '';
+                }
+              }
+              if (!finalFileUrl) {
+                Alert.alert('File Required', 'Please upload a valid resource file or enter a valid URL.');
+                ah(false);
+                return;
+              }
               var o: any = {
                 title: hh.title.trim(),
                 classId: resolvedClassId,
                 ...(resolvedSectionId ? { sectionId: resolvedSectionId } : {}),
                 subjectId: r?.id || null,
                 type: (hh.type || 'document').toLowerCase(),
-                fileUrl:
-                  hh.url.trim() ||
-                  (nh
-                    ? `https://school-trio.storage/resources/${nh.name}`
-                    : 'https://school-trio-final-frontend.vercel.app/resources'),
+                fileUrl: finalFileUrl,
                 description: hh.description.trim() || null,
               },
                 a = await apiFetch('/api/v1/academic-resources', {
@@ -4470,7 +4841,7 @@ export default function TeacherPortal({
           if ($h.date) {
             Wh(true);
             try {
-              var e = Nm.find((e) => e.id === $h.studentId),
+              var e = (ptmBookUnit ? ptmBookStudents : Nm).find((e) => e.id === $h.studentId),
                 r = parseInt($h.hour || '10', 10);
               'PM' === $h.period && 12 !== r && (r += 12),
                 'AM' === $h.period && 12 === r && (r = 0);
@@ -4478,8 +4849,8 @@ export default function TeacherPortal({
                 a = `${$h.hour || '10'}:${$h.minute || '00'} ${$h.period || 'AM'}`,
                 i = {
                   studentId: $h.studentId,
-                  classId: e?.classId || de,
-                  ...(e?.sectionId ? { sectionId: e.sectionId } : {}),
+                  classId: ptmBookUnit?.classId || e?.classId || de,
+                  ...((ptmBookUnit?.sectionId || e?.sectionId) ? { sectionId: ptmBookUnit?.sectionId || e?.sectionId } : {}),
                   date: F($h.date),
                   time: o,
                   timeSlot: a,
@@ -4567,6 +4938,28 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
+    ptmDeleteMeeting = (m) => {
+      Alert.alert(
+        'Delete Meeting',
+        `Permanently delete the meeting for ${m?.studentName || 'this student'}? This cannot be undone.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await apiFetch(`/api/v1/ptm/${encodeURIComponent(m.id)}/permanent`, { method: 'DELETE' });
+                Mh((list) => list.filter((x) => x.id !== m.id));
+                showToast('Meeting deleted');
+              } catch (err) {
+                Alert.alert('Delete Failed', err?.message || 'Could not delete meeting.');
+              }
+            },
+          },
+        ]
+      );
+    },
     Hg = (e) => {
       switch ((e || '').toLowerCase()) {
         case 'confirmed':
@@ -4600,27 +4993,45 @@ export default function TeacherPortal({
       }
     };
   useEffect(() => {
-    if ('PTM Scheduler' === q) {
-      var e = (function () {
-        var e = async () => {
-          try {
-            var e = await apiFetch('/api/v1/ptm/teacher?limit=100'),
-              r = toArr(e);
-            Mh(r);
-          } catch (e) {
-            try {
-              var o = await apiFetch('/api/v1/ptm?limit=100');
-              Mh(toArr(o));
-            } catch (e) { }
-          }
-        };
-        return function () {
-          return e.apply(this, arguments);
-        };
-      })();
-      e();
+    if ('PTM Scheduler' !== q) return;
+    // 'mine' -> own meetings across all classes; a class -> meetings of that class/section
+    const unit: any = ptmViewKey === 'mine' ? null : scopeUnits.find((u: any) => u.id === ptmViewKey);
+    const filter = unit?.classId ? `&classId=${unit.classId}${unit.sectionId ? `&sectionId=${unit.sectionId}` : ''}` : '';
+    (async () => {
+      try {
+        Mh(toArr(await apiFetch(`/api/v1/ptm/teacher?limit=100${filter}`)));
+      } catch (e) {
+        try {
+          Mh(toArr(await apiFetch(`/api/v1/ptm?limit=100${filter}`)));
+        } catch (e2) { }
+      }
+    })();
+  }, [q, ptmViewKey, scopeUnits]);
+  // students of the class selected in the Book Meeting modal (class incharge units only)
+  useEffect(() => {
+    if (!Eh || !ptmBookUnit?.classId) {
+      setPtmBookStudents([]);
+      return;
     }
-  }, [q]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const sec = ptmBookUnit.sectionId ? `&sectionId=${ptmBookUnit.sectionId}` : '';
+        const res = await apiFetch(`/api/v1/students?limit=200&classId=${ptmBookUnit.classId}${sec}&status=Active`);
+        const list = toArr(res).map((st: any, i: number) => ({
+          ...st,
+          id: st.id,
+          name: st.name || `${st.firstName || ''} ${st.lastName || ''}`.trim() || `Student ${i + 1}`,
+        }));
+        if (!cancelled) setPtmBookStudents(list);
+      } catch (err) {
+        if (!cancelled) setPtmBookStudents([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [Eh, ptmBookUnit?.classId, ptmBookUnit?.sectionId]);
   var Lg = useCallback(async () => {
     Lx(true);
     try {
@@ -4644,7 +5055,7 @@ export default function TeacherPortal({
           console.warn('Error fetching chat rooms:', e);
         }
         var o = new Map();
-        (Nm || []).forEach((e) => {
+        (chatUnit ? chatStudents : Nm || []).forEach((e) => {
           o.set(e.id, {
             ...e,
             unreadCount: 0,
@@ -4664,7 +5075,7 @@ export default function TeacherPortal({
                   parentId: e.parentId || t.parentId || null,
                   status: e.status || 'active',
                 });
-              else {
+              else if (!chatUnit || (!chatUnit.sectionId && e.classId === chatUnit.classId)) {
                 var r = e.studentName || 'Student',
                   a = r.split(' '),
                   i = a[0] || 'Student',
@@ -4703,7 +5114,7 @@ export default function TeacherPortal({
       } finally {
         Ku(false);
       }
-    }, [apiFetch, Nm, toArr]);
+    }, [apiFetch, Nm, toArr, chatUnit?.key, chatStudents]);
   useEffect(() => {
     'Messages' === q && (Lg(), $g());
   }, [q, Lg, $g]),
@@ -4730,6 +5141,8 @@ export default function TeacherPortal({
       }
     }, [Vx, apiFetch, toArr]),
     useEffect(() => {
+      setEditingChatMsg(null);
+      setChatDeleteModalMsg(null);
       if (ju?.id) {
         var e = (function () {
           var e = async () => {
@@ -4760,33 +5173,41 @@ export default function TeacherPortal({
                 if (
                   (Au((e) => ({
                     ...e,
-                    [ju.id]: n.map((e) => ({
-                      id: e.id,
-                      sender:
-                        e.senderId === userId ||
-                          'teacher' === e.senderRole ||
-                          'Teacher' === e.sender
-                          ? 'Teacher'
-                          : 'Parent',
-                      text: e.text || e.content || '',
-                      mediaUrl: e.mediaUrl || null,
-                      mediaType:
-                        e.mediaType ||
-                        (e.mediaUrl?.includes('audio') || e.mediaUrl?.includes('voice')
-                          ? 'audio'
-                          : null),
-                      duration: e.duration || ('audio' === e.mediaType ? '0:05' : null),
-                      createdAt: e.createdAt,
-                      time: e.createdAt
-                        ? new Date(e.createdAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                        : new Date().toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        }),
-                    })),
+                    [ju.id]: n.map((e) => {
+                      const isDeleted = Boolean(e.deleted || e.isDeletedForEveryone);
+                      return {
+                        id: e.id,
+                        senderId: e.senderId || null,
+                        sender:
+                          e.senderId === userId ||
+                            'teacher' === e.senderRole ||
+                            'Teacher' === e.sender
+                            ? 'Teacher'
+                            : 'Parent',
+                        text: isDeleted ? '' : (e.text || e.content || ''),
+                        editedAt: e.editedAt || null,
+                        deleted: isDeleted,
+                        isDeletedForEveryone: Boolean(e.isDeletedForEveryone || e.deleted),
+                        mediaUrl: isDeleted ? null : (e.mediaUrl || null),
+                        mediaType: isDeleted
+                          ? null
+                          : (e.mediaType ||
+                            (e.mediaUrl?.includes('audio') || e.mediaUrl?.includes('voice')
+                              ? 'audio'
+                              : null)),
+                        duration: e.duration || ('audio' === e.mediaType ? '0:05' : null),
+                        createdAt: e.createdAt,
+                        time: e.createdAt
+                          ? new Date(e.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                          : new Date().toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          }),
+                      };
+                    }),
                   })),
                     ju.unreadCount > 0 || n.length > 0)
                 ) {
@@ -4847,26 +5268,90 @@ export default function TeacherPortal({
       }),
         vx(null);
     },
-    Gg = (e) => {
-      Alert.alert('Delete Message', 'Are you sure you want to remove this message from view?', [
-        {
-          text: 'Cancel',
-          style: 'cancel',
-        },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            ju?.id &&
-              (Au((t) => ({
-                ...t,
-                [ju.id]: (t[ju.id] || []).filter((t, r) => (t.id || r) !== e),
-              })),
-                vx(null),
-                showToast('Message removed from view'));
-          },
-        },
-      ]);
+    handleSaveChatEdit = async () => {
+      if (!editingChatMsg || !ju?.id || savingChatEdit) return;
+      const nextText = String(editingChatMsg.text || '').trim();
+      if (!nextText) {
+        setEditingChatMsg(null);
+        return;
+      }
+      const existing = (vu[ju.id] || []).find((m: any) => m.id === editingChatMsg.id);
+      if (existing && nextText === String(existing.text || '').trim()) {
+        setEditingChatMsg(null);
+        return;
+      }
+      if (!ju.roomId) {
+        setEditingChatMsg(null);
+        return;
+      }
+      setSavingChatEdit(true);
+      try {
+        const res = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages/${editingChatMsg.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ text: nextText }),
+        });
+        const upd = res?.data ?? res;
+        Au((prev: any) => ({
+          ...prev,
+          [ju.id]: (prev[ju.id] || []).map((m: any) =>
+            m.id === editingChatMsg.id
+              ? { ...m, text: upd?.text || nextText, editedAt: upd?.editedAt || new Date().toISOString() }
+              : m
+          ),
+        }));
+        setEditingChatMsg(null);
+        vx(null);
+        showToast('Message updated');
+      } catch (err: any) {
+        Alert.alert('Edit Failed', err?.message || 'Could not edit message.');
+      } finally {
+        setSavingChatEdit(false);
+      }
+    },
+    handleDeleteChatMsg = async (scope: 'me' | 'everyone') => {
+      if (!chatDeleteModalMsg || !ju?.id || deletingChatMsg) return;
+      const targetId = chatDeleteModalMsg.id;
+      if (!ju.roomId || !targetId || String(targetId).startsWith('msg_')) {
+        Au((t: any) => ({
+          ...t,
+          [ju.id]: (t[ju.id] || []).filter((t: any, r: number) => (t.id || r) !== (targetId ?? chatDeleteModalMsg._idx)),
+        }));
+        setChatDeleteModalMsg(null);
+        vx(null);
+        showToast('Message removed');
+        return;
+      }
+      setDeletingChatMsg(true);
+      try {
+        await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages/${targetId}?scope=${scope}`, {
+          method: 'DELETE',
+        });
+        Au((t: any) => ({
+          ...t,
+          [ju.id]:
+            scope === 'everyone'
+              ? (t[ju.id] || []).map((m: any) =>
+                m.id === targetId
+                  ? { ...m, text: '', mediaUrl: null, mediaType: null, deleted: true, isDeletedForEveryone: true }
+                  : m
+              )
+              : (t[ju.id] || []).filter((m: any) => m.id !== targetId),
+        }));
+        setChatDeleteModalMsg(null);
+        vx(null);
+        showToast(scope === 'everyone' ? 'Message deleted for everyone' : 'Message deleted for you');
+      } catch (err: any) {
+        Alert.alert('Delete Failed', err?.message || 'Could not delete message.');
+      } finally {
+        setDeletingChatMsg(false);
+      }
+    },
+    Gg = (e: any, idx?: number) => {
+      const msgObj =
+        e && typeof e === 'object'
+          ? { ...e, _idx: idx }
+          : { ...(vu[ju?.id]?.find((m: any, r: number) => (m.id || r) === e) || { id: e }), _idx: idx };
+      setChatDeleteModalMsg(msgObj);
     },
     qg = (e) => {
       if (!e) return 'Today';
@@ -5130,8 +5615,8 @@ export default function TeacherPortal({
                       : e
                   );
               }
-              y &&
-                (await apiFetch(`/api/v1/chats/rooms/${y}/messages`, {
+              if (y) {
+                const sentRes = await apiFetch(`/api/v1/chats/rooms/${y}/messages`, {
                   method: 'POST',
                   body: JSON.stringify({
                     text: i || null,
@@ -5139,7 +5624,24 @@ export default function TeacherPortal({
                     mediaType: n || null,
                     replyTo: u,
                   }),
-                }));
+                });
+                const savedMsg = sentRes?.data ?? sentRes;
+                if (savedMsg?.id) {
+                  Au((prev: any) => ({
+                    ...prev,
+                    [m]: (prev[m] || []).map((item: any) =>
+                      item.id === g.id
+                        ? {
+                          ...item,
+                          id: savedMsg.id,
+                          senderId: savedMsg.senderId || userId,
+                          createdAt: savedMsg.createdAt || item.createdAt,
+                        }
+                        : item
+                    ),
+                  }));
+                }
+              }
             } catch (e) {
             } finally {
               zu(false),
@@ -5160,13 +5662,18 @@ export default function TeacherPortal({
     ey = (function () {
       var e = async () => {
         if (Xx.name.trim()) {
-          var e = 'all' === Xx.targetClass ? null : de || null;
+          var targetCid =
+            'all' === Xx.targetClass
+              ? null
+              : 'class' === Xx.targetClass
+                ? (chatUnit?.classId || de || null)
+                : (Xx.targetClass || chatUnit?.classId || de || null);
           try {
             var r = await apiFetch('/api/v1/chats/channels', {
               method: 'POST',
               body: JSON.stringify({
                 name: Xx.name.trim(),
-                classId: e,
+                classId: targetCid,
               }),
             }),
               o = r?.data || r;
@@ -5176,23 +5683,15 @@ export default function TeacherPortal({
               ep({
                 name: '',
                 targetClass: 'class',
-              }),
-              Alert.alert('Success', 'Channel created successfully!');
-          } catch (e) {
-            console.log('Error creating channel:', e);
-            var a = {
-              id: `chan_${Date.now()}`,
-              name: Xx.name.trim(),
-              className: 'all' === Xx.targetClass ? null : ie || 'Class 10',
-            };
-            Wu((e) => [a, ...e]),
-              Ex(a),
-              Gx(false),
-              ep({
-                name: '',
-                targetClass: 'class',
-              }),
-              Alert.alert('Success', 'Channel created successfully!');
+              });
+            if (targetCid && chatUnit?.classId !== targetCid) {
+              const matchingUnit = (myUnitsAll || []).find((u: any) => u.classId === targetCid);
+              if (matchingUnit) setChatUnitKey(matchingUnit.key);
+            }
+            Alert.alert('Success', 'Channel created successfully!');
+          } catch (err: any) {
+            console.log('Error creating channel:', err);
+            Alert.alert('Create Failed', err?.message || 'Failed to create channel.');
           }
         } else Alert.alert('Required', 'Please enter a channel name.');
       };
@@ -5292,7 +5791,25 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
-    oy = useMemo(() => ('class' === Br ? Vr : Nr), [Br, Vr, Nr]),
+    oy = useMemo(() => {
+      if ('class' !== Br) return Nr;
+      if (ttUnits.length < 2) return Vr;
+      const DAYS6 = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      if (ttActiveKey === 'all') {
+        const merged: any = {};
+        DAYS6.forEach((d) => {
+          merged[d] = [];
+        });
+        ttUnits.forEach((u: any) => {
+          const week = ttByUnit[u.key] || {};
+          DAYS6.forEach((d) => {
+            (week[d] || []).forEach((pp: any) => merged[d].push({ ...pp, __unitLabel: u.label }));
+          });
+        });
+        return merged;
+      }
+      return ttByUnit[ttActiveKey as string] || {};
+    }, [Br, Vr, Nr, ttUnits, ttByUnit, ttActiveKey]),
     ay =
       (useMemo(() => oy[Fr] || [], [oy, Fr]),
         (function () {
@@ -5313,6 +5830,7 @@ export default function TeacherPortal({
                         ? r.subject.name || r.subject.code || ''
                         : r.subject || ''),
                     l =
+                      r.__unitLabel ||
                       r.className ||
                       ('object' == typeof r.class && null !== r.class
                         ? r.class.name || ''
@@ -5334,7 +5852,15 @@ export default function TeacherPortal({
                 0 !== e.length)
             ) {
               if (0 !== Object.keys(Xr).filter((e) => Xr[e]).length) {
-                var t = Jr.trim() || ('class' === Br ? 'My_Class_Timetable' : 'My_Subject_Timetable'),
+                const activeTtUnit: any =
+                  'class' === Br && ttUnits.length > 1 && ttActiveKey
+                    ? ttUnits.find((u: any) => u.key === ttActiveKey) || null
+                    : null;
+                const defaultBase =
+                  'class' === Br
+                    ? `My_Class_Timetable${activeTtUnit?.label ? `_${activeTtUnit.label.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''}`
+                    : 'My_Subject_Timetable';
+                var t = Jr.trim() || defaultBase,
                   r = t.toLowerCase().endsWith('.xlsx') ? t : `${t}.xlsx`;
                 await P(r, 'Weekly Timetable', e, [15, 20, 25, 20, 20, 20]),
                   Gr(false),
@@ -5426,60 +5952,39 @@ export default function TeacherPortal({
             : resType === 'video'
               ? 'Video files (.mp4, .mov, .avi, .mkv, .webm)'
               : 'Image files (.jpg, .jpeg, .png, .gif, .webp)';
-        if (f)
-          try {
-            var e = await f.pickFile({
-              type: '*/*',
-            });
-            if (e && e.name) {
-              if (!isAllowedFile(e.name)) {
-                Alert.alert('Unsupported File Type', `Selected file "${e.name}" does not match the chosen Resource Type. Allowed: ${expectedDesc}.`);
-                return;
-              }
-              if (
-                (sh({
-                  name: e.name,
-                  size: e.size || '1.5 MB',
-                  uri: e.uri,
-                }),
-                  !hh.title.trim())
-              ) {
-                var t = e.name.substring(0, e.name.lastIndexOf('.')) || e.name;
-                uh((e) => ({
-                  ...e,
-                  title: t.replace(/_/g, ' '),
-                }));
-              }
-              return void showToast(`Attached: ${e.name}`);
-            }
-          } catch (e) { }
-        var r = [
-          {
-            name: 'Calculus_Chapter4_Notes.pdf',
-            size: '1.2 MB',
-          },
-          {
-            name: 'Physics_Lab_Manual_Term1.pdf',
-            size: '2.4 MB',
-          },
-          {
-            name: 'Chemistry_Reaction_Sheets.docx',
-            size: '850 KB',
-          },
-          {
-            name: 'Biology_Cell_Diagram.png',
-            size: '1.8 MB',
-          },
-        ],
-          o = r[Math.floor(Math.random() * r.length)];
-        if ((sh(o), !hh.title.trim())) {
-          var a = o.name.substring(0, o.name.lastIndexOf('.')) || o.name;
-          uh((e) => ({
-            ...e,
-            title: a.replace(/_/g, ' '),
-          }));
+        if (!f || 'function' != typeof f.pickFile) {
+          Alert.alert('Not Supported', 'File picker is not available on this device.');
+          return;
         }
-        showToast(`Attached: ${o.name}`);
+        try {
+          var picked = await f.pickFile({
+            type: '*/*',
+          });
+          if (picked && picked.name) {
+            if (!isAllowedFile(picked.name)) {
+              Alert.alert('Unsupported File Type', `Selected file "${picked.name}" does not match the chosen Resource Type. Allowed: ${expectedDesc}.`);
+              return;
+            }
+            sh({
+              name: picked.name,
+              size: picked.size || '1.5 MB',
+              uri: picked.uri,
+              type: picked.mimeType || picked.type,
+            });
+            if (!hh.title.trim()) {
+              var t = picked.name.substring(0, picked.name.lastIndexOf('.')) || picked.name;
+              uh((e) => ({
+                ...e,
+                title: t.replace(/_/g, ' '),
+              }));
+            }
+            showToast(`Attached: ${picked.name}`);
+          }
+        } catch (err: any) {
+          if ('CANCELLED' !== err?.code) {
+            Alert.alert('Picker Error', err?.message || 'Could not pick resource file.');
+          }
+        }
       };
       return function () {
         return e.apply(this, arguments);
@@ -5638,57 +6143,77 @@ export default function TeacherPortal({
       }
     };
   useEffect(() => {
+    if ('Performance' === q && inChargeReady && Te.length === 0) {
+      qp([]);
+      Qp({});
+      $p([]);
+      Ep(false);
+      return;
+    }
     if (('Performance' === q || 'All Modules' === H) && de) {
       var e = true;
       Ep(true);
+      const scopeSuffix = !isTeacherAdminRole ? '&classTeacherOnly=true' : '';
       var r = (function () {
         var r = async () => {
           try {
-            var r = await apiFetch(`/api/v1/assessments?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100`),
+            var r = await apiFetch(
+              `/api/v1/assessments?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100${scopeSuffix}`
+            ),
               o = toArr(r).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
             e && qp(o);
             var a = {},
-              i = function* (e) {
+              i = async (asm: any) => {
                 try {
-                  var r = yield apiFetch(`/api/v1/assessments/${e.id}/grades?limit=100`),
-                    o = toArr(r);
-                  (a[e.id] = {}),
-                    o.forEach((t) => {
-                      t &&
-                        t.studentId &&
-                        (t.isAbsent || t.isExempt
-                          ? (a[e.id][t.studentId] = {
-                            isAbsent: Boolean(t.isAbsent),
-                            isExempt: Boolean(t.isExempt),
-                            marksObtained: null,
-                          })
-                          : undefined !== t.marksObtained &&
-                          null !== t.marksObtained &&
-                          '' !== t.marksObtained &&
-                          (a[e.id][t.studentId] = {
-                            isAbsent: false,
-                            isExempt: false,
-                            marksObtained: Number(t.marksObtained),
-                          }));
-                    });
-                } catch (e) { }
+                  var resG = await apiFetch(`/api/v1/assessments/${asm.id}/grades?limit=200${scopeSuffix}`),
+                    listG = toArr(resG);
+                  a[asm.id] = {};
+                  listG.forEach((t: any) => {
+                    t &&
+                      t.studentId &&
+                      (t.isAbsent || t.isExempt
+                        ? (a[asm.id][t.studentId] = {
+                          isAbsent: Boolean(t.isAbsent),
+                          isExempt: Boolean(t.isExempt),
+                          marksObtained: null,
+                        })
+                        : undefined !== t.marksObtained &&
+                        null !== t.marksObtained &&
+                        '' !== t.marksObtained &&
+                        (a[asm.id][t.studentId] = {
+                          isAbsent: false,
+                          isExempt: false,
+                          marksObtained: Number(t.marksObtained),
+                        }));
+                  });
+                } catch { }
               };
-            for (var n of o.slice(0, 20)) await i(n);
+            for (var n of o) await i(n);
             e && Qp(a);
-            var s = await apiFetch(`/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100`),
-              d = toArr(s).filter((x) => !xe || !x.sectionId || x.sectionId === xe).map((e) => {
-                var t = {};
-                return (
-                  (e.records || []).forEach((e) => {
-                    e.studentId && (t[e.studentId] = e.status);
-                  }),
-                  {
-                    id: e.id,
-                    date: e.date,
-                    records: t,
-                  }
-                );
+            var s = await apiFetch(
+              `/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100${scopeSuffix}`
+            ),
+              rawSess = toArr(s).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
+            var d = [];
+            for (var sess of rawSess) {
+              let recs = sess.records || [];
+              if (recs.length === 0 && sess.id) {
+                try {
+                  const fullSess = await apiFetch(`/api/v1/attendance/sessions/${sess.id}`);
+                  const sessObj = fullSess?.data || fullSess?.session || fullSess;
+                  if (Array.isArray(sessObj?.records)) recs = sessObj.records;
+                } catch { }
+              }
+              var t: any = {};
+              recs.forEach((rec: any) => {
+                rec.studentId && (t[rec.studentId] = rec.status);
               });
+              d.push({
+                id: sess.id,
+                date: sess.date,
+                records: t,
+              });
+            }
             e && $p(d);
           } catch (e) {
             console.warn('[TeacherPortal] Performance data load exception:', e);
@@ -5707,7 +6232,7 @@ export default function TeacherPortal({
         }
       );
     }
-  }, [q, de, xe, Te.length]);
+  }, [q, de, xe, Te.length, inChargeReady, isTeacherAdminRole]);
   var uy = [
     {
       key: 'admissionNo',
@@ -6351,15 +6876,38 @@ export default function TeacherPortal({
                     <Text style={Tl.assignedClassTitle}>Class Dashboard</Text>
                     <View style={Tl.heroSubRow}>
                       <Text style={Tl.assignedClassSubtitle}>{ie}</Text>
-                      {Boolean($d.fullName || currentUser?.name || userEmail) && (
-                        <View style={Tl.heroTeacherBadge}>
-                          <O name="school-outline" size={11} color="#FFFFFF" />
-                          <Text style={Tl.heroTeacherBadgeText}>
-                            {'Class Teacher: '}
-                            {$d.fullName || currentUser?.name || userEmail.split('@')[0] || 'Teacher'}
-                          </Text>
-                        </View>
-                      )}
+                      {(() => {
+                        const unitObj: any = Te.find(
+                          (u: any) => u.classId === de && (!u.sectionId || u.sectionId === xe)
+                        );
+                        const secTeachers: any[] = Array.isArray(unitObj?.rawSection?.classTeachers)
+                          ? unitObj.rawSection.classTeachers
+                          : [];
+                        const names = Array.from(
+                          new Set(
+                            [
+                              ...secTeachers.map((ct: any) => ct?.name || ct?.fullName || ct?.staffName).filter(Boolean),
+                              unitObj?.rawClass?.classTeacher?.name,
+                            ].filter(Boolean)
+                          )
+                        );
+                        const teacherLabel =
+                          names.join(', ') ||
+                          $d.fullName ||
+                          currentUser?.name ||
+                          (userEmail ? userEmail.split('@')[0] : '') ||
+                          '';
+                        if (!teacherLabel) return null;
+                        return (
+                          <View style={Tl.heroTeacherBadge}>
+                            <O name="school-outline" size={11} color="#FFFFFF" />
+                            <Text style={Tl.heroTeacherBadgeText}>
+                              {'Class Teacher: '}
+                              {teacherLabel}
+                            </Text>
+                          </View>
+                        );
+                      })()}
                       {Boolean($d.subjectSpecialization || Me.length > 0 || currentUser?.subjectSpecialization) && (
                         <View style={[Tl.heroTeacherBadge, { backgroundColor: 'rgba(16, 185, 129, 0.25)' }]}>
                           <O name="book-outline" size={11} color="#FFFFFF" />
@@ -6571,17 +7119,46 @@ export default function TeacherPortal({
                       <TouchableOpacity
                         style={Tl.exportPrimaryBtn}
                         onPress={async () => {
+                          const getStudentExportValue = (st: any, key: string) => {
+                            const custom = st?.customData && typeof st.customData === 'object' ? st.customData : {};
+                            if (key === 'dob') {
+                              const raw = st.dob || st.dateOfBirth || custom.dob || custom.dateOfBirth || '';
+                              if (!raw) return 'N/A';
+                              const dt = new Date(raw);
+                              if (isNaN(dt.getTime())) return String(raw);
+                              return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+                            }
+                            if (key === 'rollNumber') {
+                              return formatRollNumber(st.rollNumber ?? custom.rollNumber);
+                            }
+                            if (key === 'guardianName') {
+                              return st.guardianName || st.fatherName || st.parentName || custom.guardianName || custom.fatherName || custom.parentName || 'N/A';
+                            }
+                            if (key === 'guardianPhone') {
+                              return st.guardianPhone || st.parentPhone || st.phone || custom.guardianPhone || custom.parentPhone || 'N/A';
+                            }
+                            return st[key] || custom[key] || 'N/A';
+                          };
                           var e = Nm.map((e) => ({
                             'Admission No': e.admissionNo,
                             'Student Name': e.name,
-                            Gender: e.gender,
-                            Class: e.gradeClass,
+                            'Roll Number': getStudentExportValue(e, 'rollNumber'),
+                            Gender: getStudentExportValue(e, 'gender'),
+                            'Date of Birth': getStudentExportValue(e, 'dob'),
+                            Class: e.gradeClass || ie,
+                            Email: getStudentExportValue(e, 'email'),
+                            Phone: getStudentExportValue(e, 'phone'),
+                            Address: getStudentExportValue(e, 'address'),
+                            'Guardian Name': getStudentExportValue(e, 'guardianName'),
+                            'Guardian Phone': getStudentExportValue(e, 'guardianPhone'),
+                            'Blood Group': getStudentExportValue(e, 'bloodGroup'),
                           }));
+                          const safeCls = (ie || 'Class').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/__+/g, '_');
                           await P(
-                            `Class_Roster_${ie.replace(/[\s\-_]/g, '_')}`,
+                            `${safeCls}_Students`,
                             'Students',
                             e,
-                            [14, 24, 12, 20]
+                            [14, 24, 12, 10, 14, 20, 24, 15, 28, 20, 16, 12]
                           ),
                             showToast('Class roster exported successfully!');
                         }}
@@ -6813,10 +7390,13 @@ export default function TeacherPortal({
                 </View>
                 <View style={Tl.ttControlsRow}>
                   <View
-                    style={{
-                      position: 'relative',
-                      zIndex: 50,
-                    }}
+                    style={[
+                      {
+                        position: 'relative',
+                        zIndex: 50,
+                      },
+                      !ttIsClassTeacher && { display: 'none' },
+                    ]}
                   >
                     <TouchableOpacity style={Tl.ttViewDropdownBtn} onPress={() => Dr((e) => !e)}>
                       <Text style={Tl.ttViewDropdownBtnText}>
@@ -6882,6 +7462,12 @@ export default function TeacherPortal({
                   </TouchableOpacity>
                 </View>
               </View>
+              {'class' === Br && ttIsClassTeacher && ttUnits.length > 1 && (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+                  {ttUnits.map((u: any) => ptmChip(String(u.key), u.label, ttActiveKey === u.key, () => setTtUnitKey(u.key)))}
+                  {ptmChip('all', 'All My Classes', ttActiveKey === 'all', () => setTtUnitKey('all'))}
+                </ScrollView>
+              )}
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -6972,7 +7558,23 @@ export default function TeacherPortal({
                                   <Text style={Tl.ttPeriodTimeText}>{r}</Text>
                                 </View>
                                 <Text style={Tl.ttPeriodSubjectTitle}>{o}</Text>
-                                {!!a && <Text style={Tl.ttPeriodClassSub}>{a}</Text>}
+                                {!!(e.__unitLabel ||
+                                  a) && (
+                                    <Text style={Tl.ttPeriodClassSub}>
+                                      {e.__unitLabel ||
+                                        [
+                                          a,
+                                          e.sectionName ||
+                                          ('object' == typeof e.section && e.section
+                                            ? e.section.name
+                                            : 'string' == typeof e.section
+                                              ? e.section
+                                              : ''),
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' - ')}
+                                    </Text>
+                                  )}
                                 {'class' === Br && !!l && (
                                   <Text style={Tl.ttPeriodTeacherSub}>
                                     {'Teacher: '}
@@ -7051,6 +7653,18 @@ export default function TeacherPortal({
                   <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
                   <Text style={Tl.attBackToModulesText}>Back to Modules</Text>
                 </TouchableOpacity>
+                {myUnitsAll.length > 1 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                    {myUnitsAll.map((u: any) =>
+                      ptmChip(
+                        String(u.key),
+                        `${u.label}${unitMarkFlag(u) === false ? ' (View only)' : ''}`,
+                        Boolean(attUnit) && attUnit.key === u.key,
+                        () => attSelectUnit(u)
+                      )
+                    )}
+                  </ScrollView>
+                )}
                 <View style={Tl.attHeroBanner}>
                   <View style={Tl.attHeroTopRow}>
                     <View style={Tl.attHeroBadgesRow}>
@@ -7763,9 +8377,11 @@ export default function TeacherPortal({
                       {' Marked)'}
                     </Text>
                     <Text style={Tl.attFloatingRosterSub} numberOfLines={1}>
-                      {Wt
-                        ? 'Editing existing attendance session'
-                        : 'Creating new attendance session'}
+                      {attViewOnly
+                        ? 'View only - only the class teacher can mark attendance'
+                        : Wt
+                          ? 'Editing existing attendance session'
+                          : 'Creating new attendance session'}
                     </Text>
                     {!!fr && <Text style={Tl.attFloatingSuccessMsg}>{fr}</Text>}
                   </View>
@@ -7776,7 +8392,7 @@ export default function TeacherPortal({
                         opacity: 0.7,
                       },
                     ]}
-                    disabled={gt || 0 === Nm.length}
+                    disabled={gt || attViewOnly || 0 === Nm.length}
                     onPress={ig}
                   >
                     {gt ? (
@@ -8032,32 +8648,36 @@ export default function TeacherPortal({
                             <Text style={Tl.hwActiveBadgeText}>Active</Text>
                           </View>
                           <View style={Tl.hwCardActionsGroup}>
-                            <TouchableOpacity
-                              style={Tl.hwEditActionBtn}
-                              onPress={() => hg(e)}
-                              hitSlop={{
-                                top: 8,
-                                bottom: 8,
-                                left: 6,
-                                right: 6,
-                              }}
-                            >
-                              <O name="pencil-outline" size={13} color="#D97706" />
-                              <Text style={Tl.hwEditActionBtnText}>Edit</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={Tl.hwDeleteActionBtn}
-                              onPress={() => xg(e.id, e.title)}
-                              hitSlop={{
-                                top: 8,
-                                bottom: 8,
-                                left: 6,
-                                right: 6,
-                              }}
-                            >
-                              <O name="trash-outline" size={13} color="#EF4444" />
-                              <Text style={Tl.hwDeleteActionBtnText}>Delete</Text>
-                            </TouchableOpacity>
+                            {false !== e.access?.canEdit && (
+                              <>
+                                <TouchableOpacity
+                                  style={Tl.hwEditActionBtn}
+                                  onPress={() => hg(e)}
+                                  hitSlop={{
+                                    top: 8,
+                                    bottom: 8,
+                                    left: 6,
+                                    right: 6,
+                                  }}
+                                >
+                                  <O name="pencil-outline" size={13} color="#D97706" />
+                                  <Text style={Tl.hwEditActionBtnText}>Edit</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={Tl.hwDeleteActionBtn}
+                                  onPress={() => xg(e.id, e.title)}
+                                  hitSlop={{
+                                    top: 8,
+                                    bottom: 8,
+                                    left: 6,
+                                    right: 6,
+                                  }}
+                                >
+                                  <O name="trash-outline" size={13} color="#EF4444" />
+                                  <Text style={Tl.hwDeleteActionBtnText}>Delete</Text>
+                                </TouchableOpacity>
+                              </>
+                            )}
                             <TouchableOpacity
                               style={Tl.hwRosterActionBtn}
                               onPress={() => pg(e)}
@@ -8311,7 +8931,7 @@ export default function TeacherPortal({
                               <Text style={Tl.noticeSectionMainTitle}>Noticeboard</Text>
                             </View>
                           </View>
-                          {'Class' === ui && (
+                          {'Class' === ui && (!inChargeReady || noticeUnits.length > 0) && (
                             <TouchableOpacity
                               style={Tl.createClassNoticeBtn}
                               onPress={() => {
@@ -8357,9 +8977,9 @@ export default function TeacherPortal({
                             </Text>
                           </TouchableOpacity>
                         </View>
-                        {'Class' === ui && noticeUnits.length > 1 && (
+                        {'Class' === ui && noticeViewUnits.length > 1 && (
                           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }} contentContainerStyle={{ gap: 8 }}>
-                            {[{ key: 'all', label: 'All Classes / Sections' }, ...noticeUnits.map((u: any) => ({ key: noticeUnitKeyOf(u), label: u.label }))].map((c) => (
+                            {[{ key: 'all', label: 'All Classes / Sections' }, ...noticeViewUnits.map((u: any) => ({ key: noticeUnitKeyOf(u), label: u.label }))].map((c) => (
                               <TouchableOpacity
                                 key={c.key}
                                 onPress={() => setNoticeFilterUnitKey(c.key)}
@@ -8390,7 +9010,7 @@ export default function TeacherPortal({
                                 ? "You're all caught up!"
                                 : 'Create your first notice for your class.'}
                             </Text>
-                            {'Class' === ui && (
+                            {'Class' === ui && (!inChargeReady || noticeUnits.length > 0) && (
                               <TouchableOpacity
                                 style={[
                                   Tl.createClassNoticeBtn,
@@ -8459,7 +9079,7 @@ export default function TeacherPortal({
                                       </View>
                                       {'Class' === ui &&
                                         (() => {
-                                          const u: any = noticeUnits.find(
+                                          const u: any = noticeViewUnits.find(
                                             (x: any) => x.classId === (e.classId || e.class?.id) && (x.sectionId || null) === (e.sectionId || e.section?.id || null)
                                           );
                                           const lbl =
@@ -8540,7 +9160,7 @@ export default function TeacherPortal({
                                         {i}
                                       </Text>
                                     </View>
-                                    {'Class' === ui && (
+                                    {'Class' === ui && canManageNotice(e) && (
                                       <View
                                         style={{
                                           flexDirection: 'row',
@@ -9620,7 +10240,8 @@ export default function TeacherPortal({
                                           a = us[e.id] || {},
                                           i = ss[e.id],
                                           l = '' !== i && null != i,
-                                          n = z(i, as.totalMarks || 100);
+                                          layoutRes = layoutCols ? computeColumns(layoutCols, a, totalCfg) : null,
+                                          n = layoutRes?.grade && '-' !== layoutRes.grade ? layoutRes.grade : z(i, as.totalMarks || 100);
                                         return (
                                           <View
                                             key={e.id}
@@ -9814,14 +10435,16 @@ export default function TeacherPortal({
                             style={Tl.requestLeaveTopBtn}
                             activeOpacity={0.8}
                             onPress={() => {
+                              setEditingLeave(null);
+                              setCustomLeaveType('');
                               Ed({
                                 leaveType: 'Annual Leave',
                                 startDate: A(),
                                 endDate: A(),
                                 reason: '',
-                              }),
-                                Dd(null),
-                                wd(true);
+                              });
+                              Dd(null);
+                              wd(true);
                             }}
                           >
                             <O name="add" size={16} color="#FFFFFF" />
@@ -9925,249 +10548,11 @@ export default function TeacherPortal({
                                         </Text>
                                       </View>
                                     )}
-                                  </View>
-                                );
-                              })}
-                            </View>
-                          )}
-                        </View>
-                        <View
-                          style={[
-                            Tl.leaveHistoryCardContainer,
-                            fl && {
-                              backgroundColor: '#0F172A',
-                              borderColor: '#1E293B',
-                            },
-                            {
-                              marginTop: 20,
-                            },
-                          ]}
-                        >
-                          <View
-                            style={[
-                              Tl.leaveHistoryCardHeader,
-                              fl && {
-                                borderBottomColor: '#1E293B',
-                              },
-                            ]}
-                          >
-                            <View
-                              style={{
-                                flex: 1,
-                                paddingRight: 8,
-                              }}
-                            >
-                              <Text
-                                style={[
-                                  Tl.leaveHistoryCardTitle,
-                                  fl && {
-                                    color: '#F8FAFC',
-                                  },
-                                ]}
-                              >
-                                Student Leave Requests
-                              </Text>
-                              <Text
-                                style={[
-                                  Tl.sectionHeaderSubtitle,
-                                  {
-                                    fontSize: 12,
-                                    marginTop: 2,
-                                  },
-                                  fl && {
-                                    color: '#94A3B8',
-                                  },
-                                ]}
-                              >
-                                {'Students of '}
-                                {ud || ie || 'IV - B'}
-                              </Text>
-                            </View>
-                            <Text
-                              style={[
-                                Tl.leaveHistoryCardCount,
-                                fl && {
-                                  color: '#94A3B8',
-                                },
-                              ]}
-                            >
-                              {sd.length}
-                              {' Applications'}
-                            </Text>
-                          </View>
-                          {0 === sd.length ? (
-                            <View
-                              style={[
-                                Tl.leaveEmptyContainer,
-                                {
-                                  paddingVertical: 32,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  Tl.leaveEmptyText,
-                                  fl && {
-                                    color: '#94A3B8',
-                                  },
-                                  {
-                                    fontSize: 13,
-                                    fontWeight: '500',
-                                  },
-                                ]}
-                              >
-                                No student leave requests for your class yet.
-                              </Text>
-                            </View>
-                          ) : (
-                            <View
-                              style={{
-                                gap: 12,
-                              }}
-                            >
-                              {sd.map((e, t) => {
-                                var r = e.status || 'Pending',
-                                  o = 'Approved' === r,
-                                  a = 'Rejected' === r,
-                                  i = 'Pending' === r,
-                                  l = I(e.startDate),
-                                  n = I(e.endDate),
-                                  s = [
-                                    e.className &&
-                                    (e.sectionName
-                                      ? `${e.className} - ${e.sectionName}`
-                                      : e.className),
-                                    e.admissionNumber || e.admissionNo,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' \u2022 ');
-                                return (
-                                  <View
-                                    key={e.id || t}
-                                    style={[
-                                      Tl.leaveItemCard,
-                                      fl && {
-                                        backgroundColor: '#1E293B',
-                                        borderColor: '#334155',
-                                      },
-                                    ]}
-                                  >
-                                    <View
-                                      style={{
-                                        flexDirection: 'row',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        marginBottom: 8,
-                                      }}
-                                    >
-                                      <View style={Tl.leaveTypeBadge}>
-                                        <Text style={Tl.leaveTypeBadgeText}>
-                                          {e.leaveType || 'Sick Leave'}
-                                        </Text>
-                                      </View>
-                                      <View
-                                        style={[
-                                          Tl.leaveStatusBadge,
-                                          o && Tl.leaveStatusApproved,
-                                          a && Tl.leaveStatusRejected,
-                                        ]}
-                                      >
-                                        <O
-                                          name={
-                                            o
-                                              ? 'checkmark-circle-outline'
-                                              : a
-                                                ? 'close-circle-outline'
-                                                : 'time-outline'
-                                          }
-                                          size={13}
-                                          color={o ? '#15803D' : a ? '#DC2626' : '#D97706'}
-                                        />
-                                        <Text
-                                          style={[
-                                            Tl.leaveStatusText,
-                                            o && Tl.leaveStatusTextApproved,
-                                            a && Tl.leaveStatusTextRejected,
-                                          ]}
-                                        >
-                                          {r}
-                                        </Text>
-                                      </View>
-                                    </View>
-                                    <View
-                                      style={{
-                                        marginBottom: 6,
-                                      }}
-                                    >
-                                      <Text
-                                        style={[
-                                          {
-                                            fontSize: 14,
-                                            fontWeight: '800',
-                                            color: '#0F172A',
-                                          },
-                                          fl && {
-                                            color: '#F8FAFC',
-                                          },
-                                        ]}
-                                      >
-                                        {e.applicantName || e.studentName || 'Student'}
-                                      </Text>
-                                      {s ? (
-                                        <Text
-                                          style={[
-                                            {
-                                              fontSize: 11,
-                                              fontWeight: '600',
-                                              color: '#64748B',
-                                              marginTop: 1,
-                                            },
-                                            fl && {
-                                              color: '#94A3B8',
-                                            },
-                                          ]}
-                                        >
-                                          {s}
-                                        </Text>
-                                      ) : null}
-                                    </View>
-                                    <View
-                                      style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 6,
-                                        marginBottom: 6,
-                                      }}
-                                    >
-                                      <O name="calendar-outline" size={14} color="#64748B" />
-                                      <Text
-                                        style={[
-                                          Tl.leaveItemDateText,
-                                          fl && {
-                                            color: '#CBD5E1',
-                                          },
-                                        ]}
-                                      >
-                                        {l}
-                                        {' \u2014 '}
-                                        {n}
-                                      </Text>
-                                    </View>
-                                    <Text
-                                      style={[
-                                        Tl.leaveItemReasonText,
-                                        fl && {
-                                          color: '#E2E8F0',
-                                        },
-                                      ]}
-                                      numberOfLines={3}
-                                    >
-                                      "{e.reason}"
-                                    </Text>
-                                    {i && (
+                                    {'Pending' === r && (
                                       <View
                                         style={{
                                           flexDirection: 'row',
+                                          justifyContent: 'flex-end',
                                           gap: 10,
                                           marginTop: 10,
                                           paddingTop: 10,
@@ -10177,75 +10562,51 @@ export default function TeacherPortal({
                                       >
                                         <TouchableOpacity
                                           style={{
-                                            flex: 1,
-                                            backgroundColor: '#16A34A',
-                                            paddingVertical: 9,
-                                            borderRadius: 10,
+                                            flexDirection: 'row',
                                             alignItems: 'center',
-                                            justifyContent: 'center',
-                                            opacity: gd === e.id ? 0.6 : 1,
+                                            gap: 4,
+                                            paddingHorizontal: 12,
+                                            paddingVertical: 6,
+                                            borderRadius: 8,
+                                            backgroundColor: fl ? 'rgba(148, 163, 184, 0.14)' : '#F8FAFC',
+                                            borderWidth: 1,
+                                            borderColor: fl ? '#334155' : '#E2E8F0',
                                           }}
-                                          disabled={gd === e.id}
-                                          onPress={() => Pg(e.id, 'Approved')}
-                                          activeOpacity={0.8}
+                                          onPress={() => handleOpenEditLeave(e)}
+                                          disabled={deletingLeaveId === e.id}
                                         >
-                                          {gd === e.id ? (
-                                            <ActivityIndicator size="small" color="#FFFFFF" />
-                                          ) : (
-                                            <Text
-                                              style={{
-                                                color: '#FFFFFF',
-                                                fontSize: 12,
-                                                fontWeight: '700',
-                                              }}
-                                            >
-                                              Approve
-                                            </Text>
-                                          )}
+                                          <O name="create-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
+                                          <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
+                                            Edit
+                                          </Text>
                                         </TouchableOpacity>
                                         <TouchableOpacity
                                           style={{
-                                            flex: 1,
-                                            backgroundColor: fl
-                                              ? 'rgba(220, 38, 38, 0.16)'
-                                              : '#FEF2F2',
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 4,
+                                            paddingHorizontal: 12,
+                                            paddingVertical: 6,
+                                            borderRadius: 8,
+                                            backgroundColor: fl ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2',
                                             borderWidth: 1,
                                             borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
-                                            paddingVertical: 9,
-                                            borderRadius: 10,
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            opacity: gd === e.id ? 0.6 : 1,
+                                            opacity: deletingLeaveId === e.id ? 0.6 : 1,
                                           }}
-                                          disabled={gd === e.id}
-                                          onPress={() => Pg(e.id, 'Rejected')}
-                                          activeOpacity={0.8}
+                                          onPress={() => handleDeleteMyLeave(e)}
+                                          disabled={deletingLeaveId === e.id}
                                         >
-                                          <Text
-                                            style={{
-                                              color: fl ? '#FCA5A5' : '#DC2626',
-                                              fontSize: 12,
-                                              fontWeight: '700',
-                                            }}
-                                          >
-                                            Reject
-                                          </Text>
+                                          {deletingLeaveId === e.id ? (
+                                            <ActivityIndicator size="small" color="#DC2626" />
+                                          ) : (
+                                            <>
+                                              <O name="trash-outline" size={14} color={fl ? '#FCA5A5' : '#DC2626'} />
+                                              <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#FCA5A5' : '#DC2626' }}>
+                                                Delete
+                                              </Text>
+                                            </>
+                                          )}
                                         </TouchableOpacity>
-                                      </View>
-                                    )}
-                                    {e.supportingDoc && (
-                                      <View
-                                        style={[
-                                          Tl.leaveItemDocRow,
-                                          fl && {
-                                            borderTopColor: '#334155',
-                                          },
-                                        ]}
-                                      >
-                                        <O name="attach-outline" size={14} color="#B07FA8" />
-                                        <Text style={Tl.leaveItemDocText} numberOfLines={1}>
-                                          {e.supportingDoc.name || 'Supporting Document'}
-                                        </Text>
                                       </View>
                                     )}
                                   </View>
@@ -10254,6 +10615,392 @@ export default function TeacherPortal({
                             </View>
                           )}
                         </View>
+                        {(() => {
+                          const leaveClassKeyOf = (c: any) => `${c?.id || c?.classId || ''}:${c?.sectionId || ''}`;
+                          const matchesLeaveClass = (lv: any, key: string) => {
+                            if ('ALL' === key) return true;
+                            const [cid, sid] = key.split(':');
+                            const lCid = lv.classId || lv.class?.id || '';
+                            const lSid = lv.sectionId || lv.section?.id || '';
+                            if (lCid) {
+                              return lCid === cid && (!sid || !lSid || lSid === sid);
+                            }
+                            const clsObj = leaveClassInfo.find((c: any) => leaveClassKeyOf(c) === key);
+                            if (!clsObj) return true;
+                            return lv.className === clsObj.name && (!clsObj.sectionName || lv.sectionName === clsObj.sectionName);
+                          };
+                          const filteredClassLeaves = sd.filter((lv: any) => matchesLeaveClass(lv, leaveClassFilter));
+                          return (
+                            <View
+                              style={[
+                                Tl.leaveHistoryCardContainer,
+                                fl && {
+                                  backgroundColor: '#0F172A',
+                                  borderColor: '#1E293B',
+                                },
+                                {
+                                  marginTop: 20,
+                                },
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  Tl.leaveHistoryCardHeader,
+                                  fl && {
+                                    borderBottomColor: '#1E293B',
+                                  },
+                                ]}
+                              >
+                                <View
+                                  style={{
+                                    flex: 1,
+                                    paddingRight: 8,
+                                  }}
+                                >
+                                  <Text
+                                    style={[
+                                      Tl.leaveHistoryCardTitle,
+                                      fl && {
+                                        color: '#F8FAFC',
+                                      },
+                                    ]}
+                                  >
+                                    Student Leave Requests
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      Tl.sectionHeaderSubtitle,
+                                      {
+                                        fontSize: 12,
+                                        marginTop: 2,
+                                      },
+                                      fl && {
+                                        color: '#94A3B8',
+                                      },
+                                    ]}
+                                  >
+                                    {'Students of '}
+                                    {ud || ie || 'IV - B'}
+                                  </Text>
+                                </View>
+                                <Text
+                                  style={[
+                                    Tl.leaveHistoryCardCount,
+                                    fl && {
+                                      color: '#94A3B8',
+                                    },
+                                  ]}
+                                >
+                                  {filteredClassLeaves.length}
+                                  {' Applications'}
+                                </Text>
+                              </View>
+                              {leaveClassInfo.length > 1 && (
+                                <ScrollView
+                                  horizontal
+                                  showsHorizontalScrollIndicator={false}
+                                  contentContainerStyle={{ paddingHorizontal: 14, paddingTop: 10, paddingBottom: 4, gap: 8 }}
+                                >
+                                  {[
+                                    { key: 'ALL', label: `All My Classes (${sd.length})` },
+                                    ...leaveClassInfo.map((c: any) => {
+                                      const k = leaveClassKeyOf(c);
+                                      const cnt = sd.filter((lv: any) => matchesLeaveClass(lv, k)).length;
+                                      const lbl = c.sectionName ? `${c.name} - ${c.sectionName}` : c.name;
+                                      return { key: k, label: `${lbl} (${cnt})` };
+                                    }),
+                                  ].map((opt) => {
+                                    const active = leaveClassFilter === opt.key;
+                                    return (
+                                      <TouchableOpacity
+                                        key={opt.key}
+                                        onPress={() => setLeaveClassFilter(opt.key)}
+                                        style={{
+                                          paddingHorizontal: 12,
+                                          paddingVertical: 6,
+                                          borderRadius: 999,
+                                          backgroundColor: active ? '#B07FA8' : fl ? '#1E293B' : '#F1F5F9',
+                                          borderWidth: 1,
+                                          borderColor: active ? '#B07FA8' : fl ? '#334155' : '#E2E8F0',
+                                        }}
+                                      >
+                                        <Text
+                                          style={{
+                                            fontSize: 12,
+                                            fontWeight: '600',
+                                            color: active ? '#FFFFFF' : fl ? '#E2E8F0' : '#475569',
+                                          }}
+                                        >
+                                          {opt.label}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </ScrollView>
+                              )}
+                              {0 === filteredClassLeaves.length ? (
+                                <View
+                                  style={[
+                                    Tl.leaveEmptyContainer,
+                                    {
+                                      paddingVertical: 32,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      Tl.leaveEmptyText,
+                                      fl && {
+                                        color: '#94A3B8',
+                                      },
+                                      {
+                                        fontSize: 13,
+                                        fontWeight: '500',
+                                      },
+                                    ]}
+                                  >
+                                    {'ALL' !== leaveClassFilter && sd.length > 0
+                                      ? 'No student leave requests match the selected class.'
+                                      : 'No student leave requests for your class yet.'}
+                                  </Text>
+                                </View>
+                              ) : (
+                                <View
+                                  style={{
+                                    gap: 12,
+                                  }}
+                                >
+                                  {filteredClassLeaves.map((e, t) => {
+                                    var r = e.status || 'Pending',
+                                      o = 'Approved' === r,
+                                      a = 'Rejected' === r,
+                                      i = 'Pending' === r,
+                                      l = I(e.startDate),
+                                      n = I(e.endDate),
+                                      s = [
+                                        e.className &&
+                                        (e.sectionName
+                                          ? `${e.className} - ${e.sectionName}`
+                                          : e.className),
+                                        e.admissionNumber || e.admissionNo,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' \u2022 ');
+                                    return (
+                                      <View
+                                        key={e.id || t}
+                                        style={[
+                                          Tl.leaveItemCard,
+                                          fl && {
+                                            backgroundColor: '#1E293B',
+                                            borderColor: '#334155',
+                                          },
+                                        ]}
+                                      >
+                                        <View
+                                          style={{
+                                            flexDirection: 'row',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            marginBottom: 8,
+                                          }}
+                                        >
+                                          <View style={Tl.leaveTypeBadge}>
+                                            <Text style={Tl.leaveTypeBadgeText}>
+                                              {e.leaveType || 'Sick Leave'}
+                                            </Text>
+                                          </View>
+                                          <View
+                                            style={[
+                                              Tl.leaveStatusBadge,
+                                              o && Tl.leaveStatusApproved,
+                                              a && Tl.leaveStatusRejected,
+                                            ]}
+                                          >
+                                            <O
+                                              name={
+                                                o
+                                                  ? 'checkmark-circle-outline'
+                                                  : a
+                                                    ? 'close-circle-outline'
+                                                    : 'time-outline'
+                                              }
+                                              size={13}
+                                              color={o ? '#15803D' : a ? '#DC2626' : '#D97706'}
+                                            />
+                                            <Text
+                                              style={[
+                                                Tl.leaveStatusText,
+                                                o && Tl.leaveStatusTextApproved,
+                                                a && Tl.leaveStatusTextRejected,
+                                              ]}
+                                            >
+                                              {r}
+                                            </Text>
+                                          </View>
+                                        </View>
+                                        <View
+                                          style={{
+                                            marginBottom: 6,
+                                          }}
+                                        >
+                                          <Text
+                                            style={[
+                                              {
+                                                fontSize: 14,
+                                                fontWeight: '800',
+                                                color: '#0F172A',
+                                              },
+                                              fl && {
+                                                color: '#F8FAFC',
+                                              },
+                                            ]}
+                                          >
+                                            {e.applicantName || e.studentName || 'Student'}
+                                          </Text>
+                                          {s ? (
+                                            <Text
+                                              style={[
+                                                {
+                                                  fontSize: 11,
+                                                  fontWeight: '600',
+                                                  color: '#64748B',
+                                                  marginTop: 1,
+                                                },
+                                                fl && {
+                                                  color: '#94A3B8',
+                                                },
+                                              ]}
+                                            >
+                                              {s}
+                                            </Text>
+                                          ) : null}
+                                        </View>
+                                        <View
+                                          style={{
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                            marginBottom: 6,
+                                          }}
+                                        >
+                                          <O name="calendar-outline" size={14} color="#64748B" />
+                                          <Text
+                                            style={[
+                                              Tl.leaveItemDateText,
+                                              fl && {
+                                                color: '#CBD5E1',
+                                              },
+                                            ]}
+                                          >
+                                            {l}
+                                            {' \u2014 '}
+                                            {n}
+                                          </Text>
+                                        </View>
+                                        <Text
+                                          style={[
+                                            Tl.leaveItemReasonText,
+                                            fl && {
+                                              color: '#E2E8F0',
+                                            },
+                                          ]}
+                                          numberOfLines={3}
+                                        >
+                                          "{e.reason}"
+                                        </Text>
+                                        {i && (
+                                          <View
+                                            style={{
+                                              flexDirection: 'row',
+                                              gap: 10,
+                                              marginTop: 10,
+                                              paddingTop: 10,
+                                              borderTopWidth: 1,
+                                              borderTopColor: fl ? '#334155' : '#F1F5F9',
+                                            }}
+                                          >
+                                            <TouchableOpacity
+                                              style={{
+                                                flex: 1,
+                                                backgroundColor: '#16A34A',
+                                                paddingVertical: 9,
+                                                borderRadius: 10,
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                opacity: gd === e.id ? 0.6 : 1,
+                                              }}
+                                              disabled={gd === e.id}
+                                              onPress={() => Pg(e.id, 'Approved')}
+                                              activeOpacity={0.8}
+                                            >
+                                              {gd === e.id ? (
+                                                <ActivityIndicator size="small" color="#FFFFFF" />
+                                              ) : (
+                                                <Text
+                                                  style={{
+                                                    color: '#FFFFFF',
+                                                    fontSize: 12,
+                                                    fontWeight: '700',
+                                                  }}
+                                                >
+                                                  Approve
+                                                </Text>
+                                              )}
+                                            </TouchableOpacity>
+                                            <TouchableOpacity
+                                              style={{
+                                                flex: 1,
+                                                backgroundColor: fl
+                                                  ? 'rgba(220, 38, 38, 0.16)'
+                                                  : '#FEF2F2',
+                                                borderWidth: 1,
+                                                borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
+                                                paddingVertical: 9,
+                                                borderRadius: 10,
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                opacity: gd === e.id ? 0.6 : 1,
+                                              }}
+                                              disabled={gd === e.id}
+                                              onPress={() => Pg(e.id, 'Rejected')}
+                                              activeOpacity={0.8}
+                                            >
+                                              <Text
+                                                style={{
+                                                  color: fl ? '#FCA5A5' : '#DC2626',
+                                                  fontSize: 12,
+                                                  fontWeight: '700',
+                                                }}
+                                              >
+                                                Reject
+                                              </Text>
+                                            </TouchableOpacity>
+                                          </View>
+                                        )}
+                                        {e.supportingDoc && (
+                                          <View
+                                            style={[
+                                              Tl.leaveItemDocRow,
+                                              fl && {
+                                                borderTopColor: '#334155',
+                                              },
+                                            ]}
+                                          >
+                                            <O name="attach-outline" size={14} color="#B07FA8" />
+                                            <Text style={Tl.leaveItemDocText} numberOfLines={1}>
+                                              {e.supportingDoc.name || 'Supporting Document'}
+                                            </Text>
+                                          </View>
+                                        )}
+                                      </View>
+                                );
+                              })}
+                                </View>
+                              )}
+                            </View>
+                          );
+                        })()}
                       </View>
                     )}
                     {'Profile' === q && (
@@ -11681,18 +12428,20 @@ export default function TeacherPortal({
                                           gap: 10,
                                         }}
                                       >
-                                        <TouchableOpacity
-                                          style={Tl.resCardActionBtn}
-                                          onPress={() => Ng(e.id, e.title)}
-                                          hitSlop={{
-                                            top: 8,
-                                            bottom: 8,
-                                            left: 8,
-                                            right: 8,
-                                          }}
-                                        >
-                                          <O name="trash-outline" size={17} color="#EF4444" />
-                                        </TouchableOpacity>
+                                        {(isTeacherAdminRole || !e.uploaderId || e.uploaderId === userId) && (
+                                          <TouchableOpacity
+                                            style={Tl.resCardActionBtn}
+                                            onPress={() => Ng(e.id, e.title)}
+                                            hitSlop={{
+                                              top: 8,
+                                              bottom: 8,
+                                              left: 8,
+                                              right: 8,
+                                            }}
+                                          >
+                                            <O name="trash-outline" size={17} color="#EF4444" />
+                                          </TouchableOpacity>
+                                        )}
                                         <TouchableOpacity
                                           style={Tl.resCardActionBtn}
                                           onPress={() => {
@@ -12153,7 +12902,7 @@ export default function TeacherPortal({
                             </Text>
                           </View>
                           <TouchableOpacity
-                            style={Tl.ptmBookBtn}
+                            style={[Tl.ptmBookBtn, !ptmCanBook && { display: 'none' }]}
                             onPress={() => {
                               Uh({
                                 studentId: '',
@@ -12172,6 +12921,26 @@ export default function TeacherPortal({
                             <Text style={Tl.ptmBookBtnText}>Book Meeting</Text>
                           </TouchableOpacity>
                         </View>
+                        {ptmShowViewFilter && (
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                            {ptmChip('mine', 'My Meetings (All Classes)', ptmViewKey === 'mine', () => setPtmViewKey('mine'))}
+                            {scopeUnits.map((u: any) =>
+                              ptmChip(
+                                String(u.id),
+                                `${ptmUnitLabel(u)} (${u.isClassTeacher ? 'Class Incharge' : 'Subject'})`,
+                                ptmViewKey === u.id,
+                                () => setPtmViewKey(u.id)
+                              )
+                            )}
+                          </ScrollView>
+                        )}
+                        {ptmViewSubjectOnly && (
+                          <View style={{ marginBottom: 12, padding: 10, borderRadius: 12, backgroundColor: fl ? '#1E293B' : '#EEF2FF', borderWidth: 1, borderColor: fl ? '#334155' : '#C7D2FE' }}>
+                            <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#A5B4FC' : '#4338CA' }}>
+                              Viewing meetings scheduled by the class incharge of {ptmUnitLabel(ptmViewUnit)} (view only).
+                            </Text>
+                          </View>
+                        )}
                         <View style={Tl.ptmMainCard}>
                           <View style={Tl.ptmTabsHeader}>
                             <TouchableOpacity
@@ -12303,9 +13072,12 @@ export default function TeacherPortal({
                                     </View>
                                     <View style={Tl.ptmItemCardFooter}>
                                       <View style={Tl.ptmClassPill}>
-                                        <Text style={Tl.ptmClassPillText}>Class PTM</Text>
+                                        <Text style={Tl.ptmClassPillText}>
+                                          {e.className ? `${e.className} PTM` : 'Class PTM'}
+                                          {e.canManage === false && e.teacherName ? ` · ${e.teacherName}` : ''}
+                                        </Text>
                                       </View>
-                                      {'pending' === (e.status || '').toLowerCase() ? (
+                                      {e.canManage !== false && 'pending' === (e.status || '').toLowerCase() ? (
                                         <View
                                           style={{
                                             flexDirection: 'row',
@@ -12325,7 +13097,8 @@ export default function TeacherPortal({
                                             <Text style={Tl.ptmApproveBtnText}>Approve</Text>
                                           </TouchableOpacity>
                                         </View>
-                                      ) : 'confirmed' === (e.status || '').toLowerCase() &&
+                                      ) : e.canManage !== false &&
+                                        'confirmed' === (e.status || '').toLowerCase() &&
                                         'upcoming' === vh ? (
                                         <TouchableOpacity
                                           onPress={() => Wg(e.id, 'cancelled')}
@@ -12346,13 +13119,21 @@ export default function TeacherPortal({
                                             left: 8,
                                             right: 8,
                                           }}
-                                          onPress={() =>
-                                            showToast(`Meeting with ${e.parentName || 'Parent'}`)
-                                          }
+                                          onPress={() => setPtmDetail(e)}
                                         >
                                           <Text style={Tl.ptmViewDetailsLinkText}>
                                             View Details →
                                           </Text>
+                                        </TouchableOpacity>
+                                      )}
+                                      {e.canManage !== false && (
+                                        <TouchableOpacity
+                                          onPress={() => ptmDeleteMeeting(e)}
+                                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                          style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 10 }}
+                                        >
+                                          <O name="trash-outline" size={15} color="#94A3B8" />
+                                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8' }}>Delete</Text>
                                         </TouchableOpacity>
                                       )}
                                     </View>
@@ -12364,7 +13145,24 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
-                    {'Transport' === q && (
+                    {'Transport' === q && inChargeReady && Te.length === 0 && (
+                      <View>
+                        <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
+                          <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
+                          <Text style={Tl.attBackToModulesText}>Back to Modules</Text>
+                        </TouchableOpacity>
+                        <View style={{ alignItems: 'center', padding: 28, marginTop: 20, borderRadius: 16, borderWidth: 1, borderColor: fl ? '#334155' : '#E2E8F0', backgroundColor: fl ? '#1E293B' : '#FFFFFF' }}>
+                          <O name="bus-outline" size={38} color="#94A3B8" />
+                          <Text style={{ fontSize: 16, fontWeight: '700', color: fl ? '#F8FAFC' : '#1E293B', marginTop: 10 }}>
+                            Not a Class Teacher
+                          </Text>
+                          <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', marginTop: 6 }}>
+                            Student Transport Details are available only for classes where you are assigned as Class Teacher.
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                    {'Transport' === q && (!inChargeReady || Te.length > 0) && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
                           <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
@@ -12383,6 +13181,48 @@ export default function TeacherPortal({
                             <Text style={Tl.transMainSubtitle}>{ie || 'Class 10'}</Text>
                           </View>
                         </View>
+                        {Te.length > 1 && (
+                          <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={{ gap: 8, paddingBottom: 12 }}
+                          >
+                            {Te.map((u: any) => {
+                              const active =
+                                u.classId === de && (!u.sectionId || u.sectionId === xe);
+                              return (
+                                <TouchableOpacity
+                                  key={u.key || u.id}
+                                  onPress={() => {
+                                    ce(u.classId);
+                                    pe(u.sectionId || null);
+                                    le(u.label);
+                                    Da((t) => ({ ...t, classId: u.classId, className: u.label }));
+                                    Rm(u.classId, u.sectionId || null);
+                                  }}
+                                  style={{
+                                    paddingHorizontal: 14,
+                                    paddingVertical: 7,
+                                    borderRadius: 999,
+                                    backgroundColor: active ? '#B07FA8' : fl ? '#1E293B' : '#FFFFFF',
+                                    borderWidth: 1,
+                                    borderColor: active ? '#B07FA8' : fl ? '#334155' : '#E2E8F0',
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 12,
+                                      fontWeight: '700',
+                                      color: active ? '#FFFFFF' : fl ? '#E2E8F0' : '#475569',
+                                    }}
+                                  >
+                                    {u.label}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </ScrollView>
+                        )}
                         <View style={Tl.transKpiRow}>
                           <View style={Tl.transKpiCard}>
                             <View style={Tl.transKpiUsersIconBox}>
@@ -12695,6 +13535,16 @@ export default function TeacherPortal({
                                 Communicate directly with parents of your students.
                               </Text>
                             </View>
+                            {myUnitsAll.length > 1 && (
+                              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                                {myUnitsAll.map((u: any) =>
+                                  ptmChip(String(u.key), u.label, chatUnit?.key === u.key, () => {
+                                    setChatUnitKey(u.key);
+                                    Cu(null);
+                                  })
+                                )}
+                              </ScrollView>
+                            )}
                           </>
                         )}
                         <View
@@ -12958,38 +13808,63 @@ export default function TeacherPortal({
                                               >
                                                 {o && Bx === (e.id || r) && (
                                                   <View style={Tl.chatMsgActionsWrapper}>
-                                                    <TouchableOpacity
-                                                      style={Tl.chatMsgActionBtn}
-                                                      onPress={() => Ug(e.text || '')}
-                                                      hitSlop={{
-                                                        top: 8,
-                                                        bottom: 8,
-                                                        left: 8,
-                                                        right: 8,
-                                                      }}
-                                                    >
-                                                      <O
-                                                        name="copy-outline"
-                                                        size={13}
-                                                        color={fl ? '#CBD5E1' : '#475569'}
-                                                      />
-                                                    </TouchableOpacity>
-                                                    <TouchableOpacity
-                                                      style={Tl.chatMsgActionBtn}
-                                                      onPress={() => _g(e)}
-                                                      hitSlop={{
-                                                        top: 8,
-                                                        bottom: 8,
-                                                        left: 8,
-                                                        right: 8,
-                                                      }}
-                                                    >
-                                                      <O
-                                                        name="arrow-undo-outline"
-                                                        size={13}
-                                                        color="#B07FA8"
-                                                      />
-                                                    </TouchableOpacity>
+                                                    {!(e.deleted || e.isDeletedForEveryone) && (
+                                                      <>
+                                                        <TouchableOpacity
+                                                          style={Tl.chatMsgActionBtn}
+                                                          onPress={() => Ug(e.text || '')}
+                                                          hitSlop={{
+                                                            top: 8,
+                                                            bottom: 8,
+                                                            left: 8,
+                                                            right: 8,
+                                                          }}
+                                                        >
+                                                          <O
+                                                            name="copy-outline"
+                                                            size={13}
+                                                            color={fl ? '#CBD5E1' : '#475569'}
+                                                          />
+                                                        </TouchableOpacity>
+                                                        <TouchableOpacity
+                                                          style={Tl.chatMsgActionBtn}
+                                                          onPress={() => _g(e)}
+                                                          hitSlop={{
+                                                            top: 8,
+                                                            bottom: 8,
+                                                            left: 8,
+                                                            right: 8,
+                                                          }}
+                                                        >
+                                                          <O
+                                                            name="arrow-undo-outline"
+                                                            size={13}
+                                                            color="#B07FA8"
+                                                          />
+                                                        </TouchableOpacity>
+                                                        {canEditChatMsg(e) && (
+                                                          <TouchableOpacity
+                                                            style={Tl.chatMsgActionBtn}
+                                                            onPress={() => {
+                                                              setEditingChatMsg({ id: e.id, text: e.text || '' });
+                                                              vx(null);
+                                                            }}
+                                                            hitSlop={{
+                                                              top: 8,
+                                                              bottom: 8,
+                                                              left: 8,
+                                                              right: 8,
+                                                            }}
+                                                          >
+                                                            <O
+                                                              name="create-outline"
+                                                              size={13}
+                                                              color="#B07FA8"
+                                                            />
+                                                          </TouchableOpacity>
+                                                        )}
+                                                      </>
+                                                    )}
                                                     <TouchableOpacity
                                                       style={[
                                                         Tl.chatMsgActionBtn,
@@ -12999,7 +13874,7 @@ export default function TeacherPortal({
                                                             : '#FEE2E2',
                                                         },
                                                       ]}
-                                                      onPress={() => Gg(e.id || r)}
+                                                      onPress={() => Gg(e, r)}
                                                       hitSlop={{
                                                         top: 8,
                                                         bottom: 8,
@@ -13017,256 +13892,323 @@ export default function TeacherPortal({
                                                 )}
                                                 <TouchableOpacity
                                                   activeOpacity={0.85}
-                                                  onPress={() =>
-                                                    vx((t) => (t === (e.id || r) ? null : e.id || r))
-                                                  }
+                                                  onPress={() => {
+                                                    if (!editingChatMsg) {
+                                                      vx((t) => (t === (e.id || r) ? null : e.id || r));
+                                                    }
+                                                  }}
                                                   style={[
                                                     Tl.chatBubble,
                                                     o ? Tl.chatBubbleTeacher : Tl.chatBubbleParent,
                                                   ]}
                                                 >
-                                                  {e.replyTo && (
-                                                    <View
+                                                  {e.deleted || e.isDeletedForEveryone ? (
+                                                    <Text
                                                       style={[
-                                                        Tl.chatQuotedReplyBox,
-                                                        o
-                                                          ? Tl.chatQuotedReplyBoxTeacher
-                                                          : Tl.chatQuotedReplyBoxParent,
+                                                        Tl.chatBubbleText,
+                                                        o ? Tl.chatBubbleTextTeacher : Tl.chatBubbleTextParent,
+                                                        { fontStyle: 'italic', opacity: 0.78 },
                                                       ]}
                                                     >
-                                                      <View
-                                                        style={[
-                                                          Tl.chatQuotedReplyBar,
-                                                          o
-                                                            ? Tl.chatQuotedReplyBarTeacher
-                                                            : Tl.chatQuotedReplyBarParent,
-                                                        ]}
-                                                      />
-                                                      <View
+                                                      This message was deleted
+                                                    </Text>
+                                                  ) : editingChatMsg && editingChatMsg.id === (e.id || r) ? (
+                                                    <View style={{ minWidth: 190, gap: 8 }}>
+                                                      <TextInput
                                                         style={{
-                                                          flex: 1,
-                                                          paddingVertical: 2,
+                                                          borderRadius: 8,
+                                                          paddingHorizontal: 10,
+                                                          paddingVertical: 6,
+                                                          fontSize: 13,
+                                                          backgroundColor: 'rgba(255,255,255,0.92)',
+                                                          color: '#0F172A',
+                                                          minHeight: 36,
                                                         }}
-                                                      >
-                                                        <Text
-                                                          style={[
-                                                            Tl.chatQuotedReplySender,
-                                                            o
-                                                              ? Tl.chatQuotedReplySenderTeacher
-                                                              : Tl.chatQuotedReplySenderParent,
-                                                          ]}
-                                                          numberOfLines={1}
+                                                        multiline
+                                                        autoFocus
+                                                        value={editingChatMsg.text}
+                                                        onChangeText={(txt) =>
+                                                          setEditingChatMsg((prev) => (prev ? { ...prev, text: txt } : prev))
+                                                        }
+                                                      />
+                                                      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                                                        <TouchableOpacity
+                                                          onPress={() => setEditingChatMsg(null)}
+                                                          disabled={savingChatEdit}
+                                                          style={{
+                                                            paddingHorizontal: 10,
+                                                            paddingVertical: 5,
+                                                            borderRadius: 6,
+                                                            backgroundColor: 'rgba(15, 23, 42, 0.2)',
+                                                          }}
                                                         >
-                                                          {'Teacher' === e.replyTo.sender
-                                                            ? 'You'
-                                                            : ju?.parentName
-                                                              ? `Parent: ${ju.parentName}`
-                                                              : ju?.name || 'Parent'}
-                                                        </Text>
-                                                        <Text
-                                                          style={[
-                                                            Tl.chatQuotedReplyText,
-                                                            o
-                                                              ? Tl.chatQuotedReplyTextTeacher
-                                                              : Tl.chatQuotedReplyTextParent,
-                                                          ]}
-                                                          numberOfLines={2}
+                                                          <Text style={{ fontSize: 11, fontWeight: '600', color: '#FFFFFF' }}>
+                                                            Cancel
+                                                          </Text>
+                                                        </TouchableOpacity>
+                                                        <TouchableOpacity
+                                                          onPress={() => { void handleSaveChatEdit(); }}
+                                                          disabled={savingChatEdit || !editingChatMsg.text.trim()}
+                                                          style={{
+                                                            paddingHorizontal: 10,
+                                                            paddingVertical: 5,
+                                                            borderRadius: 6,
+                                                            backgroundColor: '#FFFFFF',
+                                                            opacity: savingChatEdit || !editingChatMsg.text.trim() ? 0.6 : 1,
+                                                          }}
                                                         >
-                                                          {e.replyTo.text}
-                                                        </Text>
+                                                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#8C5E85' }}>
+                                                            {savingChatEdit ? 'Saving...' : 'Save'}
+                                                          </Text>
+                                                        </TouchableOpacity>
                                                       </View>
                                                     </View>
-                                                  )}
-                                                  {'audio' === e.mediaType ? (
-                                                    <View
-                                                      style={{
-                                                        flexDirection: 'row',
-                                                        alignItems: 'center',
-                                                        gap: 10,
-                                                        paddingVertical: 4,
-                                                        width: 214,
-                                                        maxWidth: '100%',
-                                                        overflow: 'hidden',
-                                                      }}
-                                                    >
-                                                      <TouchableOpacity
-                                                        style={[
-                                                          Tl.voicePlayBtn,
-                                                          o
-                                                            ? Tl.voicePlayBtnTeacher
-                                                            : Tl.voicePlayBtnParent,
-                                                        ]}
-                                                        onPress={() =>
-                                                          Qg(
-                                                            e.id || `voice_${r}`,
-                                                            e.mediaUrl,
-                                                            e.seconds || 4,
-                                                            e.localUri
-                                                          )
-                                                        }
-                                                        activeOpacity={0.8}
-                                                      >
-                                                        <O
-                                                          name={
-                                                            xx === (e.id || `voice_${r}`)
-                                                              ? 'pause'
-                                                              : 'play'
-                                                          }
-                                                          size={15}
-                                                          color={o ? '#B07FA8' : '#FFFFFF'}
-                                                          style={{
-                                                            marginLeft:
-                                                              xx === (e.id || `voice_${r}`) ? 0 : 2,
-                                                          }}
-                                                        />
-                                                      </TouchableOpacity>
-                                                      <View
-                                                        style={{
-                                                          flex: 1,
-                                                          minWidth: 0,
-                                                          overflow: 'hidden',
-                                                        }}
-                                                      >
+                                                  ) : (
+                                                    <>
+                                                      {e.replyTo && (
+                                                        <View
+                                                          style={[
+                                                            Tl.chatQuotedReplyBox,
+                                                            o
+                                                              ? Tl.chatQuotedReplyBoxTeacher
+                                                              : Tl.chatQuotedReplyBoxParent,
+                                                          ]}
+                                                        >
+                                                          <View
+                                                            style={[
+                                                              Tl.chatQuotedReplyBar,
+                                                              o
+                                                                ? Tl.chatQuotedReplyBarTeacher
+                                                                : Tl.chatQuotedReplyBarParent,
+                                                            ]}
+                                                          />
+                                                          <View
+                                                            style={{
+                                                              flex: 1,
+                                                              paddingVertical: 2,
+                                                            }}
+                                                          >
+                                                            <Text
+                                                              style={[
+                                                                Tl.chatQuotedReplySender,
+                                                                o
+                                                                  ? Tl.chatQuotedReplySenderTeacher
+                                                                  : Tl.chatQuotedReplySenderParent,
+                                                              ]}
+                                                              numberOfLines={1}
+                                                            >
+                                                              {'Teacher' === e.replyTo.sender
+                                                                ? 'You'
+                                                                : ju?.parentName
+                                                                  ? `Parent: ${ju.parentName}`
+                                                                  : ju?.name || 'Parent'}
+                                                            </Text>
+                                                            <Text
+                                                              style={[
+                                                                Tl.chatQuotedReplyText,
+                                                                o
+                                                                  ? Tl.chatQuotedReplyTextTeacher
+                                                                  : Tl.chatQuotedReplyTextParent,
+                                                              ]}
+                                                              numberOfLines={2}
+                                                            >
+                                                              {e.replyTo.text}
+                                                            </Text>
+                                                          </View>
+                                                        </View>
+                                                      )}
+                                                      {'audio' === e.mediaType ? (
                                                         <View
                                                           style={{
                                                             flexDirection: 'row',
                                                             alignItems: 'center',
-                                                            justifyContent: 'space-between',
-                                                            height: 22,
+                                                            gap: 10,
+                                                            paddingVertical: 4,
+                                                            width: 214,
+                                                            maxWidth: '100%',
+                                                            overflow: 'hidden',
                                                           }}
                                                         >
-                                                          {[
-                                                            10, 16, 8, 20, 14, 9, 18, 15, 21, 11, 17,
-                                                            13, 8, 15,
-                                                          ].map((t, a) => (
-                                                            <View
-                                                              key={a}
+                                                          <TouchableOpacity
+                                                            style={[
+                                                              Tl.voicePlayBtn,
+                                                              o
+                                                                ? Tl.voicePlayBtnTeacher
+                                                                : Tl.voicePlayBtnParent,
+                                                            ]}
+                                                            onPress={() =>
+                                                              Qg(
+                                                                e.id || `voice_${r}`,
+                                                                e.mediaUrl,
+                                                                e.seconds || 4,
+                                                                e.localUri
+                                                              )
+                                                            }
+                                                            activeOpacity={0.8}
+                                                          >
+                                                            <O
+                                                              name={
+                                                                xx === (e.id || `voice_${r}`)
+                                                                  ? 'pause'
+                                                                  : 'play'
+                                                              }
+                                                              size={15}
+                                                              color={o ? '#B07FA8' : '#FFFFFF'}
                                                               style={{
-                                                                width: 3,
-                                                                height:
-                                                                  xx === (e.id || `voice_${r}`)
-                                                                    ? Math.max(
-                                                                      6,
-                                                                      Math.round(
-                                                                        t * (a % 2 == 0 ? 1.15 : 0.75)
-                                                                      )
-                                                                    )
-                                                                    : t,
-                                                                borderRadius: 2,
-                                                                backgroundColor: o
-                                                                  ? xx === (e.id || `voice_${r}`) &&
-                                                                    a < 8
-                                                                    ? '#FFFFFF'
-                                                                    : 'rgba(255, 255, 255, 0.7)'
-                                                                  : xx === (e.id || `voice_${r}`) &&
-                                                                    a < 8
-                                                                    ? '#B07FA8'
-                                                                    : '#CBD5E1',
+                                                                marginLeft:
+                                                                  xx === (e.id || `voice_${r}`) ? 0 : 2,
                                                               }}
                                                             />
-                                                          ))}
+                                                          </TouchableOpacity>
+                                                          <View
+                                                            style={{
+                                                              flex: 1,
+                                                              minWidth: 0,
+                                                              overflow: 'hidden',
+                                                            }}
+                                                          >
+                                                            <View
+                                                              style={{
+                                                                flexDirection: 'row',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'space-between',
+                                                                height: 22,
+                                                              }}
+                                                            >
+                                                              {[
+                                                                10, 16, 8, 20, 14, 9, 18, 15, 21, 11, 17,
+                                                                13, 8, 15,
+                                                              ].map((t, a) => (
+                                                                <View
+                                                                  key={a}
+                                                                  style={{
+                                                                    width: 3,
+                                                                    height:
+                                                                      xx === (e.id || `voice_${r}`)
+                                                                        ? Math.max(
+                                                                          6,
+                                                                          Math.round(
+                                                                            t * (a % 2 == 0 ? 1.15 : 0.75)
+                                                                          )
+                                                                        )
+                                                                        : t,
+                                                                    borderRadius: 2,
+                                                                    backgroundColor: o
+                                                                      ? xx === (e.id || `voice_${r}`) &&
+                                                                        a < 8
+                                                                        ? '#FFFFFF'
+                                                                        : 'rgba(255, 255, 255, 0.7)'
+                                                                      : xx === (e.id || `voice_${r}`) &&
+                                                                        a < 8
+                                                                        ? '#B07FA8'
+                                                                        : '#CBD5E1',
+                                                                  }}
+                                                                />
+                                                              ))}
+                                                            </View>
+                                                            <Text
+                                                              style={{
+                                                                fontSize: 10,
+                                                                fontWeight: '600',
+                                                                color: o
+                                                                  ? 'rgba(255, 255, 255, 0.88)'
+                                                                  : '#64748B',
+                                                                marginTop: 3,
+                                                              }}
+                                                            >
+                                                              {xx === (e.id || `voice_${r}`)
+                                                                ? 'Playing...'
+                                                                : yx[e.id || `voice_${r}`] ||
+                                                                e.duration ||
+                                                                'Voice note'}
+                                                            </Text>
+                                                          </View>
                                                         </View>
-                                                        <Text
+                                                      ) : 'image' === e.mediaType && e.mediaUrl ? (
+                                                        <View
                                                           style={{
-                                                            fontSize: 10,
-                                                            fontWeight: '600',
-                                                            color: o
-                                                              ? 'rgba(255, 255, 255, 0.88)'
-                                                              : '#64748B',
-                                                            marginTop: 3,
+                                                            marginBottom: 4,
                                                           }}
                                                         >
-                                                          {xx === (e.id || `voice_${r}`)
-                                                            ? 'Playing...'
-                                                            : yx[e.id || `voice_${r}`] ||
-                                                            e.duration ||
-                                                            'Voice note'}
-                                                        </Text>
-                                                      </View>
-                                                    </View>
-                                                  ) : 'image' === e.mediaType && e.mediaUrl ? (
-                                                    <View
-                                                      style={{
-                                                        marginBottom: 4,
-                                                      }}
-                                                    >
-                                                      <TouchableOpacity
-                                                        activeOpacity={0.9}
-                                                        onPress={() =>
-                                                          ap({
-                                                            url: e.mediaUrl,
-                                                            title: e.mediaName || 'Photo',
-                                                          })
-                                                        }
-                                                      >
-                                                        <FitMediaImage
-                                                          uri={e.mediaUrl}
-                                                          maxWidth={210}
-                                                          maxHeight={250}
-                                                        />
-                                                      </TouchableOpacity>
-                                                      {e.text ? (
+                                                          <TouchableOpacity
+                                                            activeOpacity={0.9}
+                                                            onPress={() =>
+                                                              ap({
+                                                                url: e.mediaUrl,
+                                                                title: e.mediaName || 'Photo',
+                                                              })
+                                                            }
+                                                          >
+                                                            <FitMediaImage
+                                                              uri={e.mediaUrl}
+                                                              maxWidth={210}
+                                                              maxHeight={250}
+                                                            />
+                                                          </TouchableOpacity>
+                                                          {e.text ? (
+                                                            <Text
+                                                              style={[
+                                                                Tl.chatBubbleText,
+                                                                o
+                                                                  ? Tl.chatBubbleTextTeacher
+                                                                  : Tl.chatBubbleTextParent,
+                                                                {
+                                                                  marginTop: 6,
+                                                                },
+                                                              ]}
+                                                            >
+                                                              {e.text}
+                                                            </Text>
+                                                          ) : null}
+                                                        </View>
+                                                      ) : 'document' === e.mediaType ? (
+                                                        <View style={Tl.chatDocAttachmentCard}>
+                                                          <O
+                                                            name="document-text-outline"
+                                                            size={20}
+                                                            color={o ? '#FFFFFF' : '#B07FA8'}
+                                                          />
+                                                          <View
+                                                            style={{
+                                                              flex: 1,
+                                                            }}
+                                                          >
+                                                            <Text
+                                                              style={[
+                                                                Tl.chatDocName,
+                                                                o && {
+                                                                  color: '#FFFFFF',
+                                                                },
+                                                              ]}
+                                                              numberOfLines={1}
+                                                            >
+                                                              {e.mediaName || 'Document'}
+                                                            </Text>
+                                                            <Text
+                                                              style={[
+                                                                Tl.chatDocSub,
+                                                                o && {
+                                                                  color: 'rgba(255,255,255,0.7)',
+                                                                },
+                                                              ]}
+                                                            >
+                                                              View Document
+                                                            </Text>
+                                                          </View>
+                                                        </View>
+                                                      ) : (
                                                         <Text
                                                           style={[
                                                             Tl.chatBubbleText,
                                                             o
                                                               ? Tl.chatBubbleTextTeacher
                                                               : Tl.chatBubbleTextParent,
-                                                            {
-                                                              marginTop: 6,
-                                                            },
                                                           ]}
                                                         >
                                                           {e.text}
                                                         </Text>
-                                                      ) : null}
-                                                    </View>
-                                                  ) : 'document' === e.mediaType ? (
-                                                    <View style={Tl.chatDocAttachmentCard}>
-                                                      <O
-                                                        name="document-text-outline"
-                                                        size={20}
-                                                        color={o ? '#FFFFFF' : '#B07FA8'}
-                                                      />
-                                                      <View
-                                                        style={{
-                                                          flex: 1,
-                                                        }}
-                                                      >
-                                                        <Text
-                                                          style={[
-                                                            Tl.chatDocName,
-                                                            o && {
-                                                              color: '#FFFFFF',
-                                                            },
-                                                          ]}
-                                                          numberOfLines={1}
-                                                        >
-                                                          {e.mediaName || 'Document'}
-                                                        </Text>
-                                                        <Text
-                                                          style={[
-                                                            Tl.chatDocSub,
-                                                            o && {
-                                                              color: 'rgba(255,255,255,0.7)',
-                                                            },
-                                                          ]}
-                                                        >
-                                                          View Document
-                                                        </Text>
-                                                      </View>
-                                                    </View>
-                                                  ) : (
-                                                    <Text
-                                                      style={[
-                                                        Tl.chatBubbleText,
-                                                        o
-                                                          ? Tl.chatBubbleTextTeacher
-                                                          : Tl.chatBubbleTextParent,
-                                                      ]}
-                                                    >
-                                                      {e.text}
-                                                    </Text>
+                                                      )}
+                                                    </>
                                                   )}
                                                   <View
                                                     style={{
@@ -13284,6 +14226,7 @@ export default function TeacherPortal({
                                                           : Tl.chatBubbleTimeParent,
                                                       ]}
                                                     >
+                                                      {e.editedAt && !(e.deleted || e.isDeletedForEveryone) ? 'edited \u00b7 ' : ''}
                                                       {e.time}
                                                     </Text>
                                                     {o && (
@@ -13295,38 +14238,42 @@ export default function TeacherPortal({
                                                 </TouchableOpacity>
                                                 {!o && Bx === (e.id || r) && (
                                                   <View style={Tl.chatMsgActionsWrapper}>
-                                                    <TouchableOpacity
-                                                      style={Tl.chatMsgActionBtn}
-                                                      onPress={() => Ug(e.text || '')}
-                                                      hitSlop={{
-                                                        top: 8,
-                                                        bottom: 8,
-                                                        left: 8,
-                                                        right: 8,
-                                                      }}
-                                                    >
-                                                      <O
-                                                        name="copy-outline"
-                                                        size={13}
-                                                        color={fl ? '#CBD5E1' : '#475569'}
-                                                      />
-                                                    </TouchableOpacity>
-                                                    <TouchableOpacity
-                                                      style={Tl.chatMsgActionBtn}
-                                                      onPress={() => _g(e)}
-                                                      hitSlop={{
-                                                        top: 8,
-                                                        bottom: 8,
-                                                        left: 8,
-                                                        right: 8,
-                                                      }}
-                                                    >
-                                                      <O
-                                                        name="arrow-undo-outline"
-                                                        size={13}
-                                                        color="#B07FA8"
-                                                      />
-                                                    </TouchableOpacity>
+                                                    {!(e.deleted || e.isDeletedForEveryone) && (
+                                                      <>
+                                                        <TouchableOpacity
+                                                          style={Tl.chatMsgActionBtn}
+                                                          onPress={() => Ug(e.text || '')}
+                                                          hitSlop={{
+                                                            top: 8,
+                                                            bottom: 8,
+                                                            left: 8,
+                                                            right: 8,
+                                                          }}
+                                                        >
+                                                          <O
+                                                            name="copy-outline"
+                                                            size={13}
+                                                            color={fl ? '#CBD5E1' : '#475569'}
+                                                          />
+                                                        </TouchableOpacity>
+                                                        <TouchableOpacity
+                                                          style={Tl.chatMsgActionBtn}
+                                                          onPress={() => _g(e)}
+                                                          hitSlop={{
+                                                            top: 8,
+                                                            bottom: 8,
+                                                            left: 8,
+                                                            right: 8,
+                                                          }}
+                                                        >
+                                                          <O
+                                                            name="arrow-undo-outline"
+                                                            size={13}
+                                                            color="#B07FA8"
+                                                          />
+                                                        </TouchableOpacity>
+                                                      </>
+                                                    )}
                                                     <TouchableOpacity
                                                       style={[
                                                         Tl.chatMsgActionBtn,
@@ -13336,7 +14283,7 @@ export default function TeacherPortal({
                                                             : '#FEE2E2',
                                                         },
                                                       ]}
-                                                      onPress={() => Gg(e.id || r)}
+                                                      onPress={() => Gg(e, r)}
                                                       hitSlop={{
                                                         top: 8,
                                                         bottom: 8,
@@ -13765,13 +14712,13 @@ export default function TeacherPortal({
                                 gap: 12,
                               }}
                             >
-                              {0 === Ou.length ? (
+                              {0 === chatChannels.length ? (
                                 <View style={Tl.channelsEmptyCard}>
                                   <Text style={Tl.channelsEmptyText}>No channels found.</Text>
                                 </View>
                               ) : (
                                 <View style={Tl.msgRosterListContainer}>
-                                  {Ou.map((e) => (
+                                  {chatChannels.map((e) => (
                                     <TouchableOpacity
                                       key={e.id}
                                       style={Tl.chatParentRow}
@@ -15537,7 +16484,7 @@ export default function TeacherPortal({
                       marginBottom: 6,
                     }}
                   >
-                    Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP.
+                    Max size: 3MB. Allowed: PDF, Images, Word, Excel, PowerPoint, Text.
                   </Text>
                   <View
                     style={{
@@ -15892,9 +16839,117 @@ export default function TeacherPortal({
                     }
                   />
                 </View>
+                <View>
+                  <Text style={Tl.hwFormLabel}>Attachment (Optional)</Text>
+                  <Text style={{ fontSize: 11, color: '#64748B', marginBottom: 6 }}>
+                    Max size: 3MB. Allowed: PDF, Images, Word, Excel, PowerPoint, Text.
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <TouchableOpacity
+                      style={Tl.hwAttachmentChooseBtn}
+                      activeOpacity={0.7}
+                      onPress={async () => {
+                        if (!f || 'function' != typeof f.pickFile) {
+                          Alert.alert('Not Supported', 'File picker is not available on this device.');
+                          return;
+                        }
+                        try {
+                          const picked = await f.pickFile({ type: 'all' });
+                          if (picked && picked.name) {
+                            if (!/\.(pdf|jpe?g|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i.test(picked.name)) {
+                              Alert.alert(
+                                'Unsupported File Type',
+                                'Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.'
+                              );
+                              return;
+                            }
+                            const bytes = Number(picked.size);
+                            if (Number.isFinite(bytes) && bytes > 3 * 1024 * 1024) {
+                              Alert.alert(
+                                'File Too Large',
+                                `"${picked.name}" exceeds the 3MB limit. Please choose a smaller file.`
+                              );
+                              return;
+                            }
+                            setEditHwAttachment({
+                              name: picked.name,
+                              size: picked.size,
+                              uri: picked.uri,
+                              type: picked.mimeType || picked.type,
+                            });
+                            showToast(`Attached: ${picked.name}`);
+                          }
+                        } catch (err: any) {
+                          if ('CANCELLED' !== err?.code) {
+                            Alert.alert('File Error', err?.message || 'Could not pick file.');
+                          }
+                        }
+                      }}
+                    >
+                      <O name="cloud-upload-outline" size={15} color={fl ? '#CBD5E1' : '#475569'} />
+                      <Text style={Tl.hwAttachmentChooseBtnText}>
+                        {editHwAttachment || (ei as any).attachmentUrl || (ei as any).attachments?.length > 0
+                          ? 'Replace File'
+                          : 'Choose File'}
+                      </Text>
+                    </TouchableOpacity>
+                    {editHwAttachment ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                        <Text style={{ fontSize: 12, color: fl ? '#E2E8F0' : '#334155', flex: 1 }} numberOfLines={1}>
+                          {editHwAttachment.name}
+                        </Text>
+                        <TouchableOpacity onPress={() => setEditHwAttachment(null)}>
+                          <O name="close-circle" size={18} color="#EF4444" />
+                        </TouchableOpacity>
+                      </View>
+                    ) : ((ei as any).attachmentUrl || (ei as any).attachments?.length > 0) ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                        <Text style={{ fontSize: 12, color: fl ? '#94A3B8' : '#475569', flex: 1 }} numberOfLines={1}>
+                          {(ei as any).attachments?.[0]?.name ||
+                            String((ei as any).attachmentUrl || '').split('/').pop() ||
+                            'Existing attachment'}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() =>
+                            ti((t: any) => ({
+                              ...t,
+                              attachments: [],
+                              attachmentUrl: '',
+                            }))
+                          }
+                        >
+                          <O name="trash-outline" size={16} color="#EF4444" />
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <Text style={{ fontSize: 12, color: '#94A3B8' }}>No file chosen</Text>
+                    )}
+                  </View>
+                </View>
               </View>
             </KeyboardAwareFormScrollView>
             <View style={Tl.hwModalActionsRow}>
+              {false !== (ei as any).canEdit && (
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    backgroundColor: fl ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
+                  }}
+                  onPress={() => xg(ei.id, ei.title)}
+                >
+                  <O name="trash-outline" size={14} color={fl ? '#FCA5A5' : '#DC2626'} />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: fl ? '#FCA5A5' : '#DC2626' }}>
+                    Delete
+                  </Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity style={Tl.hwModalCancelBtn} onPress={() => So(false)}>
                 <Text style={Tl.hwModalCancelBtnText}>Cancel</Text>
               </TouchableOpacity>
@@ -15944,19 +16999,43 @@ export default function TeacherPortal({
                   {C(Ko?.dueDate)})
                 </Text>
               </View>
-              <TouchableOpacity
-                onPress={() => {
-                  Po(false), ha(null);
-                }}
-                hitSlop={{
-                  top: 10,
-                  bottom: 10,
-                  left: 10,
-                  right: 10,
-                }}
-              >
-                <O name="close" size={22} color="#94A3B8" />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {Ko && false !== Ko.access?.canEdit && (
+                  <TouchableOpacity
+                    onPress={() => xg(Ko.id, Ko.title)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 8,
+                      backgroundColor: fl ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <O name="trash-outline" size={14} color={fl ? '#FCA5A5' : '#DC2626'} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: fl ? '#FCA5A5' : '#DC2626' }}>
+                      Delete
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  onPress={() => {
+                    Po(false), ha(null);
+                  }}
+                  hitSlop={{
+                    top: 10,
+                    bottom: 10,
+                    left: 10,
+                    right: 10,
+                  }}
+                >
+                  <O name="close" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
             </View>
             <View style={Tl.hwRosterKpiRow}>
               <View style={Tl.hwRosterKpiBox}>
@@ -16137,7 +17216,8 @@ export default function TeacherPortal({
                             <Text style={Tl.hwRosterStudentName}>{a}</Text>
                             <Text style={Tl.hwRosterStudentAdm}>
                               {'ADM: '}
-                              {i} {e.rollNumber ? `\u2022 Roll: ${e.rollNumber}` : ''}
+                              {i} {'\u2022 Roll: '}
+                              {formatRollNumber(e.rollNumber)}
                             </Text>
                           </View>
                           <View
@@ -17591,7 +18671,7 @@ export default function TeacherPortal({
                           },
                         ]}
                       >
-                        {e.label}
+                        {`${e.label} (Class Teacher)`}
                       </Text>
                     </View>
                     {t && <O name="checkmark-circle" size={18} color="#B07FA8" />}
@@ -19257,6 +20337,38 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      <Modal visible={Boolean(ptmDetail)} transparent animationType="fade" onRequestClose={() => setPtmDetail(null)}>
+        <View style={Tl.exportModalOverlay}>
+          <View style={Tl.exportModalBox}>
+            <View style={Tl.exportModalHeader}>
+              <Text style={Tl.exportModalTitle}>Meeting Details</Text>
+              <TouchableOpacity onPress={() => setPtmDetail(null)} style={Tl.exportModalCloseBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <O name="close" size={20} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <View style={{ padding: 20, gap: 12 }}>
+              {[
+                ['Status', ptmDetail?.status],
+                ['Parent', ptmDetail?.parentName],
+                ['Student', ptmDetail?.studentName],
+                ['Date', ptmDetail?.date ? F(ptmDetail.date) : ''],
+                ['Time', ptmFmtTime(ptmDetail?.time || ptmDetail?.timeSlot)],
+                ['Meeting Type', ptmDetail?.type ? String(ptmDetail.type).charAt(0).toUpperCase() + String(ptmDetail.type).slice(1) : ''],
+                ['Teacher', ptmDetail?.teacherName],
+                ['Class', ptmDetail?.className],
+                ['Notes', ptmDetail?.notes || ptmDetail?.agenda || ptmDetail?.remarks],
+              ]
+                .filter(([, v]) => v)
+                .map(([label, value]) => (
+                  <View key={String(label)}>
+                    <Text style={Tl.ptmFieldLabel}>{String(label).toUpperCase()}</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '600', color: fl ? '#F1F5F9' : '#1E293B' }}>{String(value)}</Text>
+                  </View>
+                ))}
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Modal visible={Eh} transparent animationType="fade" onRequestClose={() => zh(false)}>
         <View style={Tl.exportModalOverlay}>
           <View style={Tl.exportModalBox}>
@@ -19285,6 +20397,19 @@ export default function TeacherPortal({
                   marginBottom: 16,
                 }}
               >
+                {ptmInchargeUnits.length > 1 && (
+                  <View style={{ marginBottom: 14 }}>
+                    <Text style={Tl.ptmFieldLabel}>Select Class</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      {ptmInchargeUnits.map((u: any) =>
+                        ptmChip(String(u.id), ptmUnitLabel(u), (ptmBookUnit?.id || null) === u.id, () => {
+                          setPtmBookKey(u.id);
+                          Uh((r) => ({ ...r, studentId: '', studentName: '', parentName: '' }));
+                        })
+                      )}
+                    </ScrollView>
+                  </View>
+                )}
                 <Text style={Tl.ptmFieldLabel}>Select Student</Text>
                 <TouchableOpacity style={Tl.ptmDropdownSelect} onPress={() => Kh(true)}>
                   <Text
@@ -19531,7 +20656,7 @@ export default function TeacherPortal({
                   gap: 8,
                 }}
               >
-                {Nm.map((e) => {
+                {(ptmBookUnit ? ptmBookStudents : Nm).map((e) => {
                   var t = e.name || `${e.firstName || ''} ${e.lastName || ''}`.trim() || 'Student',
                     r = $h.studentId === e.id;
                   return (
@@ -21055,7 +22180,12 @@ export default function TeacherPortal({
                     onPress={() => Yx(true)}
                   >
                     <Text style={Tl.createChannelDropdownValue}>
-                      {'all' === Xx.targetClass ? 'Entire School' : 'My Assigned Class Only'}
+                      {'all' === Xx.targetClass
+                        ? 'Entire School'
+                        : chatChannelClassOptions.find((c) => c.id === Xx.targetClass)?.name ||
+                        chatUnit?.className ||
+                        ie ||
+                        'My Assigned Class Only'}
                     </Text>
                     <O name="chevron-down" size={18} color="#64748B" />
                   </TouchableOpacity>
@@ -21076,45 +22206,95 @@ export default function TeacherPortal({
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Yx(false)}>
           <View style={Tl.dropdownMenuModal}>
             <Text style={Tl.dropdownMenuTitle}>Select Target Audience</Text>
+            <ScrollView style={{ maxHeight: 280 }}>
+              {chatChannelClassOptions.map((clsOpt) => {
+                const selected =
+                  Xx.targetClass === clsOpt.id ||
+                  ('class' === Xx.targetClass && clsOpt.id === (chatUnit?.classId || de));
+                return (
+                  <TouchableOpacity
+                    key={clsOpt.id}
+                    style={[Tl.dropdownMenuItem, selected && Tl.dropdownMenuItemActive]}
+                    onPress={() => {
+                      ep((e) => ({
+                        ...e,
+                        targetClass: clsOpt.id,
+                      }));
+                      Yx(false);
+                    }}
+                  >
+                    <Text style={[Tl.dropdownMenuItemText, selected && Tl.dropdownMenuItemTextActive]}>
+                      {clsOpt.name}
+                    </Text>
+                    {selected && <O name="checkmark" size={16} color="#B07FA8" />}
+                  </TouchableOpacity>
+                );
+              })}
+              {isTeacherAdminRole && (
+                <TouchableOpacity
+                  style={[Tl.dropdownMenuItem, 'all' === Xx.targetClass && Tl.dropdownMenuItemActive]}
+                  onPress={() => {
+                    ep((e) => ({
+                      ...e,
+                      targetClass: 'all',
+                    }));
+                    Yx(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      Tl.dropdownMenuItemText,
+                      'all' === Xx.targetClass && Tl.dropdownMenuItemTextActive,
+                    ]}
+                  >
+                    Entire School
+                  </Text>
+                  {'all' === Xx.targetClass && <O name="checkmark" size={16} color="#B07FA8" />}
+                </TouchableOpacity>
+              )}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      <Modal visible={!!chatDeleteModalMsg} transparent animationType="fade">
+        <TouchableOpacity
+          style={Tl.modalOverlayDark}
+          activeOpacity={1}
+          onPress={() => !deletingChatMsg && setChatDeleteModalMsg(null)}
+        >
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Delete Message</Text>
+            <Text style={{ fontSize: 13, color: '#64748B', marginBottom: 14, lineHeight: 18 }}>
+              Choose how you want to remove this message.
+            </Text>
+            {chatDeleteModalMsg &&
+              isActualChatSender(chatDeleteModalMsg) &&
+              !(chatDeleteModalMsg.deleted || chatDeleteModalMsg.isDeletedForEveryone) && (
+                <TouchableOpacity
+                  style={[Tl.dropdownMenuItem, { borderColor: '#FECACA', backgroundColor: '#FEF2F2', marginBottom: 8 }]}
+                  disabled={deletingChatMsg}
+                  onPress={() => { void handleDeleteChatMsg('everyone'); }}
+                >
+                  <Text style={[Tl.dropdownMenuItemText, { color: '#DC2626', fontWeight: '700' }]}>
+                    Delete for Everyone
+                  </Text>
+                  <O name="trash-outline" size={16} color="#DC2626" />
+                </TouchableOpacity>
+              )}
             <TouchableOpacity
-              style={[Tl.dropdownMenuItem, 'class' === Xx.targetClass && Tl.dropdownMenuItemActive]}
-              onPress={() => {
-                ep((e) => ({
-                  ...e,
-                  targetClass: 'class',
-                })),
-                  Yx(false);
-              }}
+              style={[Tl.dropdownMenuItem, { marginBottom: 8 }]}
+              disabled={deletingChatMsg}
+              onPress={() => { void handleDeleteChatMsg('me'); }}
             >
-              <Text
-                style={[
-                  Tl.dropdownMenuItemText,
-                  'class' === Xx.targetClass && Tl.dropdownMenuItemTextActive,
-                ]}
-              >
-                My Assigned Class Only
-              </Text>
-              {'class' === Xx.targetClass && <O name="checkmark" size={16} color="#B07FA8" />}
+              <Text style={Tl.dropdownMenuItemText}>Delete for Me</Text>
+              <O name="eye-off-outline" size={16} color="#64748B" />
             </TouchableOpacity>
             <TouchableOpacity
-              style={[Tl.dropdownMenuItem, 'all' === Xx.targetClass && Tl.dropdownMenuItemActive]}
-              onPress={() => {
-                ep((e) => ({
-                  ...e,
-                  targetClass: 'all',
-                })),
-                  Yx(false);
-              }}
+              style={[Tl.dropdownMenuItem, { justifyContent: 'center' }]}
+              disabled={deletingChatMsg}
+              onPress={() => setChatDeleteModalMsg(null)}
             >
-              <Text
-                style={[
-                  Tl.dropdownMenuItemText,
-                  'all' === Xx.targetClass && Tl.dropdownMenuItemTextActive,
-                ]}
-              >
-                Entire School
-              </Text>
-              {'all' === Xx.targetClass && <O name="checkmark" size={16} color="#B07FA8" />}
+              <Text style={[Tl.dropdownMenuItemText, { fontWeight: '600', color: '#64748B' }]}>Cancel</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -21338,8 +22518,17 @@ export default function TeacherPortal({
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.reqLeaveModalCard}>
             <View style={Tl.reqLeaveModalHeader}>
-              <Text style={Tl.reqLeaveModalTitle}>Request Leave</Text>
-              <TouchableOpacity onPress={() => wd(false)} style={Tl.createChannelCloseBtn}>
+              <Text style={Tl.reqLeaveModalTitle}>
+                {editingLeave ? 'Edit Leave Request' : 'Request Leave'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  wd(false);
+                  setEditingLeave(null);
+                  setCustomLeaveType('');
+                }}
+                style={Tl.createChannelCloseBtn}
+              >
                 <O name="close" size={20} color="#64748B" />
               </TouchableOpacity>
             </View>
@@ -21360,6 +22549,15 @@ export default function TeacherPortal({
                   <Text style={Tl.reqLeaveDropdownValue}>{Vd.leaveType}</Text>
                   <O name="chevron-down" size={18} color="#64748B" />
                 </TouchableOpacity>
+                {'Others' === Vd.leaveType && (
+                  <W
+                    style={[Tl.reqLeaveReasonInput, { marginTop: 8, minHeight: 42 }]}
+                    placeholder="Specify leave type (optional)..."
+                    placeholderTextColor="#94A3B8"
+                    value={customLeaveType}
+                    onChangeText={setCustomLeaveType}
+                  />
+                )}
               </View>
               <View
                 style={{
@@ -21436,6 +22634,11 @@ export default function TeacherPortal({
               </View>
               <View>
                 <Text style={Tl.reqLeaveFieldLabel}>Supporting Document (Optional)</Text>
+                {editingLeave?.supportingDoc && !kd && (
+                  <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 6 }}>
+                    Current attachment: {editingLeave.supportingDoc.name || 'Uploaded document'} (upload a new file to replace)
+                  </Text>
+                )}
                 {kd ? (
                   <View style={Tl.reqLeaveAttachedBox}>
                     <O name="document-attach" size={20} color="#B07FA8" />
@@ -21476,7 +22679,11 @@ export default function TeacherPortal({
                 <TouchableOpacity
                   style={Tl.reqLeaveCancelBtn}
                   activeOpacity={0.8}
-                  onPress={() => wd(false)}
+                  onPress={() => {
+                    wd(false);
+                    setEditingLeave(null);
+                    setCustomLeaveType('');
+                  }}
                 >
                   <Text style={Tl.reqLeaveCancelBtnText}>Cancel</Text>
                 </TouchableOpacity>
@@ -21487,7 +22694,7 @@ export default function TeacherPortal({
                   onPress={Vg}
                 >
                   <Text style={Tl.reqLeaveSubmitBtnText}>
-                    {Cd ? 'Submitting...' : 'Submit Request'}
+                    {Cd ? (editingLeave ? 'Saving...' : 'Submitting...') : (editingLeave ? 'Save Changes' : 'Submit Request')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -21499,7 +22706,7 @@ export default function TeacherPortal({
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Od(false)}>
           <View style={Tl.dropdownMenuModal}>
             <Text style={Tl.dropdownMenuTitle}>Select Leave Type</Text>
-            {['Annual Leave', 'Sick Leave', 'Maternity Leave', 'Paternity Leave', 'Others'].map(
+            {LEAVE_TYPES_LIST.map(
               (e) => {
                 var t = Vd.leaveType === e;
                 return (
