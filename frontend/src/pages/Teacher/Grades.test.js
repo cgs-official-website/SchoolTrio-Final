@@ -17,4 +17,13 @@ describe('Teacher Grades & Assessments - Creator Display & Delete Feedback', () 
     expect(fileContent).toContain('loadedGradeStudentIds');
     expect(fileContent).toContain('deleteAssessmentGrade(activeAssessment.id, sId)');
   });
+
+  it('provides a Clear Marks button with confirmation modal to wipe entered marks and reset assessment count/status', () => {
+    expect(fileContent).toContain('clearAssessmentGrades');
+    expect(fileContent).toContain('confirmClearMarks');
+    expect(fileContent).toContain('Clear Marks');
+    expect(fileContent).toContain('Clear all marks?');
+    expect(fileContent).toContain('Clear All Marks');
+    expect(fileContent).toContain("_count: { ...(a._count || {}), assessmentGrades: 0 }");
+  });
 });
