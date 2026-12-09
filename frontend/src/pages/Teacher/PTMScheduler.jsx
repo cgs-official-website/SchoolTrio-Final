@@ -201,7 +201,7 @@ export default function PTMScheduler() {
     return () => {
       isMounted = false;
     };
-  }, [fetchMeetings, scopeLoading]);
+  }, [fetchMeetings, fetchStudents, scopeLoading]);
 
   // Reload the student list whenever the selected class changes (no full-page spinner)
   useEffect(() => {

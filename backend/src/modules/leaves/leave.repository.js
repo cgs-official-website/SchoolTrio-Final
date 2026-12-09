@@ -556,12 +556,7 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
     });
     if (section) {
       sectionIdSet.add(section.id);
-      labelMap.set(section.id, {
-        id: section.id,
-        classId: section.classId,
-        sectionId: section.id,
-        name: section.class?.name ? `${section.class.name} - ${section.name}` : section.name
-      });
+      labelMap.set(section.id, section.class?.name ? `${section.class.name} - ${section.name}` : section.name);
       continue;
     }
 

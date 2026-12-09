@@ -26,6 +26,10 @@ vi.mock('./class.repository.js', () => ({
   })
 }));
 
+vi.mock('../../utils/access-scope.js', () => ({
+  hasAdminPanelScope: vi.fn(() => false)
+}));
+
 describe('class.service - getTeacherAssignments & getMyTeacherClasses (multi-section class teachers)', () => {
   const schoolId = 'school-1';
   const userId = 'user-lalitha';
@@ -185,7 +189,6 @@ describe('Teacher Multi-Class Scope - Section Class Teacher with Sibling Subject
 
   beforeEach(() => {
     vi.clearAllMocks();
-    prisma.sectionClassTeacher.findMany.mockResolvedValue([]);
 
     prisma.staffProfile.findFirst.mockResolvedValue({
       id: staffId,

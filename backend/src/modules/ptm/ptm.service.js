@@ -150,6 +150,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   let selfId = null;
   let classTeacherClassIds = new Set();
   const targetClassId = query.classId || null;
+  const targetClassIds = null;
   const targetSectionId = query.sectionId || null;
 
   if (!isAdmin) {
@@ -157,9 +158,10 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
     selfId = teacherProfile.id;
 
     const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    const headed = getTeacherHeadedScope(teacherProfile);
     classTeacherClassIds = new Set([
       ...scope.classTeacherClassIds,
-      ...(teacherProfile.headedClasses || []).map((c) => c.id)
+      ...headed.classIds
     ]);
 
     if (targetClassId) {
@@ -177,6 +179,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
           scope.sectionIds.has(targetSectionId) ||
           scope.wholeClassIds.has(targetClassId) ||
           scope.classTeacherSectionIds.has(targetSectionId) ||
+          headed.sectionIds.has(targetSectionId) ||
           teacherProfile.assignedClassId === targetClassId;
         if (!sectionOk) {
           throw new ForbiddenError('You can only view PTM meetings of sections you handle');

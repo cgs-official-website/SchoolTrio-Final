@@ -167,8 +167,10 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
       expect(fileContent).toContain('<option value="critical">Critical</option>');
     });
 
-    it('verifies select control is disabled while updatingId matches student.id', () => {
-      expect(fileContent).toContain('disabled={updatingId === student.id}');
+    it('verifies select control is disabled when teacher lacks section edit rights or updatingId matches student.id', () => {
+      expect(fileContent).toContain('disabled={!canEditStudentStatus(student) || updatingId === student.id}');
+      expect(fileContent).toContain('const canEditSelectedSection = hasEditPermission && (isAdminActor || Boolean(unit?.isClassTeacher));');
+      expect(fileContent).toContain('canEditSelectedSection && (!sectionId || !student?.sectionId || student.sectionId === sectionId)');
     });
 
     it('verifies handleStatusChange checks updatingId to prevent duplicate submissions', () => {
@@ -642,5 +644,30 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
     const classMetrics = calculateClassAverageMetrics([{ id: studentId, avgPerc: studentGrades.avgPerc }]);
     expect(classMetrics.classAvgPerc).toBe(85.0);
     expect(classMetrics.classAvgGrade).toBe('A');
+  });
+});
+
+describe('Class-Teacher-Only Multi-Section Performance Scoping Tests', () => {
+  const filePath = path.resolve(__dirname, 'PerformanceTracking.jsx');
+  const fileContent = fs.readFileSync(filePath, 'utf-8');
+
+  it('loads classes with listMyClasses + flattenClassesWithSections and filters to isClassTeacher === true for teachers', () => {
+    expect(fileContent).toContain('listMyClasses()');
+    expect(fileContent).toContain('flattenClassesWithSections(rawClasses)');
+    expect(fileContent).toContain('const units = isAdminActor ? allUnits : allUnits.filter((u) => u.isClassTeacher === true);');
+    expect(fileContent).not.toContain('userProfile?.assignedClassId');
+  });
+
+  it('renders Class / Section dropdown for 1+ headed units and shows empty state for subject-only teachers', () => {
+    expect(fileContent).toContain('aria-label="Class / Section"');
+    expect(fileContent).toContain('{!isAdminActor && units.length === 0 ? (');
+    expect(fileContent).toContain('Student performance is available for class teachers only.');
+  });
+
+  it('passes classTeacherOnly and sectionId to students, assessments, grades, and attendance endpoints', () => {
+    expect(fileContent).toContain("const scopeQuery = !isAdminActor ? { classTeacherOnly: 'true' } : {};");
+    expect(fileContent).toContain('...(targetSectionId ? { sectionId: targetSectionId } : {}),');
+    expect(fileContent).toContain('fetchAllGradesForAssessment(a.id, getAssessmentGrades, {');
+    expect(fileContent).toContain('getAttendanceSession(s.id, scopeQuery)');
   });
 });

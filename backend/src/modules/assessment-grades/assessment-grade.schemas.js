@@ -43,6 +43,11 @@ export const listGradesSchema = {
     assessmentId: z.string({ required_error: 'Assessment ID is required' }).regex(REGEX.UUID, 'Invalid assessment ID format')
   }),
   query: z.object({
+    sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
+    classTeacherOnly: z.preprocess(
+      (v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'),
+      z.boolean()
+    ).optional(),
     search: z.string().trim().max(100).optional(),
     page: z.coerce.number().int().min(1, 'Page must be at least 1').optional(),
     limit: z.coerce.number().int().min(1, 'Limit must be at least 1').max(100, 'Limit cannot exceed 100').optional(),

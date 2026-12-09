@@ -61,8 +61,9 @@ export async function listAttendanceSessions(query = {}) {
  * @param {string} sessionId - PostgreSQL AttendanceSession UUID
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
-export async function getAttendanceSession(sessionId) {
-  return apiClient(`/api/v1/attendance/sessions/${encodeURIComponent(sessionId)}`, {
+export async function getAttendanceSession(sessionId, query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/attendance/sessions/${encodeURIComponent(sessionId)}${qs}`, {
     method: 'GET'
   });
 }

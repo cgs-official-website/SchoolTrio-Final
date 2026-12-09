@@ -321,6 +321,90 @@ export async function verifyTeacherClassAccess(schoolId, userId, classId) {
 }
 
 /**
+ * Verifies whether a teacher is a CLASS TEACHER for the target class/section.
+ * Subject-only assignments never grant access here.
+ *
+ * @param {string} schoolId
+ * @param {string} userId
+ * @param {string|null} [classId=null]
+ * @param {string|null} [sectionId=null]
+ * @returns {Promise<{ allowed: boolean, sectionIds: Set<string>, wholeClassIds: Set<string>, allowedSectionIds: Set<string>|null }>}
+ */
+export async function verifyTeacherClassTeacherAccess(schoolId, userId, classId = null, sectionId = null) {
+  const { staffProfile, classTeacherSectionIds, classTeacherWholeClassIds } = await getTeacherAssignments(schoolId, userId);
+  if (!staffProfile) {
+    return {
+      allowed: false,
+      sectionIds: new Set(),
+      wholeClassIds: new Set(),
+      allowedSectionIds: new Set()
+    };
+  }
+
+  if (sectionId) {
+    let sectionAllowed =
+      classTeacherSectionIds.has(sectionId) ||
+      Boolean(classId && classTeacherWholeClassIds.has(classId));
+
+    if (sectionAllowed && classId && prisma.section?.findFirst) {
+      const sec = await prisma.section.findFirst({
+        where: { id: sectionId, classId, schoolId },
+        select: { id: true }
+      });
+      if (!sec) sectionAllowed = false;
+    }
+
+    return {
+      allowed: sectionAllowed,
+      sectionIds: classTeacherSectionIds,
+      wholeClassIds: classTeacherWholeClassIds,
+      allowedSectionIds: sectionAllowed ? new Set([sectionId]) : new Set()
+    };
+  }
+
+  if (classId) {
+    if (classTeacherWholeClassIds.has(classId)) {
+      return {
+        allowed: true,
+        sectionIds: classTeacherSectionIds,
+        wholeClassIds: classTeacherWholeClassIds,
+        allowedSectionIds: null
+      };
+    }
+
+    if (classTeacherSectionIds.size > 0) {
+      const matchingSections = await prisma.section.findMany({
+        where: { schoolId, classId, id: { in: Array.from(classTeacherSectionIds) } },
+        select: { id: true }
+      });
+      if (matchingSections.length > 0) {
+        return {
+          allowed: true,
+          sectionIds: classTeacherSectionIds,
+          wholeClassIds: classTeacherWholeClassIds,
+          allowedSectionIds: new Set(matchingSections.map(s => s.id))
+        };
+      }
+    }
+
+    return {
+      allowed: false,
+      sectionIds: classTeacherSectionIds,
+      wholeClassIds: classTeacherWholeClassIds,
+      allowedSectionIds: new Set()
+    };
+  }
+
+  const hasAny = classTeacherSectionIds.size > 0 || classTeacherWholeClassIds.size > 0;
+  return {
+    allowed: hasAny,
+    sectionIds: classTeacherSectionIds,
+    wholeClassIds: classTeacherWholeClassIds,
+    allowedSectionIds: classTeacherSectionIds
+  };
+}
+
+/**
  * Finds the class-level class teachers of the given classes: staff whose primary assignment
  * (customData.assignments.assignedClassId) is the CLASS itself, i.e. "XI - A, XI - B (CLASS)".
  * Teachers who head a single section (their customData points at a section id) are not included.
