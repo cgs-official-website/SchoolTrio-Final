@@ -133,6 +133,35 @@ export function formatChatRoom(room) {
 }
 
 /**
+ * Formats one monitoring roster row (a student plus all of their class incharges).
+ * `teachers` lists every class incharge with that incharge's own thread (roomId is null
+ * when no chat has been started yet); top-level fields describe the default thread.
+ */
+export function formatMonitorRosterRow(row) {
+  const base = formatChatRoom(row);
+  const entries = Array.isArray(row.entries) && row.entries.length > 0 ? row.entries : [row];
+  const teachers = entries.map((e) => ({
+    teacherId: e.teacherId,
+    teacherName: e.teacher?.name || 'Teacher',
+    roomId: e.hasThread === false ? null : e.id,
+    hasThread: e.hasThread !== false,
+    lastMessage: e.lastMessage || null,
+    lastMessageTime: e.lastMessageTime || null
+  }));
+  const latest = [...teachers].sort(
+    (a, b) => (b.lastMessageTime ? new Date(b.lastMessageTime).getTime() : 0) - (a.lastMessageTime ? new Date(a.lastMessageTime).getTime() : 0)
+  )[0];
+  return {
+    ...base,
+    teacherName: teachers.map((t) => t.teacherName).join(', '),
+    teachers,
+    hasThread: teachers.some((t) => t.hasThread),
+    lastMessage: latest?.lastMessage || null,
+    lastMessageTime: latest?.lastMessageTime || null
+  };
+}
+
+/**
  * Formats a raw ChatMessage record into a clean DTO.
  *
  * @param {Object} msg - Prisma ChatMessage entity
@@ -874,6 +903,25 @@ export async function adminListThreads(schoolId, query = {}, actor) {
     order: query.order || 'desc'
   };
 
+  // Class / section filter: list every student of that class / section with the class
+  // incharge (alphabetical), including students who have not started a chat yet.
+  if (query.classId || query.sectionId) {
+    const roster = await chatsRepository.findAdminMonitorRoster(targetSchoolId, options);
+    const rosterTotal = roster.length;
+    const pageItems = roster.slice(skip, skip + limit);
+    return {
+      data: pageItems.map(formatMonitorRosterRow),
+      pagination: {
+        page,
+        limit,
+        total: rosterTotal,
+        totalPages: Math.ceil(rosterTotal / limit) || 1,
+        hasNextPage: page * limit < rosterTotal,
+        hasPrevPage: page > 1
+      }
+    };
+  }
+
   const [rooms, total] = await Promise.all([
     chatsRepository.findAdminRooms(targetSchoolId, options),
     chatsRepository.countAdminRooms(targetSchoolId, options)
@@ -882,7 +930,7 @@ export async function adminListThreads(schoolId, query = {}, actor) {
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    data: rooms.map(formatChatRoom),
+    data: rooms.map((room) => ({ ...formatChatRoom(room), hasThread: true })),
     pagination: {
       page,
       limit,

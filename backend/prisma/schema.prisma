@@ -129,6 +129,7 @@ model User {
   contactReplies        ContactMessageReply[]
   createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
   enteredGrades         AssessmentGrade[]      @relation("AssessmentGradeEnteredBy")
+
   hiddenChatMessages    ChatMessageHidden[]
 
   @@unique([schoolId, email])
