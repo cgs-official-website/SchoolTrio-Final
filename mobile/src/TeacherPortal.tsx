@@ -367,6 +367,114 @@ export default function TeacherPortal({
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
   const [reportTemplate, setReportTemplate] = useState<any>(null);
   const [editingSubmitted, setEditingSubmitted] = useState(false);
+  const [clearingMarks, setClearingMarks] = useState(false);
+  const [deletingAssessmentId, setDeletingAssessmentId] = useState<string | null>(null);
+
+  // ---- Assessment helpers (website parity: Clear Marks / Delete Assessment / Created by) ----
+  const getAssessmentCreatorName = (a: any): string =>
+    a?.createdByName || a?.createdBy?.staffProfile?.name || a?.createdBy?.email || '';
+
+  // Returns '' when the assessment can be deleted, otherwise the reason it cannot.
+  const getAssessmentDeleteBlockReason = (a: any): string => {
+    const hasSavedMarks = Number(a?._count?.assessmentGrades || 0) > 0;
+    const linkedExam = (es || []).find((x: any) => x.id === a?.examId);
+    if (hasSavedMarks) {
+      return 'Marks are already entered for this assessment. Tap "Clear Marks" inside the assessment first, then you can delete it.';
+    }
+    if (linkedExam?.status === 'FINALIZED' || linkedExam?.isLocked || a?.status === 'LOCKED' || a?.isLocked) {
+      return 'This assessment is locked by administration, so it cannot be deleted.';
+    }
+    if (a?.status === 'SUBMITTED') {
+      return 'This assessment is already submitted to Admin, so it cannot be deleted.';
+    }
+    return '';
+  };
+
+  const runClearMarks = async () => {
+    if (!as?.id || clearingMarks) return;
+    const target = as;
+    setClearingMarks(true);
+    try {
+      try {
+        await apiFetch(`/api/v1/assessments/${target.id}/grades`, { method: 'DELETE' });
+      } catch (err: any) {
+        // Nothing saved on the server yet -> only local entries to wipe.
+        if (err?.status !== 404) throw err;
+      }
+      const emptyMarks: any = {};
+      const emptyComp: any = {};
+      const emptyAbsent: any = {};
+      const emptyExempt: any = {};
+      Xm.forEach((st: any) => {
+        emptyMarks[st.id] = '';
+        emptyComp[st.id] = {};
+        emptyAbsent[st.id] = false;
+        emptyExempt[st.id] = false;
+      });
+      ds(emptyMarks);
+      xs(emptyComp);
+      ys(emptyAbsent);
+      ws(emptyExempt);
+      setEditingSubmitted(false);
+      const resetToPending = (a: any) => ({
+        ...a,
+        status: 'PENDING',
+        _count: { ...(a?._count || {}), assessmentGrades: 0 },
+      });
+      is((cur: any) => (cur && cur.id === target.id ? resetToPending(cur) : cur));
+      Qn((list: any[]) => list.map((a: any) => (a.id === target.id ? resetToPending(a) : a)));
+      showToast('All marks cleared. You can now delete this assessment if needed.');
+    } catch (err: any) {
+      Alert.alert('Clear Failed', err?.message || 'Failed to clear assessment marks.');
+    } finally {
+      setClearingMarks(false);
+    }
+  };
+
+  const confirmClearMarks = () => {
+    if (!as?.id) return;
+    Alert.alert(
+      'Clear all marks?',
+      `This clears all entered marks and absent/exempt flags for "${as.title}"${as.subject?.name ? ` (${as.subject.name})` : ''}.\n\nThis cannot be undone. Once cleared, the assessment resets to Pending and can be deleted.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Clear All Marks', style: 'destructive', onPress: () => { void runClearMarks(); } },
+      ]
+    );
+  };
+
+  const handleDeleteAssessment = (a: any) => {
+    const reason = getAssessmentDeleteBlockReason(a);
+    if (reason) {
+      Alert.alert('Cannot delete assessment', reason);
+      return;
+    }
+    Alert.alert(
+      'Delete assessment?',
+      `You're about to delete "${a.title}"${a.subject?.name ? ` (${a.subject.name})` : ''}.\n\nThis cannot be undone. Assessments that already have marks entered cannot be deleted.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setDeletingAssessmentId(a.id);
+            try {
+              await apiFetch(`/api/v1/assessments/${a.id}`, { method: 'DELETE' });
+              const remaining = Yn.filter((x: any) => x.id !== a.id);
+              Qn(remaining);
+              is((cur: any) => (cur && cur.id === a.id ? remaining[0] || null : cur));
+              showToast('Assessment deleted');
+            } catch (err: any) {
+              Alert.alert('Delete Failed', err?.message || 'Failed to delete assessment.');
+            } finally {
+              setDeletingAssessmentId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
   const [ed, td] = useState({
     title: '',
     date: A(),
@@ -8960,6 +9068,26 @@ export default function TeacherPortal({
                                       </Text>
                                       <Text style={Tl.assessmentWebCardSubject}>{o}</Text>
                                     </View>
+                                    {(getAssessmentCreatorName(e) || e.access?.canDelete) ? (
+                                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                                        <Text numberOfLines={1} style={{ flex: 1, fontSize: 10, color: '#64748B', paddingRight: 6 }}>
+                                          {getAssessmentCreatorName(e) ? `Created by ${getAssessmentCreatorName(e)}` : ''}
+                                        </Text>
+                                        {e.access?.canDelete ? (
+                                          <TouchableOpacity
+                                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                            disabled={deletingAssessmentId === e.id}
+                                            onPress={() => handleDeleteAssessment(e)}
+                                          >
+                                            <O
+                                              name="trash-outline"
+                                              size={16}
+                                              color={getAssessmentDeleteBlockReason(e) ? '#CBD5E1' : '#E11D48'}
+                                            />
+                                          </TouchableOpacity>
+                                        ) : null}
+                                      </View>
+                                    ) : null}
                                     <View style={Tl.assessmentWebCardBot}>
                                       <Text style={Tl.assessmentWebCardProgLabel}>Progress</Text>
                                       <Text
@@ -8986,6 +9114,8 @@ export default function TeacherPortal({
                           const isSubmittedAsm = as.status === 'SUBMITTED';
                           const isViewOnlyClassTeacher = !canEditMarks && Boolean(as.access?.isClassTeacher || Zm);
                           const marksReadOnly = isLockedAsm || !canEditMarks || (isSubmittedAsm && !editingSubmitted);
+                          const hasMarksNow = Number(as._count?.assessmentGrades || 0) > 0 || Xm.some((st: any) => (ss[st.id] !== '' && ss[st.id] != null) || gs[st.id] || Ts[st.id]);
+                          const showClearMarks = hasMarksNow && as.access?.canDelete !== false;
                           const passMarksVal = as.passingMarks ?? as.passMarks ?? as.exam?.passMarks ?? linkedEx?.passMarks;
                           const weightageVal = as.weightage ?? as.exam?.weightage ?? linkedEx?.weightage;
                           const subjectLabel = Me.find((e) => e.id === as.subjectId)?.name || as.subject?.name || (as.title.includes(' - ') ? as.title.split(' - ')[1] : 'General');
@@ -9055,6 +9185,7 @@ export default function TeacherPortal({
                                     {Me.find((e) => e.id === as.subjectId)?.name ||
                                       as.subject?.name ||
                                       (as.title.includes(' - ') ? as.title.split(' - ')[1] : 'General')}
+                                    {getAssessmentCreatorName(as) ? ` \u2022 Created by ${getAssessmentCreatorName(as)}` : ''}
                                   </Text>
                                 </View>
                                 {!isLockedAsm && canEditMarks && isSubmittedAsm && !editingSubmitted ? (
@@ -9072,9 +9203,21 @@ export default function TeacherPortal({
                                   </View>
                                 ) : !isLockedAsm && canEditMarks ? (
                                   <View style={Tl.gradesActiveActionsRow}>
+                                    {showClearMarks ? (
+                                      <TouchableOpacity
+                                        style={[Tl.gradesSaveDraftBtn, { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' }]}
+                                        disabled={Cs || As || clearingMarks}
+                                        onPress={confirmClearMarks}
+                                      >
+                                        <O name="refresh-outline" size={14} color="#BE123C" />
+                                        <Text style={[Tl.gradesSaveDraftBtnText, { color: '#BE123C' }]}>
+                                          {clearingMarks ? 'Clearing...' : 'Clear Marks'}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    ) : null}
                                     <TouchableOpacity
                                       style={Tl.gradesSaveDraftBtn}
-                                      disabled={Cs || As}
+                                      disabled={Cs || As || clearingMarks}
                                       onPress={() => Dg(true)}
                                     >
                                       <O
@@ -9088,7 +9231,7 @@ export default function TeacherPortal({
                                     </TouchableOpacity>
                                     <TouchableOpacity
                                       style={Tl.gradesSubmitAdminBtn}
-                                      disabled={Cs || As}
+                                      disabled={Cs || As || clearingMarks}
                                       onPress={() => Dg(false)}
                                     >
                                       <O name="paper-plane-outline" size={14} color="#FFFFFF" />
