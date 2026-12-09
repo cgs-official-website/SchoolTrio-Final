@@ -10,9 +10,10 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
-import { verifyTeacherClassAccess } from '../classes/class.service.js';
+import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../classes/class.service.js';
 import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import { isTeacherActor } from '../../utils/teacher-scope.js';
 
 /**
  * Student Business Logic Service Layer
@@ -39,8 +40,45 @@ export async function listStudents(schoolId, query = {}, actor = null) {
 
   // Teachers only see the sections they are assigned to (class teacher of V-B must not see V-A).
   let scopedSectionIds;
+  let orScopes;
+  const classTeacherOnly = query.classTeacherOnly === true || query.classTeacherOnly === 'true';
   const actorRole = actor?.systemRole || actor?.role;
-  if (actorRole === SYSTEM_ROLES.TEACHER && query.classId) {
+
+  if (classTeacherOnly && actor && isTeacherActor(actor)) {
+    const access = await verifyTeacherClassTeacherAccess(
+      schoolId,
+      actor.id || actor.userId,
+      query.classId || null,
+      query.sectionId || null
+    );
+    if (!access.allowed) {
+      throw new ForbiddenError(
+        'Teachers can only access student performance data for sections they are class teacher of',
+        ERROR_CODES.FORBIDDEN
+      );
+    }
+
+    if (!query.sectionId) {
+      if (query.classId) {
+        if (access.allowedSectionIds && access.allowedSectionIds.size > 0) {
+          scopedSectionIds = Array.from(access.allowedSectionIds);
+        }
+      } else {
+        const scopes = [];
+        if (access.sectionIds.size > 0) {
+          scopes.push({ sectionId: { in: Array.from(access.sectionIds) } });
+        }
+        if (access.wholeClassIds.size > 0) {
+          scopes.push({ classId: { in: Array.from(access.wholeClassIds) } });
+        }
+        if (scopes.length === 1 && access.sectionIds.size > 0) {
+          scopedSectionIds = Array.from(access.sectionIds);
+        } else if (scopes.length > 0) {
+          orScopes = scopes;
+        }
+      }
+    }
+  } else if (actorRole === SYSTEM_ROLES.TEACHER && query.classId) {
     const access = await verifyTeacherClassAccess(schoolId, actor.id || actor.userId, query.classId);
     if (access.allowed && access.allowedSectionIds) {
       if (query.sectionId && !access.allowedSectionIds.has(query.sectionId)) {
@@ -62,6 +100,7 @@ export async function listStudents(schoolId, query = {}, actor = null) {
     classId: query.classId || undefined,
     sectionId: query.sectionId || undefined,
     sectionIds: scopedSectionIds,
+    orScopes,
     status: query.status || undefined,
     gender: query.gender ? query.gender.trim() : undefined,
     bloodGroup: query.bloodGroup || undefined,
@@ -456,7 +495,7 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
         const staffProfile = await prisma.staffProfile.findFirst({
           where: { schoolId, userId },
           include: {
-            headedClasses: { select: { id: true } }
+            sectionClassTeacherLinks: { select: { sectionId: true } }
           }
         });
 
@@ -464,22 +503,16 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
           throw new ForbiddenError('Staff profile not found for authenticated teacher', ERROR_CODES.FORBIDDEN);
         }
 
-        const custom = staffProfile.customData && typeof staffProfile.customData === 'object' ? staffProfile.customData : {};
-        const assignments = custom.assignments && typeof custom.assignments === 'object' ? custom.assignments : {};
+        const headedSectionIds = new Set(
+          Array.isArray(staffProfile.sectionClassTeacherLinks)
+            ? staffProfile.sectionClassTeacherLinks.map(l => l.sectionId).filter(Boolean)
+            : []
+        );
 
-        const assignedClasses = new Set([
-          staffProfile.assignedClassId,
-          assignments.assignedClassId,
-          ...(Array.isArray(assignments.subjectClassIds) ? assignments.subjectClassIds : []),
-          ...(Array.isArray(custom.subjectClassIds) ? custom.subjectClassIds : []),
-          ...(Array.isArray(staffProfile.subjectClassIds) ? staffProfile.subjectClassIds : []),
-          ...(Array.isArray(staffProfile.headedClasses) ? staffProfile.headedClasses.map(c => c.id) : [])
-        ].filter(Boolean));
-
-        const studentClassId = existingStudent.classId;
-        if (!studentClassId || !assignedClasses.has(studentClassId)) {
+        const studentSectionId = existingStudent.sectionId;
+        if (!studentSectionId || !headedSectionIds.has(studentSectionId)) {
           throw new ForbiddenError(
-            'Teachers are only authorized to update performance status for students in their assigned classes',
+            'Only the class teacher of this student\'s section is authorized to update performance status',
             ERROR_CODES.FORBIDDEN
           );
         }

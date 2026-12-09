@@ -70,6 +70,21 @@ export const SAFE_USER_SELECT = Object.freeze({
           id: true,
           name: true
         }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: {
+            select: {
+              id: true,
+              name: true,
+              classId: true
+            }
+          }
+        },
+        orderBy: {
+          createdAt: 'asc'
+        }
       }
     }
   },

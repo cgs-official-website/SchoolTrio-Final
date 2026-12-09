@@ -77,7 +77,18 @@ router.put(
   assessmentGradeController.upsertGrade
 );
 
-// 5. Clear/delete single student grade
+// 5. Clear/delete all student grades for an assessment
+// DELETE /api/v1/assessments/:assessmentId/grades
+router.delete(
+  '/:assessmentId/grades',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('exams', 'delete'),
+  validate(assessmentGradeSchemas.clearGradesParamsSchema),
+  assessmentGradeController.clearGrades
+);
+
+// 6. Clear/delete single student grade
 // DELETE /api/v1/assessments/:assessmentId/grades/:studentId
 router.delete(
   '/:assessmentId/grades/:studentId',

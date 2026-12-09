@@ -167,8 +167,10 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
       expect(fileContent).toContain('<option value="critical">Critical</option>');
     });
 
-    it('verifies select control is disabled while updatingId matches student.id', () => {
-      expect(fileContent).toContain('disabled={updatingId === student.id}');
+    it('verifies select control is disabled when teacher lacks section edit rights or updatingId matches student.id', () => {
+      expect(fileContent).toContain('disabled={!canEditStudentStatus(student) || updatingId === student.id}');
+      expect(fileContent).toContain('const canEditSelectedSection = hasEditPermission && (isAdminActor || Boolean(unit?.isClassTeacher));');
+      expect(fileContent).toContain('canEditSelectedSection && (!sectionId || !student?.sectionId || student.sectionId === sectionId)');
     });
 
     it('verifies handleStatusChange checks updatingId to prevent duplicate submissions', () => {
@@ -403,9 +405,9 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
       const srcPath = path.resolve(__dirname, 'PerformanceTracking.jsx');
       const content = fs.readFileSync(srcPath, 'utf-8');
 
-      // Checks currentClassIdRef before committing state
-      expect(content).toContain('if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;');
-      expect(content).toContain('currentClassIdRef.current = classId;');
+      // Checks currentUnitKeyRef before committing state
+      expect(content).toContain('if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;');
+      expect(content).toContain('currentUnitKeyRef.current = currentUnitKey;');
     });
   });
 });
@@ -574,9 +576,9 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
 
     // 2. useEffect coordinates with Promise.allSettled
     expect(fileContent).toContain('Promise.allSettled([');
-    expect(fileContent).toContain('fetchPerformanceData(targetClassId)');
-    expect(fileContent).toContain('fetchStudentsData(targetClassId)');
-    expect(fileContent).toContain('fetchAttendanceData(targetClassId)');
+    expect(fileContent).toContain('fetchPerformanceData(targetClassId, targetSectionId, targetUnitKey)');
+    expect(fileContent).toContain('fetchStudentsData(targetClassId, targetSectionId, targetUnitKey)');
+    expect(fileContent).toContain('fetchAttendanceData(targetClassId, targetSectionId, targetUnitKey)');
 
     // 3. Simulating execution: loading remains true until the slowest request settles
     let loading = true;
@@ -613,12 +615,12 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
 
   // 10. Switching classes during in-flight requests does not display stale class averages.
   it('10. guards against race conditions by checking currentClassIdRef before setting loading and committing state', () => {
-    // loadAllClassData finally checks mountedRef and currentClassIdRef
-    expect(fileContent).toContain('if (mountedRef.current && currentClassIdRef.current === targetClassId) {');
+    // loadAllClassData finally checks mountedRef and currentUnitKeyRef
+    expect(fileContent).toContain('if (mountedRef.current && currentUnitKeyRef.current === targetUnitKey) {');
     expect(fileContent).toContain('setLoading(false);');
 
-    // fetchStudentsData checks currentClassIdRef
-    expect(fileContent).toContain('if (!mountedRef.current || currentClassIdRef.current !== targetClassId) return;');
+    // fetchStudentsData checks currentUnitKeyRef
+    expect(fileContent).toContain('if (!mountedRef.current || currentUnitKeyRef.current !== targetUnitKey) return;');
   });
 
   // 11. Existing BUG-PERF-005 tests continue to pass.
@@ -642,5 +644,30 @@ describe('BUG-PERF-006: Class Average Summary Calculation, Rendering & Coordinat
     const classMetrics = calculateClassAverageMetrics([{ id: studentId, avgPerc: studentGrades.avgPerc }]);
     expect(classMetrics.classAvgPerc).toBe(85.0);
     expect(classMetrics.classAvgGrade).toBe('A');
+  });
+});
+
+describe('Class-Teacher-Only Multi-Section Performance Scoping Tests', () => {
+  const filePath = path.resolve(__dirname, 'PerformanceTracking.jsx');
+  const fileContent = fs.readFileSync(filePath, 'utf-8');
+
+  it('loads classes with listMyClasses + flattenClassesWithSections and filters to isClassTeacher === true for teachers', () => {
+    expect(fileContent).toContain('listMyClasses()');
+    expect(fileContent).toContain('flattenClassesWithSections(rawClasses)');
+    expect(fileContent).toContain('const units = isAdminActor ? allUnits : allUnits.filter((u) => u.isClassTeacher === true);');
+    expect(fileContent).not.toContain('userProfile?.assignedClassId');
+  });
+
+  it('renders Class / Section dropdown for 1+ headed units and shows empty state for subject-only teachers', () => {
+    expect(fileContent).toContain('aria-label="Class / Section"');
+    expect(fileContent).toContain('{!isAdminActor && units.length === 0 ? (');
+    expect(fileContent).toContain('Student performance is available for class teachers only.');
+  });
+
+  it('passes classTeacherOnly and sectionId to students, assessments, grades, and attendance endpoints', () => {
+    expect(fileContent).toContain("const scopeQuery = !isAdminActor ? { classTeacherOnly: 'true' } : {};");
+    expect(fileContent).toContain('...(targetSectionId ? { sectionId: targetSectionId } : {}),');
+    expect(fileContent).toContain('fetchAllGradesForAssessment(a.id, getAssessmentGrades, {');
+    expect(fileContent).toContain('getAttendanceSession(s.id, scopeQuery)');
   });
 });

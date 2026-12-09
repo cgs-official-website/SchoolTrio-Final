@@ -86,9 +86,14 @@ export function getTeacherAssignedClassIds(profile) {
   if (!profile) return [];
   const custom = profile.customData || {};
   const assignments = custom.assignments || {};
+  const joinedClassIds = Array.isArray(profile.sectionClassTeacherLinks)
+    ? profile.sectionClassTeacherLinks.map(l => l.section?.classId).filter(Boolean)
+    : [];
   const list = [
     profile.assignedClassId,
     assignments.assignedClassId,
+    ...joinedClassIds,
+    ...(Array.isArray(assignments.assignedSectionIds) ? assignments.assignedSectionIds : []),
     ...(Array.isArray(assignments.subjectClassIds) ? assignments.subjectClassIds : []),
     ...(Array.isArray(custom.subjectClassIds) ? custom.subjectClassIds : []),
     ...(Array.isArray(profile.subjectClassIds) ? profile.subjectClassIds : [])
@@ -103,7 +108,9 @@ export function isClassTeacherOf(profile, classId) {
   if (!profile || !classId) return false;
   if (profile.assignedClassId === classId) return true;
   if (profile.customData?.assignments?.assignedClassId === classId) return true;
+  if (Array.isArray(profile.customData?.assignments?.assignedSectionIds) && profile.customData.assignments.assignedSectionIds.includes(classId)) return true;
   if (Array.isArray(profile.headedClasses) && profile.headedClasses.some(c => c.id === classId)) return true;
+  if (Array.isArray(profile.sectionClassTeacherLinks) && profile.sectionClassTeacherLinks.some(l => l.section?.classId === classId || l.sectionId === classId)) return true;
   return false;
 }
 
@@ -149,14 +156,33 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
 
   let scope = null;
   let scopeFilter = null;
+  const classTeacherOnly = query.classTeacherOnly === true || query.classTeacherOnly === 'true';
   if (isTeacherActor(actor)) {
     scope = await getTeacherScope(schoolId, actor.id || actor.userId);
-    scopeFilter = scope ? buildScopeFilter(scope) : null;
-    if (!scopeFilter) {
-      return { assessments: [], pagination: buildPaginationMetadata(0, 1, 20) };
-    }
-    if (query.classId && !getAssessmentAccess(scope, { classId: query.classId }).canView) {
-      throw new ForbiddenError('Teachers can only access assessments for classes assigned to them');
+    if (classTeacherOnly) {
+      const headedUnits = scope?.headedUnits || [];
+      if (headedUnits.length === 0) {
+        throw new ForbiddenError('Teachers can only access performance assessments for sections they are class teacher of');
+      }
+      if (query.classId || query.sectionId) {
+        const matchesHeadedTarget = headedUnits.some(
+          (u) =>
+            (!query.classId || u.classId === query.classId) &&
+            (!query.sectionId || !u.sectionId || u.sectionId === query.sectionId)
+        );
+        if (!matchesHeadedTarget) {
+          throw new ForbiddenError('Teachers can only access performance assessments for sections they are class teacher of');
+        }
+      }
+      scopeFilter = buildScopeFilter({ headedUnits, teachingUnits: [] });
+    } else {
+      scopeFilter = scope ? buildScopeFilter(scope) : null;
+      if (!scopeFilter) {
+        return { assessments: [], pagination: buildPaginationMetadata(0, 1, 20) };
+      }
+      if (query.classId && !getAssessmentAccess(scope, { classId: query.classId }).canView) {
+        throw new ForbiddenError('Teachers can only access assessments for classes assigned to them');
+      }
     }
   }
 
@@ -285,7 +311,7 @@ export async function getAssessmentById(schoolId, id, actor = null) {
     }
   }
 
-  return assessment;
+  return withCreatorMeta(assessment);
 }
 
 /**
@@ -343,6 +369,7 @@ export async function createAssessment(schoolId, data, actor = null) {
   }
 
   // 5. Create Assessment
+  const createdById = actor ? (actor.id || actor.userId || null) : null;
   const assessment = await assessmentRepository.createAssessment(schoolId, {
     title: data.title.trim(),
     classId: data.classId,
@@ -351,33 +378,20 @@ export async function createAssessment(schoolId, data, actor = null) {
     passingMarks: data.passingMarks !== undefined ? data.passingMarks : null,
     date: data.date || null,
     examId: data.examId || null,
-    subjectId: data.subjectId || null
+    subjectId: data.subjectId || null,
+    createdById
   });
 
   // 6. Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'CREATE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: assessment.id,
-        details: {
-          title: assessment.title,
-          classId: assessment.classId,
-          totalMarks: assessment.totalMarks,
-          examId: assessment.examId,
-          subjectId: assessment.subjectId
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment creation audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'CREATE_ASSESSMENT', assessment.id, {
+    title: assessment.title,
+    classId: assessment.classId,
+    totalMarks: assessment.totalMarks,
+    examId: assessment.examId,
+    subjectId: assessment.subjectId
+  });
 
-  return assessment;
+  return withCreatorMeta(assessment);
 }
 
 /**
@@ -457,26 +471,12 @@ export async function updateAssessment(schoolId, id, data, actor = null) {
   const updatedAssessment = await assessmentRepository.updateAssessment(schoolId, id, updatePayload);
 
   // Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'UPDATE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: updatedAssessment.id,
-        details: {
-          updatedFields: Object.keys(updatePayload),
-          title: updatedAssessment.title
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment update audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'UPDATE_ASSESSMENT', updatedAssessment.id, {
+    updatedFields: Object.keys(updatePayload),
+    title: updatedAssessment.title
+  });
 
-  return updatedAssessment;
+  return withCreatorMeta(updatedAssessment);
 }
 
 /**
@@ -515,25 +515,11 @@ export async function deleteAssessment(schoolId, id, actor = null) {
   await assessmentRepository.deleteAssessment(schoolId, id);
 
   // Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'DELETE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: id,
-        details: {
-          title: existing.title,
-          classId: existing.classId,
-          totalMarks: existing.totalMarks
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment deletion audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'DELETE_ASSESSMENT', id, {
+    title: existing.title,
+    classId: existing.classId,
+    totalMarks: existing.totalMarks
+  });
 
   return {
     message: 'Assessment deleted successfully',

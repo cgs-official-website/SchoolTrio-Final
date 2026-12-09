@@ -31,22 +31,47 @@ async function resolveUnits(schoolId, ids) {
 export async function getTeacherScope(schoolId, userId) {
   const profile = await prisma.staffProfile.findFirst({
     where: { schoolId, userId },
-    include: { headedClasses: { select: { id: true } } }
+    include: {
+      headedClasses: { select: { id: true } },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: { select: { id: true, classId: true } }
+        }
+      }
+    }
   });
   if (!profile) return null;
 
   const custom = profile.customData || {};
   const assignments = custom.assignments || {};
 
-  // Class teacher classes
-  const headedRaw = [profile.assignedClassId, assignments.assignedClassId].filter((x) => typeof x === 'string' && x);
-  const resolvedHeaded = await resolveUnits(schoolId, headedRaw);
+  // Class teacher classes & sections (source of truth: SectionClassTeacher join table + legacy fallbacks)
+  const joinedSectionUnits = Array.isArray(profile.sectionClassTeacherLinks)
+    ? profile.sectionClassTeacherLinks
+      .map((l) => l.section)
+      .filter(Boolean)
+      .map((s) => ({ classId: s.classId, sectionId: s.id }))
+    : [];
+  const legacySectionIds = idList(assignments.assignedSectionIds);
+  const headedRaw = [
+    ...legacySectionIds,
+    profile.assignedClassId,
+    assignments.assignedClassId
+  ].filter((x) => typeof x === 'string' && x);
+  const resolvedHeaded = joinedSectionUnits.length > 0
+    ? await resolveUnits(schoolId, legacySectionIds)
+    : await resolveUnits(schoolId, headedRaw);
   const allHeaded = [
+    ...joinedSectionUnits,
     ...profile.headedClasses.map((c) => ({ classId: c.id, sectionId: null })),
     ...resolvedHeaded
   ];
-  const sectionSpecific = new Set(allHeaded.filter((u) => u.sectionId).map((u) => u.classId));
-  const headedUnits = allHeaded.filter((u) => u.sectionId || !sectionSpecific.has(u.classId));
+  const dedupedHeaded = Array.from(
+    new Map(allHeaded.map((u) => [`${u.classId}:${u.sectionId || ''}`, u])).values()
+  );
+  const sectionSpecific = new Set(dedupedHeaded.filter((u) => u.sectionId).map((u) => u.classId));
+  const headedUnits = dedupedHeaded.filter((u) => u.sectionId || !sectionSpecific.has(u.classId));
   const headedClassIds = new Set(headedUnits.map((u) => u.classId));
 
   // Teaching units

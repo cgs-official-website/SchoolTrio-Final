@@ -9,6 +9,7 @@ import {
   ValidationError
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { isTeacherActor } from '../../utils/teacher-scope.js';
 
 /**
  * Attendance & Daily Operations Service Layer
@@ -201,6 +202,12 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
       },
       headedSections: {
         select: { id: true, classId: true }
+      },
+      sectionClassTeacherLinks: {
+        select: {
+          sectionId: true,
+          section: { select: { id: true, classId: true } }
+        }
       }
     }
   });
@@ -230,7 +237,8 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
       targetClass.classTeacherId === staffProfile.id ||
       targetClass.classTeacherId === (actor.id || actor.userId) ||
       (Array.isArray(staffProfile.headedClasses) && staffProfile.headedClasses.some(c => c.id === classId)) ||
-      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId));
+      (Array.isArray(staffProfile.headedSections) && staffProfile.headedSections.some(s => s.classId === classId)) ||
+      (Array.isArray(staffProfile.sectionClassTeacherLinks) && staffProfile.sectionClassTeacherLinks.some(l => l.section?.classId === classId));
     // NOTE: subjectClassIds (subject teaching assignments) and stale assignedClassId do NOT grant attendance edit access.
 
     if (isDirectlyAssigned) {
@@ -311,9 +319,55 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
 /**
  * Lists paginated attendance sessions for a tenant.
  */
-export async function listSessions(schoolId, query = {}) {
+export async function listSessions(schoolId, query = {}, actor = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list attendance sessions');
+  }
+
+  let scopedSectionIds;
+  let orScopes;
+  const classTeacherOnly = query.classTeacherOnly === true || query.classTeacherOnly === 'true';
+
+  if (classTeacherOnly && actor && isTeacherActor(actor)) {
+    const { staffProfile, classTeacherSectionIds, classTeacherWholeClassIds } =
+      await getTeacherAssignments(schoolId, actor.id || actor.userId);
+    if (!staffProfile) {
+      throw new ForbiddenError('Teachers can only view performance attendance for sections they are class teacher of');
+    }
+
+    if (query.sectionId) {
+      const allowed =
+        classTeacherSectionIds.has(query.sectionId) ||
+        Boolean(query.classId && classTeacherWholeClassIds.has(query.classId));
+      if (!allowed) {
+        throw new ForbiddenError('Teachers can only view performance attendance for sections they are class teacher of');
+      }
+    } else if (query.classId) {
+      if (!classTeacherWholeClassIds.has(query.classId)) {
+        const matchingSections = classTeacherSectionIds.size > 0
+          ? await prisma.section.findMany({
+            where: { schoolId, classId: query.classId, id: { in: Array.from(classTeacherSectionIds) } },
+            select: { id: true }
+          })
+          : [];
+        if (matchingSections.length === 0) {
+          throw new ForbiddenError('Teachers can only view performance attendance for sections they are class teacher of');
+        }
+        scopedSectionIds = matchingSections.map((s) => s.id);
+      }
+    } else {
+      if (classTeacherSectionIds.size === 0 && classTeacherWholeClassIds.size === 0) {
+        throw new ForbiddenError('Teachers can only view performance attendance for sections they are class teacher of');
+      }
+      const scopes = [];
+      if (classTeacherSectionIds.size > 0) scopes.push({ sectionId: { in: Array.from(classTeacherSectionIds) } });
+      if (classTeacherWholeClassIds.size > 0) scopes.push({ classId: { in: Array.from(classTeacherWholeClassIds) } });
+      if (scopes.length === 1 && classTeacherSectionIds.size > 0) {
+        scopedSectionIds = Array.from(classTeacherSectionIds);
+      } else if (scopes.length > 0) {
+        orScopes = scopes;
+      }
+    }
   }
 
   const page = Math.max(1, parseInt(query.page, 10) || 1);
@@ -323,6 +377,8 @@ export async function listSessions(schoolId, query = {}) {
   const options = {
     classId: query.classId,
     sectionId: query.sectionId,
+    sectionIds: scopedSectionIds,
+    orScopes,
     date: query.date,
     startDate: query.startDate,
     endDate: query.endDate,
@@ -353,7 +409,7 @@ export async function listSessions(schoolId, query = {}) {
 /**
  * Retrieves a single attendance session with full student records.
  */
-export async function getSessionById(schoolId, id) {
+export async function getSessionById(schoolId, id, query = {}, actor = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -361,6 +417,21 @@ export async function getSessionById(schoolId, id) {
   const session = await attendanceRepository.findSessionById(schoolId, id);
   if (!session) {
     throw new NotFoundError('Attendance session');
+  }
+
+  const classTeacherOnly = query?.classTeacherOnly === true || query?.classTeacherOnly === 'true';
+  if (classTeacherOnly && actor && isTeacherActor(actor)) {
+    const { staffProfile, classTeacherSectionIds, classTeacherWholeClassIds } =
+      await getTeacherAssignments(schoolId, actor.id || actor.userId);
+    const allowed = Boolean(
+      staffProfile && (
+        (session.sectionId && classTeacherSectionIds.has(session.sectionId)) ||
+        (!session.sectionId && session.classId && classTeacherWholeClassIds.has(session.classId))
+      )
+    );
+    if (!allowed) {
+      throw new ForbiddenError('Teachers can only view performance attendance for sections they are class teacher of');
+    }
   }
 
   return session;

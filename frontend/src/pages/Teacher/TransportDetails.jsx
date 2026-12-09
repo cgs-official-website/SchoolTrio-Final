@@ -7,6 +7,7 @@ import { LuBus, LuSearch as Search, LuPhone, LuUser, LuMapPin, LuUsers } from 'r
 import { TableSkeleton } from '../../components/Skeleton';
 import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import { useTeacherScope } from '../../hooks/useTeacherScope';
 
 const resolveHeadedSectionId = (userProfile, classId, sections = []) => {
   if (!sections.length) return null;
@@ -36,7 +37,15 @@ const resolveHeadedSectionId = (userProfile, classId, sections = []) => {
 
 export default function TransportDetails() {
   const { userProfile } = useAuth();
-  const classId = userProfile?.assignedClassId || null;
+  const {
+    classId: scopedClassId,
+    sectionId: scopedSectionId,
+    units,
+    unit,
+    setUnitKey,
+    loading: scopeLoading
+  } = useTeacherScope();
+  const classId = scopeLoading ? null : scopedClassId;
 
   const [classDetails, setClassDetails] = useState(null);
   const [sectionId, setSectionId] = useState(null);
@@ -45,6 +54,7 @@ export default function TransportDetails() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const loadData = useCallback(async () => {
+    if (scopeLoading) return;
     if (!classId) {
       setLoading(false);
       return;
@@ -55,13 +65,13 @@ export default function TransportDetails() {
       const [classRes, assignmentsRes, studentsRes] = await Promise.all([
         getClass(classId).catch(() => null),
         listTransportAssignments({ classId }).catch(() => ({ data: [] })),
-        listStudents({ classId, limit: 200 }).catch(() => ({ data: [] }))
+        listStudents({ classId, ...(scopedSectionId ? { sectionId: scopedSectionId } : {}), limit: 200 }).catch(() => ({ data: [] }))
       ]);
 
       const classObj = classRes?.data || classRes || null;
       if (classObj) setClassDetails(classObj);
 
-      const headedSectionId = resolveHeadedSectionId(userProfile, classId, classObj?.sections || []);
+      const headedSectionId = scopedSectionId || resolveHeadedSectionId(userProfile, classId, classObj?.sections || []);
       setSectionId(headedSectionId);
 
       const rawStudents = (Array.isArray(studentsRes?.data) ? studentsRes.data : [])
@@ -93,7 +103,7 @@ export default function TransportDetails() {
     } finally {
       setLoading(false);
     }
-  }, [classId, userProfile]);
+  }, [classId, scopedSectionId, scopeLoading, userProfile]);
 
   useEffect(() => {
     loadData();
@@ -153,6 +163,18 @@ export default function TransportDetails() {
             ) : 'Loading Class...'}
           </p>
         </div>
+        {units && units.length > 1 && (
+          <select
+            value={unit?.key || ''}
+            onChange={(e) => setUnitKey(e.target.value)}
+            className="px-4 py-2.5 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-bold focus:ring-2 focus:ring-primary-500 focus:outline-none"
+            aria-label="Select Class / Section"
+          >
+            {units.map((u) => (
+              <option key={u.key} value={u.key}>{u.label}</option>
+            ))}
+          </select>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">

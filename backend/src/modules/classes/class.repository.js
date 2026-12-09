@@ -9,6 +9,66 @@ import { prisma } from '../../database/prisma.client.js';
  * 3. Supports transaction propagation via optional `tx` parameter.
  */
 
+const SECTION_TEACHER_STAFF_SELECT = {
+  id: true,
+  name: true,
+  employeeId: true,
+  designation: true,
+  email: true,
+  phone: true
+};
+
+const SECTION_SELECT_CONFIG = {
+  id: true,
+  classId: true,
+  name: true,
+  classTeacherId: true,
+  classTeacher: {
+    select: SECTION_TEACHER_STAFF_SELECT
+  },
+  classTeachers: {
+    select: {
+      staff: {
+        select: SECTION_TEACHER_STAFF_SELECT
+      }
+    },
+    orderBy: {
+      createdAt: 'asc'
+    }
+  },
+  createdAt: true,
+  updatedAt: true,
+  _count: {
+    select: {
+      students: true
+    }
+  }
+};
+
+export function formatSectionTeachers(sec) {
+  if (!sec) return sec;
+  const joined = Array.isArray(sec.classTeachers)
+    ? sec.classTeachers.map((ct) => ct?.staff || (ct?.id ? ct : null)).filter(Boolean)
+    : [];
+  const classTeachers = joined.length > 0
+    ? joined
+    : (sec.classTeacher ? [sec.classTeacher] : []);
+  return {
+    ...sec,
+    classTeachers,
+    classTeacher: classTeachers[0] || sec.classTeacher || null
+  };
+}
+
+export function formatClassWithSectionTeachers(cls) {
+  if (!cls) return cls;
+  if (!Array.isArray(cls.sections)) return cls;
+  return {
+    ...cls,
+    sections: cls.sections.map(formatSectionTeachers)
+  };
+}
+
 const CLASS_INCLUDE_CONFIG = {
   category: {
     select: {
@@ -29,28 +89,7 @@ const CLASS_INCLUDE_CONFIG = {
     }
   },
   sections: {
-    select: {
-      id: true,
-      name: true,
-      classTeacherId: true,
-      classTeacher: {
-        select: {
-          id: true,
-          name: true,
-          employeeId: true,
-          designation: true,
-          email: true,
-          phone: true
-        }
-      },
-      createdAt: true,
-      updatedAt: true,
-      _count: {
-        select: {
-          students: true
-        }
-      }
-    },
+    select: SECTION_SELECT_CONFIG,
     orderBy: {
       name: 'asc'
     }
@@ -90,9 +129,13 @@ export async function findClasses(schoolId, options = {}, tx = prisma) {
   }
 
   if (options.hasTeacher === true) {
-    where.classTeacherId = { not: null };
+    where.OR = [
+      { classTeacherId: { not: null } },
+      { sections: { some: { classTeachers: { some: {} } } } }
+    ];
   } else if (options.hasTeacher === false) {
     where.classTeacherId = null;
+    where.sections = { none: { classTeachers: { some: {} } } };
   }
 
   const orderBy = [];
@@ -105,13 +148,14 @@ export async function findClasses(schoolId, options = {}, tx = prisma) {
     orderBy.push({ name: options.order || 'asc' });
   }
 
-  return tx.class.findMany({
+  const rows = await tx.class.findMany({
     where,
     include: CLASS_INCLUDE_CONFIG,
     skip: options.skip,
     take: options.take,
     orderBy
   });
+  return rows.map(formatClassWithSectionTeachers);
 }
 
 /**
@@ -134,9 +178,13 @@ export async function countClasses(schoolId, options = {}, tx = prisma) {
   }
 
   if (options.hasTeacher === true) {
-    where.classTeacherId = { not: null };
+    where.OR = [
+      { classTeacherId: { not: null } },
+      { sections: { some: { classTeachers: { some: {} } } } }
+    ];
   } else if (options.hasTeacher === false) {
     where.classTeacherId = null;
+    where.sections = { none: { classTeachers: { some: {} } } };
   }
 
   return tx.class.count({ where });
@@ -151,13 +199,14 @@ export async function countClasses(schoolId, options = {}, tx = prisma) {
  * @returns {Promise<Object|null>}
  */
 export async function findClassById(schoolId, classId, tx = prisma) {
-  return tx.class.findFirst({
+  const row = await tx.class.findFirst({
     where: {
       id: classId,
       schoolId
     },
     include: CLASS_INCLUDE_CONFIG
   });
+  return formatClassWithSectionTeachers(row);
 }
 
 /**
@@ -169,13 +218,14 @@ export async function findClassById(schoolId, classId, tx = prisma) {
  * @returns {Promise<Object|null>}
  */
 export async function findClassByName(schoolId, name, tx = prisma) {
-  return tx.class.findFirst({
+  const row = await tx.class.findFirst({
     where: {
       schoolId,
       name: { equals: name, mode: 'insensitive' }
     },
     include: CLASS_INCLUDE_CONFIG
   });
+  return formatClassWithSectionTeachers(row);
 }
 
 /**
@@ -191,7 +241,7 @@ export async function findClassByName(schoolId, name, tx = prisma) {
  * @returns {Promise<Object>}
  */
 export async function createClass(data, tx = prisma) {
-  return tx.class.create({
+  const row = await tx.class.create({
     data: {
       schoolId: data.schoolId,
       name: data.name,
@@ -201,6 +251,7 @@ export async function createClass(data, tx = prisma) {
     },
     include: CLASS_INCLUDE_CONFIG
   });
+  return formatClassWithSectionTeachers(row);
 }
 
 /**
@@ -213,7 +264,7 @@ export async function createClass(data, tx = prisma) {
  * @returns {Promise<Object>}
  */
 export async function updateClass(schoolId, classId, data, tx = prisma) {
-  return tx.class.update({
+  const row = await tx.class.update({
     where: {
       schoolId_id: {
         schoolId,
@@ -223,6 +274,7 @@ export async function updateClass(schoolId, classId, data, tx = prisma) {
     data,
     include: CLASS_INCLUDE_CONFIG
   });
+  return formatClassWithSectionTeachers(row);
 }
 
 /**
@@ -253,38 +305,17 @@ export async function deleteClass(schoolId, classId, tx = prisma) {
  * @returns {Promise<Array>}
  */
 export async function findSectionsByClassId(schoolId, classId, tx = prisma) {
-  return tx.section.findMany({
+  const rows = await tx.section.findMany({
     where: {
       schoolId,
       classId
     },
-    select: {
-      id: true,
-      classId: true,
-      name: true,
-      classTeacherId: true,
-      classTeacher: {
-        select: {
-          id: true,
-          name: true,
-          employeeId: true,
-          designation: true,
-          email: true,
-          phone: true
-        }
-      },
-      createdAt: true,
-      updatedAt: true,
-      _count: {
-        select: {
-          students: true
-        }
-      }
-    },
+    select: SECTION_SELECT_CONFIG,
     orderBy: {
       name: 'asc'
     }
   });
+  return rows.map(formatSectionTeachers);
 }
 
 /**
@@ -297,36 +328,15 @@ export async function findSectionsByClassId(schoolId, classId, tx = prisma) {
  * @returns {Promise<Object|null>}
  */
 export async function findSectionById(schoolId, classId, sectionId, tx = prisma) {
-  return tx.section.findFirst({
+  const row = await tx.section.findFirst({
     where: {
       id: sectionId,
       classId,
       schoolId
     },
-    select: {
-      id: true,
-      classId: true,
-      name: true,
-      classTeacherId: true,
-      classTeacher: {
-        select: {
-          id: true,
-          name: true,
-          employeeId: true,
-          designation: true,
-          email: true,
-          phone: true
-        }
-      },
-      createdAt: true,
-      updatedAt: true,
-      _count: {
-        select: {
-          students: true
-        }
-      }
-    }
+    select: SECTION_SELECT_CONFIG
   });
+  return formatSectionTeachers(row);
 }
 
 /**
@@ -359,36 +369,15 @@ export async function findSectionByName(schoolId, classId, name, tx = prisma) {
  * @returns {Promise<Object>}
  */
 export async function createSection(data, tx = prisma) {
-  return tx.section.create({
+  const row = await tx.section.create({
     data: {
       schoolId: data.schoolId,
       classId: data.classId,
       name: data.name
     },
-    select: {
-      id: true,
-      classId: true,
-      name: true,
-      classTeacherId: true,
-      classTeacher: {
-        select: {
-          id: true,
-          name: true,
-          employeeId: true,
-          designation: true,
-          email: true,
-          phone: true
-        }
-      },
-      createdAt: true,
-      updatedAt: true,
-      _count: {
-        select: {
-          students: true
-        }
-      }
-    }
+    select: SECTION_SELECT_CONFIG
   });
+  return formatSectionTeachers(row);
 }
 
 /**
@@ -401,7 +390,7 @@ export async function createSection(data, tx = prisma) {
  * @returns {Promise<Object>}
  */
 export async function updateSection(schoolId, sectionId, data, tx = prisma) {
-  return tx.section.update({
+  const row = await tx.section.update({
     where: {
       schoolId_id: {
         schoolId,
@@ -409,30 +398,9 @@ export async function updateSection(schoolId, sectionId, data, tx = prisma) {
       }
     },
     data,
-    select: {
-      id: true,
-      classId: true,
-      name: true,
-      classTeacherId: true,
-      classTeacher: {
-        select: {
-          id: true,
-          name: true,
-          employeeId: true,
-          designation: true,
-          email: true,
-          phone: true
-        }
-      },
-      createdAt: true,
-      updatedAt: true,
-      _count: {
-        select: {
-          students: true
-        }
-      }
-    }
+    select: SECTION_SELECT_CONFIG
   });
+  return formatSectionTeachers(row);
 }
 
 /**

@@ -131,14 +131,23 @@ export async function findGradesByAssessment(schoolId, assessmentId, options = {
     assessmentId
   };
 
+  const studentFilter = {};
+  if (options.sectionId) {
+    studentFilter.sectionId = options.sectionId;
+  } else if (Array.isArray(options.sectionIds) && options.sectionIds.length > 0) {
+    studentFilter.sectionId = { in: options.sectionIds };
+  }
+
   if (options.search) {
-    where.student = {
-      OR: [
-        { firstName: { contains: options.search, mode: 'insensitive' } },
-        { lastName: { contains: options.search, mode: 'insensitive' } },
-        { admissionNumber: { contains: options.search, mode: 'insensitive' } }
-      ]
-    };
+    studentFilter.OR = [
+      { firstName: { contains: options.search, mode: 'insensitive' } },
+      { lastName: { contains: options.search, mode: 'insensitive' } },
+      { admissionNumber: { contains: options.search, mode: 'insensitive' } }
+    ];
+  }
+
+  if (Object.keys(studentFilter).length > 0) {
+    where.student = studentFilter;
   }
 
   const [total, items] = await Promise.all([
@@ -239,6 +248,34 @@ export async function deleteGrade(schoolId, assessmentId, studentId, tx = prisma
         studentId
       }
     }
+  });
+}
+
+/**
+ * Counts recorded grades for an assessment.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} assessmentId - Assessment UUID
+ * @param {Object} [tx=prisma] - Optional Prisma transaction client
+ * @returns {Promise<number>}
+ */
+export async function countGradesForAssessment(schoolId, assessmentId, tx = prisma) {
+  return tx.assessmentGrade.count({
+    where: { schoolId, assessmentId }
+  });
+}
+
+/**
+ * Deletes all recorded grades for an assessment within a tenant.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} assessmentId - Assessment UUID
+ * @param {Object} [tx=prisma] - Optional Prisma transaction client
+ * @returns {Promise<{ count: number }>}
+ */
+export async function deleteAllGradesForAssessment(schoolId, assessmentId, tx = prisma) {
+  return tx.assessmentGrade.deleteMany({
+    where: { schoolId, assessmentId }
   });
 }
 

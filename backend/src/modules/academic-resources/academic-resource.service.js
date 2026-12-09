@@ -95,6 +95,7 @@ export async function getResourceAccess(schoolId, actor) {
 
   const headed = Array.isArray(staffProfile.headedClasses) ? staffProfile.headedClasses.map(c => c.id) : [];
   for (const id of headed) if (access.wholeClassIds.has(id)) access.classTeacherClassIds.add(id);
+  for (const id of (assignments.classTeacherWholeClassIds || [])) access.classTeacherClassIds.add(id);
 
   const addPair = (map, key, subjectId) => {
     if (!key || !subjectId) return;

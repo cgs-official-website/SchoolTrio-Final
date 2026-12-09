@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { NoticeCategoryBadges, NoticeAttachments } from './NoticeMeta';
+import { NoticeCategoryBadges, NoticeAttachments, NoticeClassSectionBadge } from './NoticeMeta';
 import { useAuth } from '../context/AuthContext';
 import { noticesApi } from '../api/notices';
 import { LuBell as Bell, LuTriangleAlert as AlertTriangle, LuUsers as Users, LuGraduationCap as GraduationCap } from 'react-icons/lu';
@@ -74,12 +74,13 @@ export default function NoticeFeed({ audienceRole: _audienceRole }) {
                 `}
               >
                 <div>
-                  <div className="flex items-center gap-3 mb-2">
+                  <div className="flex items-center gap-3 mb-2 flex-wrap">
                     {isHighPriority && (
                       <span className="flex items-center gap-1.5 px-2.5 py-1 bg-red-100 text-red-700 rounded-lg text-xs font-bold uppercase tracking-wider">
                         <AlertTriangle size={14} /> High Priority
                       </span>
                     )}
+                    <NoticeClassSectionBadge notice={notice} />
                     <NoticeCategoryBadges notice={notice} />
                     <span className="text-sm font-medium text-slate-400 dark:text-slate-300">
                       {new Date(notice.createdAt).toLocaleString(undefined, {
@@ -91,7 +92,7 @@ export default function NoticeFeed({ audienceRole: _audienceRole }) {
                 </div>
 
                 <div className="text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap font-medium">
-                  {notice.message}
+                  {notice.content || notice.message}
                 </div>
 
                 <NoticeAttachments notice={notice} />

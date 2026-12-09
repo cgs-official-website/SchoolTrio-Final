@@ -4,7 +4,7 @@ import { noticesApi } from '../../api/notices';
 import { listClasses, listClassCategories } from '../../api/classes';
 import CategoryMultiSelect from '../../components/CategoryMultiSelect';
 import NoticeAttachmentPicker from '../../components/NoticeAttachmentPicker';
-import { NoticeCategoryBadges, NoticeAttachments } from '../../components/NoticeMeta';
+import { NoticeCategoryBadges, NoticeAttachments, NoticeClassSectionBadge } from '../../components/NoticeMeta';
 import {
   LuBell as Bell,
   LuMegaphone as Megaphone,
@@ -353,8 +353,8 @@ export default function Noticeboard() {
                           {(notice.audience === 'all' || notice.audience === 'parents' || notice.audience === 'students_parents' || notice.audience === 'students') && <Users size={14} />}
                           {notice.audience === 'teachers' && <GraduationCap size={14} />}
                           To: {(notice.audience || 'all').replace('_', ' & ')}
-                          {activeTab === 'class' && notice.classId ? ` (Class: ${classesMap[notice.classId] || notice.className || notice.classId})` : ''}
                         </span>
+                        <NoticeClassSectionBadge notice={notice} classesMap={classesMap} sectionsMap={sectionsMap} />
                         <NoticeCategoryBadges notice={notice} />
                         <span className="text-sm font-medium text-slate-400 dark:text-slate-300">
                           {notice.createdAt ? new Date(notice.createdAt).toLocaleString(undefined, {

@@ -44,6 +44,8 @@ export function formatNoticeResponse(notice) {
     type: notice.type || 'global',
     classId: notice.classId || null,
     className: notice.class?.name || null,
+    sectionId: notice.sectionId || null,
+    sectionName: notice.section?.name || null,
     audience: notice.audience || 'all',
     priority,
     authorId,
@@ -400,29 +402,87 @@ async function getTeacherCategoryIds(schoolId, userId, staffProfile) {
 }
 
 /**
- * Resolves the authoritative class IDs where the teacher is an assigned class teacher
- * (sectionless Class.classTeacherId or Section.classTeacherId).
- * Falls back to basic staffProfile fields only when assignment resolution fails or has no staffProfile.
+ * Resolves all section and class IDs a teacher/staff member handles (as class teacher or subject teacher)
+ * for class-notice read visibility.
  */
-async function resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile) {
+async function resolveTeacherNoticeReadScope(schoolId, userId, staffProfile) {
   try {
     const assignments = await getTeacherAssignments(schoolId, userId);
     if (assignments?.staffProfile) {
-      const classIds = new Set(assignments.classTeacherWholeClassIds || []);
-      const sectionIds = Array.from(assignments.classTeacherSectionIds || []);
-      if (sectionIds.length > 0) {
-        const sectionClassIds = await noticeRepository.findClassIdsBySectionIds(schoolId, sectionIds);
-        sectionClassIds.forEach((id) => classIds.add(id));
-      }
-      return Array.from(classIds);
+      const sectionIds = Array.from(assignments.sectionIds || []);
+      const wholeClassIds = Array.from(assignments.wholeClassIds || []);
+      const sectionClassIds = sectionIds.length > 0
+        ? await noticeRepository.findClassIdsBySectionIds(schoolId, sectionIds)
+        : [];
+      const allClassIds = Array.from(new Set([...wholeClassIds, ...sectionClassIds]));
+      return { sectionIds, wholeClassIds, allClassIds };
     }
   } catch {
     // fall back to basic staffProfile fields when assignment lookup fails
   }
 
-  return Array.from(
+  const sectionLinks = Array.isArray(staffProfile?.sectionClassTeacherLinks)
+    ? staffProfile.sectionClassTeacherLinks
+    : [];
+  if (sectionLinks.length > 0) {
+    const sectionIds = Array.from(new Set(sectionLinks.map((l) => l.sectionId).filter(Boolean)));
+    const allClassIds = Array.from(new Set(sectionLinks.map((l) => l.section?.classId).filter(Boolean)));
+    return { sectionIds, wholeClassIds: [], allClassIds };
+  }
+
+  const fallbackClassIds = Array.from(
     new Set([staffProfile?.assignedClassId, ...(staffProfile?.headedClasses || []).map((c) => c.id)].filter(Boolean))
   );
+  return { sectionIds: [], wholeClassIds: fallbackClassIds, allClassIds: fallbackClassIds };
+}
+
+/**
+ * Verifies that a non-admin teacher is the assigned class teacher of the target section
+ * (or whole class if the class has no sections).
+ */
+async function assertTeacherCanPostToTarget(schoolId, userId, classId, sectionId, errorMessage) {
+  const assignments = await getTeacherAssignments(schoolId, userId);
+  if (sectionId) {
+    if (!assignments?.classTeacherSectionIds?.has(sectionId)) {
+      throw new ForbiddenError(errorMessage);
+    }
+    return;
+  }
+
+  if (!assignments?.classTeacherWholeClassIds?.has(classId)) {
+    throw new ForbiddenError(errorMessage);
+  }
+
+  if (await noticeRepository.classHasSections?.(schoolId, classId)) {
+    throw new ValidationError('Section ID is required for class notices');
+  }
+}
+
+/**
+ * Verifies that every targetStudentId exists in the tenant and (for class notices)
+ * belongs to the target class and section.
+ */
+async function validateTargetStudentsForNotice(schoolId, targetStudentIds = [], type, classId, sectionId) {
+  const uniqueStudentIds = Array.from(new Set((targetStudentIds || []).filter(Boolean)));
+  if (uniqueStudentIds.length === 0) {
+    throw new ValidationError('Target student IDs are required when audience is "specific_parents"');
+  }
+
+  const verifiedStudents = await noticeRepository.findStudentsInTenant(schoolId, uniqueStudentIds);
+  if (verifiedStudents.length !== uniqueStudentIds.length) {
+    throw new ValidationError('One or more target student IDs are invalid or belong to a different tenant');
+  }
+
+  if (type === 'class') {
+    const mismatch = verifiedStudents.some(
+      (s) => s.classId !== classId || (sectionId && s.sectionId !== sectionId)
+    );
+    if (mismatch) {
+      throw new ValidationError('All selected students must belong to the selected class and section');
+    }
+  }
+
+  return uniqueStudentIds;
 }
 
 /**
@@ -471,10 +531,10 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
 
   if (isTeacherOrStaff && systemRole !== SYSTEM_ROLES.PARENT) {
     const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-    const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
+    const scope = await resolveTeacherNoticeReadScope(schoolId, userId, staffProfile);
     const teacherCategoryIds = await getTeacherCategoryIds(schoolId, userId, staffProfile);
 
-    // Build teacher visibility conditions: global notices + class notices ONLY for classes where they are class teacher
+    // Build teacher visibility conditions: global notices + class notices for handled sections/classes
     const teacherConditions = [
       {
         type: 'global',
@@ -482,10 +542,24 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
       }
     ];
 
-    if (teacherClassIds.length > 0) {
+    if (scope.sectionIds.length > 0) {
       teacherConditions.push({
         type: 'class',
-        classId: { in: teacherClassIds }
+        sectionId: { in: scope.sectionIds }
+      });
+    }
+    if (scope.wholeClassIds.length > 0) {
+      teacherConditions.push({
+        type: 'class',
+        classId: { in: scope.wholeClassIds }
+      });
+    }
+    const sectionlessFallbackClassIds = scope.allClassIds.filter((id) => !scope.wholeClassIds.includes(id));
+    if (sectionlessFallbackClassIds.length > 0) {
+      teacherConditions.push({
+        type: 'class',
+        sectionId: null,
+        classId: { in: sectionlessFallbackClassIds }
       });
     }
 
@@ -517,7 +591,7 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
 
   // 3. Parent Visibility
   if (systemRole === SYSTEM_ROLES.PARENT || actor.roles?.includes(SYSTEM_ROLES.PARENT)) {
-    const { studentIds, classIds } = await noticeRepository.findParentStudentsAndClasses(schoolId, userId);
+    const { studentIds, classIds, sectionIds = [] } = await noticeRepository.findParentStudentsAndClasses(schoolId, userId);
 
     const parentConditions = [
       {
@@ -527,13 +601,18 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
     ];
 
     if (classIds.length > 0) {
+      const sectionOr = [{ sectionId: null }];
+      if (sectionIds.length > 0) {
+        sectionOr.push({ sectionId: { in: sectionIds } });
+      }
       parentConditions.push({
         type: 'class',
-        classId: { in: classIds }
+        classId: { in: classIds },
+        OR: sectionOr
       });
     }
 
-    const parentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, classIds, []);
+    const parentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, classIds, sectionIds);
 
     const { notices: rawNotices, total } = await noticeRepository.findNoticesList(schoolId, {
       ...query,
@@ -571,6 +650,7 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
   if (systemRole === SYSTEM_ROLES.STUDENT || actor.roles?.includes(SYSTEM_ROLES.STUDENT)) {
     const student = await noticeRepository.findStudentByUserId(schoolId, userId);
     const studentClassId = student?.classId || null;
+    const studentSectionId = student?.sectionId || null;
 
     const studentConditions = [
       {
@@ -580,14 +660,23 @@ export async function listNotices(schoolId, query = {}, actor = {}) {
     ];
 
     if (studentClassId) {
+      const sectionOr = [{ sectionId: null }];
+      if (studentSectionId) {
+        sectionOr.push({ sectionId: studentSectionId });
+      }
       studentConditions.push({
         type: 'class',
         classId: studentClassId,
-        audience: { in: ['all', 'students', 'students_parents'] }
+        audience: { in: ['all', 'students', 'students_parents'] },
+        OR: sectionOr
       });
     }
 
-    const studentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, studentClassId ? [studentClassId] : [], []);
+    const studentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(
+      schoolId,
+      studentClassId ? [studentClassId] : [],
+      studentSectionId ? [studentSectionId] : []
+    );
 
     const { notices, total } = await noticeRepository.findNoticesList(schoolId, {
       ...query,
@@ -665,8 +754,16 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
     return true;
   }
 
-  // 2. Teacher Visibility
-  if (systemRole === SYSTEM_ROLES.TEACHER || actor.roles?.includes(SYSTEM_ROLES.TEACHER)) {
+  // 2. Teacher & Staff Visibility
+  const isTeacherOrStaff =
+    systemRole === SYSTEM_ROLES.TEACHER ||
+    systemRole === SYSTEM_ROLES.STAFF ||
+    systemRole === 'TENANT_USER' ||
+    actor.roles?.includes(SYSTEM_ROLES.TEACHER) ||
+    actor.roles?.includes(SYSTEM_ROLES.STAFF) ||
+    Boolean(actor.staffProfile);
+
+  if (isTeacherOrStaff && systemRole !== SYSTEM_ROLES.PARENT && systemRole !== SYSTEM_ROLES.STUDENT) {
     if (notice.type === 'global') {
       if (!['all', 'teachers'].includes(notice.audience)) return false;
       if (Array.isArray(notice.categoryIds) && notice.categoryIds.length > 0) {
@@ -678,17 +775,26 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
     }
     if (notice.type === 'class') {
       const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
-      return teacherClassIds.includes(notice.classId);
+      const scope = await resolveTeacherNoticeReadScope(schoolId, userId, staffProfile);
+      if (notice.sectionId && scope.sectionIds.includes(notice.sectionId)) {
+        return true;
+      }
+      if (scope.wholeClassIds.includes(notice.classId)) {
+        return true;
+      }
+      if (!notice.sectionId && scope.allClassIds.includes(notice.classId)) {
+        return true;
+      }
+      return false;
     }
     return false;
   }
 
   // 3. Parent Visibility
   if (systemRole === SYSTEM_ROLES.PARENT || actor.roles?.includes(SYSTEM_ROLES.PARENT)) {
-    const { studentIds, classIds } = await noticeRepository.findParentStudentsAndClasses(schoolId, userId);
+    const { studentIds, classIds, sectionIds = [] } = await noticeRepository.findParentStudentsAndClasses(schoolId, userId);
     if (Array.isArray(notice.categoryIds) && notice.categoryIds.length > 0) {
-      const parentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, classIds, []);
+      const parentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, classIds, sectionIds);
       if (!noticeMatchesCategories(notice, parentCategoryIds)) return false;
     }
     if (notice.type === 'global') {
@@ -705,6 +811,9 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
       if (!classIds.includes(notice.classId)) {
         return false;
       }
+      if (notice.sectionId && !sectionIds.includes(notice.sectionId)) {
+        return false;
+      }
       if (notice.audience === 'specific_parents') {
         const targetStudentIds = rawAttachments.targetStudentIds || [];
         return targetStudentIds.some((tId) => studentIds.includes(tId));
@@ -718,15 +827,21 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
   if (systemRole === SYSTEM_ROLES.STUDENT || actor.roles?.includes(SYSTEM_ROLES.STUDENT)) {
     const student = await noticeRepository.findStudentByUserId(schoolId, userId);
     const studentClassId = student?.classId || null;
+    const studentSectionId = student?.sectionId || null;
     if (Array.isArray(notice.categoryIds) && notice.categoryIds.length > 0) {
-      const studentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(schoolId, studentClassId ? [studentClassId] : [], []);
+      const studentCategoryIds = await noticeRepository.findCategoryIdsForClassesAndSections(
+        schoolId,
+        studentClassId ? [studentClassId] : [],
+        studentSectionId ? [studentSectionId] : []
+      );
       if (!noticeMatchesCategories(notice, studentCategoryIds)) return false;
     }
     if (notice.type === 'global') {
       return ['all', 'students', 'students_parents'].includes(notice.audience);
     }
     if (notice.type === 'class') {
-      return notice.classId === studentClassId && ['all', 'students', 'students_parents'].includes(notice.audience);
+      const matchesSection = !notice.sectionId || notice.sectionId === studentSectionId;
+      return notice.classId === studentClassId && matchesSection && ['all', 'students', 'students_parents'].includes(notice.audience);
     }
     return false;
   }
@@ -789,6 +904,7 @@ export async function createNotice(schoolId, payload, actor = {}) {
 
   const type = payload.type || 'global';
   let classId = payload.classId || null;
+  let sectionId = payload.sectionId || null;
 
   // Validate class notices
   if (type === 'class') {
@@ -801,14 +917,25 @@ export async function createNotice(schoolId, payload, actor = {}) {
       throw new NotFoundError('Class');
     }
 
-    // If author is a teacher without institutional admin rights, verify class-teacher authority for this class
-    if (!isInstitutionalAdmin) {
-      const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
-
-      if (!teacherClassIds.includes(classId)) {
-        throw new ForbiddenError('You are not authorized to post notices for this class');
+    if (sectionId) {
+      const sectionRecord = await noticeRepository.findSectionInTenant(schoolId, sectionId);
+      if (!sectionRecord) {
+        throw new NotFoundError('Section');
       }
+      if (sectionRecord.classId !== classId) {
+        throw new ValidationError('Selected section does not belong to the specified class');
+      }
+    }
+
+    // If author is a teacher without institutional admin rights, verify class-teacher authority for this section/whole class
+    if (!isInstitutionalAdmin) {
+      await assertTeacherCanPostToTarget(
+        schoolId,
+        userId,
+        classId,
+        sectionId,
+        'You are not authorized to post notices for this class or section'
+      );
     }
   } else {
     // Global notices posted by non-admin must have noticeboard:create permission
@@ -819,19 +946,19 @@ export async function createNotice(schoolId, payload, actor = {}) {
       }
     }
     classId = null;
+    sectionId = null;
   }
 
   // Validate specific parents targeting
+  let validatedTargetStudentIds = payload.targetStudentIds || [];
   if (payload.audience === 'specific_parents') {
-    const targetStudentIds = payload.targetStudentIds || [];
-    if (targetStudentIds.length === 0) {
-      throw new ValidationError('Target student IDs are required when audience is "specific_parents"');
-    }
-
-    const verifiedStudents = await noticeRepository.findStudentsInTenant(schoolId, targetStudentIds);
-    if (verifiedStudents.length !== targetStudentIds.length) {
-      throw new ValidationError('One or more target student IDs are invalid or belong to a different tenant');
-    }
+    validatedTargetStudentIds = await validateTargetStudentsForNotice(
+      schoolId,
+      payload.targetStudentIds || [],
+      type,
+      classId,
+      sectionId
+    );
   }
 
   // Validate category targeting (global notices only; empty = all categories)
@@ -853,7 +980,7 @@ export async function createNotice(schoolId, payload, actor = {}) {
     priority: payload.priority || 'normal',
     authorId,
     authorName,
-    targetStudentIds: payload.targetStudentIds || [],
+    targetStudentIds: validatedTargetStudentIds,
     files: Array.isArray(payload.attachments)
       ? payload.attachments
       : payload.attachments?.files || []
@@ -864,6 +991,7 @@ export async function createNotice(schoolId, payload, actor = {}) {
     content,
     type,
     classId,
+    sectionId,
     audience: payload.audience || 'all',
     viewedBy: [],
     attachments: attachmentsData,
@@ -924,9 +1052,17 @@ export async function updateNotice(schoolId, noticeId, payload, actor = {}) {
 
   const content = payload.content || payload.message || existingNotice.content;
 
-  // Validate class and type changes for non-admins
+  // Validate class, section and type changes for non-admins
   let classId = existingNotice.classId;
-  let type = payload.type || existingNotice.type;
+  let sectionId = existingNotice.sectionId || null;
+  const type = payload.type || existingNotice.type;
+
+  const targetClassId = payload.classId !== undefined ? (payload.classId || null) : existingNotice.classId;
+  const targetSectionId = payload.sectionId !== undefined
+    ? (payload.sectionId || null)
+    : (payload.classId !== undefined && payload.classId !== existingNotice.classId
+      ? null
+      : (existingNotice.sectionId || null));
 
   if (!isInstitutionalAdmin) {
     if (payload.type === 'global' && existingNotice.type !== 'global') {
@@ -936,33 +1072,74 @@ export async function updateNotice(schoolId, noticeId, payload, actor = {}) {
       }
     }
 
-    const targetClassId = payload.classId !== undefined ? payload.classId : existingNotice.classId;
-    if (type === 'class' && targetClassId && (payload.type === 'class' || payload.classId !== existingNotice.classId)) {
-      const staffProfile = await noticeRepository.findStaffProfileByUserId(schoolId, userId);
-      const teacherClassIds = await resolveTeacherClassTeacherClassIds(schoolId, userId, staffProfile);
-      if (!teacherClassIds.includes(targetClassId)) {
-        throw new ForbiddenError('You are not authorized to reassign notices to this class');
+    const targetChanged =
+      payload.type === 'class' ||
+      targetClassId !== existingNotice.classId ||
+      targetSectionId !== (existingNotice.sectionId || null);
+
+    if (type === 'class') {
+      if (!targetClassId) {
+        throw new ValidationError('Class ID is required for class notices');
       }
+      await assertTeacherCanPostToTarget(
+        schoolId,
+        userId,
+        targetClassId,
+        targetSectionId,
+        targetChanged
+          ? 'You are not authorized to reassign notices to this class or section'
+          : 'You are not authorized to edit notices for this class or section'
+      );
     }
   }
 
-  if (payload.classId !== undefined) {
-    if (payload.classId) {
+  if (type === 'class') {
+    if (!targetClassId) {
+      throw new ValidationError('Class ID is required for class notices');
+    }
+    if (payload.classId !== undefined && payload.classId) {
       const classRecord = await noticeRepository.findClassInTenant(schoolId, payload.classId);
       if (!classRecord) {
         throw new NotFoundError('Class');
       }
-      classId = payload.classId;
-    } else {
-      classId = null;
     }
+    if (targetSectionId && (payload.sectionId !== undefined || payload.classId !== undefined || payload.type === 'class')) {
+      const sectionRecord = await noticeRepository.findSectionInTenant(schoolId, targetSectionId);
+      if (!sectionRecord) {
+        throw new NotFoundError('Section');
+      }
+      if (sectionRecord.classId !== targetClassId) {
+        throw new ValidationError('Selected section does not belong to the specified class');
+      }
+    }
+    classId = targetClassId;
+    sectionId = targetSectionId;
+  } else {
+    classId = null;
+    sectionId = null;
   }
 
-  if (payload.audience === 'specific_parents' && payload.targetStudentIds) {
-    const verifiedStudents = await noticeRepository.findStudentsInTenant(schoolId, payload.targetStudentIds);
-    if (verifiedStudents.length !== payload.targetStudentIds.length) {
-      throw new ValidationError('One or more target student IDs are invalid or belong to a different tenant');
-    }
+  const finalAudience = payload.audience || existingNotice.audience;
+  let validatedTargetStudentIds = payload.targetStudentIds !== undefined
+    ? payload.targetStudentIds
+    : (currentAttachments.targetStudentIds || []);
+
+  if (
+    finalAudience === 'specific_parents' &&
+    (
+      payload.targetStudentIds !== undefined ||
+      payload.audience === 'specific_parents' ||
+      targetClassId !== existingNotice.classId ||
+      targetSectionId !== (existingNotice.sectionId || null)
+    )
+  ) {
+    validatedTargetStudentIds = await validateTargetStudentsForNotice(
+      schoolId,
+      validatedTargetStudentIds,
+      type,
+      classId,
+      sectionId
+    );
   }
 
   // Category targeting: undefined = keep, [] = all categories, [ids] = those categories (global notices only)
@@ -987,7 +1164,7 @@ export async function updateNotice(schoolId, noticeId, payload, actor = {}) {
     priority: payload.priority || currentAttachments.priority || 'normal',
     authorId: currentAttachments.authorId || userId,
     authorName: currentAttachments.authorName || 'Administrator',
-    targetStudentIds: payload.targetStudentIds || currentAttachments.targetStudentIds || [],
+    targetStudentIds: validatedTargetStudentIds,
     files: Array.isArray(payload.attachments)
       ? payload.attachments
       : payload.attachments?.files || currentAttachments.files || []
@@ -998,6 +1175,7 @@ export async function updateNotice(schoolId, noticeId, payload, actor = {}) {
     content,
     type,
     classId,
+    sectionId,
     audience: payload.audience || existingNotice.audience,
     attachments: updatedAttachments,
     ...(categoryIds !== undefined && { categoryIds })
@@ -1047,6 +1225,16 @@ export async function deleteNotice(schoolId, noticeId, actor = {}) {
   // Only institutional admins or original author can delete
   if (!isInstitutionalAdmin && currentAuthorId && currentAuthorId !== userId) {
     throw new ForbiddenError('You are not authorized to delete this notice');
+  }
+
+  if (!isInstitutionalAdmin && existingNotice.type === 'class') {
+    await assertTeacherCanPostToTarget(
+      schoolId,
+      userId,
+      existingNotice.classId,
+      existingNotice.sectionId || null,
+      'You are not authorized to delete notices for this class or section'
+    );
   }
 
   await noticeRepository.deleteNotice(schoolId, noticeId);
@@ -1121,10 +1309,12 @@ export async function recordNoticeView(schoolId, noticeId, actor = {}) {
           eligibleStudents = allLinkedStudents;
         }
       } else if (notice.type === 'class') {
+        const matchesClassAndSection = (st) =>
+          st.classId === notice.classId && (!notice.sectionId || st.sectionId === notice.sectionId);
         if (notice.audience === 'specific_parents') {
-          eligibleStudents = allLinkedStudents.filter((st) => st.classId === notice.classId && targetStudentIds.includes(st.id));
+          eligibleStudents = allLinkedStudents.filter((st) => matchesClassAndSection(st) && targetStudentIds.includes(st.id));
         } else {
-          eligibleStudents = allLinkedStudents.filter((st) => st.classId === notice.classId);
+          eligibleStudents = allLinkedStudents.filter(matchesClassAndSection);
         }
       }
 

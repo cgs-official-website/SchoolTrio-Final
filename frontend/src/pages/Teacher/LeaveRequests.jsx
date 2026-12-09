@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { LuPlus, LuCalendar, LuClock, LuCircleCheck, LuCircleX, LuFolderDown, LuX, LuDownload, LuUser, LuUsers } from 'react-icons/lu';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { LuPlus, LuCalendar, LuClock, LuCircleCheck, LuCircleX, LuFolderDown, LuX, LuDownload, LuUser, LuUsers, LuFilter, LuPencil, LuTrash2 } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
 import { leavesApi } from '../../api/leaves';
 import { uploadFileToCloudinaryOrFirebase } from '../../utils/cloudinary';
@@ -11,9 +11,10 @@ import usePermissions from '../../hooks/usePermissions';
 export default function LeaveRequests() {
   const { userProfile, currentUser } = useAuth();
   const schoolId = userProfile?.schoolId;
-  const { canCreate, canEdit } = usePermissions();
+  const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = canCreate('leaves'); // apply for own leave
-  const hasEditPermission = canEdit('leaves'); // approve / reject student leave
+  const hasEditPermission = canEdit('leaves'); // approve / reject student leave + edit own pending leave
+  const hasDeletePermission = canDelete('leaves'); // delete own pending leave
 
   const [leaves, setLeaves] = useState([]);
   const [classLeaves, setClassLeaves] = useState([]);
@@ -21,8 +22,12 @@ export default function LeaveRequests() {
   const [reviewingId, setReviewingId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('my');
+  // Class filter for teachers who are class teacher of more than one class/section ('all' | class/section id)
+  const [classFilter, setClassFilter] = useState('all');
   const [showModal, setShowModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [editingLeave, setEditingLeave] = useState(null); // leave being edited (null = creating new)
+  const [deletingId, setDeletingId] = useState(null);
 
   // Form Fields
   const [selectedFile, setSelectedFile] = useState(null);
@@ -57,7 +62,7 @@ export default function LeaveRequests() {
   const fetchClassLeaves = useCallback(async () => {
     if (!schoolId) return;
     try {
-      const res = await leavesApi.getMyClassStudentLeaves({ limit: 100 });
+      const res = await leavesApi.getMyClassStudentLeaves({ limit: 500 });
       if (res && res.success && Array.isArray(res.data)) {
         setClassLeaves(res.data);
         setClassInfo(Array.isArray(res.classes) ? res.classes : []);
@@ -84,8 +89,70 @@ export default function LeaveRequests() {
   useLiveDataRefresh(fetchMyLeaves, [fetchMyLeaves], ['leaves', 'leave']);
   useLiveDataRefresh(fetchClassLeaves, [fetchClassLeaves], ['leaves', 'leave']);
 
+  // Filtered student leaves for the selected class / section
+  const filteredClassLeaves = useMemo(() => {
+    if (classFilter === 'all') return classLeaves;
+    const target = classInfo.find(c => c.id === classFilter);
+    if (!target) return classLeaves;
+    return classLeaves.filter(l => (
+      target.sectionId
+        ? l.sectionId === target.sectionId
+        : l.classId === (target.classId || target.id)
+    ));
+  }, [classLeaves, classInfo, classFilter]);
+
+  // Reset the filter if the selected class disappears after a refresh
+  useEffect(() => {
+    if (classFilter !== 'all' && !classInfo.some(c => c.id === classFilter)) {
+      setClassFilter('all');
+    }
+  }, [classInfo, classFilter]);
+
+  const PRETTY_LEAVE_TYPES = {
+    annual: 'Annual Leave',
+    sick: 'Sick Leave',
+    maternity: 'Maternity Leave',
+    paternity: 'Paternity Leave'
+  };
+
+  // Open the same modal pre-filled with an existing PENDING leave
+  const handleOpenEdit = (leave) => {
+    if (!hasEditPermission || leave.status !== 'Pending') return;
+    const key = Object.keys(PRETTY_LEAVE_TYPES).find(k => PRETTY_LEAVE_TYPES[k] === leave.leaveType);
+    setEditingLeave(leave);
+    setFormData({
+      leaveType: key || 'others',
+      customType: key ? '' : (leave.leaveType || ''),
+      startDate: String(leave.startDate || '').slice(0, 10),
+      endDate: String(leave.endDate || '').slice(0, 10),
+      reason: leave.reason || ''
+    });
+    setSelectedFile(null);
+    setShowModal(true);
+  };
+
+  const handleDeleteLeave = async (leave) => {
+    if (!hasDeletePermission || leave.status !== 'Pending') return;
+    if (!window.confirm('Delete this leave request? This cannot be undone.')) return;
+    setDeletingId(leave.id);
+    try {
+      await leavesApi.deleteMyLeave(leave.id);
+      notifyDataChanged('leaves');
+      notifyDataChanged('leave');
+      toast.success('Leave request deleted successfully!');
+      await fetchMyLeaves();
+    } catch (error) {
+      console.error(error);
+      toast.error(error?.message || 'Failed to delete leave request.');
+      await fetchMyLeaves();
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const handleOpenModal = () => {
     if (!hasCreatePermission) return;
+    setEditingLeave(null);
     setFormData({
       leaveType: 'annual',
       customType: '',
@@ -145,10 +212,17 @@ export default function LeaveRequests() {
         supportingDoc: docInfo
       };
 
-      await leavesApi.createMyLeave(payload);
+      if (editingLeave) {
+        // Keep the existing attachment unless a new file was chosen
+        if (!docInfo) delete payload.supportingDoc;
+        await leavesApi.updateMyLeave(editingLeave.id, payload);
+      } else {
+        await leavesApi.createMyLeave(payload);
+      }
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
-      toast.success("Leave request submitted successfully!");
+      toast.success(editingLeave ? "Leave request updated successfully!" : "Leave request submitted successfully!");
+      setEditingLeave(null);
       setShowModal(false);
       await fetchMyLeaves();
     } catch (error) {
@@ -224,14 +298,36 @@ export default function LeaveRequests() {
             </button>
           </div>
           <span className="hidden sm:block pb-3 text-xs text-slate-400 dark:text-slate-300 font-semibold whitespace-nowrap">
-            {activeTab === 'my' ? leaves.length : classLeaves.length} Applications
+            {activeTab === 'my' ? leaves.length : filteredClassLeaves.length} Applications
           </span>
         </div>
 
         <div className="flex-1 overflow-auto p-6">
-          {activeTab === 'class' && classInfo.length > 0 && (
+          {activeTab === 'class' && classInfo.length > 1 && (
+            <div className="flex flex-wrap items-center gap-3 mb-4">
+              <div className="relative">
+                <LuFilter size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300 pointer-events-none" />
+                <select
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                  aria-label="Filter by class"
+                  className="pl-8 pr-8 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-bold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All My Classes ({classLeaves.length})</option>
+                  {classInfo.map(c => {
+                    const count = classLeaves.filter(l => (c.sectionId ? l.sectionId === c.sectionId : l.classId === (c.classId || c.id))).length;
+                    return <option key={c.id} value={c.id}>{c.name} ({count})</option>;
+                  })}
+                </select>
+              </div>
+              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {classFilter === 'all' ? `Students of ${classInfo.length} classes` : `Students of ${classInfo.find(c => c.id === classFilter)?.name || ''}`}
+              </p>
+            </div>
+          )}
+          {activeTab === 'class' && classInfo.length === 1 && (
             <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-4">
-              Students of {classInfo.map(c => c.name).join(', ')}
+              Students of {classInfo[0].name}
             </p>
           )}
           {activeTab === 'my' ? (
@@ -285,6 +381,30 @@ export default function LeaveRequests() {
                         </a>
                       </div>
                     )}
+
+                    {leave.status === 'Pending' && (hasEditPermission || hasDeletePermission) && (
+                      <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+                        {hasEditPermission && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(leave)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-primary-700 bg-primary-50 hover:bg-primary-100 transition-colors"
+                          >
+                            <LuPencil size={13} /> Edit
+                          </button>
+                        )}
+                        {hasDeletePermission && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLeave(leave)}
+                            disabled={deletingId === leave.id}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 transition-colors disabled:opacity-60"
+                          >
+                            <LuTrash2 size={13} /> {deletingId === leave.id ? 'Deleting...' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
 
@@ -298,7 +418,7 @@ export default function LeaveRequests() {
             )
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {classLeaves.map(leave => (
+              {filteredClassLeaves.map(leave => (
                 <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between">
                   <div>
                     <div className="flex justify-between items-start mb-3 gap-2">
@@ -365,11 +485,11 @@ export default function LeaveRequests() {
               ))}
 
 
-              {classLeaves.length === 0 && (
+              {filteredClassLeaves.length === 0 && (
                 <div className="col-span-full text-center py-12 text-slate-500 dark:text-slate-400">
                   <LuUsers size={48} className="mx-auto mb-4 text-slate-300" />
                   <p className="text-lg font-medium text-slate-700 dark:text-slate-200">
-                    {classInfo.length === 0 ? 'You are not assigned as a class teacher.' : 'No student leave requests for your class yet.'}
+                    {classInfo.length === 0 ? 'You are not assigned as a class teacher.' : (classFilter === 'all' ? 'No student leave requests for your class yet.' : 'No student leave requests for this class yet.')}
                   </p>
                 </div>
               )}
@@ -386,10 +506,10 @@ export default function LeaveRequests() {
             className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden transform transition-all flex flex-col max-h-[90vh]"
           >
             <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-xl font-bold text-slate-900 dark:text-white">Request Leave</h3>
+              <h3 className="text-xl font-bold text-slate-900 dark:text-white">{editingLeave ? 'Edit Leave Request' : 'Request Leave'}</h3>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => { setShowModal(false); setEditingLeave(null); }}
                 className="p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl transition-colors"
               >
                 <LuX size={20} />
@@ -487,6 +607,11 @@ export default function LeaveRequests() {
                       </label>
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">PDF, PNG, JPG up to 3MB</p>
+                    {editingLeave?.supportingDoc && !selectedFile && (
+                      <p className="mt-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Current attachment: {editingLeave.supportingDoc.name} (choose a file to replace it)
+                      </p>
+                    )}
                     {selectedFile && (
                       <div className="mt-2 p-2 bg-slate-100/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-3">
                         <span className="truncate max-w-[200px]">{selectedFile.name}</span>
@@ -501,7 +626,7 @@ export default function LeaveRequests() {
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex items-center justify-end gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => { setShowModal(false); setEditingLeave(null); }}
                 className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 transition-colors"
               >
                 Cancel
@@ -511,7 +636,7 @@ export default function LeaveRequests() {
                 disabled={submitting}
                 className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
               >
-                {submitting ? 'Submitting...' : 'Submit Request'}
+                {submitting ? (editingLeave ? 'Saving...' : 'Submitting...') : (editingLeave ? 'Save Changes' : 'Submit Request')}
               </button>
             </div>
           </form>

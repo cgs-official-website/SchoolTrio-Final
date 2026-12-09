@@ -6,10 +6,11 @@ describe('Teacher Class Dashboard (ClassRoster) - Multi-Class Selection & Studen
   const filePath = path.resolve(__dirname, 'ClassRoster.jsx');
   const fileContent = fs.readFileSync(filePath, 'utf-8');
 
-  it('loads all assigned classes via listMyClasses() so class teachers with additional subject classes can switch classes', () => {
-    expect(fileContent).toContain('listMyClasses()');
-    expect(fileContent).not.toContain('listMyClasses({ classTeacherOnly: true })');
-    expect(fileContent).toContain('flattened.find(c => c.rawSection?.isClassTeacher || c.rawClass?.isClassTeacher)');
+  it('lists only class-teacher sections via listMyClasses({ classTeacherOnly: true }) and inChargeClasses filtering', () => {
+    expect(fileContent).toContain('listMyClasses({ classTeacherOnly: true })');
+    expect(fileContent).toContain('const isInCharge = (u) => {');
+    expect(fileContent).toContain('inChargeUnits');
+    expect(fileContent).toContain('setClassList(inChargeClasses)');
     expect(fileContent).toContain('{flattenedClassOptions.length > 1 && (');
     expect(fileContent).toContain("{c.label}{isCt ? ' (Class Teacher)' : ''}");
   });
@@ -32,5 +33,10 @@ describe('Teacher Class Dashboard (ClassRoster) - Multi-Class Selection & Studen
   it('names the exported Excel file using the active section rather than concatenating all sections', () => {
     expect(fileContent).toContain('const activeSectionName = sectionId');
     expect(fileContent).toContain('classDetails?.sections?.find((s) => s.id === sectionId)?.name');
+  });
+
+  it('displays all co-class-teachers comma-separated for the active section', () => {
+    expect(fileContent).toContain('classTeachers');
+    expect(fileContent).toContain(".join(', ')");
   });
 });

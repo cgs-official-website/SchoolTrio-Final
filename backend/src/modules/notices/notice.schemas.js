@@ -85,6 +85,11 @@ export const createNoticeSchema = {
         .regex(REGEX.UUID, 'Invalid class ID format')
         .nullable()
         .optional(),
+      sectionId: z
+        .string()
+        .regex(REGEX.UUID, 'Invalid section ID format')
+        .nullable()
+        .optional(),
       audience: z.enum(NOTICE_AUDIENCES, {
         errorMap: () => ({ message: `Audience must be one of: ${NOTICE_AUDIENCES.join(', ')}` })
       }).default('all'),
@@ -139,6 +144,11 @@ export const updateNoticeSchema = {
         .regex(REGEX.UUID, 'Invalid class ID format')
         .nullable()
         .optional(),
+      sectionId: z
+        .string()
+        .regex(REGEX.UUID, 'Invalid section ID format')
+        .nullable()
+        .optional(),
       audience: z.enum(NOTICE_AUDIENCES).optional(),
       priority: z.enum(NOTICE_PRIORITIES).optional(),
       targetStudentIds: z
@@ -160,6 +170,7 @@ export const listNoticesSchema = {
     type: z.enum(NOTICE_TYPES).optional(),
     audience: z.enum(NOTICE_AUDIENCES).optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
+    sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
     categoryId: z.string().regex(REGEX.UUID, 'Invalid category ID format').optional(),
     priority: z.enum(NOTICE_PRIORITIES).optional(),
     search: z.string().trim().max(100).optional(),

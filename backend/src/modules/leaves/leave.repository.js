@@ -415,6 +415,67 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
 }
 
 /**
+ * Finds one leave application that belongs to the given staff profile.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID (applicant)
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function findStaffLeaveById(schoolId, staffProfileId, leaveId, tx = prisma) {
+  return tx.leaveApplication.findFirst({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId }
+  });
+}
+
+/**
+ * Updates a PENDING staff leave application owned by the staff profile.
+ * Returns the updated record, or null when it is no longer pending / not owned.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} staffProfileId - StaffProfile UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} data - { leaveType, startDate, endDate, reason, supportingDoc? (undefined = keep, null = remove) }
+ * @param {Object} existing - Existing record (used to preserve customData)
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Object|null>}
+ */
+export async function updateStaffLeave(schoolId, staffProfileId, leaveId, data, existing, tx = prisma) {
+  const prevCustom = existing?.customData && typeof existing.customData === 'object' ? { ...existing.customData } : {};
+  if (data.supportingDoc === null) {
+    delete prevCustom.supportingDoc;
+  } else if (data.supportingDoc) {
+    prevCustom.supportingDoc = data.supportingDoc;
+  }
+
+  const result = await tx.leaveApplication.updateMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' },
+    data: {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      customData: prevCustom
+    }
+  });
+  if (result.count === 0) return null;
+  return tx.leaveApplication.findFirst({ where: { id: leaveId, schoolId } });
+}
+
+/**
+ * Deletes a PENDING staff leave application owned by the staff profile.
+ *
+ * @returns {Promise<number>} Number of deleted rows
+ */
+export async function deleteStaffLeave(schoolId, staffProfileId, leaveId, tx = prisma) {
+  const result = await tx.leaveApplication.deleteMany({
+    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' }
+  });
+  return result.count;
+}
+
+/**
  * Resolves the teaching scope (section or whole class) a class teacher is responsible for.
  *
  * The teacher's assignment is stored as a "teaching unit" in
@@ -431,41 +492,101 @@ export async function createStaffLeave(schoolId, staffProfileId, data, tx = pris
  */
 export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma) {
   const scope = { classIds: [], sectionIds: [], labels: [] };
-  const unitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+  const sectionIdSet = new Set();
+  const classIdSet = new Set();
+  const labelMap = new Map();
 
-  if (unitId) {
-    const section = await tx.section.findFirst({
-      where: { id: unitId, schoolId },
-      select: { id: true, name: true, class: { select: { name: true } } }
+  // 1. Primary source of truth: SectionClassTeacher join table (supports multiple sections)
+  if (tx.sectionClassTeacher?.findMany) {
+    const links = await tx.sectionClassTeacher.findMany({
+      where: { schoolId, staffId: staffProfile.id },
+      select: {
+        section: {
+          select: { id: true, name: true, classId: true, class: { select: { name: true } } }
+        }
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
     });
-    if (section) {
-      scope.sectionIds.push(section.id);
-      scope.labels.push({
-        id: section.id,
-        name: section.class?.name ? `${section.class.name} - ${section.name}` : section.name
-      });
-      return scope;
-    }
-
-    const cls = await tx.class.findFirst({
-      where: { id: unitId, schoolId },
-      select: { id: true, name: true }
-    });
-    if (cls) {
-      scope.classIds.push(cls.id);
-      scope.labels.push({ id: cls.id, name: cls.name });
-      return scope;
+    for (const l of links) {
+      const sec = l.section;
+      if (sec && !sectionIdSet.has(sec.id)) {
+        sectionIdSet.add(sec.id);
+        labelMap.set(sec.id, {
+          id: sec.id,
+          classId: sec.classId,
+          sectionId: sec.id,
+          name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+        });
+      }
     }
   }
 
+  // 2. Fallback: legacy Section.classTeacherId + customData.assignments.{assignedSectionIds, assignedClassId}
+  if (sectionIdSet.size === 0 && tx.section?.findMany) {
+    const legacySections = await tx.section.findMany({
+      where: { schoolId, classTeacherId: staffProfile.id },
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } }
+    });
+    for (const sec of legacySections) {
+      if (!sectionIdSet.has(sec.id)) {
+        sectionIdSet.add(sec.id);
+        labelMap.set(sec.id, {
+          id: sec.id,
+          classId: sec.classId,
+          sectionId: sec.id,
+          name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+        });
+      }
+    }
+  }
+
+  const candidateIds = [
+    ...(Array.isArray(staffProfile.customData?.assignments?.assignedSectionIds)
+      ? staffProfile.customData.assignments.assignedSectionIds
+      : []),
+    staffProfile.customData?.assignments?.assignedClassId,
+    staffProfile.assignedClassId
+  ].filter((id) => typeof id === 'string' && id);
+
+  for (const unitId of candidateIds) {
+    if (sectionIdSet.has(unitId) || classIdSet.has(unitId)) continue;
+    const section = await tx.section.findFirst({
+      where: { id: unitId, schoolId },
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } }
+    });
+    if (section) {
+      sectionIdSet.add(section.id);
+      labelMap.set(section.id, section.class?.name ? `${section.class.name} - ${section.name}` : section.name);
+      continue;
+    }
+
+    if (sectionIdSet.size === 0) {
+      const cls = await tx.class.findFirst({
+        where: { id: unitId, schoolId },
+        select: { id: true, name: true, _count: { select: { sections: true } } }
+      });
+      if (cls && !cls._count?.sections) {
+        classIdSet.add(cls.id);
+        labelMap.set(cls.id, { id: cls.id, classId: cls.id, sectionId: null, name: cls.name });
+      }
+    }
+  }
+
+  // 3. Sectionless classes where Class.classTeacherId = this staff
   const headed = await tx.class.findMany({
-    where: { schoolId, classTeacherId: staffProfile.id },
+    where: { schoolId, classTeacherId: staffProfile.id, sections: { none: {} } },
     select: { id: true, name: true }
   });
-  headed.forEach(c => {
-    scope.classIds.push(c.id);
-    scope.labels.push({ id: c.id, name: c.name });
-  });
+  for (const c of headed) {
+    if (!classIdSet.has(c.id)) {
+      classIdSet.add(c.id);
+      labelMap.set(c.id, { id: c.id, classId: c.id, sectionId: null, name: c.name });
+    }
+  }
+
+  scope.sectionIds = Array.from(sectionIdSet);
+  scope.classIds = Array.from(classIdSet);
+  scope.labels = Array.from(labelMap.values());
   return scope;
 }
 
@@ -519,6 +640,8 @@ export async function findLeavesForClassStudents(schoolId, scope, options = {}, 
       firstName: true,
       lastName: true,
       admissionNumber: true,
+      classId: true,
+      sectionId: true,
       class: { select: { name: true } },
       section: { select: { name: true } }
     }

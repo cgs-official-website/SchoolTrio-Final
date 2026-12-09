@@ -59,6 +59,27 @@ export const STAFF_SELECT_CONFIG = {
       id: true,
       name: true
     }
+  },
+  sectionClassTeacherLinks: {
+    select: {
+      sectionId: true,
+      section: {
+        select: {
+          id: true,
+          name: true,
+          classId: true,
+          class: {
+            select: {
+              id: true,
+              name: true
+            }
+          }
+        }
+      }
+    },
+    orderBy: {
+      createdAt: 'asc'
+    }
   }
 };
 
@@ -151,7 +172,8 @@ export async function findStaff(schoolId, options = {}, tx = prisma) {
     where.OR = [
       ...(where.OR || []),
       { assignedClassId: options.classId },
-      { headedClasses: { some: { id: options.classId } } }
+      { headedClasses: { some: { id: options.classId } } },
+      { sectionClassTeacherLinks: { some: { section: { classId: options.classId } } } }
     ];
   }
 
@@ -227,7 +249,8 @@ export async function countStaff(schoolId, options = {}, tx = prisma) {
     where.OR = [
       ...(where.OR || []),
       { assignedClassId: options.classId },
-      { headedClasses: { some: { id: options.classId } } }
+      { headedClasses: { some: { id: options.classId } } },
+      { sectionClassTeacherLinks: { some: { section: { classId: options.classId } } } }
     ];
   }
 

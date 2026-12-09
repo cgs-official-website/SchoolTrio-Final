@@ -76,7 +76,14 @@ export async function findSessions(schoolId, options = {}, tx = prisma) {
   const where = { schoolId };
 
   if (options.classId) where.classId = options.classId;
-  if (options.sectionId) where.sectionId = options.sectionId;
+  if (options.sectionId) {
+    where.sectionId = options.sectionId;
+  } else if (Array.isArray(options.sectionIds) && options.sectionIds.length > 0) {
+    where.sectionId = { in: options.sectionIds };
+  }
+  if (Array.isArray(options.orScopes) && options.orScopes.length > 0) {
+    where.AND = [...(where.AND || []), { OR: options.orScopes }];
+  }
   if (options.session) where.session = options.session;
 
   if (options.date) {
@@ -113,7 +120,14 @@ export async function countSessions(schoolId, options = {}, tx = prisma) {
   const where = { schoolId };
 
   if (options.classId) where.classId = options.classId;
-  if (options.sectionId) where.sectionId = options.sectionId;
+  if (options.sectionId) {
+    where.sectionId = options.sectionId;
+  } else if (Array.isArray(options.sectionIds) && options.sectionIds.length > 0) {
+    where.sectionId = { in: options.sectionIds };
+  }
+  if (Array.isArray(options.orScopes) && options.orScopes.length > 0) {
+    where.AND = [...(where.AND || []), { OR: options.orScopes }];
+  }
   if (options.session) where.session = options.session;
 
   if (options.date) {

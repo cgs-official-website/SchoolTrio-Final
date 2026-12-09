@@ -1,76 +1,63 @@
+import {
+    ConflictError,
+    NotFoundError,
+    RelationshipConflictError,
+    ValidationError
+} from '../../utils/app-error.js';
+
 /**
- * Per-section class teacher assignment.
+ * Many-to-many per-section class teacher assignment helpers.
  *
- * Source of truth: Section.classTeacherId  (one class teacher per SECTION).
- * A teacher MAY head several sections (e.g. XI-A and XI-B, or VI-A and VII-A); each
- * section still has exactly one class teacher.
+ * Source of truth: SectionClassTeacher join table (`section_class_teachers`).
+ * A section may have multiple class teachers, and a teacher may head multiple sections.
  *
- * Legacy fields that other modules (attendance, homework, chats, notices...) still read
- * are kept consistent with it:
- *   - StaffProfile.assignedClassId  -> the parent CLASS id of the PRIMARY section the teacher heads
- *       (the first one, when the teacher heads several).
- *       Several teachers may share the same assignedClassId (V-A teacher and V-B teacher both
- *       have class V) so they must NEVER be cleared just because a sibling section got a teacher.
- *   - StaffProfile.customData.assignments.assignedClassId -> the SECTION id (what the Staff
- *       Directory shows as "V - SECTION A (CLASS)").
- *   - Class.classTeacherId -> a "head" teacher of the class = teacher of the first section that
- *       has one. Only kept so old filters like "classes with a teacher" keep working.
+ * Legacy fields kept in sync for backward compatibility:
+ *   - Section.classTeacherId -> first (earliest-assigned) class teacher of the section, or null.
+ *   - Class.classTeacherId   -> teacher of the first (alphabetical) section that has one.
+ *   - StaffProfile.assignedClassId -> parent classId of the first section the teacher heads (or sectionless class).
+ *   - StaffProfile.customData.assignments.assignedClassId    -> first sectionId (or sectionless classId).
+ *   - StaffProfile.customData.assignments.assignedSectionIds -> array of all sectionIds the teacher heads.
  *
  * All functions take a Prisma transaction client (`tx`) so callers stay atomic.
  */
 
-async function readAssignments(tx, schoolId, staffId) {
-    const staff = await tx.staffProfile.findFirst({
-        where: { id: staffId, schoolId },
-        select: { id: true, assignedClassId: true, customData: true }
+async function validateActiveStaffIds(tx, schoolId, staffIds = []) {
+    const uniqueIds = Array.from(new Set((staffIds || []).filter((id) => typeof id === 'string' && id)));
+    if (uniqueIds.length === 0) return [];
+
+    const staffRows = await tx.staffProfile.findMany({
+        where: { schoolId, id: { in: uniqueIds } },
+        select: { id: true, status: true }
     });
-    return staff;
-}
-
-async function writeStaffAssignment(tx, schoolId, staffId, { assignedClassId, sectionId }) {
-    const staff = await readAssignments(tx, schoolId, staffId);
-    if (!staff) return;
-
-    const customData = { ...(staff.customData || {}) };
-    customData.assignments = {
-        ...(customData.assignments || {}),
-        assignedClassId: sectionId
-    };
-
-    await tx.staffProfile.update({
-        where: { schoolId_id: { schoolId, id: staffId } },
-        data: { assignedClassId, customData }
-    });
+    if (staffRows.length !== uniqueIds.length) {
+        throw new RelationshipConflictError('One or more referenced staff profiles do not exist in this institution');
+    }
+    const inactive = staffRows.find((s) => s.status && s.status.toLowerCase() !== 'active');
+    if (inactive) {
+        throw new ConflictError('Cannot assign an inactive staff member as class teacher');
+    }
+    return uniqueIds;
 }
 
 /**
- * Re-points the legacy single-value staff assignment (assignedClassId + customData section id)
- * at one of the sections the staff member STILL heads, or clears it when they head none.
- * Called after a section is released so a teacher who heads several sections keeps a valid primary.
+ * Re-syncs Section.classTeacherId to the earliest-assigned teacher in SectionClassTeacher (or null).
  */
-export async function refreshStaffPrimaryAssignment(tx, schoolId, staffId) {
-    if (!staffId) return;
-    const staff = await readAssignments(tx, schoolId, staffId);
-    if (!staff) return;
-
-    const headed = (await tx.section.findMany({
-        where: { schoolId, classTeacherId: staffId },
-        select: { id: true, classId: true, name: true },
-        orderBy: { name: 'asc' }
-    })) || [];
-
-    const currentUnit = staff.customData?.assignments?.assignedClassId || null;
-    // Keep the current primary when it is still one of the headed sections
-    const primary = headed.find((s) => s.id === currentUnit) || headed[0] || null;
-
-    await writeStaffAssignment(tx, schoolId, staffId, {
-        assignedClassId: primary ? primary.classId : null,
-        sectionId: primary ? primary.id : null
+export async function syncSectionPrimaryTeacher(tx, schoolId, sectionId) {
+    const links = await tx.sectionClassTeacher.findMany({
+        where: { schoolId, sectionId },
+        select: { staffId: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
     });
+    const primaryStaffId = links[0]?.staffId || null;
+    await tx.section.update({
+        where: { id: sectionId },
+        data: { classTeacherId: primaryStaffId }
+    });
+    return primaryStaffId;
 }
 
 /**
- * Keeps Class.classTeacherId equal to the teacher of the first (alphabetical) section that has one.
+ * Keeps Class.classTeacherId equal to the primary teacher of the first (alphabetical) section that has one.
  * Classes without sections are left untouched (they keep the plain class-level assignment).
  */
 export async function syncClassHeadTeacher(tx, schoolId, classId) {
@@ -89,14 +76,280 @@ export async function syncClassHeadTeacher(tx, schoolId, classId) {
 }
 
 /**
- * Assigns (or clears, when staffId is null) the class teacher of ONE section.
- * Only that section's previous teacher is affected - sibling sections keep their teachers.
- *
- * @param {Object} tx - Prisma transaction client
- * @param {string} schoolId
- * @param {string} sectionId
- * @param {string|null} staffId
- * @returns {Promise<{ classId: string, previousTeacherId: string|null }>}
+ * Re-syncs legacy StaffProfile.assignedClassId and customData.assignments.{assignedClassId, assignedSectionIds}
+ * from the staff member's rows in SectionClassTeacher (falling back to sectionless headedClasses if any).
+ */
+export async function syncStaffLegacyAssignments(tx, schoolId, staffId) {
+    const staff = await tx.staffProfile.findFirst({
+        where: { id: staffId, schoolId },
+        select: { id: true, assignedClassId: true, customData: true }
+    });
+    if (!staff) return [];
+
+    const links = await tx.sectionClassTeacher.findMany({
+        where: { schoolId, staffId },
+        select: {
+            sectionId: true,
+            section: {
+                select: {
+                    id: true,
+                    classId: true
+                }
+            }
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+    });
+
+    const assignedSectionIds = links.map((l) => l.sectionId);
+    let assignedClassId = links[0]?.section?.classId || null;
+    let firstUnitId = links[0]?.sectionId || null;
+
+    if (assignedSectionIds.length === 0) {
+        const sectionlessClass = await tx.class.findFirst({
+            where: {
+                schoolId,
+                classTeacherId: staffId,
+                sections: { none: {} }
+            },
+            select: { id: true }
+        });
+        if (sectionlessClass) {
+            assignedClassId = sectionlessClass.id;
+            firstUnitId = sectionlessClass.id;
+        }
+    }
+
+    const customData = { ...(staff.customData || {}) };
+    customData.assignments = {
+        ...(customData.assignments || {}),
+        assignedClassId: firstUnitId,
+        assignedSectionIds
+    };
+
+    await tx.staffProfile.update({
+        where: { schoolId_id: { schoolId, id: staffId } },
+        data: { assignedClassId, customData }
+    });
+
+    return assignedSectionIds;
+}
+
+/**
+ * Adds a staff member as class teacher of a section (additive, idempotent, never removes co-teachers).
+ */
+export async function addSectionClassTeacher(tx, schoolId, sectionId, staffId) {
+    const section = await tx.section.findFirst({
+        where: { id: sectionId, schoolId },
+        select: { id: true, classId: true, classTeacherId: true }
+    });
+    if (!section) {
+        throw new NotFoundError('Section');
+    }
+
+    await validateActiveStaffIds(tx, schoolId, [staffId]);
+
+    await tx.sectionClassTeacher.upsert({
+        where: { sectionId_staffId: { sectionId, staffId } },
+        create: { schoolId, sectionId, staffId },
+        update: {}
+    });
+
+    await syncSectionPrimaryTeacher(tx, schoolId, sectionId);
+    await syncClassHeadTeacher(tx, schoolId, section.classId);
+    await syncStaffLegacyAssignments(tx, schoolId, staffId);
+
+    return { classId: section.classId, sectionId, staffId };
+}
+
+/**
+ * Removes a single staff member from a section's class teachers (keeps any co-teachers intact).
+ */
+export async function removeSectionClassTeacher(tx, schoolId, sectionId, staffId) {
+    const section = await tx.section.findFirst({
+        where: { id: sectionId, schoolId },
+        select: { id: true, classId: true }
+    });
+    if (!section) {
+        throw new NotFoundError('Section');
+    }
+
+    await tx.sectionClassTeacher.deleteMany({
+        where: { schoolId, sectionId, staffId }
+    });
+
+    await syncSectionPrimaryTeacher(tx, schoolId, sectionId);
+    await syncClassHeadTeacher(tx, schoolId, section.classId);
+    await syncStaffLegacyAssignments(tx, schoolId, staffId);
+
+    return { classId: section.classId, sectionId, staffId };
+}
+
+/**
+ * Replaces the full list of class teachers of ONE section.
+ * Validates every staff belongs to the school and is Active. Sibling sections are unaffected.
+ */
+export async function setSectionClassTeachers(tx, schoolId, sectionId, staffIds = []) {
+    const section = await tx.section.findFirst({
+        where: { id: sectionId, schoolId },
+        select: { id: true, classId: true }
+    });
+    if (!section) {
+        throw new NotFoundError('Section');
+    }
+
+    const targetStaffIds = await validateActiveStaffIds(tx, schoolId, staffIds);
+    const targetSet = new Set(targetStaffIds);
+
+    const existingLinks = await tx.sectionClassTeacher.findMany({
+        where: { schoolId, sectionId },
+        select: { staffId: true }
+    });
+    const existingIds = existingLinks.map((l) => l.staffId);
+    const existingSet = new Set(existingIds);
+
+    const toRemove = existingIds.filter((id) => !targetSet.has(id));
+    const toAdd = targetStaffIds.filter((id) => !existingSet.has(id));
+
+    if (toRemove.length > 0) {
+        await tx.sectionClassTeacher.deleteMany({
+            where: { schoolId, sectionId, staffId: { in: toRemove } }
+        });
+    }
+    if (toAdd.length > 0) {
+        await tx.sectionClassTeacher.createMany({
+            data: toAdd.map((staffId) => ({ schoolId, sectionId, staffId })),
+            skipDuplicates: true
+        });
+    }
+
+    await syncSectionPrimaryTeacher(tx, schoolId, sectionId);
+    await syncClassHeadTeacher(tx, schoolId, section.classId);
+
+    const affectedStaffIds = Array.from(new Set([...existingIds, ...targetStaffIds]));
+    for (const sid of affectedStaffIds) {
+        await syncStaffLegacyAssignments(tx, schoolId, sid);
+    }
+
+    return {
+        classId: section.classId,
+        sectionId,
+        staffIds: targetStaffIds,
+        addedStaffIds: toAdd,
+        removedStaffIds: toRemove
+    };
+}
+
+/**
+ * Replaces the full list of sections ONE staff member heads.
+ * Co-teachers on those sections and other sections remain untouched.
+ */
+export async function setStaffClassTeacherSections(tx, schoolId, staffId, sectionIds = []) {
+    const targetSectionIds = Array.from(new Set((sectionIds || []).filter((id) => typeof id === 'string' && id)));
+
+    if (targetSectionIds.length > 0) {
+        await validateActiveStaffIds(tx, schoolId, [staffId]);
+    } else {
+        const staff = await tx.staffProfile.findFirst({
+            where: { id: staffId, schoolId },
+            select: { id: true }
+        });
+        if (!staff) {
+            throw new NotFoundError('Staff profile');
+        }
+    }
+
+    const validSections = targetSectionIds.length > 0
+        ? await tx.section.findMany({
+            where: { schoolId, id: { in: targetSectionIds } },
+            select: { id: true, classId: true }
+        })
+        : [];
+    if (validSections.length !== targetSectionIds.length) {
+        throw new ValidationError('One or more sections do not exist in the current school');
+    }
+
+    const existingLinks = await tx.sectionClassTeacher.findMany({
+        where: { schoolId, staffId },
+        select: { sectionId: true, section: { select: { classId: true } } }
+    });
+    const existingSectionIds = existingLinks.map((l) => l.sectionId);
+    const existingSet = new Set(existingSectionIds);
+    const targetSet = new Set(targetSectionIds);
+
+    const toRemove = existingSectionIds.filter((id) => !targetSet.has(id));
+    const toAdd = targetSectionIds.filter((id) => !existingSet.has(id));
+
+    if (toRemove.length > 0) {
+        await tx.sectionClassTeacher.deleteMany({
+            where: { schoolId, staffId, sectionId: { in: toRemove } }
+        });
+    }
+    if (toAdd.length > 0) {
+        await tx.sectionClassTeacher.createMany({
+            data: toAdd.map((sectionId) => ({ schoolId, sectionId, staffId })),
+            skipDuplicates: true
+        });
+    }
+
+    const touchedSectionIds = Array.from(new Set([...toRemove, ...toAdd]));
+    for (const secId of touchedSectionIds) {
+        await syncSectionPrimaryTeacher(tx, schoolId, secId);
+    }
+
+    const touchedClassIds = Array.from(
+        new Set([
+            ...existingLinks.filter((l) => toRemove.includes(l.sectionId)).map((l) => l.section?.classId),
+            ...validSections.filter((s) => toAdd.includes(s.id)).map((s) => s.classId)
+        ].filter(Boolean))
+    );
+    for (const clsId of touchedClassIds) {
+        await syncClassHeadTeacher(tx, schoolId, clsId);
+    }
+
+    await syncStaffLegacyAssignments(tx, schoolId, staffId);
+
+    return {
+        sectionIds: targetSectionIds,
+        addedSectionIds: toAdd,
+        removedSectionIds: toRemove
+    };
+}
+
+/**
+ * Clears every section a staff member heads (used on unassign / deactivation).
+ * Does not remove co-teachers on those sections. Returns the ids of the sections cleared.
+ */
+export async function clearStaffSectionAssignments(tx, schoolId, staffId) {
+    const existing = await tx.sectionClassTeacher.findMany({
+        where: { schoolId, staffId },
+        select: { sectionId: true, section: { select: { classId: true } } }
+    });
+    if (existing.length === 0) {
+        return [];
+    }
+
+    const removedIds = existing.map((l) => l.sectionId);
+    await tx.sectionClassTeacher.deleteMany({
+        where: { schoolId, staffId }
+    });
+
+    for (const secId of removedIds) {
+        await syncSectionPrimaryTeacher(tx, schoolId, secId);
+    }
+    const classIds = Array.from(new Set(existing.map((l) => l.section?.classId).filter(Boolean)));
+    for (const clsId of classIds) {
+        await syncClassHeadTeacher(tx, schoolId, clsId);
+    }
+    await syncStaffLegacyAssignments(tx, schoolId, staffId);
+
+    return removedIds;
+}
+
+/**
+ * Backward-compatible wrapper:
+ * - When `staffId` is provided: ADDITIVE (adds this teacher to the section without removing
+ *   any existing co-teachers of the section or releasing other sections the teacher heads).
+ * - When `staffId` is null/empty: clears all class teachers on this section.
  */
 export async function setSectionClassTeacher(tx, schoolId, sectionId, staffId) {
     const section = await tx.section.findFirst({
@@ -104,66 +357,16 @@ export async function setSectionClassTeacher(tx, schoolId, sectionId, staffId) {
         select: { id: true, classId: true, classTeacherId: true }
     });
     if (!section) {
-        throw new Error('Section not found in the current school');
+        throw new NotFoundError('Section');
     }
 
     const previousTeacherId = section.classTeacherId || null;
 
     if (!staffId) {
-        await tx.section.update({ where: { id: sectionId }, data: { classTeacherId: null } });
-        await syncClassHeadTeacher(tx, schoolId, section.classId);
-        // The previous teacher may still head other sections: keep a valid primary for them
-        await refreshStaffPrimaryAssignment(tx, schoolId, previousTeacherId);
+        await setSectionClassTeachers(tx, schoolId, sectionId, []);
         return { classId: section.classId, previousTeacherId };
     }
 
-    // 2. A teacher may head SEVERAL sections (VI-A + VII-A, XI-A + XI-B ...), so sibling
-    //    assignments of this staff member are deliberately left untouched.
-
-    // 3. Assign.
-    await tx.section.update({ where: { id: sectionId }, data: { classTeacherId: staffId } });
-
-    // First section a teacher heads becomes the legacy "primary"; later ones just add to it.
-    const staffNow = await readAssignments(tx, schoolId, staffId);
-    const currentPrimaryUnit = staffNow?.customData?.assignments?.assignedClassId || null;
-    const primaryStillHeaded = currentPrimaryUnit
-        ? await tx.section.findFirst({
-            where: { id: currentPrimaryUnit, schoolId, classTeacherId: staffId },
-            select: { id: true }
-        })
-        : null;
-    if (!primaryStillHeaded || currentPrimaryUnit === sectionId) {
-        await writeStaffAssignment(tx, schoolId, staffId, {
-            assignedClassId: section.classId,
-            sectionId
-        });
-    }
-    await syncClassHeadTeacher(tx, schoolId, section.classId);
-
-    // Previous teacher of this section (someone else) loses it; keep their other sections valid
-    if (previousTeacherId && previousTeacherId !== staffId) {
-        await refreshStaffPrimaryAssignment(tx, schoolId, previousTeacherId);
-    }
-
+    await addSectionClassTeacher(tx, schoolId, sectionId, staffId);
     return { classId: section.classId, previousTeacherId };
-}
-
-/**
- * Clears every section a staff member heads (used on unassign / deactivation).
- * Returns the ids of the sections that were cleared.
- */
-export async function clearStaffSectionAssignments(tx, schoolId, staffId) {
-    const headed = (await tx.section.findMany({
-        where: { schoolId, classTeacherId: staffId },
-        select: { id: true, classId: true }
-    })) || [];
-
-    for (const sec of headed) {
-        await tx.section.update({ where: { id: sec.id }, data: { classTeacherId: null } });
-        await syncClassHeadTeacher(tx, schoolId, sec.classId);
-    }
-    if (headed.length > 0) {
-        await writeStaffAssignment(tx, schoolId, staffId, { assignedClassId: null, sectionId: null });
-    }
-    return headed.map((s) => s.id);
 }

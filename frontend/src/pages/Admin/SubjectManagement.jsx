@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   listSubjects,
@@ -16,7 +16,10 @@ import {
   LuPencil,
   LuUpload,
   LuDownload,
-  LuFileDown
+  LuFileDown,
+  LuSearch,
+  LuChevronDown,
+  LuCheck
 } from 'react-icons/lu';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
@@ -32,6 +35,9 @@ const EXPORT_FIELD_OPTIONS = [
   { id: 'id', label: 'Subject UUID', defaultChecked: false },
   { id: 'createdAt', label: 'Created Date', defaultChecked: false }
 ];
+
+const getStaffDisplayName = (t) =>
+  (t?.name || `${t?.firstName || ''} ${t?.lastName || ''}`.trim() || t?.email || 'Unnamed').trim();
 
 export default function SubjectManagement() {
   const { userProfile } = useAuth();
@@ -49,7 +55,7 @@ export default function SubjectManagement() {
   const [editingId, setEditingId] = useState(null);
   const [initialAssignedTeacherIds, setInitialAssignedTeacherIds] = useState([]);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, onConfirm: null, message: '', title: '' });
-  
+
   const [formData, setFormData] = useState({
     name: '',
     code: '',
@@ -57,6 +63,13 @@ export default function SubjectManagement() {
   });
 
   const [saving, setSaving] = useState(false);
+
+  // Search & staff filter state
+  const [subjectSearch, setSubjectSearch] = useState('');
+  const [staffFilterId, setStaffFilterId] = useState('all');
+  const [staffDropdownOpen, setStaffDropdownOpen] = useState(false);
+  const [staffSearch, setStaffSearch] = useState('');
+  const staffDropdownRef = useRef(null);
 
   // Bulk Import State
   const [showImportModal, setShowImportModal] = useState(false);
@@ -68,9 +81,9 @@ export default function SubjectManagement() {
   const [selectedExportFields, setSelectedExportFields] = useState(['name', 'code', 'teachers']);
 
   const getTeacherAssignedSubjectIds = useCallback((teacher) => {
-    return teacher.assignments?.assignedSubjectIds || 
-           teacher.customData?.assignments?.assignedSubjectIds || 
-           [];
+    return teacher.assignments?.assignedSubjectIds ||
+      teacher.customData?.assignments?.assignedSubjectIds ||
+      [];
   }, []);
 
   const fetchData = useCallback(async (opts = {}) => {
@@ -105,6 +118,57 @@ export default function SubjectManagement() {
   }, [fetchData]);
   useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['subjects', 'staff']);
 
+  // Close staff filter dropdown on outside click
+  useEffect(() => {
+    const onClickOutside = (event) => {
+      if (staffDropdownRef.current && !staffDropdownRef.current.contains(event.target)) {
+        setStaffDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onClickOutside);
+    return () => document.removeEventListener('mousedown', onClickOutside);
+  }, []);
+
+  // If the selected staff disappears (deleted / list refreshed), reset the filter
+  useEffect(() => {
+    if (staffFilterId !== 'all' && !teachers.some(t => t.id === staffFilterId)) {
+      setStaffFilterId('all');
+    }
+  }, [teachers, staffFilterId]);
+
+  const selectedStaff = useMemo(
+    () => (staffFilterId === 'all' ? null : teachers.find(t => t.id === staffFilterId) || null),
+    [teachers, staffFilterId]
+  );
+
+  // Staff list for the filter dropdown (real teaching staff, searchable by name / email / employee id)
+  const staffOptions = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    return teachers
+      .filter(t => {
+        if (!q) return true;
+        return getStaffDisplayName(t).toLowerCase().includes(q) ||
+          (t.email || '').toLowerCase().includes(q) ||
+          (t.employeeId || '').toLowerCase().includes(q);
+      })
+      .sort((a, b) => getStaffDisplayName(a).localeCompare(getStaffDisplayName(b)));
+  }, [teachers, staffSearch]);
+
+  // Subject cards after applying subject search + staff filter
+  const visibleSubjects = useMemo(() => {
+    const q = subjectSearch.trim().toLowerCase();
+    const staffSubjectIds = selectedStaff ? new Set(getTeacherAssignedSubjectIds(selectedStaff)) : null;
+    return subjects.filter(sub => {
+      const matchesSearch = !q ||
+        (sub.name || '').toLowerCase().includes(q) ||
+        (sub.code || '').toLowerCase().includes(q);
+      const matchesStaff = !staffSubjectIds || staffSubjectIds.has(sub.id);
+      return matchesSearch && matchesStaff;
+    });
+  }, [subjects, subjectSearch, selectedStaff, getTeacherAssignedSubjectIds]);
+
+  const isFiltering = subjectSearch.trim() !== '' || staffFilterId !== 'all';
+
   const handleOpenModal = (subject = null) => {
     if (subject) {
       setEditingId(subject.id);
@@ -133,7 +197,7 @@ export default function SubjectManagement() {
     const normalizedName = formData.name.trim();
     const normalizedCode = formData.code?.trim() || null;
 
-    const isDuplicate = subjects.some(s => 
+    const isDuplicate = subjects.some(s =>
       s.id !== editingId && (
         s.name?.toLowerCase() === normalizedName.toLowerCase() ||
         (normalizedCode && s.code?.toLowerCase() === normalizedCode.toLowerCase())
@@ -144,7 +208,7 @@ export default function SubjectManagement() {
       toast.error("A subject with this Name or Code already exists.");
       return;
     }
-    
+
     if (editingId && !hasEditPermission) {
       toast.error("You do not have permission to edit subjects.");
       return;
@@ -378,7 +442,7 @@ export default function SubjectManagement() {
 
   // Field-Selection Export Handlers
   const toggleExportField = (fieldId) => {
-    setSelectedExportFields(prev => 
+    setSelectedExportFields(prev =>
       prev.includes(fieldId) ? prev.filter(f => f !== fieldId) : [...prev, fieldId]
     );
   };
@@ -452,21 +516,21 @@ export default function SubjectManagement() {
         </div>
         <div className="flex gap-3 flex-wrap w-full md:w-auto">
           {hasCreatePermission && (
-            <button 
+            <button
               onClick={() => setShowImportModal(true)}
               className="px-4 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm flex items-center gap-2 transition-colors"
             >
               <LuUpload size={18} /> Bulk Import
             </button>
           )}
-          <button 
+          <button
             onClick={() => setShowExportModal(true)}
             className="px-4 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm flex items-center gap-2 transition-colors"
           >
             <LuDownload size={18} /> Export Data
           </button>
           {hasCreatePermission && (
-            <button 
+            <button
               onClick={() => handleOpenModal()}
               className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition-colors flex items-center gap-2"
             >
@@ -476,15 +540,128 @@ export default function SubjectManagement() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 flex-1 overflow-y-auto custom-scrollbar">
+      {/* Search + staff filter */}
+      <div className="flex flex-col sm:flex-row gap-3 mb-6 shrink-0">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <LuSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={18} />
+          <input
+            type="text"
+            value={subjectSearch}
+            onChange={(e) => setSubjectSearch(e.target.value)}
+            placeholder="Search subjects by name or code..."
+            aria-label="Search subjects"
+            data-testid="subject-search"
+            className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+          />
+          {subjectSearch && (
+            <button
+              type="button"
+              onClick={() => setSubjectSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 rounded"
+              aria-label="Clear subject search"
+            >
+              <LuX size={16} />
+            </button>
+          )}
+        </div>
+
+        <div className="relative" ref={staffDropdownRef}>
+          <button
+            type="button"
+            onClick={() => setStaffDropdownOpen(o => !o)}
+            data-testid="subject-staff-filter"
+            className={`w-full sm:w-64 px-3 py-2.5 rounded-xl border text-sm font-medium flex items-center justify-between gap-2 transition-colors ${selectedStaff
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+          >
+            <span className="truncate">{selectedStaff ? getStaffDisplayName(selectedStaff) : 'Filter by Staff'}</span>
+            <LuChevronDown size={16} className="shrink-0" />
+          </button>
+
+          {staffDropdownOpen && (
+            <div className="absolute left-0 mt-2 w-full sm:w-72 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-slate-100 dark:border-slate-800 p-2 z-50">
+              <div className="relative mb-2">
+                <LuSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+                <input
+                  type="text"
+                  autoFocus
+                  value={staffSearch}
+                  onChange={(e) => setStaffSearch(e.target.value)}
+                  placeholder="Search staff..."
+                  aria-label="Search staff"
+                  data-testid="subject-staff-search"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                />
+              </div>
+              <div className="max-h-64 overflow-y-auto custom-scrollbar flex flex-col gap-1">
+                {!staffSearch.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => { setStaffFilterId('all'); setStaffDropdownOpen(false); setStaffSearch(''); }}
+                    className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg flex items-center justify-between ${staffFilterId === 'all' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+                  >
+                    <span>All Staff</span>
+                    {staffFilterId === 'all' && <LuCheck size={16} />}
+                  </button>
+                )}
+                {staffOptions.length === 0 ? (
+                  <p className="px-3 py-4 text-sm text-slate-400 text-center">No staff found</p>
+                ) : (
+                  staffOptions.map(t => {
+                    const subjectCount = getTeacherAssignedSubjectIds(t).filter(id => subjects.some(s => s.id === id)).length;
+                    const active = staffFilterId === t.id;
+                    return (
+                      <button
+                        type="button"
+                        key={t.id}
+                        onClick={() => { setStaffFilterId(t.id); setStaffDropdownOpen(false); setStaffSearch(''); }}
+                        className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg flex items-center justify-between gap-2 ${active ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
+                      >
+                        <span className="truncate">{getStaffDisplayName(t)}</span>
+                        <span className="shrink-0 flex items-center gap-2">
+                          <span className="text-[11px] text-slate-400">{subjectCount} subj</span>
+                          {active && <LuCheck size={16} />}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {isFiltering && (
+          <button
+            type="button"
+            onClick={() => { setSubjectSearch(''); setStaffFilterId('all'); setStaffSearch(''); }}
+            className="px-3 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
+          >
+            <LuX size={16} /> Clear
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 flex-1 overflow-y-auto custom-scrollbar content-start">
         {subjects.length === 0 ? (
           <div className="col-span-full p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700">
             <LuBookOpen size={48} className="mx-auto text-slate-300 mb-4" />
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Subjects Created</h3>
             <p className="text-slate-500 dark:text-slate-400 mt-1">Click the button above to add your first subject.</p>
           </div>
+        ) : visibleSubjects.length === 0 ? (
+          <div className="col-span-full p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700">
+            <LuSearch size={48} className="mx-auto text-slate-300 mb-4" />
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Matching Subjects</h3>
+            <p className="text-slate-500 dark:text-slate-400 mt-1">
+              {selectedStaff
+                ? `${getStaffDisplayName(selectedStaff)} has no matching subjects assigned.`
+                : 'No subjects match your search.'}
+            </p>
+          </div>
         ) : (
-          subjects.map(subject => {
+          visibleSubjects.map(subject => {
             const assignedStaff = teachers.filter(t => getTeacherAssignedSubjectIds(t).includes(subject.id));
 
             return (
@@ -508,7 +685,7 @@ export default function SubjectManagement() {
                 </div>
                 <h3 className="text-xl font-bold text-slate-900 dark:text-white">{subject.name}</h3>
                 {subject.code && <p className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-4">{subject.code}</p>}
-                
+
                 <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
                   <p className="text-xs font-bold text-slate-400 dark:text-slate-300 uppercase mb-2">Assigned Teachers</p>
                   <div className="flex flex-wrap gap-2">
@@ -544,11 +721,11 @@ export default function SubjectManagement() {
                 <LuX size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleSave} className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Subject Name *</label>
-                <input 
+                <input
                   type="text" required
                   value={formData.name}
                   onChange={e => setFormData({ ...formData, name: e.target.value })}
@@ -558,7 +735,7 @@ export default function SubjectManagement() {
               </div>
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Subject Code (Optional)</label>
-                <input 
+                <input
                   type="text"
                   value={formData.code}
                   onChange={e => setFormData({ ...formData, code: e.target.value })}
@@ -578,7 +755,7 @@ export default function SubjectManagement() {
                       const isAssigned = (formData.assignedTeacherIds || []).includes(teacher.id);
                       return (
                         <label key={teacher.id} className="flex items-center gap-3 p-2 hover:bg-white dark:hover:bg-slate-800 rounded-lg cursor-pointer transition-colors border border-transparent hover:border-slate-200">
-                          <input 
+                          <input
                             type="checkbox"
                             checked={isAssigned}
                             onChange={() => toggleTeacherAssignment(teacher.id)}
@@ -594,13 +771,13 @@ export default function SubjectManagement() {
             </form>
 
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 shrink-0 bg-slate-50 dark:bg-slate-800">
-              <button 
+              <button
                 type="button" onClick={() => setShowModal(false)}
                 className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleSave}
                 disabled={saving}
                 className="w-full sm:w-auto px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl transition-colors disabled:opacity-50"
@@ -620,7 +797,7 @@ export default function SubjectManagement() {
               <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <LuUpload size={22} className="text-primary-600" /> Bulk Import Subjects
               </h2>
-              <button 
+              <button
                 onClick={() => setShowImportModal(false)}
                 className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full transition-colors"
               >
@@ -637,7 +814,7 @@ export default function SubjectManagement() {
                   <li>Fill in <b>Subject Code</b> (Optional).</li>
                   <li>Upload the completed spreadsheet (.xlsx, .xls, .csv).</li>
                 </ul>
-                <button 
+                <button
                   onClick={handleDownloadTemplate}
                   className="mt-3 text-primary-600 hover:text-primary-700 text-sm font-semibold flex items-center gap-1 transition-colors"
                 >
@@ -647,8 +824,8 @@ export default function SubjectManagement() {
 
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Select Excel File</label>
-                <input 
-                  type="file" 
+                <input
+                  type="file"
                   accept=".xlsx, .xls, .csv"
                   onChange={(e) => setImportFile(e.target.files[0])}
                   className="w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100 transition-all border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -657,13 +834,13 @@ export default function SubjectManagement() {
             </div>
 
             <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setShowImportModal(false)}
                 className="px-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleFileUpload}
                 disabled={importing || !importFile}
                 className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 disabled:opacity-50 transition-colors flex items-center gap-2"
@@ -683,7 +860,7 @@ export default function SubjectManagement() {
               <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <LuDownload size={22} className="text-primary-600" /> Export Subjects
               </h2>
-              <button 
+              <button
                 onClick={() => setShowExportModal(false)}
                 className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-full transition-colors"
               >
@@ -705,11 +882,11 @@ export default function SubjectManagement() {
                 {EXPORT_FIELD_OPTIONS.map(field => {
                   const isChecked = selectedExportFields.includes(field.id);
                   return (
-                    <label 
+                    <label
                       key={field.id}
                       className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                     >
-                      <input 
+                      <input
                         type="checkbox"
                         checked={isChecked}
                         onChange={() => toggleExportField(field.id)}
@@ -723,13 +900,13 @@ export default function SubjectManagement() {
             </div>
 
             <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setShowExportModal(false)}
                 className="px-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
               >
                 Cancel
               </button>
-              <button 
+              <button
                 onClick={handleExecuteExport}
                 className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition-colors flex items-center gap-2"
               >
@@ -740,7 +917,7 @@ export default function SubjectManagement() {
         </div>
       )}
 
-      <ConfirmModal 
+      <ConfirmModal
         isOpen={confirmModal.isOpen}
         onClose={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
         onConfirm={confirmModal.onConfirm}

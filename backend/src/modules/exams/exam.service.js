@@ -219,7 +219,8 @@ async function createSingleExam(schoolId, data, userId = null) {
             passingMarks: sub.passMarks !== undefined ? sub.passMarks : null,
             weightage: sub.weightage !== undefined ? sub.weightage : 100,
             date: sub.examDate || exam.startDate || null,
-            status: 'PENDING'
+            status: 'PENDING',
+            createdById: userId || null
           }
         });
       }
@@ -265,7 +266,7 @@ const assessmentStatusForExam = (status) =>
  * class / section / subjectsConfig after the admin edits the exam.
  * Validation runs before any write, so a rejected edit changes nothing.
  */
-async function syncExamAssessments(schoolId, examId, next, assessmentStatus) {
+async function syncExamAssessments(schoolId, examId, next, assessmentStatus, userId = null) {
   await runWithTenantContext({ schoolId }, async () => {
     const current = await prisma.assessment.findMany({
       where: { schoolId, examId },
@@ -311,7 +312,7 @@ async function syncExamAssessments(schoolId, examId, next, assessmentStatus) {
         await prisma.assessment.update({ where: { id: found.id }, data: fields });
       } else {
         await prisma.assessment.create({
-          data: { schoolId, examId, subjectId: sub.subjectId, ...fields }
+          data: { schoolId, examId, subjectId: sub.subjectId, createdById: userId || null, ...fields }
         });
       }
     }
@@ -395,7 +396,8 @@ export async function updateExam(schoolId, id, data, userId = null) {
         subjectsConfig: data.subjectsConfig !== undefined ? data.subjectsConfig : existing.subjectsConfig,
         startDate: data.startDate !== undefined ? data.startDate : existing.startDate
       },
-      assessmentStatusForExam(updatePayload.status ?? existing.status)
+      assessmentStatusForExam(updatePayload.status ?? existing.status),
+      userId
     );
   }
 

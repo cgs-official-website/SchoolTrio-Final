@@ -13,6 +13,31 @@ import { prisma } from '../../database/prisma.client.js';
  * @param {Object} pagination - Pagination parameters (page, limit, skip, sort, order)
  * @returns {Promise<{ items: Array<Object>, total: number, page: number, limit: number, totalPages: number }>}
  */
+const ASSESSMENT_INCLUDE = {
+  class: {
+    select: { id: true, name: true, gradeLevel: true }
+  },
+  subject: {
+    select: { id: true, name: true, code: true }
+  },
+  exam: {
+    select: { id: true, name: true, term: true, academicYear: true }
+  },
+  createdBy: {
+    select: {
+      id: true,
+      email: true,
+      systemRole: true,
+      staffProfile: {
+        select: { id: true, name: true }
+      }
+    }
+  },
+  _count: {
+    select: { assessmentGrades: true }
+  }
+};
+
 export async function findAssessments(schoolId, query = {}, pagination = {}) {
   const where = {
     schoolId
@@ -74,20 +99,7 @@ if (query.sectionId) {
       skip,
       take: limit,
       orderBy: { [sortBy]: sortOrder },
-      include: {
-        class: {
-          select: { id: true, name: true, gradeLevel: true }
-        },
-        subject: {
-          select: { id: true, name: true, code: true }
-        },
-        exam: {
-          select: { id: true, name: true, term: true, academicYear: true }
-        },
-        _count: {
-          select: { assessmentGrades: true }
-        }
-      }
+      include: ASSESSMENT_INCLUDE
     }),
     prisma.assessment.count({ where })
   ]);
@@ -115,20 +127,7 @@ export async function findAssessmentById(schoolId, id, tx = prisma) {
       id,
       schoolId
     },
-    include: {
-      class: {
-        select: { id: true, name: true, gradeLevel: true }
-      },
-      subject: {
-        select: { id: true, name: true, code: true }
-      },
-      exam: {
-        select: { id: true, name: true, term: true, academicYear: true }
-      },
-      _count: {
-        select: { assessmentGrades: true }
-      }
-    }
+    include: ASSESSMENT_INCLUDE
   });
 }
 
@@ -151,19 +150,10 @@ export async function createAssessment(schoolId, data, tx = prisma) {
       examId: data.examId || null,
       totalMarks: data.totalMarks,
       passingMarks: data.passingMarks !== undefined ? data.passingMarks : null,
-      date: data.date || null
+      date: data.date || null,
+      createdById: data.createdById || null
     },
-    include: {
-      class: {
-        select: { id: true, name: true, gradeLevel: true }
-      },
-      subject: {
-        select: { id: true, name: true, code: true }
-      },
-      exam: {
-        select: { id: true, name: true, term: true, academicYear: true }
-      }
-    }
+    include: ASSESSMENT_INCLUDE
   });
 }
 
@@ -190,17 +180,7 @@ export async function updateAssessment(schoolId, id, data, tx = prisma) {
       ...(data.examId !== undefined && { examId: data.examId }),
       ...(data.subjectId !== undefined && { subjectId: data.subjectId })
     },
-    include: {
-      class: {
-        select: { id: true, name: true, gradeLevel: true }
-      },
-      subject: {
-        select: { id: true, name: true, code: true }
-      },
-      exam: {
-        select: { id: true, name: true, term: true, academicYear: true }
-      }
-    }
+    include: ASSESSMENT_INCLUDE
   });
 }
 

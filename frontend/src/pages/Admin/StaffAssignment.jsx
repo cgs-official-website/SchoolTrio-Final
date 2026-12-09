@@ -250,6 +250,16 @@ export function normalizeStaffMember(s) {
     assignedClassObj: s.assignedClass || (typeof s.assignedClassId === 'object' ? s.assignedClassId : null),
     assignedClass: s.assignedClass || (typeof s.assignedClassId === 'object' ? s.assignedClassId : null),
     assignedClassId: s.assignments?.assignedClassId || (typeof s.assignedClassId === 'object' ? s.assignedClassId?.id : (s.assignedClassId || s.assignedClass?.id || null)),
+    assignedSectionIds: Array.isArray(s.assignedSectionIds)
+      ? s.assignedSectionIds
+      : (Array.isArray(s.assignments?.assignedSectionIds)
+        ? s.assignments.assignedSectionIds
+        : (Array.isArray(assign.assignedSectionIds)
+          ? assign.assignedSectionIds
+          : (Array.isArray(s.headedSections)
+            ? s.headedSections.map(hs => hs.id).filter(Boolean)
+            : []))),
+    headedSections: Array.isArray(s.headedSections) ? s.headedSections : [],
     subjectClassIds: Array.isArray(s.assignments?.subjectClassIds)
       ? s.assignments.subjectClassIds
       : (Array.isArray(assign.subjectClassIds)
@@ -266,6 +276,11 @@ export function normalizeStaffMember(s) {
           : (Array.isArray(s.assignedSubjectIds) ? s.assignedSubjectIds : []))),
     assignments: {
       assignedClassId: s.assignments?.assignedClassId || (typeof s.assignedClassId === 'object' ? s.assignedClassId?.id : (s.assignedClassId || s.assignedClass?.id || null)),
+      assignedSectionIds: Array.isArray(s.assignments?.assignedSectionIds)
+        ? s.assignments.assignedSectionIds
+        : (Array.isArray(assign.assignedSectionIds)
+          ? assign.assignedSectionIds
+          : (Array.isArray(s.assignedSectionIds) ? s.assignedSectionIds : [])),
       subjectClassIds: Array.isArray(s.assignments?.subjectClassIds)
         ? s.assignments.subjectClassIds
         : (Array.isArray(assign.subjectClassIds)
@@ -381,15 +396,25 @@ export function hydrateSelectedSubjectIds(staffMember, authoritativeSubjects = [
  * @param {string|null} selectedClassId - Selected class teacher class ID
  * @returns {Object} Sanitized assignment payload
  */
-export function sanitizeAssignmentPayload(selectedSubjectIds = [], authoritativeSubjects = [], selectedSubjectClassIds = [], selectedClassId = null) {
+export function sanitizeAssignmentPayload(selectedSubjectIds = [], authoritativeSubjects = [], selectedSubjectClassIds = [], selectedClassOrSectionIds = null) {
   const validSubjectIdSet = new Set((authoritativeSubjects || []).map(s => s.id));
   const sanitizedSubjectIds = Array.from(
     new Set((selectedSubjectIds || []).filter(id => validSubjectIdSet.has(id)))
   );
   const sanitizedSubjectClassIds = Array.from(new Set(selectedSubjectClassIds || []));
 
+  if (Array.isArray(selectedClassOrSectionIds)) {
+    const sanitizedSectionIds = Array.from(new Set(selectedClassOrSectionIds.filter(Boolean)));
+    return {
+      assignedClassId: sanitizedSectionIds[0] || null,
+      assignedSectionIds: sanitizedSectionIds,
+      assignedSubjectIds: sanitizedSubjectIds,
+      subjectClassIds: sanitizedSubjectClassIds
+    };
+  }
+
   return {
-    assignedClassId: selectedClassId || null,
+    assignedClassId: selectedClassOrSectionIds || null,
     assignedSubjectIds: sanitizedSubjectIds,
     subjectClassIds: sanitizedSubjectClassIds
   };
@@ -406,6 +431,62 @@ export function normalizeSubjectUnitIds(ids = [], classes = []) {
     }
   }
   return Array.from(out);
+}
+
+/**
+ * Class-incharge helpers (Staff Directory "Class Incharge" -> class filter).
+ *
+ * Source of truth: Section.classTeacherId (one class teacher per SECTION) returned by the
+ * classes API. For classes that have no sections the class-level classTeacherId is used.
+ * Fallback: the staff directory assignment (assignedClassId = section id or class id) for
+ * staff that do not appear in any section/class teacher slot.
+ *
+ * @returns {Map<string, Set<string>>} staffId -> set of CLASS ids the staff is incharge of
+ */
+export function buildClassInchargeIndex(classes = []) {
+  const index = new Map();
+  const add = (staffId, classId) => {
+    if (!staffId || !classId) return;
+    if (!index.has(staffId)) index.set(staffId, new Set());
+    index.get(staffId).add(classId);
+  };
+  (classes || []).forEach(c => {
+    const sections = Array.isArray(c.sections) ? c.sections : [];
+    if (sections.length > 0) {
+      sections.forEach(sec => {
+        if (sec && typeof sec === 'object') add(sec.classTeacherId || sec.classTeacher?.id, c.id);
+      });
+    } else {
+      add(c.classTeacherId || c.classTeacher?.id, c.id);
+    }
+  });
+  return index;
+}
+
+/**
+ * True when `member` is the class incharge (class teacher) of any section of `classId`.
+ */
+export function isClassInchargeOf(member, classId, classes = [], inchargeIndex = null) {
+  if (!member || !classId) return false;
+  const index = inchargeIndex || buildClassInchargeIndex(classes);
+  if (index.has(member.id)) return index.get(member.id).has(classId);
+
+  // Fallback: directory assignment (section id, or class id for section-less classes)
+  const assigned = member.assignedClassId || member.assignments?.assignedClassId;
+  if (!assigned) return false;
+  const cls = (classes || []).find(c => c.id === classId);
+  if (!cls) return false;
+  if (cls.id === assigned) return true;
+  return Array.isArray(cls.sections) && cls.sections.some(sec => sec && sec.id === assigned);
+}
+
+/**
+ * True when `member` is incharge of at least one class/section.
+ */
+export function isAnyClassIncharge(member, classes = [], inchargeIndex = null) {
+  if (!member) return false;
+  const index = inchargeIndex || buildClassInchargeIndex(classes);
+  return index.has(member.id);
 }
 
 export default function StaffAssignment() {
@@ -433,7 +514,7 @@ export default function StaffAssignment() {
   // Assignment Modal State
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedStaff, setSelectedStaff] = useState(null);
-  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedSectionIds, setSelectedSectionIds] = useState([]);
   const [selectedSubjectClassIds, setSelectedSubjectClassIds] = useState([]);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -549,6 +630,7 @@ export default function StaffAssignment() {
     fatherGuardianName: '',
     role: 'Staffs',
     assignedClassId: '',
+    assignedSectionIds: [],
     staff_type: 'teaching',
     status: 'Active',
 
@@ -646,6 +728,7 @@ export default function StaffAssignment() {
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(10);
   const [staffTypeFilter, setStaffTypeFilter] = useState('all');
+  const [classFilter, setClassFilter] = useState('all'); // class id, only used with the "Class Incharge" role
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
   const filterDropdownRef = useRef(null);
   const activeTabRef = useRef(null);
@@ -669,10 +752,11 @@ export default function StaffAssignment() {
     setSubjectsError(null);
     setActiveTenantId(null);
     setSelectedStaff(null);
-    setSelectedClassId('');
+    setSelectedSectionIds([]);
     setSelectedSubjectClassIds([]);
     setSelectedSubjectIds([]);
     setAssignModalOpen(false);
+    setClassFilter('all');
   }, [schoolId]);
 
   const fetchStaffData = useCallback(async () => {
@@ -799,14 +883,23 @@ export default function StaffAssignment() {
   const closeAssignModal = () => {
     setAssignModalOpen(false);
     setSelectedStaff(null);
-    setSelectedClassId('');
+    setSelectedSectionIds([]);
     setSelectedSubjectClassIds([]);
     setSelectedSubjectIds([]);
   };
 
-    const openAssignModal = (staffMember) => {
-      setSelectedStaff(staffMember);
-      setSelectedClassId(staffMember.assignedClassId || staffMember.assignments?.assignedClassId || '');
+  const openAssignModal = (staffMember) => {
+    setSelectedStaff(staffMember);
+    const initialSectionIds = Array.isArray(staffMember.assignedSectionIds) && staffMember.assignedSectionIds.length > 0
+      ? staffMember.assignedSectionIds
+      : (Array.isArray(staffMember.assignments?.assignedSectionIds) && staffMember.assignments.assignedSectionIds.length > 0
+        ? staffMember.assignments.assignedSectionIds
+        : (Array.isArray(staffMember.headedSections) && staffMember.headedSections.length > 0
+          ? staffMember.headedSections.map(s => s.id).filter(Boolean)
+          : (staffMember.assignedClassId || staffMember.assignments?.assignedClassId
+            ? [staffMember.assignedClassId || staffMember.assignments?.assignedClassId]
+            : [])));
+    setSelectedSectionIds(Array.from(new Set(initialSectionIds.filter(Boolean))));
 
     const rawIds = Array.isArray(staffMember.subjectClassIds)
       ? staffMember.subjectClassIds
@@ -845,7 +938,7 @@ export default function StaffAssignment() {
         selectedSubjectIds,
         subjects,
         selectedSubjectClassIds,
-        selectedClassId
+        selectedSectionIds
       );
 
       await assignStaff(selectedStaff.id, payload);
@@ -1470,7 +1563,10 @@ export default function StaffAssignment() {
         designation: activeStaffData.designation || selectedRoleName || null,
         roleId: matchedRole ? matchedRole.id : null,
         roleName: selectedRoleName,
-        assignedClassId: activeStaffData.assignedClassId || null,
+        assignedClassId: activeStaffData.assignedClassId || activeStaffData.assignedSectionIds?.[0] || null,
+        ...(Array.isArray(activeStaffData.assignedSectionIds) && activeStaffData.assignedSectionIds.length > 0
+          ? { assignedSectionIds: activeStaffData.assignedSectionIds }
+          : {}),
         baseSalary: activeStaffData.baseSalary ? Number(activeStaffData.baseSalary) : null,
         status: activeStaffData.status || 'Active',
         dob: activeStaffData.dob || null,
@@ -1690,7 +1786,12 @@ export default function StaffAssignment() {
         const currentRoles = member.roles || (member.role ? [member.role] : ['Staffs']);
         row["Role"] = currentRoles.join(', ');
       }
-      if (selectedFields.assignedClass) row["Assigned Class"] = getClassName(member.assignedClassId, member);
+      if (selectedFields.assignedClass) {
+        const assignedIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
+          ? member.assignedSectionIds
+          : (member.assignedClassId ? [member.assignedClassId] : []);
+        row["Assigned Class"] = assignedIds.map(id => getClassName(id, member)).filter(Boolean).join(', ');
+      }
       if (selectedFields.subjectClasses) row["Subject Classes"] = normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => getClassName(id, member)).join(', ');
       if (selectedFields.mobile) row["Mobile"] = member.mobileNumber || '';
       if (selectedFields.qualification) row["Highest Qualification"] = member.highestQualification || '';
@@ -1709,17 +1810,43 @@ export default function StaffAssignment() {
     toast.success("Staff directory exported successfully!");
   };
 
+  // Class-incharge lookup built from the real classes/sections data
+  const classInchargeIndex = useMemo(() => buildClassInchargeIndex(classes), [classes]);
+  const isClassInchargeRole = staffTypeFilter === 'class-incharge' || roleFilter === 'Class Incharge';
+  const selectedFilterClass = isClassInchargeRole && classFilter !== 'all'
+    ? classes.find(c => c.id === classFilter) || null
+    : null;
+
   const filteredStaff = staff.filter(member => {
     const name = member.name || `${member.firstName} ${member.lastName}`;
     const matchesSearch = name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (member.email && member.email.toLowerCase().includes(searchQuery.toLowerCase()));
-    const matchesRole = roleFilter === 'all' ||
-      (member.roles || [member.role || 'Staffs']).includes(roleFilter);
+    let matchesRole;
+    if (staffTypeFilter === 'class-incharge') {
+      matchesRole = roleFilter === 'all' || (member.roles || [member.role || 'Staffs']).includes(roleFilter) || roleFilter === 'Class Incharge';
+    } else if (isClassInchargeRole) {
+      if (selectedFilterClass) {
+        // Specific class chosen -> only that class's incharges (all its sections, e.g. IX A & IX B)
+        matchesRole = isClassInchargeOf(member, selectedFilterClass.id, classes, classInchargeIndex);
+      } else {
+        // All classes -> anyone holding the role OR heading any section
+        matchesRole = (member.roles || [member.role || 'Staffs']).includes(roleFilter) ||
+          isAnyClassIncharge(member, classes, classInchargeIndex);
+      }
+    } else {
+      matchesRole = roleFilter === 'all' ||
+        (member.roles || [member.role || 'Staffs']).includes(roleFilter);
+    }
     const matchesStatus = statusFilter === 'all' || (member.status || 'Active') === statusFilter;
     const matchesGender = genderFilter === 'all' || normalizeGender(member.gender, '') === genderFilter;
 
     if (!(matchesSearch && matchesRole && matchesStatus && matchesGender)) return false;
 
+    if (staffTypeFilter === 'class-incharge') {
+      return selectedFilterClass
+        ? isClassInchargeOf(member, selectedFilterClass.id, classes, classInchargeIndex)
+        : isAnyClassIncharge(member, classes, classInchargeIndex);
+    }
     if (staffTypeFilter === 'teaching') {
       return member.staff_type === 'teaching';
     } else if (staffTypeFilter === 'non-teaching') {
@@ -1746,7 +1873,7 @@ export default function StaffAssignment() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, roleFilter, statusFilter, staffTypeFilter, genderFilter, rowsPerPage]);
+  }, [searchQuery, roleFilter, classFilter, statusFilter, staffTypeFilter, genderFilter, rowsPerPage]);
 
   if (loading) {
     return (
@@ -1858,7 +1985,7 @@ export default function StaffAssignment() {
           <div className="flex flex-wrap items-center gap-3">
             <select
               value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              onChange={(e) => { setRoleFilter(e.target.value); setClassFilter('all'); }}
               className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500"
             >
               <option value="all">All Roles</option>
@@ -1878,6 +2005,28 @@ export default function StaffAssignment() {
               <option value="Inventory">Inventory</option>
               <option value="Security">Security</option>
             </select>
+            {/* Class filter - appears only when the "Class Incharge" role is chosen; options come from real classes */}
+            {isClassInchargeRole && (
+              <select
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                aria-label="Filter class incharge by class"
+                data-testid="class-incharge-class-filter"
+                className="px-3 py-2.5 bg-indigo-50 dark:bg-slate-900 border border-indigo-200 dark:border-slate-700 rounded-xl text-sm font-medium text-indigo-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500"
+              >
+                <option value="all">All Classes</option>
+                {classes.map(c => {
+                  const secNames = (Array.isArray(c.sections) ? c.sections : [])
+                    .map(sec => (typeof sec === 'object' ? (sec.name || '') : String(sec)).trim())
+                    .filter(Boolean);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name}{secNames.length > 0 ? ` (${secNames.join(', ')})` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
@@ -1910,7 +2059,7 @@ export default function StaffAssignment() {
                 title="Filter Staff by Type"
               >
                 <Filter size={16} />
-                <span>{staffTypeFilter === 'all' ? 'Staff Type' : staffTypeFilter === 'teaching' ? 'Teaching' : 'Non-Teaching'}</span>
+                <span>{staffTypeFilter === 'all' ? 'Staff Type' : staffTypeFilter === 'teaching' ? 'Teaching' : staffTypeFilter === 'class-incharge' ? 'Class Incharge' : 'Non-Teaching'}</span>
                 {staffTypeFilter !== 'all' && (
                   <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-rose-500 rounded-full border-2 border-white" />
                 )}
@@ -1920,7 +2069,7 @@ export default function StaffAssignment() {
                 <div className="absolute left-0 mt-2 w-48 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-slate-100 dark:border-slate-800 p-2 z-50 animate-fade-in-up">
                   <div className="flex flex-col space-y-1">
                     <button
-                      onClick={() => { setStaffTypeFilter('all'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('all'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'all' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
@@ -1928,7 +2077,7 @@ export default function StaffAssignment() {
                       {staffTypeFilter === 'all' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                     <button
-                      onClick={() => { setStaffTypeFilter('teaching'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('teaching'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'teaching' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
@@ -1936,12 +2085,20 @@ export default function StaffAssignment() {
                       {staffTypeFilter === 'teaching' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                     <button
-                      onClick={() => { setStaffTypeFilter('non-teaching'); setIsFilterDropdownOpen(false); }}
+                      onClick={() => { setStaffTypeFilter('non-teaching'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
                       className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'non-teaching' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
                       <span>Non-Teaching Staff</span>
                       {staffTypeFilter === 'non-teaching' && <CheckCircle2 size={16} className="text-indigo-600" />}
+                    </button>
+                    <button
+                      onClick={() => { setStaffTypeFilter('class-incharge'); setClassFilter('all'); setIsFilterDropdownOpen(false); }}
+                      className={`w-full px-3 py-2 text-left text-sm font-medium rounded-lg transition-colors flex items-center justify-between ${staffTypeFilter === 'class-incharge' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                    >
+                      <span>Class Incharge</span>
+                      {staffTypeFilter === 'class-incharge' && <CheckCircle2 size={16} className="text-indigo-600" />}
                     </button>
                   </div>
                 </div>
@@ -1961,6 +2118,16 @@ export default function StaffAssignment() {
           </div>
         </div>
 
+        {selectedFilterClass && (
+          <div className="px-6 py-2.5 bg-indigo-50/60 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+            Class incharges of {selectedFilterClass.name}
+            {Array.isArray(selectedFilterClass.sections) && selectedFilterClass.sections.length > 0
+              ? ` - Sections ${selectedFilterClass.sections.map(sec => (typeof sec === 'object' ? sec.name : sec)).filter(Boolean).join(', ')}`
+              : ''}
+            {' '}({filteredStaff.length} found)
+          </div>
+        )}
+
         {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -1978,13 +2145,18 @@ export default function StaffAssignment() {
                   <td colSpan="4" className="p-12 text-center text-slate-500 dark:text-slate-400">
                     <ShieldCheck size={48} className="mx-auto mb-4 text-slate-300" />
                     <p className="text-lg font-medium text-slate-900 dark:text-white mb-1">No staff members found</p>
-                    <p>Generate a teacher invite link to start onboarding your faculty.</p>
+                    <p>{selectedFilterClass
+                      ? `No class incharge is assigned for ${selectedFilterClass.name} yet.`
+                      : 'Generate a teacher invite link to start onboarding your faculty.'}</p>
                   </td>
                 </tr>
               ) : (
                 paginatedStaff.map((member) => {
                   const name = member.name || `${member.firstName} ${member.lastName}`;
-                  const isAssigned = !!member.assignedClassId;
+                  const assignedClassIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
+                    ? Array.from(new Set(member.assignedSectionIds.filter(Boolean)))
+                    : (member.assignedClassId ? [member.assignedClassId] : []);
+                  const isAssigned = assignedClassIds.length > 0;
 
                   return (
                     <tr key={member.id} className="hover:bg-slate-50/50 transition-colors">
@@ -2016,11 +2188,11 @@ export default function StaffAssignment() {
                       </td>
                       <td className="p-4">
                         <div className="flex flex-wrap gap-1.5 max-w-[280px]">
-                          {isAssigned && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
-                              {getClassName(member.assignedClassId, member)} (Class)
+                          {assignedClassIds.map(cid => (
+                            <span key={`class-${cid}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
+                              {getClassName(cid, member)} (Class)
                             </span>
-                          )}
+                          ))}
                           {normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
                             <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
                               {getClassName(id, member)} (Subj)
@@ -2167,20 +2339,33 @@ export default function StaffAssignment() {
 
               <div className="space-y-6">
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Class Teacher Assignment (Optional)</label>
-                  <select
-                    value={selectedClassId}
-                    onChange={(e) => setSelectedClassId(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
-                  >
-                    <option value="">-- None --</option>
+                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Class Teacher Assignments (Optional)</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800">
                     {flattenedClasses.map(fc => {
                       const teachingUnitId = fc.sectionId || fc.classId;
+                      const isChecked = selectedSectionIds.includes(teachingUnitId);
                       return (
-                        <option key={fc.id || teachingUnitId} value={teachingUnitId}>{fc.displayName}</option>
+                        <label key={`cls-${fc.id || teachingUnitId}`} className="flex items-center gap-2 p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                if (!selectedSectionIds.includes(teachingUnitId)) {
+                                  setSelectedSectionIds([...selectedSectionIds, teachingUnitId]);
+                                }
+                              } else {
+                                setSelectedSectionIds(selectedSectionIds.filter(id => id !== teachingUnitId));
+                              }
+                            }}
+                            className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
+                          />
+                          <span className="text-sm font-medium text-slate-700 dark:text-slate-200">{fc.displayName}</span>
+                        </label>
                       );
                     })}
-                  </select>
+                    {flattenedClasses.length === 0 && <span className="text-sm text-slate-500 dark:text-slate-400 italic p-2">No classes available.</span>}
+                  </div>
                 </div>
 
                 <div>
@@ -2612,20 +2797,37 @@ export default function StaffAssignment() {
                       </div>
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Assign Class (Optional)</label>
-                      <select
-                        value={newStaff.assignedClassId}
-                        onChange={(e) => setNewStaff({ ...newStaff, assignedClassId: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary-500 text-sm"
-                      >
-                        <option value="">-- Unassigned --</option>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Assign Classes / Sections (Optional)</label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800">
                         {flattenedClasses.map(fc => {
                           const teachingUnitId = fc.sectionId || fc.classId;
+                          const currentIds = Array.isArray(newStaff.assignedSectionIds) && newStaff.assignedSectionIds.length > 0
+                            ? newStaff.assignedSectionIds
+                            : (newStaff.assignedClassId ? [newStaff.assignedClassId] : []);
+                          const isChecked = currentIds.includes(teachingUnitId);
                           return (
-                            <option key={fc.id || teachingUnitId} value={teachingUnitId}>{fc.displayName}</option>
+                            <label key={`new-cls-${fc.id || teachingUnitId}`} className="flex items-center gap-2 p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? Array.from(new Set([...currentIds, teachingUnitId]))
+                                    : currentIds.filter(id => id !== teachingUnitId);
+                                  setNewStaff({
+                                    ...newStaff,
+                                    assignedSectionIds: next,
+                                    assignedClassId: next[0] || ''
+                                  });
+                                }}
+                                className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
+                              />
+                              <span className="text-xs font-medium text-slate-700 dark:text-slate-200">{fc.displayName}</span>
+                            </label>
                           );
                         })}
-                      </select>
+                        {flattenedClasses.length === 0 && <span className="text-xs text-slate-500 dark:text-slate-400 italic p-1">No classes available.</span>}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Staff Type *</label>

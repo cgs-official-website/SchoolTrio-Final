@@ -79,7 +79,6 @@ export default function TeacherTimetable() {
     if (selectedUnitKey === 'all' || classUnits.some((u) => u.key === selectedUnitKey)) return selectedUnitKey;
     return (classUnits.find((u) => u.isPrimary) || classUnits[0]).key;
   }, [hasMultipleUnits, selectedUnitKey, classUnits]);
-  const activeUnit = classUnits.find((u) => u.key === activeUnitKey) || null;
 
   const classScheduleForView = useMemo(() => {
     if (!hasMultipleUnits) return classTimetable;
@@ -160,8 +159,29 @@ export default function TeacherTimetable() {
       setIsClassTeacher(Boolean(data.isClassTeacher));
       setSubjectTimetable(data.subjectSchedule || EMPTY_WEEK);
       setClassTimetable(data.classSchedule || EMPTY_WEEK);
-      setClassUnits(Array.isArray(data.classUnits) ? data.classUnits : []);
-      setClassSchedulesByUnit(data.classSchedulesByUnit || {});
+      const rawUnits = Array.isArray(data.classUnits) ? data.classUnits : [];
+      const rawSchedulesByUnit = data.classSchedulesByUnit || {};
+      if (rawUnits.length > 0) {
+        setClassUnits(rawUnits);
+        setClassSchedulesByUnit(rawSchedulesByUnit);
+      } else {
+        const sections = Array.isArray(data.headedSections) ? data.headedSections : [];
+        const fallbackUnits = sections.map((s, idx) => ({
+          key: `${s.classId}:${s.sectionId || 'all'}`,
+          classId: s.classId,
+          className: s.className,
+          sectionId: s.sectionId,
+          sectionName: s.sectionName,
+          label: s.label,
+          isPrimary: idx === 0
+        }));
+        const fallbackMap = {};
+        sections.forEach((s) => {
+          fallbackMap[`${s.classId}:${s.sectionId || 'all'}`] = s.classSchedule || EMPTY_WEEK;
+        });
+        setClassUnits(fallbackUnits);
+        setClassSchedulesByUnit(fallbackMap);
+      }
       setTemplate(tpl?.data || null);
     } catch (err) {
       console.error("Error loading teacher timetable:", err);
@@ -252,7 +272,7 @@ export default function TeacherTimetable() {
               value={activeUnitKey || ''}
               onChange={(e) => setSelectedUnitKey(e.target.value)}
               aria-label="Select class"
-              className="w-full sm:w-auto px-4 py-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold shadow-sm focus:ring-2 focus:ring-primary-500"
+              className="w-full sm:w-auto px-4 py-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-bold shadow-sm focus:ring-2 focus:ring-primary-500"
             >
               {classUnits.map((u) => (
                 <option key={u.key} value={u.key}>{u.label}</option>

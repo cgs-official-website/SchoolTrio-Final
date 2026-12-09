@@ -9,6 +9,10 @@ export const listAssessmentsSchema = {
   query: z.object({
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
+    classTeacherOnly: z.preprocess(
+      (v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'),
+      z.boolean()
+    ).optional(),
     examId: z.string().regex(REGEX.UUID, 'Invalid exam ID format').optional(),
     subjectId: z.string().regex(REGEX.UUID, 'Invalid subject ID format').optional(),
     search: z.string().trim().max(100).optional(),

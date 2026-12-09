@@ -111,27 +111,55 @@ export async function reconcileTeachersAndRbac() {
       await Promise.all(roleAssignInserts);
     }
 
-    // Two-Way Sync Class Teacher <-> Staff Profile
+    // Two-Way Sync Section Class Teachers <-> Staff Profile (idempotent, non-destructive)
+    const sectionsWithTeacher = await basePrisma.section.findMany({
+      where: { schoolId: school.id, classTeacherId: { not: null } },
+      select: { id: true, classTeacherId: true }
+    });
+    for (const sec of sectionsWithTeacher) {
+      await basePrisma.sectionClassTeacher.upsert({
+        where: { sectionId_staffId: { sectionId: sec.id, staffId: sec.classTeacherId } },
+        create: { schoolId: school.id, sectionId: sec.id, staffId: sec.classTeacherId },
+        update: {}
+      });
+      totalClassesSynced++;
+    }
+
     const staffProfiles = await basePrisma.staffProfile.findMany({
-      where: { schoolId: school.id, assignedClassId: { not: null } }
+      where: { schoolId: school.id, assignedClassId: { not: null } },
+      select: { id: true, name: true, assignedClassId: true, customData: true }
     });
 
-    const classUpdates = [];
     for (const sp of staffProfiles) {
+      const unitId = sp.customData?.assignments?.assignedClassId;
+      if (unitId) {
+        const sec = await basePrisma.section.findFirst({
+          where: { id: unitId, schoolId: school.id },
+          select: { id: true }
+        });
+        if (sec) {
+          await basePrisma.sectionClassTeacher.upsert({
+            where: { sectionId_staffId: { sectionId: sec.id, staffId: sp.id } },
+            create: { schoolId: school.id, sectionId: sec.id, staffId: sp.id },
+            update: {}
+          });
+          totalClassesSynced++;
+        }
+      }
+
+      // Sync sectionless class head teacher only when the class has no sections and no teacher yet
       const cls = await basePrisma.class.findUnique({
-        where: { id: sp.assignedClassId }
+        where: { id: sp.assignedClassId },
+        include: { _count: { select: { sections: true } } }
       });
-      if (cls && cls.classTeacherId !== sp.id) {
-        classUpdates.push(basePrisma.class.update({
+      if (cls && !cls._count?.sections && !cls.classTeacherId) {
+        await basePrisma.class.update({
           where: { id: cls.id },
           data: { classTeacherId: sp.id }
-        }));
+        });
         totalClassesSynced++;
         console.log(`  + Synced Class '${cls.name}' classTeacherId -> Staff '${sp.name}'`);
       }
-    }
-    if (classUpdates.length > 0) {
-      await Promise.all(classUpdates);
     }
   }
 
