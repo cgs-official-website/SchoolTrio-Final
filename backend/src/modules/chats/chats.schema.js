@@ -90,6 +90,42 @@ export const markRoomReadSchema = {
   })
 };
 
+export const editMessageSchema = {
+  params: z.object({
+    roomId: z
+      .string({ required_error: 'Room ID is required' })
+      .regex(REGEX.UUID, 'Invalid room ID format'),
+    messageId: z
+      .string({ required_error: 'Message ID is required' })
+      .regex(REGEX.UUID, 'Invalid message ID format')
+  }),
+  body: z.object({
+    text: z
+      .string({ required_error: 'Message text is required' })
+      .trim()
+      .min(1, 'Message text cannot be empty')
+      .max(10000, 'Message cannot exceed 10000 characters')
+  })
+};
+
+export const deleteMessageSchema = {
+  params: z.object({
+    roomId: z
+      .string({ required_error: 'Room ID is required' })
+      .regex(REGEX.UUID, 'Invalid room ID format'),
+    messageId: z
+      .string({ required_error: 'Message ID is required' })
+      .regex(REGEX.UUID, 'Invalid message ID format')
+  }),
+  query: z.object({
+    scope: z
+      .enum(['everyone', 'me'], {
+        errorMap: () => ({ message: "scope must be either 'everyone' or 'me'" })
+      })
+      .default('me')
+  })
+};
+
 export const getUnreadCountSchema = {
   query: z.object({}).optional()
 };

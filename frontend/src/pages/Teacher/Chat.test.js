@@ -39,3 +39,32 @@ describe('Teacher Chat - Delete Broadcast Channel Option', () => {
     expect(chatContent).toContain('{isAdmin && <option value="all">Entire School</option>}');
   });
 });
+
+describe('Teacher & Parent Chat - Message Edit & Delete', () => {
+  const teacherChatContent = fs.readFileSync(path.resolve(__dirname, 'Chat.jsx'), 'utf-8');
+  const parentChatContent = fs.readFileSync(path.resolve(__dirname, '../Parent/Chat.jsx'), 'utf-8');
+  const chatApiContent = fs.readFileSync(path.resolve(__dirname, '../../api/chats.js'), 'utf-8');
+
+  it('exposes editChatMessage and deleteChatMessage in chats API client', () => {
+    expect(chatApiContent).toContain('export async function editChatMessage(roomId, messageId, text)');
+    expect(chatApiContent).toContain("method: 'PATCH'");
+    expect(chatApiContent).toContain('export async function deleteChatMessage(roomId, messageId, scope');
+  });
+
+  it('wires Delete for Everyone / Delete for Me modal and inline Edit UI in Teacher Chat', () => {
+    expect(teacherChatContent).toContain('chatsApi.deleteChatMessage(roomId, targetMsgId, scope)');
+    expect(teacherChatContent).toContain('chatsApi.editChatMessage(roomId, editingMessage.id, trimmedText)');
+    expect(teacherChatContent).toContain('This message was deleted');
+    expect(teacherChatContent).toContain('edited ·');
+    expect(teacherChatContent).toContain('MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000');
+  });
+
+  it('wires Delete for Everyone / Delete for Me modal and inline Edit UI in Parent Chat', () => {
+    expect(parentChatContent).toContain('chatsApi.deleteChatMessage(roomId, targetMsgId, scope)');
+    expect(parentChatContent).toContain('chatsApi.editChatMessage(roomId, editingMessage.id, trimmedText)');
+    expect(parentChatContent).toContain('Delete for Everyone');
+    expect(parentChatContent).toContain('Delete for Me');
+    expect(parentChatContent).toContain('This message was deleted');
+    expect(parentChatContent).toContain('edited ·');
+  });
+});
