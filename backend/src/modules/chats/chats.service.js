@@ -11,6 +11,67 @@ import {
 import { SENDER_ROLES } from './chats.schema.js';
 import { getTeacherScope, isStudentInScope, resolveClassTeacherForStudent, resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 
+export const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+export const DELETED_MESSAGE_PREVIEW = 'This message was deleted';
+
+function formatMessagePreview(msg) {
+  if (!msg) return null;
+  if (msg.deletedAt) return DELETED_MESSAGE_PREVIEW;
+  if (msg.text) return msg.text;
+  if (msg.mediaType) return `[${msg.mediaType}]`;
+  return '[Attachment]';
+}
+
+async function applyHiddenRoomAdjustments(schoolId, rawRooms = [], actor = null) {
+  const formatted = rawRooms.map(formatChatRoom);
+  const actorId = actor?.id || actor?.userId;
+  if (!actorId || formatted.length === 0 || typeof chatsRepository.findHiddenAdjustmentsForUserRooms !== 'function') {
+    return formatted;
+  }
+
+  const adjustments = await chatsRepository.findHiddenAdjustmentsForUserRooms(
+    schoolId,
+    formatted.map((r) => r.id),
+    actorId
+  );
+  if (!adjustments || adjustments.hiddenMsgIdsByRoom.size === 0) {
+    return formatted;
+  }
+
+  const parentActor = isParent(actor);
+  const teacherActor = isTeacher(actor);
+
+  return formatted.map((room) => {
+    if (!adjustments.hiddenMsgIdsByRoom.has(room.id)) return room;
+
+    const updated = { ...room };
+    const latestVisible = adjustments.latestVisibleByRoom.get(room.id) || null;
+    updated.lastMessage = latestVisible ? formatMessagePreview(latestVisible) : null;
+    updated.lastMessageTime = latestVisible ? latestVisible.createdAt : null;
+
+    const hiddenSet = adjustments.hiddenMsgIdsByRoom.get(room.id);
+    const incoming = adjustments.incomingMessagesByRoom.get(room.id) || [];
+
+    if (parentActor) {
+      const stored = updated.unreadCountParent || 0;
+      const visibleUnread = stored > 0
+        ? incoming.slice(0, stored).filter((id) => !hiddenSet.has(id)).length
+        : 0;
+      updated.unreadCountParent = visibleUnread;
+      updated.unreadCount_parent = visibleUnread;
+    } else if (teacherActor) {
+      const stored = updated.unreadCountTeacher || 0;
+      const visibleUnread = stored > 0
+        ? incoming.slice(0, stored).filter((id) => !hiddenSet.has(id)).length
+        : 0;
+      updated.unreadCountTeacher = visibleUnread;
+      updated.unreadCount_teacher = visibleUnread;
+    }
+
+    return updated;
+  });
+}
+
 // ============================================================
 // DTO FORMATTERS
 // ============================================================
@@ -79,6 +140,18 @@ export function formatChatRoom(room) {
  */
 export function formatChatMessage(msg) {
   if (!msg) return null;
+  if (msg.deletedAt) {
+    return {
+      id: msg.id,
+      chatRoomId: msg.chatRoomId,
+      senderId: msg.senderId,
+      senderRole: msg.senderRole,
+      deleted: true,
+      isDeletedForEveryone: true,
+      deletedAt: msg.deletedAt,
+      createdAt: msg.createdAt
+    };
+  }
   return {
     id: msg.id,
     schoolId: msg.schoolId,
@@ -88,6 +161,8 @@ export function formatChatMessage(msg) {
     text: msg.text || null,
     mediaUrl: msg.mediaUrl || null,
     mediaType: msg.mediaType || null,
+    editedAt: msg.editedAt || null,
+    deleted: false,
     createdAt: msg.createdAt
   };
 }
@@ -383,9 +458,12 @@ export async function listRooms(schoolId, query = {}, actor) {
   }
 
   const totalPages = Math.ceil(total / limit) || 1;
+  const adjustedRooms = isAdministrator(actor)
+    ? rooms.map(formatChatRoom)
+    : await applyHiddenRoomAdjustments(schoolId, rooms, actor);
 
   return {
-    data: rooms.map(formatChatRoom),
+    data: adjustedRooms,
     pagination: {
       page,
       limit,
@@ -411,7 +489,11 @@ export async function getRoomById(schoolId, roomId, actor) {
   }
 
   const { room } = await verifyRoomAccess(schoolId, roomId, actor);
-  return formatChatRoom(room);
+  if (isAdministrator(actor)) {
+    return formatChatRoom(room);
+  }
+  const [adjusted] = await applyHiddenRoomAdjustments(schoolId, [room], actor);
+  return adjusted;
 }
 
 /**
@@ -430,6 +512,7 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
 
   await verifyRoomAccess(schoolId, roomId, actor);
 
+  const actorId = actor?.id || actor?.userId || null;
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const skip = (page - 1) * limit;
@@ -438,12 +521,13 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
     skip,
     limit,
     sort: query.sort || 'createdAt',
-    order: query.order || 'asc'
+    order: query.order || 'asc',
+    ...(actorId ? { hiddenForUserId: actorId } : {})
   };
 
   const [messages, total] = await Promise.all([
     chatsRepository.findMessagesByRoom(schoolId, roomId, options),
-    chatsRepository.countMessagesByRoom(schoolId, roomId)
+    chatsRepository.countMessagesByRoom(schoolId, roomId, { ...(actorId ? { hiddenForUserId: actorId } : {}) })
   ]);
 
   const totalPages = Math.ceil(total / limit) || 1;
@@ -535,6 +619,143 @@ export async function sendMessage(schoolId, roomId, input, actor) {
 }
 
 /**
+ * Edits a text ChatMessage (sender only, non-deleted, no media, within 15 minutes).
+ */
+export async function editMessage(schoolId, roomId, messageId, input = {}, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+
+  await verifyRoomAccess(schoolId, roomId, actor);
+
+  const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
+  if (!message) {
+    throw new NotFoundError('Chat Message');
+  }
+
+  const actorId = actor?.id || actor?.userId;
+  if (!actorId || message.senderId !== actorId) {
+    throw new ForbiddenError('Only the sender can edit this message');
+  }
+
+  if (message.deletedAt) {
+    throw new ValidationError('Deleted messages cannot be edited');
+  }
+
+  if (message.mediaUrl || message.mediaType) {
+    throw new ValidationError('Media messages cannot be edited');
+  }
+
+  const ageMs = Date.now() - new Date(message.createdAt).getTime();
+  if (ageMs > MESSAGE_EDIT_WINDOW_MS) {
+    throw new ValidationError('Messages can only be edited within 15 minutes of sending');
+  }
+
+  const nextText = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!nextText) {
+    throw new ValidationError('Message text cannot be empty');
+  }
+
+  const now = new Date();
+  const updated = await chatsRepository.updateChatMessageText(schoolId, messageId, {
+    text: nextText,
+    editedAt: now
+  });
+
+  if (typeof chatsRepository.findLatestMessageInRoom === 'function' && typeof chatsRepository.updateRoomPreview === 'function') {
+    const latest = await chatsRepository.findLatestMessageInRoom(schoolId, roomId);
+    if (latest && latest.id === messageId) {
+      await chatsRepository.updateRoomPreview(schoolId, roomId, { lastMessage: nextText });
+    }
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'ChatMessage',
+    entityId: messageId,
+    actionPerformed: `EDIT_MESSAGE: room=${roomId}`,
+    userName: actor.name || actor.email || 'User',
+    userRole: actor.systemRole || actor.role
+  });
+
+  return formatChatMessage(updated);
+}
+
+/**
+ * Deletes a ChatMessage either for everyone (soft delete) or for the requesting participant only.
+ */
+export async function deleteMessage(schoolId, roomId, messageId, scope = 'me', actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+
+  if (scope !== 'everyone' && scope !== 'me') {
+    throw new ValidationError("Delete scope must be 'everyone' or 'me'");
+  }
+
+  await verifyRoomAccess(schoolId, roomId, actor);
+
+  const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
+  if (!message) {
+    throw new NotFoundError('Chat Message');
+  }
+
+  const actorId = actor?.id || actor?.userId;
+
+  if (scope === 'everyone') {
+    const canDeleteEveryone = Boolean(actorId && message.senderId === actorId) || isAdministrator(actor);
+    if (!canDeleteEveryone) {
+      throw new ForbiddenError('Only the sender or an administrator can delete this message for everyone');
+    }
+
+    const now = message.deletedAt || new Date();
+    const updated = message.deletedAt
+      ? message
+      : await chatsRepository.softDeleteChatMessage(schoolId, messageId, now);
+
+    if (typeof chatsRepository.findLatestMessageInRoom === 'function' && typeof chatsRepository.updateRoomPreview === 'function') {
+      const latest = await chatsRepository.findLatestMessageInRoom(schoolId, roomId);
+      if (latest && latest.id === messageId) {
+        await chatsRepository.updateRoomPreview(schoolId, roomId, { lastMessage: DELETED_MESSAGE_PREVIEW });
+      }
+    }
+
+    createAuditLog({
+      schoolId,
+      entityType: 'ChatMessage',
+      entityId: messageId,
+      actionPerformed: `DELETE_MESSAGE_FOR_EVERYONE: room=${roomId}`,
+      userName: actor.name || actor.email || 'User',
+      userRole: actor.systemRole || actor.role,
+      modifiedFields: {
+        deletedAt: { old: message.deletedAt || null, new: now }
+      }
+    });
+
+    return {
+      id: updated.id,
+      chatRoomId: roomId,
+      scope: 'everyone',
+      deleted: true,
+      deletedAt: updated.deletedAt
+    };
+  }
+
+  if (!actorId) {
+    throw new ForbiddenError('Authenticated user required');
+  }
+
+  await chatsRepository.hideMessageForUser(schoolId, messageId, actorId);
+
+  return {
+    id: messageId,
+    chatRoomId: roomId,
+    scope: 'me',
+    hidden: true
+  };
+}
+
+/**
  * Marks a ChatRoom as read for the authenticated actor.
  *
  * @param {string} schoolId - Tenant UUID
@@ -586,15 +807,27 @@ export async function getUnreadCount(schoolId, actor) {
   }
 
   if (isParent(actor)) {
+    const actorId = actor.id || actor.userId;
     const studentIds = await resolveParentAuthorizedStudents(schoolId, actor);
-    const count = await chatsRepository.getUnreadCountForParent(schoolId, studentIds);
-    return { count };
+    const rawCount = await chatsRepository.getUnreadCountForParent(schoolId, studentIds);
+    if (rawCount <= 0 || typeof chatsRepository.countHiddenUnreadForUser !== 'function') {
+      return { count: rawCount };
+    }
+    const hiddenUnread = await chatsRepository.countHiddenUnreadForUser(schoolId, actorId, 'parent', { studentIds });
+    return { count: Math.max(0, rawCount - hiddenUnread) };
   }
 
   if (isTeacher(actor)) {
+    const actorId = actor.id || actor.userId;
     const teacherProfile = await resolveTeacherStaffProfile(schoolId, actor);
-    const count = await chatsRepository.getUnreadCountForTeacher(schoolId, teacherProfile.id);
-    return { count };
+    const rawCount = await chatsRepository.getUnreadCountForTeacher(schoolId, teacherProfile.id);
+    if (rawCount <= 0 || typeof chatsRepository.countHiddenUnreadForUser !== 'function') {
+      return { count: rawCount };
+    }
+    const hiddenUnread = await chatsRepository.countHiddenUnreadForUser(schoolId, actorId, 'teacher', {
+      teacherId: teacherProfile.id
+    });
+    return { count: Math.max(0, rawCount - hiddenUnread) };
   }
 
   return { count: 0 };

@@ -87,6 +87,31 @@ router.post(
 );
 
 /**
+ * Edit a Text Message in a Chat Room (sender only, within 15 minutes)
+ * PATCH /api/v1/chats/rooms/:roomId/messages/:messageId
+ */
+router.patch(
+  '/rooms/:roomId/messages/:messageId',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermissionExceptRoles('chats', 'create'),
+  validate(chatsSchemas.editMessageSchema),
+  chatsController.editMessage
+);
+
+/**
+ * Delete a Message in a Chat Room (scope=everyone|me)
+ * DELETE /api/v1/chats/rooms/:roomId/messages/:messageId
+ */
+router.delete(
+  '/rooms/:roomId/messages/:messageId',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  validate(chatsSchemas.deleteMessageSchema),
+  chatsController.deleteMessage
+);
+
+/**
  * Mark a Chat Room as Read (Resets actor's unread counter)
  * PATCH /api/v1/chats/rooms/:roomId/read
  */

@@ -108,6 +108,55 @@ export async function sendMessage(req, res, next) {
 }
 
 /**
+ * Controller for editing a text ChatMessage.
+ * PATCH /api/v1/chats/rooms/:roomId/messages/:messageId
+ */
+export async function editMessage(req, res, next) {
+  try {
+    const actor = req.auth || req.user;
+    const schoolId = getSchoolId(req);
+    const result = await chatsService.editMessage(
+      schoolId,
+      req.params.roomId,
+      req.params.messageId,
+      req.body,
+      actor
+    );
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      data: result
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
+ * Controller for deleting/hiding a ChatMessage.
+ * DELETE /api/v1/chats/rooms/:roomId/messages/:messageId?scope=everyone|me
+ */
+export async function deleteMessage(req, res, next) {
+  try {
+    const actor = req.auth || req.user;
+    const schoolId = getSchoolId(req);
+    const scope = req.query?.scope || 'me';
+    const result = await chatsService.deleteMessage(
+      schoolId,
+      req.params.roomId,
+      req.params.messageId,
+      scope,
+      actor
+    );
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      data: result
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
  * Controller for marking a ChatRoom as read.
  * PATCH /api/v1/chats/rooms/:roomId/read
  */

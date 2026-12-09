@@ -116,6 +116,44 @@ export async function sendChatMessage(roomId, payload) {
 }
 
 /**
+ * Edits a text message in a ChatRoom (sender only, within 15 minutes).
+ * Calls PATCH /api/v1/chats/rooms/:roomId/messages/:messageId.
+ *
+ * @param {string} roomId - PostgreSQL ChatRoom UUID
+ * @param {string} messageId - PostgreSQL ChatMessage UUID
+ * @param {string} text - Updated message text
+ * @returns {Promise<{ success: boolean, data: Object }>}
+ */
+export async function editChatMessage(roomId, messageId, text) {
+  return apiClient(
+    `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ text })
+    }
+  );
+}
+
+/**
+ * Deletes a message in a ChatRoom (scope='everyone' soft-deletes; scope='me' hides for caller).
+ * Calls DELETE /api/v1/chats/rooms/:roomId/messages/:messageId?scope=everyone|me.
+ *
+ * @param {string} roomId - PostgreSQL ChatRoom UUID
+ * @param {string} messageId - PostgreSQL ChatMessage UUID
+ * @param {'everyone'|'me'} [scope='me']
+ * @returns {Promise<{ success: boolean, data: Object }>}
+ */
+export async function deleteChatMessage(roomId, messageId, scope = 'me') {
+  const qs = buildQueryString({ scope });
+  return apiClient(
+    `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}${qs}`,
+    {
+      method: 'DELETE'
+    }
+  );
+}
+
+/**
  * Marks a ChatRoom as read, resetting the authenticated actor's unread counter.
  * Calls PATCH /api/v1/chats/rooms/:roomId/read.
  *
@@ -230,6 +268,8 @@ export const chatsApi = {
   getChatRoomById,
   listChatMessages,
   sendChatMessage,
+  editChatMessage,
+  deleteChatMessage,
   markChatRoomRead,
   listAdminChatThreads,
   listChatChannels,
