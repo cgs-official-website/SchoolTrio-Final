@@ -143,10 +143,11 @@ export default function ExamManagement() {
   const [updatingStatusId, setUpdatingStatusId] = useState(null);
   const [examToDelete, setExamToDelete] = useState(null);
   const [deletingExam, setDeletingExam] = useState(false);
-  
+
   // Report Card State
   const [selectedExamId, setSelectedExamId] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
+  const [examClassFilter, setExamClassFilter] = useState(''); // Manage Exams tab: '' = all classes
   const [reportData, setReportData] = useState(null);
   const [generatingReport, setGeneratingReport] = useState(false);
   const [isBuildingTemplate, setIsBuildingTemplate] = useState(false);
@@ -254,32 +255,32 @@ export default function ExamManagement() {
   };
 
   const handleDeleteExam = async () => {
-  if (!examToDelete) return;
-  setDeletingExam(true);
-  try {
-    await deleteExam(examToDelete.id);
-    toast.success(`"${examToDelete.name}" deleted.`);
-    if (viewingProgressExam?.id === examToDelete.id) {
-      setViewingProgressExam(null);
-      setExamProgress(null);
+    if (!examToDelete) return;
+    setDeletingExam(true);
+    try {
+      await deleteExam(examToDelete.id);
+      toast.success(`"${examToDelete.name}" deleted.`);
+      if (viewingProgressExam?.id === examToDelete.id) {
+        setViewingProgressExam(null);
+        setExamProgress(null);
+      }
+      if (viewingExam?.id === examToDelete.id) setViewingExam(null);
+      if (selectedExamId === examToDelete.id) {
+        setSelectedExamId('');
+        setReportData(null);
+      }
+      setExamToDelete(null);
+      notifyDataChanged('exams');
+      notifyDataChanged('marks');
+      await fetchExams();
+    } catch (err) {
+      console.error("Error deleting exam:", err);
+      toast.error(err?.message || "Failed to delete exam");
+      setExamToDelete(null); // the 409 "marks already entered" message is shown in the toast
+    } finally {
+      setDeletingExam(false);
     }
-    if (viewingExam?.id === examToDelete.id) setViewingExam(null);
-    if (selectedExamId === examToDelete.id) {
-      setSelectedExamId('');
-      setReportData(null);
-    }
-    setExamToDelete(null);
-    notifyDataChanged('exams');
-    notifyDataChanged('marks');
-    await fetchExams();
-  } catch (err) {
-    console.error("Error deleting exam:", err);
-    toast.error(err?.message || "Failed to delete exam");
-    setExamToDelete(null); // the 409 "marks already entered" message is shown in the toast
-  } finally {
-    setDeletingExam(false);
-  }
-};
+  };
 
   // Loads (and caches) the sections of every class in ids
   const loadSectionsFor = async (ids) => {
@@ -318,6 +319,13 @@ export default function ExamManagement() {
     () => classes.map(c => ({ value: c.id, label: c.name })),
     [classes]
   );
+
+  // Manage Exams tab filter: show exams of the chosen class, plus school-wide
+  // exams (no classId) which apply to every class.
+  const filteredExams = useMemo(() => {
+    if (!examClassFilter) return exams;
+    return exams.filter(e => !e.classId || e.classId === examClassFilter);
+  }, [exams, examClassFilter]);
 
   const sectionOptions = useMemo(() => {
     const opts = [];
@@ -632,6 +640,12 @@ export default function ExamManagement() {
   }, [schoolId, fetchTemplate, fetchExams, fetchSubjects]);
 
   useEffect(() => {
+    if (examClassFilter && classes.length > 0 && !classes.some(c => c.id === examClassFilter)) {
+      setExamClassFilter('');
+    }
+  }, [classes, examClassFilter]);
+
+  useEffect(() => {
     if (selectedClassId && classes.length > 0) {
       const classExists = classes.some(c => c.id === selectedClassId);
       if (!classExists) {
@@ -844,7 +858,7 @@ export default function ExamManagement() {
   }
 
   if (isBuildingTemplate) {
-      return <ReportTemplateBuilder
+    return <ReportTemplateBuilder
       initialClassId={selectedReportUnit?.classId || ''}
       initialExamId={selectedExamId || ''}
       onBack={() => { setIsBuildingTemplate(false); fetchTemplate(); }}
@@ -888,144 +902,185 @@ export default function ExamManagement() {
         {/* Tab Content */}
         <div className="flex-1">
           {activeTab === 'manage' ? (
-            <div className="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {exams.length === 0 ? (
-                <div className="col-span-full p-12 text-center text-slate-500 dark:text-slate-400">
-                  <FileText size={48} className="mx-auto mb-4 text-slate-300" />
-                  <p className="text-lg font-medium text-slate-900 dark:text-white">No exams created yet</p>
-                  <p>Click "Create Exam" to schedule a formal examination.</p>
+            <>
+              <div className="px-6 pt-6 flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="w-full sm:w-64">
+                  <label htmlFor="exam-class-filter" className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Filter by Class</label>
+                  <select
+                    id="exam-class-filter"
+                    value={examClassFilter}
+                    onChange={(e) => setExamClassFilter(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200! bg-white! text-black! focus:ring-2 focus:ring-primary-500"
+                  >
+                    <option value="" className="text-black bg-white dark:bg-slate-900">All Classes</option>
+                    {classOptions.map(opt => (
+                      <option key={opt.value} value={opt.value} className="text-black bg-white dark:bg-slate-900">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ) : (
-                exams.map(exam => {
-                  const currentStatus = exam.status || 'DRAFT';
-                  const isDraft = currentStatus === 'DRAFT';
-                  const isPublished = currentStatus === 'PUBLISHED';
-                  const isFinalized = currentStatus === 'FINALIZED';
+                <p className="text-sm text-slate-500 dark:text-slate-400 sm:pb-2.5">
+                  Showing {filteredExams.length} of {exams.length} exam{exams.length === 1 ? '' : 's'}
+                </p>
+                {examClassFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setExamClassFilter('')}
+                    className="self-start sm:self-auto sm:mb-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                  >
+                    Clear filter
+                  </button>
+                )}
+              </div>
+              <div className="p-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {filteredExams.length === 0 ? (
+                  <div className="col-span-full p-12 text-center text-slate-500 dark:text-slate-400">
+                    <FileText size={48} className="mx-auto mb-4 text-slate-300" />
+                    {exams.length === 0 ? (
+                      <>
+                        <p className="text-lg font-medium text-slate-900 dark:text-white">No exams created yet</p>
+                        <p>Click "Create Exam" to schedule a formal examination.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-lg font-medium text-slate-900 dark:text-white">No exams found for this class</p>
+                        <p>Choose another class or clear the filter.</p>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  filteredExams.map(exam => {
+                    const currentStatus = exam.status || 'DRAFT';
+                    const isDraft = currentStatus === 'DRAFT';
+                    const isPublished = currentStatus === 'PUBLISHED';
+                    const isFinalized = currentStatus === 'FINALIZED';
 
-                  return (
-                    <div key={exam.id} className="border border-slate-200 dark:border-slate-700 rounded-2xl p-5 hover:shadow-md transition-shadow flex flex-col justify-between">
-                      <div>
-                        <div className="flex justify-between items-start mb-3">
-                          <div className="p-2.5 bg-primary-50 text-primary-600 rounded-xl">
-                            <FileText size={24} />
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            {!isFinalized && (
-                              <button
-                                type="button"
-                                onClick={() => openEditModal(exam)}
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                                title="Edit exam"
-                              >
-                                <Edit3 size={16} />
-                              </button>
-                            )}
-                            {!isFinalized && (
-                              <button
-                                type="button"
-                                onClick={() => setExamToDelete(exam)}
-                                className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
-                                title="Delete exam"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            )}
-                            <span className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider ${isFinalized
-                              ? 'bg-purple-100 text-purple-800'
-                              : isPublished
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                              }`}>
-                              {currentStatus}
-                            </span>
-                          </div>
-                        </div>
-                        <h3 className="font-bold text-lg text-slate-900 dark:text-white mb-1">{exam.name}</h3>
-                        <div className="flex flex-col gap-2 text-sm text-slate-500 dark:text-slate-400 mb-4">
-                          <div className="flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
-                            <FileText size={16} className="text-primary-500" />
-                            {exam.term ? `Term: ${exam.term}` : (exam.academicYear ? `Academic Year: ${exam.academicYear}` : (exam.examType || 'Standard Exam'))}
-                          </div>
-                          <div className="flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
-                            <Users size={16} className="text-primary-500" />
-                            {getExamClassSectionLabel(exam, classes)}
-                          </div>
-                          {(exam.startDate || exam.endDate) && (
-                            <div className="flex items-center gap-2">
-                              <Calendar size={16} />
-                              {exam.startDate ? new Date(exam.startDate).toLocaleDateString('en-GB') : '-'} - {exam.endDate ? new Date(exam.endDate).toLocaleDateString('en-GB') : '-'}
+                    return (
+                      <div key={exam.id} className="border border-slate-200 dark:border-slate-700 rounded-2xl p-5 hover:shadow-md transition-shadow flex flex-col justify-between">
+                        <div>
+                          <div className="flex justify-between items-start mb-3">
+                            <div className="p-2.5 bg-primary-50 text-primary-600 rounded-xl">
+                              <FileText size={24} />
                             </div>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setViewingExam(exam)}
-                            className="self-start mt-1 inline-flex items-center gap-0.5 text-xs font-semibold text-primary-600 hover:text-primary-700 dark:text-primary-400 hover:underline transition-colors"
-                          >
-                            View details <ChevronRight size={14} />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Workflow Actions */}
-                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-2 mt-auto">
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            onClick={() => handleOpenProgress(exam)}
-                            className="flex-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5"
-                          >
-                            <FileBarChart size={14} /> Live Marks Monitoring
-                          </button>
-                        </div>
-
-                        {/* Status Transition Button */}
-                        <div className="flex items-center gap-2">
-                          {isDraft && (
+                            <div className="flex items-center gap-1.5">
+                              {!isFinalized && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(exam)}
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-primary-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                  title="Edit exam"
+                                >
+                                  <Edit3 size={16} />
+                                </button>
+                              )}
+                              {!isFinalized && (
+                                <button
+                                  type="button"
+                                  onClick={() => setExamToDelete(exam)}
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                                  title="Delete exam"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              )}
+                              <span className={`px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider ${isFinalized
+                                ? 'bg-purple-100 text-purple-800'
+                                : isPublished
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                {currentStatus}
+                              </span>
+                            </div>
+                          </div>
+                          <h3 className="font-bold text-lg text-slate-900 dark:text-white mb-1">{exam.name}</h3>
+                          <div className="flex flex-col gap-2 text-sm text-slate-500 dark:text-slate-400 mb-4">
+                            <div className="flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
+                              <FileText size={16} className="text-primary-500" />
+                              {exam.term ? `Term: ${exam.term}` : (exam.academicYear ? `Academic Year: ${exam.academicYear}` : (exam.examType || 'Standard Exam'))}
+                            </div>
+                            <div className="flex items-center gap-2 font-medium text-slate-600 dark:text-slate-300">
+                              <Users size={16} className="text-primary-500" />
+                              {getExamClassSectionLabel(exam, classes)}
+                            </div>
+                            {(exam.startDate || exam.endDate) && (
+                              <div className="flex items-center gap-2">
+                                <Calendar size={16} />
+                                {exam.startDate ? new Date(exam.startDate).toLocaleDateString('en-GB') : '-'} - {exam.endDate ? new Date(exam.endDate).toLocaleDateString('en-GB') : '-'}
+                              </div>
+                            )}
                             <button
-                              onClick={() => handleUpdateStatus(exam.id, 'PUBLISHED')}
-                              disabled={updatingStatusId === exam.id}
-                              className="w-full px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                              type="button"
+                              onClick={() => setViewingExam(exam)}
+                              className="self-start mt-1 inline-flex items-center gap-0.5 text-xs font-semibold text-primary-600 hover:text-primary-700 dark:text-primary-400 hover:underline transition-colors"
                             >
-                              <Send size={14} /> Publish for Staff Entry
+                              View details <ChevronRight size={14} />
                             </button>
-                          )}
-                          {isPublished && (
-                            <div className="w-full flex gap-1.5">
-                              <button
-                                onClick={() => handleUpdateStatus(exam.id, 'FINALIZED')}
-                                disabled={updatingStatusId === exam.id}
-                                className="flex-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
-                              >
-                                <Lock size={14} /> Finalize & Lock
-                              </button>
-                              <button
-                                onClick={() => handleUpdateStatus(exam.id, 'DRAFT')}
-                                disabled={updatingStatusId === exam.id}
-                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-xs rounded-lg transition-colors"
-                                title="Revert to Draft"
-                              >
-                                Revert
-                              </button>
-                            </div>
-                          )}
-                          {isFinalized && (
-                            <div className="w-full flex items-center justify-between bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 px-3 py-1.5 rounded-lg text-purple-700 dark:text-purple-300 text-xs font-semibold">
-                              <span className="flex items-center gap-1"><Lock size={12} /> Locked for Teachers</span>
+                          </div>
+                        </div>
+
+                        {/* Workflow Actions */}
+                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-2 mt-auto">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              onClick={() => handleOpenProgress(exam)}
+                              className="flex-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg transition-colors flex items-center justify-center gap-1.5"
+                            >
+                              <FileBarChart size={14} /> Live Marks Monitoring
+                            </button>
+                          </div>
+
+                          {/* Status Transition Button */}
+                          <div className="flex items-center gap-2">
+                            {isDraft && (
                               <button
                                 onClick={() => handleUpdateStatus(exam.id, 'PUBLISHED')}
                                 disabled={updatingStatusId === exam.id}
-                                className="text-[11px] underline hover:text-purple-900 dark:hover:text-purple-100 ml-2"
+                                className="w-full px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
                               >
-                                Unlock
+                                <Send size={14} /> Publish for Staff Entry
                               </button>
-                            </div>
-                          )}
+                            )}
+                            {isPublished && (
+                              <div className="w-full flex gap-1.5">
+                                <button
+                                  onClick={() => handleUpdateStatus(exam.id, 'FINALIZED')}
+                                  disabled={updatingStatusId === exam.id}
+                                  className="flex-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                                >
+                                  <Lock size={14} /> Finalize & Lock
+                                </button>
+                                <button
+                                  onClick={() => handleUpdateStatus(exam.id, 'DRAFT')}
+                                  disabled={updatingStatusId === exam.id}
+                                  className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300 text-xs rounded-lg transition-colors"
+                                  title="Revert to Draft"
+                                >
+                                  Revert
+                                </button>
+                              </div>
+                            )}
+                            {isFinalized && (
+                              <div className="w-full flex items-center justify-between bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 px-3 py-1.5 rounded-lg text-purple-700 dark:text-purple-300 text-xs font-semibold">
+                                <span className="flex items-center gap-1"><Lock size={12} /> Locked for Teachers</span>
+                                <button
+                                  onClick={() => handleUpdateStatus(exam.id, 'PUBLISHED')}
+                                  disabled={updatingStatusId === exam.id}
+                                  className="text-[11px] underline hover:text-purple-900 dark:hover:text-purple-100 ml-2"
+                                >
+                                  Unlock
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
           ) : (
             <div className="flex flex-col h-full">
               <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex flex-col md:flex-row gap-4 items-end bg-slate-50/50 dark:bg-slate-800/50">

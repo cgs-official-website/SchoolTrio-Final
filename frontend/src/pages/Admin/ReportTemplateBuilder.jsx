@@ -24,7 +24,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
   const [scope, setScope] = useState({ classId: initialClassId, examId: initialExamId });
   const [inherited, setInherited] = useState(false);
   const fileInputRef = useRef(null);
-  
+
   // Template State
   const [template, setTemplate] = useState({
     themeColor: '#c99bc1', // primary by default
@@ -61,14 +61,48 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
     }
   });
 
-    useEffect(() => {
-    listClasses().then((r) => setClasses(Array.isArray(r?.data) ? r.data : [])).catch(() => {});
-    listExams({ limit: 100 }).then((r) => setExams(r?.data || [])).catch(() => {});
-    listSubjects({ limit: 100 }).then((r) => setSubjects(r?.data || [])).catch(() => {});
+  useEffect(() => {
+    listClasses().then((r) => setClasses(Array.isArray(r?.data) ? r.data : [])).catch(() => { });
+    listExams({ limit: 100 }).then((r) => setExams(r?.data || [])).catch(() => { });
+    listSubjects({ limit: 100 }).then((r) => setSubjects(r?.data || [])).catch(() => { });
   }, []);
 
   useEffect(() => { loadTemplate(scope); /* eslint-disable-next-line */ }, [scope.classId, scope.examId]);
-  
+
+  // The same exam (e.g. "Mid Term") exists as one row per class/section but shares one
+  // template, so list each exam once (grouped by name + academic year + term).
+  const examKey = (e) => {
+    const norm = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    return `${norm(e.name)}|${norm(e.academicYear)}|${norm(e.term)}`;
+  };
+
+  const examOptions = useMemo(() => {
+    const rank = (e) => (e.sectionId ? 3 : e.classId ? 2 : 1); // all-classes > class > section
+    const groups = new Map();
+    exams
+      .filter((e) => !scope.classId || !e.classId || e.classId === scope.classId)
+      .forEach((e) => {
+        const k = examKey(e);
+        const cur = groups.get(k);
+        if (!cur || rank(e) < rank(cur)) groups.set(k, e);
+      });
+    const list = [...groups.values()];
+    const nameCount = list.reduce((m, e) => m.set(examKey({ name: e.name }), (m.get(examKey({ name: e.name })) || 0) + 1), new Map());
+    return list.map((e) => {
+      const dup = nameCount.get(examKey({ name: e.name })) > 1;
+      const extra = [e.term, e.academicYear].filter(Boolean).join(' · ');
+      return { id: e.id, key: examKey(e), label: dup && extra ? `${e.name} (${extra})` : e.name };
+    });
+  }, [exams, scope.classId]);
+
+  // Keep the selected value valid when it points at a different row of the same exam.
+  const selectedExamOptionId = useMemo(() => {
+    if (!scope.examId) return '';
+    const cur = exams.find((e) => e.id === scope.examId);
+    if (!cur) return scope.examId;
+    return examOptions.find((o) => o.key === examKey(cur))?.id || scope.examId;
+  }, [exams, examOptions, scope.examId]);
+
   const examSubjects = useMemo(() => {
     const exam = exams.find((e) => e.id === scope.examId);
     const ids = Array.isArray(exam?.subjectsConfig)
@@ -184,7 +218,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
 
   const handleSave = async () => {
     const hasColumns = (Array.isArray(template.grading?.columns) && template.grading.columns.length > 0) ||
-                       (Array.isArray(template.assessmentComponents) && template.assessmentComponents.length > 0);
+      (Array.isArray(template.assessmentComponents) && template.assessmentComponents.length > 0);
     if (!hasColumns) {
       toast.error("Template validation failed: At least one column or assessment component is required.");
       return;
@@ -248,8 +282,8 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
       return { ...prev, tableLayout: layout, assessmentComponents, grading: { ...prev.grading, columns } };
     });
   };
-  
-    const updateColumn = (key, patch) => setTemplate((prev) => {
+
+  const updateColumn = (key, patch) => setTemplate((prev) => {
     if (!prev.tableLayout) return prev;
     const columns = prev.tableLayout.columns.map((c) => (c.key === key ? { ...c, ...patch } : c));
     const assessmentComponents = (prev.assessmentComponents || []).map((ac) =>
@@ -274,10 +308,10 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
     });
   };
 
-  const updateHeader = (field, value) => setTemplate({...template, header: {...template.header, [field]: value}});
-  const updateStudentFields = (field, value) => setTemplate({...template, studentFields: {...template.studentFields, [field]: value}});
-  const updateGrading = (field, value) => setTemplate({...template, grading: {...template.grading, [field]: value}});
-  const updateFooter = (field, value) => setTemplate({...template, footer: {...template.footer, [field]: value}});
+  const updateHeader = (field, value) => setTemplate({ ...template, header: { ...template.header, [field]: value } });
+  const updateStudentFields = (field, value) => setTemplate({ ...template, studentFields: { ...template.studentFields, [field]: value } });
+  const updateGrading = (field, value) => setTemplate({ ...template, grading: { ...template.grading, [field]: value } });
+  const updateFooter = (field, value) => setTemplate({ ...template, footer: { ...template.footer, [field]: value } });
 
   if (loading) {
     return <div className="p-8 flex justify-center items-center h-64"><div className="w-8 h-8 border-4 border-primary-500 border-t-transparent rounded-full animate-spin"></div></div>;
@@ -306,14 +340,12 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
             {classes.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
           </select>
           <select
-            value={scope.examId}
+            value={selectedExamOptionId}
             onChange={(e) => setScope((s) => ({ ...s, examId: e.target.value }))}
             className="px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
           >
             <option value="">All exams</option>
-            {exams
-              .filter((e) => !scope.classId || !e.classId || e.classId === scope.classId)
-              .map((e) => (<option key={e.id} value={e.id}>{e.name}</option>))}
+            {examOptions.map((o) => (<option key={o.id} value={o.id}>{o.label}</option>))}
           </select>
           {inherited && (
             <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg">
@@ -322,8 +354,8 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
           )}
         </div>
 
-        <button 
-          onClick={handleSave} 
+        <button
+          onClick={handleSave}
           disabled={saving || analyzingDoc}
           className="px-6 py-2.5 bg-slate-900 text-white font-bold rounded-xl shadow-md hover:bg-slate-800 transition-colors flex items-center gap-2"
         >
@@ -340,28 +372,28 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               <LuSettings className="text-primary-600" /> Configuration
             </h2>
           </div>
-          
+
           <div className="p-6 space-y-8">
-            
+
             {/* AI Word Document Upload Card */}
             <div className="p-4 rounded-2xl bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/40 dark:to-purple-950/40 border border-indigo-200/80 dark:border-indigo-800/50">
               <div className="flex items-center gap-2 mb-2">
                 <LuSparkles className="text-indigo-600 dark:text-indigo-400" size={18} />
                 <h3 className="text-sm font-bold text-indigo-950 dark:text-indigo-200">Import Word (.docx)</h3>
               </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mb-3"> 
+              <p className="text-xs text-slate-600 dark:text-slate-300 mb-3">
                 Select a class and an exam above, then upload a Word file. Only its marks table (columns and rows) is used. Everything else stays as in the default report card.
               </p>
-              <input 
+              <input
                 ref={fileInputRef}
-                type="file" 
+                type="file"
                 accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                onChange={handleFileUpload} 
-                className="hidden" 
+                onChange={handleFileUpload}
+                className="hidden"
               />
               <button
                 type="button"
-                disabled={analyzingDoc|| !scope.classId || !scope.examId}
+                disabled={analyzingDoc || !scope.classId || !scope.examId}
                 onClick={() => fileInputRef.current?.click()}
                 className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all disabled:opacity-50"
               >
@@ -385,10 +417,10 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 <LuPalette /> Global Theme
               </h3>
               <div className="flex items-center gap-3">
-                <input 
-                  type="color" 
-                  value={template.themeColor} 
-                  onChange={(e) => setTemplate({...template, themeColor: e.target.value})}
+                <input
+                  type="color"
+                  value={template.themeColor}
+                  onChange={(e) => setTemplate({ ...template, themeColor: e.target.value })}
                   className="w-10 h-10 rounded-lg cursor-pointer border-0 p-0"
                 />
                 <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">Primary Color ({template.themeColor})</span>
@@ -403,12 +435,12 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               <div className="space-y-3">
                 <div>
                   <label className="text-sm font-semibold text-slate-700 dark:text-slate-200 block mb-1">School Name</label>
-                  <input 
-                    type="text" 
-                    value={template.header.schoolName || ''} 
+                  <input
+                    type="text"
+                    value={template.header.schoolName || ''}
                     placeholder={userProfile?.schoolName || 'YOUR SCHOOL NAME'}
-                    onChange={e => updateHeader('schoolName', e.target.value)} 
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm focus:ring-2 focus:ring-primary-500" 
+                    onChange={e => updateHeader('schoolName', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm focus:ring-2 focus:ring-primary-500"
                   />
                 </div>
                 <div>
@@ -509,9 +541,8 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                             placeholder="Max"
                             value={c.maxMarks || ''}
                             onChange={(e) => updateColumn(c.key, { maxMarks: Number(e.target.value) || 0 })}
-                            className={`w-20 px-2 py-1 rounded-lg border text-xs font-bold text-center ${
-                              needsMax && !(Number(c.maxMarks) > 0) ? 'border-rose-400' : 'border-slate-200'
-                            }`}
+                            className={`w-20 px-2 py-1 rounded-lg border text-xs font-bold text-center ${needsMax && !(Number(c.maxMarks) > 0) ? 'border-rose-400' : 'border-slate-200'
+                              }`}
                           />
                         </div>
                       );
@@ -605,7 +636,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 </button>
               </div>
               <p className="text-xs text-slate-500 mb-3">Individual assessment columns (e.g., PT, Theory, Viva) and their maximum marks:</p>
-              
+
               <div className="space-y-2 mb-4">
                 {(template.tableLayout ? [] : (template.assessmentComponents || [])).map((comp, cIdx) => (
                   <div key={cIdx} className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
@@ -714,7 +745,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                         }))}
                         className="flex-1 px-2 py-1 rounded-lg border border-slate-200 text-xs"
                       >
-                      <option value="">-- choose subject --</option>
+                        <option value="">-- choose subject --</option>
                         {examSubjects.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
                         {row.subjectId && !examSubjects.some((s) => s.id === row.subjectId) && (
                           <option value={row.subjectId}>
@@ -773,9 +804,9 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 </div>
                 <div>
                   <label className="text-sm font-semibold text-slate-700 dark:text-slate-200 block mb-1">Grading Scale Text (Optional)</label>
-                  <textarea 
-                    value={template.footer.gradingScaleText} 
-                    onChange={e => updateFooter('gradingScaleText', e.target.value)} 
+                  <textarea
+                    value={template.footer.gradingScaleText}
+                    onChange={e => updateFooter('gradingScaleText', e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm focus:ring-2 focus:ring-primary-500 h-20"
                     placeholder="E.g., A1: 91-100 | A2: 81-90..."
                   />
@@ -797,11 +828,10 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               <button
                 type="button"
                 onClick={() => setActivePreviewTab('pdf')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  activePreviewTab === 'pdf'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${activePreviewTab === 'pdf'
                     ? 'bg-primary-600 text-white shadow-sm'
                     : 'bg-slate-700/60 text-slate-300 hover:bg-slate-700'
-                }`}
+                  }`}
               >
                 <LuEye size={14} /> Live PDF Preview
               </button>
@@ -809,11 +839,10 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                 <button
                   type="button"
                   onClick={() => setActivePreviewTab('original')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                    activePreviewTab === 'original'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${activePreviewTab === 'original'
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'bg-slate-700/60 text-slate-300 hover:bg-slate-700'
-                  }`}
+                    }`}
                 >
                   <LuSparkles size={14} /> Uploaded Document ({uploadedDocName || 'Word'})
                 </button>
@@ -823,7 +852,7 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
               {activePreviewTab === 'pdf' ? 'A4 Portrait' : 'Document View'}
             </span>
           </div>
-          
+
           <div className="flex-1 overflow-y-auto p-8 flex justify-center custom-scrollbar">
             {activePreviewTab === 'original' && uploadedDocHtml ? (
               <div className="bg-white dark:bg-slate-900 shadow-2xl w-full max-w-[794px] min-h-[1123px] p-10 font-sans text-slate-900 dark:text-white rounded-lg overflow-x-auto">
@@ -833,234 +862,234 @@ export default function ReportTemplateBuilder({ onBack, initialClassId = '', ini
                   </span>
                   <span className="text-xs text-slate-400">Rendered from .docx structure</span>
                 </div>
-                <div 
+                <div
                   className="prose dark:prose-invert max-w-none [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-slate-300 [&_th]:p-2 [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_p]:mb-2"
-                  dangerouslySetInnerHTML={{ __html: uploadedDocHtml }} 
+                  dangerouslySetInnerHTML={{ __html: uploadedDocHtml }}
                 />
               </div>
-                 ) : (
-            /* The A4 Paper representation */
-            <div className="bg-white dark:bg-slate-900 shadow-2xl w-full max-w-[794px] min-h-[1123px] flex flex-col" style={{ fontFamily: "'Times New Roman', serif" }}>
-              
-              {/* Report Card Header */}
-              <div className="p-8 pb-4 flex items-center border-b-[3px]" style={{ borderColor: template.themeColor }}>
-                {template.header.showLogo && (
-                  <div className="w-24 h-24 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center border-2 shrink-0" style={{ borderColor: template.themeColor }}>
-                    <span className="text-xs text-slate-400 dark:text-slate-300 font-sans font-bold">LOGO</span>
-                  </div>
-                )}
-                <div className={`flex-1 ${template.header.showLogo ? 'text-center' : 'text-left'}`}>
-                  <h1 className="text-3xl font-black uppercase text-slate-900 dark:text-white" style={{ color: template.themeColor }}>
-                    {template.header.schoolName || userProfile?.schoolName || 'YOUR SCHOOL NAME'}
-                  </h1>
-                  
-                  <div className="text-sm mt-2 text-slate-700 dark:text-slate-200">
-                    {template.header.showAddress && <span>123 Education Street, Learning City, 10001<br/></span>}
-                    <span className="font-medium">
-                      {template.header.showPhone && <span>Tel: +1 234 567 8900 </span>}
-                      {template.header.showPhone && template.header.showEmail && <span> | </span>}
-                      {template.header.showEmail && <span>Email: info@yourschool.edu</span>}
-                    </span>
+            ) : (
+              /* The A4 Paper representation */
+              <div className="bg-white dark:bg-slate-900 shadow-2xl w-full max-w-[794px] min-h-[1123px] flex flex-col" style={{ fontFamily: "'Times New Roman', serif" }}>
+
+                {/* Report Card Header */}
+                <div className="p-8 pb-4 flex items-center border-b-[3px]" style={{ borderColor: template.themeColor }}>
+                  {template.header.showLogo && (
+                    <div className="w-24 h-24 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center border-2 shrink-0" style={{ borderColor: template.themeColor }}>
+                      <span className="text-xs text-slate-400 dark:text-slate-300 font-sans font-bold">LOGO</span>
+                    </div>
+                  )}
+                  <div className={`flex-1 ${template.header.showLogo ? 'text-center' : 'text-left'}`}>
+                    <h1 className="text-3xl font-black uppercase text-slate-900 dark:text-white" style={{ color: template.themeColor }}>
+                      {template.header.schoolName || userProfile?.schoolName || 'YOUR SCHOOL NAME'}
+                    </h1>
+
+                    <div className="text-sm mt-2 text-slate-700 dark:text-slate-200">
+                      {template.header.showAddress && <span>123 Education Street, Learning City, 10001<br /></span>}
+                      <span className="font-medium">
+                        {template.header.showPhone && <span>Tel: +1 234 567 8900 </span>}
+                        {template.header.showPhone && template.header.showEmail && <span> | </span>}
+                        {template.header.showEmail && <span>Email: info@yourschool.edu</span>}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Title Section */}
-              <div className="py-6 text-center">
-                <h2 className="text-2xl font-bold uppercase underline decoration-2 underline-offset-4" style={{ decorationColor: template.themeColor }}>
-                  {template.header.title}
-                </h2>
-                <p className="text-md font-semibold text-slate-600 dark:text-slate-300 mt-2">{template.header.subtitle}</p>
-              </div>
-
-              {/* Student Details Grid */}
-              <div className="px-10 pb-8">
-                <div className="grid grid-cols-2 gap-x-12 gap-y-3 p-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-sans">
-                  <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                    <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Student Name:</span>
-                    <span className="font-bold text-slate-900 dark:text-white text-sm">John Doe</span>
-                  </div>
-                  <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                    <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Class & Section:</span>
-                    <span className="font-bold text-slate-900 dark:text-white text-sm">10 - A</span>
-                  </div>
-
-                  {template.studentFields.admissionNo && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Admission No:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">SCH/2020/012</span>
-                    </div>
-                  )}
-                  {template.studentFields.dob && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Date of Birth:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">15-Aug-2010</span>
-                    </div>
-                  )}
-                  {template.studentFields.fatherName && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Father's Name:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">Richard Doe</span>
-                    </div>
-                  )}
-                  {template.studentFields.attendance && (
-                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
-                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Attendance:</span>
-                      <span className="font-bold text-slate-900 dark:text-white text-sm">185 / 200</span>
-                    </div>
-                  )}
+                {/* Title Section */}
+                <div className="py-6 text-center">
+                  <h2 className="text-2xl font-bold uppercase underline decoration-2 underline-offset-4" style={{ decorationColor: template.themeColor }}>
+                    {template.header.title}
+                  </h2>
+                  <p className="text-md font-semibold text-slate-600 dark:text-slate-300 mt-2">{template.header.subtitle}</p>
                 </div>
-              </div>
 
-              {/* Marks Table */}
-              <div className="px-10 flex-1">
-                <table className="w-full border-collapse font-sans text-sm">
-                  <thead>
-                    <tr className="text-white" style={{ backgroundColor: template.themeColor }}>
-                      {(template.grading?.columns && template.grading.columns.length > 0) ? (
-                        template.grading.columns.map((col, idx) => (
-                          <th key={idx} className={`border border-slate-400 p-2 ${idx === 0 ? 'text-left w-1/2' : 'text-center'}`}>
-                            {col}
-                          </th>
-                        ))
-                      ) : (
-                        <>
-                          <th className="border border-slate-400 p-2 text-left w-1/2">Scholastic Area : Subjects</th>
-                          <th className="border border-slate-400 p-2 text-center w-24">Max Marks</th>
-                          {['marks', 'marks_and_grades'].includes(template.grading.style) && <th className="border border-slate-400 p-2 text-center">Marks Obt.</th>}
-                          {['grades', 'marks_and_grades'].includes(template.grading.style) && <th className="border border-slate-400 p-2 text-center">Grade</th>}
-                        </>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(template.tableLayout?.rows?.length
-                      ? template.tableLayout.rows
+                {/* Student Details Grid */}
+                <div className="px-10 pb-8">
+                  <div className="grid grid-cols-2 gap-x-12 gap-y-3 p-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-sans">
+                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Student Name:</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-sm">John Doe</span>
+                    </div>
+                    <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                      <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Class & Section:</span>
+                      <span className="font-bold text-slate-900 dark:text-white text-sm">10 - A</span>
+                    </div>
+
+                    {template.studentFields.admissionNo && (
+                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Admission No:</span>
+                        <span className="font-bold text-slate-900 dark:text-white text-sm">SCH/2020/012</span>
+                      </div>
+                    )}
+                    {template.studentFields.dob && (
+                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Date of Birth:</span>
+                        <span className="font-bold text-slate-900 dark:text-white text-sm">15-Aug-2010</span>
+                      </div>
+                    )}
+                    {template.studentFields.fatherName && (
+                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Father's Name:</span>
+                        <span className="font-bold text-slate-900 dark:text-white text-sm">Richard Doe</span>
+                      </div>
+                    )}
+                    {template.studentFields.attendance && (
+                      <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-1">
+                        <span className="font-bold text-slate-600 dark:text-slate-300 text-sm">Attendance:</span>
+                        <span className="font-bold text-slate-900 dark:text-white text-sm">185 / 200</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Marks Table */}
+                <div className="px-10 flex-1">
+                  <table className="w-full border-collapse font-sans text-sm">
+                    <thead>
+                      <tr className="text-white" style={{ backgroundColor: template.themeColor }}>
+                        {(template.grading?.columns && template.grading.columns.length > 0) ? (
+                          template.grading.columns.map((col, idx) => (
+                            <th key={idx} className={`border border-slate-400 p-2 ${idx === 0 ? 'text-left w-1/2' : 'text-center'}`}>
+                              {col}
+                            </th>
+                          ))
+                        ) : (
+                          <>
+                            <th className="border border-slate-400 p-2 text-left w-1/2">Scholastic Area : Subjects</th>
+                            <th className="border border-slate-400 p-2 text-center w-24">Max Marks</th>
+                            {['marks', 'marks_and_grades'].includes(template.grading.style) && <th className="border border-slate-400 p-2 text-center">Marks Obt.</th>}
+                            {['grades', 'marks_and_grades'].includes(template.grading.style) && <th className="border border-slate-400 p-2 text-center">Grade</th>}
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(template.tableLayout?.rows?.length
+                        ? template.tableLayout.rows
                           .filter((r) => r.type === 'subject' || r.type === 'text')
                           .map((r) => r.label)
-                      : (Array.isArray(template.subjects) && template.subjects.length > 0)
-                        ? template.subjects.map(s => typeof s === 'string' ? s : s?.name).filter(Boolean)
-                        : ['English', 'Mathematics', 'Science', 'Social Studies', 'Computer Science']
-                    ).map((sub, i) => {
-                      const cols = template.grading?.columns && template.grading.columns.length > 0
-                        ? template.grading.columns
-                        : ['Subject', 'Max Marks', 'Marks Obt.', 'Grade'];
+                        : (Array.isArray(template.subjects) && template.subjects.length > 0)
+                          ? template.subjects.map(s => typeof s === 'string' ? s : s?.name).filter(Boolean)
+                          : ['English', 'Mathematics', 'Science', 'Social Studies', 'Computer Science']
+                      ).map((sub, i) => {
+                        const cols = template.grading?.columns && template.grading.columns.length > 0
+                          ? template.grading.columns
+                          : ['Subject', 'Max Marks', 'Marks Obt.', 'Grade'];
 
-                      return (
-                        <tr key={sub || i} className={i % 2 === 0 ? 'bg-white dark:bg-slate-900' : 'bg-slate-50 dark:bg-slate-800'}>
-                          {cols.map((colName, cIdx) => {
+                        return (
+                          <tr key={sub || i} className={i % 2 === 0 ? 'bg-white dark:bg-slate-900' : 'bg-slate-50 dark:bg-slate-800'}>
+                            {cols.map((colName, cIdx) => {
+                              if (cIdx === 0) {
+                                return <td key={cIdx} className="border border-slate-400 p-2 font-medium">{sub}</td>;
+                              }
+                              const lower = colName.toLowerCase();
+                              if (lower.includes('max')) {
+                                return <td key={cIdx} className="border border-slate-400 p-2 text-center">100</td>;
+                              }
+                              if (lower.includes('grade')) {
+                                return <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">{i % 2 === 0 ? 'A1' : 'A2'}</td>;
+                              }
+                              // Check if column matches an assessment component
+                              const matchedComp = (template.assessmentComponents || []).find(
+                                comp => (comp.label && lower.includes(comp.label.toLowerCase())) ||
+                                  (comp.key && lower.includes(comp.key.toLowerCase()))
+                              );
+                              const compMax = matchedComp?.maxMarks || (
+                                lower.includes('/20') ? 20 : lower.includes('/50') ? 50 : lower.includes('/10') ? 10 : 100
+                              );
+                              const sampleScore = Math.min(compMax, Math.round(compMax * (0.8 + ((i % 3) * 0.05))));
+                              return (
+                                <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">
+                                  {sampleScore}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                      {/* Totals */}
+                      {(template.grading.showTotal || template.grading.showPercentage) && (
+                        <tr className="bg-slate-100 dark:bg-slate-700 font-bold">
+                          {(template.grading?.columns && template.grading.columns.length > 0
+                            ? template.grading.columns
+                            : ['Subject', 'Max Marks', 'Marks Obt.', 'Grade']
+                          ).map((colName, cIdx) => {
                             if (cIdx === 0) {
-                              return <td key={cIdx} className="border border-slate-400 p-2 font-medium">{sub}</td>;
+                              return <td key={cIdx} className="border border-slate-400 p-2 text-right">TOTAL</td>;
                             }
                             const lower = colName.toLowerCase();
-                            if (lower.includes('max')) {
-                              return <td key={cIdx} className="border border-slate-400 p-2 text-center">100</td>;
-                            }
                             if (lower.includes('grade')) {
-                              return <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">{i % 2 === 0 ? 'A1' : 'A2'}</td>;
+                              return <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: template.themeColor }}>A1</td>;
                             }
-                            // Check if column matches an assessment component
-                            const matchedComp = (template.assessmentComponents || []).find(
-                              comp => (comp.label && lower.includes(comp.label.toLowerCase())) ||
-                                      (comp.key && lower.includes(comp.key.toLowerCase()))
-                            );
-                            const compMax = matchedComp?.maxMarks || (
-                              lower.includes('/20') ? 20 : lower.includes('/50') ? 50 : lower.includes('/10') ? 10 : 100
-                            );
-                            const sampleScore = Math.min(compMax, Math.round(compMax * (0.8 + ((i % 3) * 0.05))));
+                            if (lower.includes('max')) {
+                              return <td key={cIdx} className="border border-slate-400 p-2 text-center">500</td>;
+                            }
                             return (
-                              <td key={cIdx} className="border border-slate-400 p-2 text-center font-bold text-slate-800 dark:text-slate-100">
-                                {sampleScore}
+                              <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: template.themeColor }}>
+                                {lower.includes('/20') ? '85' : lower.includes('/50') ? '215' : '435'}
                               </td>
                             );
                           })}
                         </tr>
-                      );
-                    })}
-                    {/* Totals */}
-                    {(template.grading.showTotal || template.grading.showPercentage) && (
-                      <tr className="bg-slate-100 dark:bg-slate-700 font-bold">
-                        {(template.grading?.columns && template.grading.columns.length > 0
-                          ? template.grading.columns
-                          : ['Subject', 'Max Marks', 'Marks Obt.', 'Grade']
-                        ).map((colName, cIdx) => {
-                          if (cIdx === 0) {
-                            return <td key={cIdx} className="border border-slate-400 p-2 text-right">TOTAL</td>;
-                          }
-                          const lower = colName.toLowerCase();
-                          if (lower.includes('grade')) {
-                            return <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: template.themeColor }}>A1</td>;
-                          }
-                          if (lower.includes('max')) {
-                            return <td key={cIdx} className="border border-slate-400 p-2 text-center">500</td>;
-                          }
-                          return (
-                            <td key={cIdx} className="border border-slate-400 p-2 text-center text-primary-700" style={{ color: template.themeColor }}>
-                              {lower.includes('/20') ? '85' : lower.includes('/50') ? '215' : '435'}
-                            </td>
-                          );
-                        })}
-                      </tr>
+                      )}
+                    </tbody>
+                  </table>
+
+                  <div className="mt-6 flex justify-between items-center p-4 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl font-sans print:bg-white print:border-slate-300">
+                    <div className="flex items-center gap-6">
+                      <div>
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Total Marks:</span>
+                        <p className="text-lg font-black text-slate-900 dark:text-white">435 / 500</p>
+                      </div>
+                      <div className="border-l border-slate-300 dark:border-slate-600 pl-6">
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Grade:</span>
+                        <p className="text-lg font-black" style={{ color: template.themeColor }}>A2</p>
+                      </div>
+                    </div>
+                    {template.grading.showPercentage && (
+                      <div className="text-right">
+                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Percentage:</span>
+                        <p className="text-2xl font-black" style={{ color: template.themeColor }}>87.0%</p>
+                      </div>
                     )}
-                  </tbody>
-                </table>
-                
-                <div className="mt-6 flex justify-between items-center p-4 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-xl font-sans print:bg-white print:border-slate-300">
-                  <div className="flex items-center gap-6">
-                    <div>
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Total Marks:</span>
-                      <p className="text-lg font-black text-slate-900 dark:text-white">435 / 500</p>
-                    </div>
-                    <div className="border-l border-slate-300 dark:border-slate-600 pl-6">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Grade:</span>
-                      <p className="text-lg font-black" style={{ color: template.themeColor }}>A2</p>
-                    </div>
-                  </div>
-                  {template.grading.showPercentage && (
-                    <div className="text-right">
-                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase">Percentage:</span>
-                      <p className="text-2xl font-black" style={{ color: template.themeColor }}>87.0%</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Remarks Area */}
-              {template.footer.remarks && (
-                <div className="px-10 mt-8">
-                  <div className="border-2 border-slate-300 dark:border-slate-600 p-4 rounded-xl min-h-[80px]">
-                    <span className="font-bold text-sm text-slate-700 dark:text-slate-200 block mb-1">Class Teacher's Remarks:</span>
-                    <span className="text-sm font-medium italic text-slate-500 dark:text-slate-400">John has shown excellent progress in mathematics. Keep up the good work!</span>
                   </div>
                 </div>
-              )}
 
-              {/* Footer Section */}
-              <div className="px-10 pt-16 pb-8 mt-auto flex flex-col font-sans">
-                
-                {/* Signatures */}
-                <div className="flex justify-between w-full mb-8">
-                  {template.footer.signatures.map((sig, index) => (
-                    <div key={index} className="flex flex-col items-center">
-                      <div className="w-32 border-b-2 border-slate-900 mb-2"></div>
-                      <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase">{sig}</span>
+                {/* Remarks Area */}
+                {template.footer.remarks && (
+                  <div className="px-10 mt-8">
+                    <div className="border-2 border-slate-300 dark:border-slate-600 p-4 rounded-xl min-h-[80px]">
+                      <span className="font-bold text-sm text-slate-700 dark:text-slate-200 block mb-1">Class Teacher's Remarks:</span>
+                      <span className="text-sm font-medium italic text-slate-500 dark:text-slate-400">John has shown excellent progress in mathematics. Keep up the good work!</span>
                     </div>
-                  ))}
-                </div>
-
-                {/* Grading Scale */}
-                {template.footer.gradingScaleText && (
-                  <div className="border-t border-slate-300 dark:border-slate-600 pt-4 text-center">
-                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block mb-1">Grading Scale</span>
-                    <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                      {template.footer.gradingScaleText}
-                    </p>
                   </div>
                 )}
 
-              </div>
+                {/* Footer Section */}
+                <div className="px-10 pt-16 pb-8 mt-auto flex flex-col font-sans">
 
-            </div>
+                  {/* Signatures */}
+                  <div className="flex justify-between w-full mb-8">
+                    {template.footer.signatures.map((sig, index) => (
+                      <div key={index} className="flex flex-col items-center">
+                        <div className="w-32 border-b-2 border-slate-900 mb-2"></div>
+                        <span className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase">{sig}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Grading Scale */}
+                  {template.footer.gradingScaleText && (
+                    <div className="border-t border-slate-300 dark:border-slate-600 pt-4 text-center">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block mb-1">Grading Scale</span>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                        {template.footer.gradingScaleText}
+                      </p>
+                    </div>
+                  )}
+
+                </div>
+
+              </div>
             )}
           </div>
         </div>
