@@ -32,6 +32,12 @@ export const singleGradeParamsSchema = {
   })
 };
 
+export const clearGradesParamsSchema = {
+  params: z.object({
+    assessmentId: z.string({ required_error: 'Assessment ID is required' }).regex(REGEX.UUID, 'Invalid assessment ID format')
+  })
+};
+
 export const listGradesSchema = {
   params: z.object({
     assessmentId: z.string({ required_error: 'Assessment ID is required' }).regex(REGEX.UUID, 'Invalid assessment ID format')

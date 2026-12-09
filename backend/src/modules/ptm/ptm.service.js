@@ -201,7 +201,6 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const filterOptions = {
     teacherId,
     classId: targetClassId,
-    classIds: targetClassIds,
     sectionId: targetSectionId,
     tab: query.tab,
     date: query.date,

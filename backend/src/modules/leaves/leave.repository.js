@@ -502,7 +502,7 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
       where: { schoolId, staffId: staffProfile.id },
       select: {
         section: {
-          select: { id: true, name: true, class: { select: { name: true } } }
+          select: { id: true, name: true, classId: true, class: { select: { name: true } } }
         }
       },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
@@ -511,7 +511,12 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
       const sec = l.section;
       if (sec && !sectionIdSet.has(sec.id)) {
         sectionIdSet.add(sec.id);
-        labelMap.set(sec.id, sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name);
+        labelMap.set(sec.id, {
+          id: sec.id,
+          classId: sec.classId,
+          sectionId: sec.id,
+          name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+        });
       }
     }
   }
@@ -520,12 +525,17 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
   if (sectionIdSet.size === 0 && tx.section?.findMany) {
     const legacySections = await tx.section.findMany({
       where: { schoolId, classTeacherId: staffProfile.id },
-      select: { id: true, name: true, class: { select: { name: true } } }
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } }
     });
     for (const sec of legacySections) {
       if (!sectionIdSet.has(sec.id)) {
         sectionIdSet.add(sec.id);
-        labelMap.set(sec.id, sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name);
+        labelMap.set(sec.id, {
+          id: sec.id,
+          classId: sec.classId,
+          sectionId: sec.id,
+          name: sec.class?.name ? `${sec.class.name} - ${sec.name}` : sec.name
+        });
       }
     }
   }
@@ -542,7 +552,7 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
     if (sectionIdSet.has(unitId) || classIdSet.has(unitId)) continue;
     const section = await tx.section.findFirst({
       where: { id: unitId, schoolId },
-      select: { id: true, name: true, class: { select: { name: true } } }
+      select: { id: true, name: true, classId: true, class: { select: { name: true } } }
     });
     if (section) {
       sectionIdSet.add(section.id);
@@ -557,7 +567,7 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
       });
       if (cls && !cls._count?.sections) {
         classIdSet.add(cls.id);
-        labelMap.set(cls.id, cls.name);
+        labelMap.set(cls.id, { id: cls.id, classId: cls.id, sectionId: null, name: cls.name });
       }
     }
   }
@@ -570,13 +580,13 @@ export async function findClassTeacherScope(schoolId, staffProfile, tx = prisma)
   for (const c of headed) {
     if (!classIdSet.has(c.id)) {
       classIdSet.add(c.id);
-      labelMap.set(c.id, c.name);
+      labelMap.set(c.id, { id: c.id, classId: c.id, sectionId: null, name: c.name });
     }
   }
 
   scope.sectionIds = Array.from(sectionIdSet);
   scope.classIds = Array.from(classIdSet);
-  scope.labels = Array.from(labelMap.entries()).map(([id, name]) => ({ id, name }));
+  scope.labels = Array.from(labelMap.values());
   return scope;
 }
 

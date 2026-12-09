@@ -14,6 +14,10 @@ vi.mock('../../database/prisma.client.js', () => ({
   }
 }));
 
+vi.mock('../../utils/access-scope.js', () => ({
+  hasAdminPanelScope: vi.fn(() => false)
+}));
+
 vi.mock('./class.repository.js', () => ({
   formatSectionTeachers: (sec) => ({
     ...sec,

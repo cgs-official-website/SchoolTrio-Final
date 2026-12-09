@@ -2156,6 +2156,7 @@ export default function StaffAssignment() {
                   const assignedClassIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
                     ? Array.from(new Set(member.assignedSectionIds.filter(Boolean)))
                     : (member.assignedClassId ? [member.assignedClassId] : []);
+                  const isAssigned = assignedClassIds.length > 0;
 
                   return (
                     <tr key={member.id} className="hover:bg-slate-50/50 transition-colors">

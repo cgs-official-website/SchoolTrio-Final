@@ -438,7 +438,7 @@ async function findClassLevelTeachers(schoolId, classes = []) {
     select: { id: true, name: true, status: true, customData: true }
   });
 
-  for (const st of staff) {
+  for (const st of (staff || [])) {
     if (st.status && String(st.status).toLowerCase() === 'inactive') continue;
     const classId = st.customData?.assignments?.assignedClassId;
     if (!classId) continue;

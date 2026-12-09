@@ -121,3 +121,25 @@ export async function deleteGrade(req, res, next) {
     return next(error);
   }
 }
+
+/**
+ * Clears/deletes all recorded student grades for an assessment.
+ * DELETE /api/v1/assessments/:assessmentId/grades
+ */
+export async function clearGrades(req, res, next) {
+  try {
+    const schoolId = req.tenant.schoolId;
+    const { assessmentId } = req.params;
+    const actor = req.user || req.auth;
+
+    const result = await assessmentGradeService.clearAssessmentGrades(
+      schoolId,
+      assessmentId,
+      actor
+    );
+
+    return ApiResponse.success(res, result, 'All assessment marks cleared successfully');
+  } catch (error) {
+    return next(error);
+  }
+}

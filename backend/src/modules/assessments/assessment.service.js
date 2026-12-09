@@ -21,6 +21,34 @@ import {
  * including class-based teacher authorization, deletion safety, and audit tracking.
  */
 
+function withCreatorMeta(assessment) {
+  if (!assessment) return assessment;
+  const createdByName =
+    assessment.createdBy?.staffProfile?.name ||
+    assessment.createdBy?.email ||
+    null;
+  return { ...assessment, createdByName };
+}
+
+async function logAssessmentAudit(schoolId, actor, actionPerformed, entityId, modifiedFields) {
+  try {
+    const userId = actor ? (actor.id || actor.userId) : null;
+    const userName = actor?.staffProfile?.name || actor?.email || null;
+    if (!userId && !userName) return;
+    await createAuditLog({
+      schoolId,
+      entityType: 'Assessment',
+      entityId,
+      actionPerformed,
+      userName: userName || 'System',
+      userRole: actor?.systemRole || actor?.role || null,
+      modifiedFields
+    });
+  } catch (auditErr) {
+    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment audit log', error: auditErr.message });
+  }
+}
+
 /**
  * Helper to get assigned subject IDs for a teacher profile.
  */
@@ -217,7 +245,7 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
   const pagination = buildPaginationMetadata(result.total, paginationParams.page, paginationParams.limit);
 
   const items = result.items.map((a) => ({
-    ...a,
+    ...withCreatorMeta(a),
     access: scope
       ? getAssessmentAccess(scope, a)
       : { canEdit: !isStudentOrParent, isClassTeacher: false, canView: true }
@@ -264,7 +292,7 @@ export async function getAssessmentById(schoolId, id, actor = null) {
     }
   }
 
-  return assessment;
+  return withCreatorMeta(assessment);
 }
 
 /**
@@ -322,6 +350,7 @@ export async function createAssessment(schoolId, data, actor = null) {
   }
 
   // 5. Create Assessment
+  const createdById = actor ? (actor.id || actor.userId || null) : null;
   const assessment = await assessmentRepository.createAssessment(schoolId, {
     title: data.title.trim(),
     classId: data.classId,
@@ -330,33 +359,20 @@ export async function createAssessment(schoolId, data, actor = null) {
     passingMarks: data.passingMarks !== undefined ? data.passingMarks : null,
     date: data.date || null,
     examId: data.examId || null,
-    subjectId: data.subjectId || null
+    subjectId: data.subjectId || null,
+    createdById
   });
 
   // 6. Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'CREATE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: assessment.id,
-        details: {
-          title: assessment.title,
-          classId: assessment.classId,
-          totalMarks: assessment.totalMarks,
-          examId: assessment.examId,
-          subjectId: assessment.subjectId
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment creation audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'CREATE_ASSESSMENT', assessment.id, {
+    title: assessment.title,
+    classId: assessment.classId,
+    totalMarks: assessment.totalMarks,
+    examId: assessment.examId,
+    subjectId: assessment.subjectId
+  });
 
-  return assessment;
+  return withCreatorMeta(assessment);
 }
 
 /**
@@ -436,26 +452,12 @@ export async function updateAssessment(schoolId, id, data, actor = null) {
   const updatedAssessment = await assessmentRepository.updateAssessment(schoolId, id, updatePayload);
 
   // Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'UPDATE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: updatedAssessment.id,
-        details: {
-          updatedFields: Object.keys(updatePayload),
-          title: updatedAssessment.title
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment update audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'UPDATE_ASSESSMENT', updatedAssessment.id, {
+    updatedFields: Object.keys(updatePayload),
+    title: updatedAssessment.title
+  });
 
-  return updatedAssessment;
+  return withCreatorMeta(updatedAssessment);
 }
 
 /**
@@ -490,25 +492,11 @@ export async function deleteAssessment(schoolId, id, actor = null) {
   await assessmentRepository.deleteAssessment(schoolId, id);
 
   // Non-blocking Audit Logging
-  try {
-    const userId = actor ? actor.id || actor.userId : null;
-    if (userId) {
-      await createAuditLog({
-        schoolId,
-        userId,
-        action: 'DELETE_ASSESSMENT',
-        resource: 'Assessment',
-        resourceId: id,
-        details: {
-          title: existing.title,
-          classId: existing.classId,
-          totalMarks: existing.totalMarks
-        }
-      });
-    }
-  } catch (auditErr) {
-    logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record assessment deletion audit log', error: auditErr.message });
-  }
+  await logAssessmentAudit(schoolId, actor, 'DELETE_ASSESSMENT', id, {
+    title: existing.title,
+    classId: existing.classId,
+    totalMarks: existing.totalMarks
+  });
 
   return {
     message: 'Assessment deleted successfully',
