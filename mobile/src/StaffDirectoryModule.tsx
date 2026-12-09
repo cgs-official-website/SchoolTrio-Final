@@ -14,11 +14,13 @@ import {
   Dimensions,
   KeyboardAvoidingView,
   FlatList,
+  Share,
 } from 'react-native';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import * as XLSX from 'xlsx';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { KeyboardAwareFormScrollView } from './KeyboardAwareFormScrollView';
+import { adminApi } from './adminApi';
 
 // Try importing Firestore from react-native-firebase
 let db: any = null;
@@ -195,6 +197,7 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
   setStaffList,
   classesList = [],
   schoolId,
+  onRefresh,
   showToast,
   addSubDocument,
   updateSubDocument,
@@ -345,31 +348,51 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
     }
   };
 
-  // Handle Delete Staff Member
+  // Handle Delete Staff Member (REST API)
   const confirmDeleteStaff = async () => {
     if (!staffToDelete) return;
     try {
-      const targetSchool = schoolId || 'school1';
-      if (db) {
-        try {
-          await db.collection('schools').doc(targetSchool).collection('teachers').doc(staffToDelete.id).delete();
-          if (targetSchool === 'school1') {
-            try {
-              await db.collection('schools').doc('SchoolS001').collection('teachers').doc(staffToDelete.id).delete();
-            } catch (e) {}
-          }
-        } catch (e) {}
-      } else if (deleteSubDocument) {
-        await deleteSubDocument(targetSchool, 'teachers', staffToDelete.id);
-      }
+      await adminApi.deleteStaff(staffToDelete.id);
       setLocalStaffList(prev => prev.filter(s => s.id !== staffToDelete.id));
       if (setStaffList) {
         setStaffList(prev => prev.filter(s => s.id !== staffToDelete.id));
       }
       showToast(`Removed staff member: ${staffToDelete.name}`);
       setStaffToDelete(null);
+      if (onRefresh) onRefresh();
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Failed to delete staff member.');
+    }
+  };
+
+  // Handle Toggle Active/Inactive Status (REST API)
+  const handleToggleStaffStatus = async (st: StaffItem) => {
+    const isInactive = (st.status || 'Active').toLowerCase() === 'inactive';
+    const nextStatus = isInactive ? 'Active' : 'Inactive';
+    try {
+      setLocalStaffList(prev => prev.map(s => (s.id === st.id ? { ...s, status: nextStatus } : s)));
+      if (setStaffList) {
+        setStaffList(prev => prev.map(s => (s.id === st.id ? { ...s, status: nextStatus } : s)));
+      }
+      await adminApi.updateStaff(st.id, { status: nextStatus });
+      showToast(`${st.name} marked as ${nextStatus}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update status');
+      if (onRefresh) onRefresh();
+    }
+  };
+
+  // Handle Share Registration Link
+  const handleShareRegistrationLink = async () => {
+    const link = `https://school-trio-final-frontend.vercel.app/register/teacher/${schoolId || 'school1'}`;
+    try {
+      await Share.share({
+        title: 'Teacher Registration Link',
+        message: `Register as a Teacher on Zuna School Portal:\n${link}`,
+        url: link,
+      });
+    } catch (_) {
+      showToast(link);
     }
   };
 
@@ -385,8 +408,17 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
           <Text style={styles.headerSubtitle}>Manage your teachers, upload documents, and assign classes.</Text>
         </View>
 
-        {/* Top Action Buttons (Export, + Add Staff, Bulk Import) */}
-        <View style={styles.actionRow}>
+        {/* Top Action Buttons (Registration Link, Export, + Add Staff, Bulk Import) */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.actionRow, { paddingBottom: 4 }]}>
+          {/* Registration Link Button */}
+          <TouchableOpacity
+            style={[styles.outlineActionBtn, { borderColor: '#A7F3D0', backgroundColor: '#ECFDF5' }]}
+            onPress={handleShareRegistrationLink}
+            activeOpacity={0.7}>
+            <IconComp name="link-outline" size={15} color="#059669" />
+            <Text style={[styles.outlineActionBtnText, { color: '#059669' }]}>Registration Link</Text>
+          </TouchableOpacity>
+
           {/* Export Button (Outline with Download icon) */}
           <TouchableOpacity style={styles.outlineActionBtn} onPress={handleExportStaff} activeOpacity={0.7}>
             <IconComp name="download-outline" size={15} color="#475569" />
@@ -404,7 +436,7 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
             <IconComp name="cloud-upload-outline" size={15} color="#FFFFFF" />
             <Text style={styles.solidPurpleActionBtnText}>Bulk Import</Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
 
         {/* 6 Metric Cards Row (Screenshot 1 Matching) */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.metricsScrollContainer}>
@@ -631,13 +663,31 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.actionIconBtn}
-                        onPress={() => setSelectedStaffForEdit(st)}>
-                        <IconComp name="create-outline" size={18} color="#3B82F6" />
+                        onPress={() => handleToggleStaffStatus(st)}>
+                        <IconComp
+                          name={isInactive ? 'person-add-outline' : 'person-remove-outline'}
+                          size={17}
+                          color={isInactive ? '#059669' : '#D97706'}
+                        />
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.actionIconBtn}
                         onPress={() => setStaffToDelete(st)}>
                         <IconComp name="trash-outline" size={18} color="#EF4444" />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          backgroundColor: '#FFFFFF',
+                        }}
+                        onPress={() => setSelectedStaffForEdit(st)}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
+                          {String(st.staffType || '').toLowerCase().includes('non') ? 'Edit' : 'Assign'}
+                        </Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -669,7 +719,11 @@ export const StaffDirectoryScreen: React.FC<StaffDirectoryScreenProps> = ({
                       ))}
                     </View>
                   ) : (
-                    <Text style={styles.unassignedText}>No class or subject assigned</Text>
+                    <View style={[styles.assignmentsRow, { marginTop: 2 }]}>
+                      <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: '#64748B' }}>UNASSIGNED</Text>
+                      </View>
+                    </View>
                   )}
                 </View>
               );
@@ -1203,30 +1257,31 @@ export const AddStaffModal: React.FC<AddStaffModalProps> = ({
         staffData.photoUrl = uploadedFiles.photo[0].uri || '';
       }
 
-      const targetSchool = schoolId || 'school1';
-      let docId = editStaff?.id || `staff_${Date.now()}`;
-      staffData.id = docId;
+      const apiPayload: any = {
+        name: fullName,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        email: email.trim(),
+        phone: mobileNumber.trim() || undefined,
+        staffId: staffId.trim() || undefined,
+        employeeId: staffId.trim() || undefined,
+        designation: primaryRole,
+        role: primaryRole,
+        staffType: isTeaching ? 'teaching' : 'non-teaching',
+        gender,
+        status: editStaff?.status || 'Active',
+        assignedClassId: assignedClassId || null,
+        customData: staffData,
+      };
 
-      if (db) {
-        try {
-          await db.collection('schools').doc(targetSchool).collection('teachers').doc(docId).set(staffData, { merge: true });
-          if (targetSchool === 'school1') {
-            try {
-              await db.collection('schools').doc('SchoolS001').collection('teachers').doc(docId).set(staffData, { merge: true });
-            } catch (e) {}
-          }
-        } catch (fbErr) {
-          console.warn('Direct Firestore staff write err:', fbErr);
-        }
+      let savedId = editStaff?.id || '';
+      if (editStaff && editStaff.id) {
+        await adminApi.updateStaff(editStaff.id, apiPayload);
+      } else {
+        const res: any = await adminApi.createStaff(apiPayload);
+        savedId = res?.data?.id || res?.id || `staff_${Date.now()}`;
       }
-
-      if (editStaff && editStaff.id && updateSubDocument) {
-        await updateSubDocument(targetSchool, 'teachers', editStaff.id, staffData);
-      } else if (addSubDocument) {
-        const newId = await addSubDocument(targetSchool, 'teachers', staffData);
-        if (newId) docId = newId;
-      }
-      staffData.id = docId;
+      staffData.id = savedId || `staff_${Date.now()}`;
       onStaffAdded(staffData);
     } catch (err: any) {
       console.warn('Save staff error:', err);
@@ -2445,7 +2500,22 @@ export const BulkImportStaffModal: React.FC<BulkImportStaffModalProps> = ({
           createdAt: new Date().toISOString(),
         };
 
-        await addSubDocument(schoolId, 'teachers', staffDoc);
+        const created: any = await adminApi.createStaff({
+          name: staffDoc.name,
+          firstName: staffDoc.firstName,
+          lastName: staffDoc.lastName,
+          email: staffDoc.email,
+          phone: staffDoc.mobileNumber || undefined,
+          staffId: staffDoc.staffId || undefined,
+          designation: staffDoc.role || 'Staffs',
+          staffType: staffDoc.staff_type || 'teaching',
+          gender: staffDoc.gender || 'Male',
+          status: 'Active',
+          customData: staffDoc,
+        });
+        if (created?.data?.id || created?.id) {
+          staffDoc.id = created?.data?.id || created?.id;
+        }
         successCount++;
       }
 
