@@ -30,6 +30,21 @@ function withCreatorMeta(assessment) {
   return { ...assessment, createdByName };
 }
 
+const withClassTeacherEdit = (access) => ({
+  ...access,
+  canEdit: Boolean(access.canEdit || access.isClassTeacher)
+});
+
+const isAssessmentCreator = (assessment, actor) => {
+  const uid = actor ? (actor.id || actor.userId) : null;
+  return Boolean(uid && assessment?.createdById === uid);
+};
+
+const canDeleteAssessment = (assessment, actor) =>
+  assessment?.createdById
+    ? isAssessmentCreator(assessment, actor)
+    : !isTeacherActor(actor);
+
 async function logAssessmentAudit(schoolId, actor, actionPerformed, entityId, modifiedFields) {
   try {
     const userId = actor ? (actor.id || actor.userId) : null;
@@ -112,8 +127,9 @@ async function authorizeTeacherEdit(schoolId, { classId, sectionId = null, subje
   if (!isTeacherActor(actor)) return;
   const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
   if (!scope) throw new ForbiddenError('Staff profile not found for authenticated teacher');
-  if (!getAssessmentAccess(scope, { classId, sectionId, subjectId }).canEdit) {
-    throw new ForbiddenError('You can only manage assessments for the classes and subjects you teach. Class teachers have read-only access to other subjects.');
+  const access = getAssessmentAccess(scope, { classId, sectionId, subjectId });
+  if (!access.canEdit && !access.isClassTeacher) {
+    throw new ForbiddenError('You can only manage assessments for the classes and subjects you teach or lead.');
   }
 }
 
@@ -246,9 +262,12 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
 
   const items = result.items.map((a) => ({
     ...withCreatorMeta(a),
-    access: scope
-      ? getAssessmentAccess(scope, a)
-      : { canEdit: !isStudentOrParent, isClassTeacher: false, canView: true }
+    access: {
+      ...(scope
+        ? withClassTeacherEdit(getAssessmentAccess(scope, a))
+        : { canEdit: !isStudentOrParent, isClassTeacher: false, canView: true }),
+      canDelete: !isStudentOrParent && canDeleteAssessment(a, actor)
+    }
   }));
   return { assessments: items, pagination };
 
@@ -481,6 +500,10 @@ export async function deleteAssessment(schoolId, id, actor = null) {
 
   // Authorize teacher access
   await authorizeTeacherEdit(schoolId, existing, actor);
+
+  if (!canDeleteAssessment(existing, actor)) {
+    throw new ForbiddenError('Only the person who created this assessment can delete it.');
+  }
   // Safety check: ensure no student grades are recorded
   const gradesCount = await assessmentRepository.countAssessmentGrades(schoolId, id);
   if (gradesCount > 0) {
@@ -548,8 +571,8 @@ export async function getMyAssessmentScope(schoolId, actor = null) {
         const teaching = scope.teachingUnits.filter((u) => matches(u, c.id, sectionId));
         if (!headed && teaching.length === 0) continue;
         isClassTeacher = headed;
-        canEnterMarks = teaching.length > 0;
-        teachingSubjectIds = teaching.some((u) => !u.subjectId)
+        canEnterMarks = headed || teaching.length > 0;
+        teachingSubjectIds = headed || teaching.some((u) => !u.subjectId)
           ? null
           : [...new Set(teaching.map((u) => u.subjectId))];
       }

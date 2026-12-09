@@ -553,7 +553,7 @@ const confirmDeleteAssessment = async () => {
           userProfile?.fullName ||
           userProfile?.email ||
           null,
-        access: { canEdit: true, isClassTeacher, canView: true }
+        access: { canEdit: true, canDelete: true, isClassTeacher, canView: true }
       };
 
       setAssessments(prev => [withAccess, ...prev]);
@@ -933,8 +933,7 @@ const confirmDeleteAssessment = async () => {
                 {availableUnits.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.className}{u.sectionName ? ` - ${u.sectionName}` : ''}
-                    {u.isClassTeacher ? ' (Class Teacher)' : ''}
-                    {u.canEnterMarks ? ' (Subject Teacher)' : ''}
+                    {u.isClassTeacher ? ' (Class Teacher)' : u.canEnterMarks ? ' (Subject Teacher)' : ''}
                   </option>
                 ))}
               </select>
@@ -998,12 +997,12 @@ const confirmDeleteAssessment = async () => {
                 const hasMarks = (assessment._count?.assessmentGrades || 0) > 0;
                 const examLocked = exams.find((e) => e.id === assessment.examId)?.status === 'FINALIZED';
                 const canDeleteThis = hasDeletePermission
-                  && Boolean(assessment.access?.canEdit)
+                  && Boolean(assessment.access?.canDelete)
                   && !hasMarks
                   && !examLocked
                   && assessment.status !== 'LOCKED'
                   && assessment.status !== 'SUBMITTED';
-                const showDeleteControl = hasDeletePermission && Boolean(assessment.access?.canEdit);
+                const showDeleteControl = hasDeletePermission && Boolean(assessment.access?.canDelete);
                 const deleteDisabledReason = hasMarks
                   ? 'Cannot delete: marks already entered'
                   : (examLocked || assessment.status === 'LOCKED')
@@ -1080,7 +1079,6 @@ const confirmDeleteAssessment = async () => {
                 const canEditMarks = Boolean(activeAssessment.access?.canEdit) && hasEditPermission;
                 const isSubmitted = activeAssessment.status === 'SUBMITTED';
                 const marksReadOnly = isLocked || notYetOpen || !canEditMarks || (isSubmitted && !editingSubmitted);
-                const isViewOnlyClassTeacher = !canEditMarks && Boolean(activeAssessment.access?.isClassTeacher);
 
                 return (
                   <>
@@ -1095,13 +1093,6 @@ const confirmDeleteAssessment = async () => {
                       <div className="bg-sky-50 dark:bg-sky-950/40 border-b border-sky-200 dark:border-sky-900 px-6 py-2.5 flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-300">
                         <Lock size={15} className="shrink-0 text-sky-600" />
                         <span>Mark entry opens on {String(activeAssessment.date).slice(0, 10)}. You can enter marks on or after this date.</span>
-                      </div>
-                    )}
-
-                    {!isLocked && isViewOnlyClassTeacher && (
-                      <div className="bg-sky-50 dark:bg-sky-950/40 border-b border-sky-200 dark:border-sky-900 px-6 py-2.5 flex items-center gap-2 text-xs font-semibold text-sky-800 dark:text-sky-300">
-                        <BookOpen size={15} className="shrink-0 text-sky-600" />
-                        <span>Class Teacher Overview: Marks for this subject are entered by the assigned subject teacher ({activeAssessment.subject?.name || 'Subject Teacher'}). You can review student marks in read-only mode.</span>
                       </div>
                     )}
 
@@ -1185,12 +1176,6 @@ const confirmDeleteAssessment = async () => {
                               </span>
                             )
                           )}
-                        </div>
-                      ) : !isLocked && isViewOnlyClassTeacher ? (
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs px-3 py-1.5 rounded-xl font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                            Read-Only (Class Teacher)
-                          </span>
                         </div>
                       ) : null}
                     </div>
