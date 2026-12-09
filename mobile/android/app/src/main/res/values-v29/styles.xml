@@ -1,0 +1,12 @@
+<resources>
+
+    <!-- Base application theme (API 29+: explicitly disable Android/MIUI Force Dark so custom Light & Dark themes render cleanly). -->
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:windowSplashScreenBackground">#a66f9e</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+
+</resources>

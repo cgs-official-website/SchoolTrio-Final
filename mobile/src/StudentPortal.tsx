@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, forwardRef, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, forwardRef, useRef } from 'react';
 import {
   View,
   Text,
@@ -15,25 +15,52 @@ import {
   Dimensions,
   KeyboardAvoidingView,
   Keyboard,
+  BackHandler,
   NativeModules,
+  DeviceEventEmitter,
+  PermissionsAndroid,
   Linking,
+  AppState,
+  RefreshControl,
+  StatusBar,
+  Switch,
+  Appearance,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+const StudentThemeContext = React.createContext<{ isDark: boolean }>({ isDark: false });
+
+const AppStatusBar: React.ComponentType<any> = StatusBar as any;
 import Ionicons from 'react-native-vector-icons/Ionicons';
-import { KeyboardAwareFormScrollView } from './KeyboardAwareFormScrollView';
+import { KeyboardAwareFormScrollView, KeyboardSafeView, useAndroidKeyboardOverlap } from './KeyboardAwareFormScrollView';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiFetch, toArr, BASE_URL, MARK_CUBAN_SIGNATURE_DATA_URI } from './api';
+import {
+  buildInvoicePdfString,
+  buildLedgerPdfString,
+  getInvoiceConcession,
+  getInvoiceBalance,
+} from './utils/feeInvoicePdf';
+import MarqueeText from './MarqueeText';
+import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
+import { useGlobalNotifications, sendTestGlobalNotification, NotificationNavTarget } from './GlobalNotificationManager';
+import {
+  ProfileAvatar,
+  loadSavedAvatar,
+  pickAndPersistAvatar,
+  removeAvatarLocally,
+  normalizeAvatarUri,
+} from './ProfileAvatar';
+
+const isUuidSP = (v: any): boolean =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const mapChatMessageRow = (m: any) => ({
+  ...m,
+  sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
+  time: m?.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+});
 
 const { ZunaFilePicker } = NativeModules;
-
-// Firebase Native Integrations
-let db: any = null;
-let auth: any = null;
-try {
-  const { getFirestore } = require('@react-native-firebase/firestore');
-  const { getAuth } = require('@react-native-firebase/auth');
-  db = getFirestore();
-  auth = getAuth();
-} catch (e) {
-  console.warn('Firebase native modules not loaded in StudentPortal:', e);
-}
 
 // Icon Helper Component
 const IconComp = ({ name, size = 20, color = '#64748B', style }: { name: string; size?: number; color?: string; style?: any }) => {
@@ -78,13 +105,14 @@ const SearchInputBox = ({
   onClear,
 }: any) => {
   const [isFocused, setIsFocused] = useState(false);
+  const { isDark } = React.useContext(StudentThemeContext);
   return (
     <View style={[wrapperStyle, isFocused && { borderColor: '#B07FA8', borderWidth: 1.5 }]}>
       <IconComp name="search-outline" size={16} color={isFocused ? '#B07FA8' : '#94A3B8'} />
       <RNTextInput
-        style={[{ flex: 1, fontSize: 13, color: '#0F172A', paddingVertical: 4, paddingHorizontal: 6 }, style]}
+        style={[{ flex: 1, fontSize: 13, color: isDark ? '#F8FAFC' : '#0F172A', paddingVertical: 4, paddingHorizontal: 6 }, style]}
         placeholder={placeholder}
-        placeholderTextColor="#94A3B8"
+        placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
         value={value}
         onChangeText={onChangeText}
         onFocus={() => setIsFocused(true)}
@@ -126,35 +154,39 @@ const ModuleHeaderCard = ({
   subtitle?: string;
   badgeText?: string;
   rightAction?: { label: string; icon?: string; onPress: () => void };
-}) => (
-  <View style={styles.moduleHeroHeaderCard}>
-    <View style={styles.headerCardTopRow}>
-      <View style={styles.headerCardTitleWrapper}>
-        {icon ? <IconComp name={icon} size={22} color="#FFFFFF" style={styles.headerCardIcon} /> : null}
-        <Text style={styles.moduleHeroTitle} numberOfLines={2}>
-          {title}
-        </Text>
-      </View>
-
-      {badgeText ? (
-        <View style={styles.headerCardBadge}>
-          <Text style={styles.headerCardBadgeText}>{badgeText}</Text>
+}) => {
+  const { isDark } = React.useContext(StudentThemeContext);
+  const styles = isDark ? darkStyles : lightStyles;
+  return (
+    <View style={styles.moduleHeroHeaderCard}>
+      <View style={styles.headerCardTopRow}>
+        <View style={styles.headerCardTitleWrapper}>
+          {icon ? <IconComp name={icon} size={22} color="#FFFFFF" style={styles.headerCardIcon} /> : null}
+          <Text style={styles.moduleHeroTitle} numberOfLines={2}>
+            {title}
+          </Text>
         </View>
-      ) : rightAction ? (
-        <TouchableOpacity
-          style={styles.headerCardPrimaryBtn}
-          onPress={rightAction.onPress}
-          activeOpacity={0.8}>
-          {rightAction.icon && <IconComp name={rightAction.icon} size={14} color="#B07FA8" style={{ marginRight: 6 }} />}
-          <Text style={styles.headerCardPrimaryBtnText}>{rightAction.label}</Text>
-        </TouchableOpacity>
+
+        {badgeText ? (
+          <View style={styles.headerCardBadge}>
+            <Text style={styles.headerCardBadgeText}>{badgeText}</Text>
+          </View>
+        ) : rightAction ? (
+          <TouchableOpacity
+            style={styles.headerCardPrimaryBtn}
+            onPress={rightAction.onPress}
+            activeOpacity={0.8}>
+            {rightAction.icon && <IconComp name={rightAction.icon} size={14} color="#B07FA8" style={{ marginRight: 6 }} />}
+            <Text style={styles.headerCardPrimaryBtnText}>{rightAction.label}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      {subtitle ? (
+        <Text style={styles.moduleHeroSub}>{subtitle}</Text>
       ) : null}
     </View>
-    {subtitle ? (
-      <Text style={styles.moduleHeroSub}>{subtitle}</Text>
-    ) : null}
-  </View>
-);
+  );
+};
 
 // --- Reusable Professional Pagination Component (Matching Admin Exactly) ---
 interface PaginationProps {
@@ -179,6 +211,8 @@ const getVisiblePages = (current: number, total: number) => {
 };
 
 const PaginationControls = ({ currentPage, totalPages, totalItems, pageSize, onPageChange }: PaginationProps) => {
+  const { isDark } = React.useContext(StudentThemeContext);
+  const styles = isDark ? darkStyles : lightStyles;
   if (totalItems === 0 || totalPages <= 1) return null;
 
   const startItem = (currentPage - 1) * pageSize + 1;
@@ -198,13 +232,13 @@ const PaginationControls = ({ currentPage, totalPages, totalItems, pageSize, onP
           onPress={() => onPageChange(currentPage - 1)}
           disabled={currentPage === 1}
           activeOpacity={0.7}>
-          <IconComp name="chevron-back-outline" size={14} color={currentPage === 1 ? '#CBD5E1' : '#334155'} />
+          <IconComp name="chevron-back-outline" size={14} color={currentPage === 1 ? (isDark ? '#475569' : '#CBD5E1') : (isDark ? '#E2E8F0' : '#334155')} />
         </TouchableOpacity>
 
         {visiblePages.map((p, idx) => {
           if (p === '...') {
             return (
-              <Text key={`dots-${idx}`} style={styles.paginationEllipsisText}>...</Text>
+              <Text key={`dots-${idx}`} style={[styles.paginationEllipsisText, isDark && { color: '#CBD5E1' }]}>...</Text>
             );
           }
           const pageNum = p as number;
@@ -212,10 +246,19 @@ const PaginationControls = ({ currentPage, totalPages, totalItems, pageSize, onP
           return (
             <TouchableOpacity
               key={pageNum}
-              style={[styles.pageSquarePill, isActive && styles.pageSquarePillActive]}
+              style={[
+                styles.pageSquarePill,
+                isDark && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                isActive && styles.pageSquarePillActive,
+              ]}
               onPress={() => onPageChange(pageNum)}
               activeOpacity={0.8}>
-              <Text style={[styles.pageSquareText, isActive && styles.pageSquareTextActive]}>
+              <Text
+                style={[
+                  styles.pageSquareText,
+                  isDark && { color: '#FFFFFF' },
+                  isActive && styles.pageSquareTextActive,
+                ]}>
                 {pageNum}
               </Text>
             </TouchableOpacity>
@@ -227,7 +270,7 @@ const PaginationControls = ({ currentPage, totalPages, totalItems, pageSize, onP
           onPress={() => onPageChange(currentPage + 1)}
           disabled={currentPage === totalPages}
           activeOpacity={0.7}>
-          <IconComp name="chevron-forward-outline" size={14} color={currentPage === totalPages ? '#CBD5E1' : '#334155'} />
+          <IconComp name="chevron-forward-outline" size={14} color={currentPage === totalPages ? (isDark ? '#475569' : '#CBD5E1') : (isDark ? '#E2E8F0' : '#334155')} />
         </TouchableOpacity>
       </View>
     </View>
@@ -252,6 +295,8 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
   onSelectDate,
   onClose,
 }) => {
+  const { isDark } = React.useContext(StudentThemeContext);
+  const styles = isDark ? darkStyles : lightStyles;
   const [viewYear, setViewYear] = useState<number>(new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState<number>(new Date().getMonth());
   const [selectedDay, setSelectedDay] = useState<number>(new Date().getDate());
@@ -361,7 +406,7 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
             style={{
               fontSize: 13,
               fontWeight: isSelected ? '800' : '600',
-              color: isSelected ? '#FFFFFF' : '#0F172A',
+              color: isSelected ? '#FFFFFF' : (isDark ? '#F8FAFC' : '#0F172A'),
             }}>
             {day}
           </Text>
@@ -384,7 +429,7 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <IconComp name="calendar" size={20} color="#B07FA8" />
-              <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F172A' }}>{title}</Text>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: isDark ? '#F8FAFC' : '#0F172A' }}>{title}</Text>
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
               <IconComp name="close-outline" size={20} color="#94A3B8" />
@@ -392,11 +437,11 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
           </View>
 
           {/* Month / Year Navigator Buttons */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#F8FAFC', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, marginBottom: 12 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: isDark ? '#1E293B' : '#F8FAFC', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, marginBottom: 12 }}>
             <TouchableOpacity onPress={handlePrevMonth} style={{ padding: 6 }}>
-              <IconComp name="chevron-back" size={18} color="#0F172A" />
+              <IconComp name="chevron-back" size={18} color={isDark ? '#F8FAFC' : '#0F172A'} />
             </TouchableOpacity>
-            
+
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               {/* Month Selector Button */}
               <TouchableOpacity
@@ -405,9 +450,9 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
                   paddingHorizontal: 8,
                   paddingVertical: 4,
                   borderRadius: 6,
-                  backgroundColor: pickerViewMode === 'month' ? '#faedf7' : 'transparent',
+                  backgroundColor: pickerViewMode === 'month' ? (isDark ? 'rgba(176, 127, 168, 0.25)' : '#faedf7') : 'transparent',
                 }}>
-                <Text style={{ fontSize: 14, fontWeight: '800', color: pickerViewMode === 'month' ? '#B07FA8' : '#0F172A' }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: pickerViewMode === 'month' ? '#B07FA8' : (isDark ? '#F8FAFC' : '#0F172A') }}>
                   {monthNames[viewMonth]} ▾
                 </Text>
               </TouchableOpacity>
@@ -419,16 +464,16 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
                   paddingHorizontal: 8,
                   paddingVertical: 4,
                   borderRadius: 6,
-                  backgroundColor: pickerViewMode === 'year' ? '#faedf7' : 'transparent',
+                  backgroundColor: pickerViewMode === 'year' ? (isDark ? 'rgba(176, 127, 168, 0.25)' : '#faedf7') : 'transparent',
                 }}>
-                <Text style={{ fontSize: 14, fontWeight: '800', color: pickerViewMode === 'year' ? '#B07FA8' : '#0F172A' }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: pickerViewMode === 'year' ? '#B07FA8' : (isDark ? '#F8FAFC' : '#0F172A') }}>
                   {viewYear} ▾
                 </Text>
               </TouchableOpacity>
             </View>
 
             <TouchableOpacity onPress={handleNextMonth} style={{ padding: 6 }}>
-              <IconComp name="chevron-forward" size={18} color="#0F172A" />
+              <IconComp name="chevron-forward" size={18} color={isDark ? '#F8FAFC' : '#0F172A'} />
             </TouchableOpacity>
           </View>
 
@@ -442,14 +487,14 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
                     width: '30%',
                     paddingVertical: 10,
                     borderRadius: 8,
-                    backgroundColor: viewMonth === idx ? '#B07FA8' : '#F1F5F9',
+                    backgroundColor: viewMonth === idx ? '#B07FA8' : (isDark ? '#1E293B' : '#F1F5F9'),
                     alignItems: 'center',
                   }}
                   onPress={() => {
                     setViewMonth(idx);
                     setPickerViewMode('day');
                   }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: viewMonth === idx ? '#FFFFFF' : '#0F172A' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: viewMonth === idx ? '#FFFFFF' : (isDark ? '#F8FAFC' : '#0F172A') }}>
                     {mName.slice(0, 3)}
                   </Text>
                 </TouchableOpacity>
@@ -468,14 +513,14 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
                       width: '30%',
                       paddingVertical: 10,
                       borderRadius: 8,
-                      backgroundColor: viewYear === yr ? '#B07FA8' : '#F1F5F9',
+                      backgroundColor: viewYear === yr ? '#B07FA8' : (isDark ? '#1E293B' : '#F1F5F9'),
                       alignItems: 'center',
                     }}
                     onPress={() => {
                       setViewYear(yr);
                       setPickerViewMode('day');
                     }}>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: viewYear === yr ? '#FFFFFF' : '#0F172A' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: viewYear === yr ? '#FFFFFF' : (isDark ? '#F8FAFC' : '#0F172A') }}>
                       {yr}
                     </Text>
                   </TouchableOpacity>
@@ -497,7 +542,7 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
                       textAlign: 'center',
                       fontSize: 11,
                       fontWeight: '700',
-                      color: i === 0 ? '#EF4444' : '#64748B',
+                      color: i === 0 ? '#EF4444' : (isDark ? '#94A3B8' : '#64748B'),
                     }}>
                     {d}
                   </Text>
@@ -510,12 +555,12 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
           )}
 
           {/* Footer Actions */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
-            <TouchableOpacity onPress={handleSelectToday} style={{ paddingVertical: 6, paddingHorizontal: 14, backgroundColor: '#faedf7', borderRadius: 8 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 10, borderTopWidth: 1, borderTopColor: isDark ? '#334155' : '#F1F5F9' }}>
+            <TouchableOpacity onPress={handleSelectToday} style={{ paddingVertical: 6, paddingHorizontal: 14, backgroundColor: isDark ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', borderRadius: 8 }}>
               <Text style={{ fontSize: 12, fontWeight: '700', color: '#B07FA8' }}>Today</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={onClose} style={{ paddingVertical: 6, paddingHorizontal: 14 }}>
-              <Text style={{ fontSize: 12, fontWeight: '600', color: '#64748B' }}>Cancel</Text>
+              <Text style={{ fontSize: 12, fontWeight: '600', color: isDark ? '#94A3B8' : '#64748B' }}>Cancel</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -533,6 +578,7 @@ type AllModuleType =
   | 'My Children'
   | 'Performance'
   | 'PTM Meetings'
+  | 'Library'
   | 'Noticeboard'
   | 'Calendar'
   | 'Canteen'
@@ -541,35 +587,168 @@ type AllModuleType =
   | 'Leave Requests'
   | 'Timetable'
   | 'Resources'
-  | 'Transport';
+  | 'Transport'
+  | 'Settings';
 
 interface StudentPortalProps {
+  currentUser?: any;
   userEmail?: string;
   userId?: string;
   onLogout: () => void;
   schoolId?: string;
   schoolName?: string;
+  schoolBrandLogo?: string | null;
+  showToast?: (msg: string) => void;
 }
 
 // =========================================================================
 // MAIN STUDENT / PARENT PORTAL COMPONENT
 // =========================================================================
 export const StudentPortal: React.FC<StudentPortalProps> = ({
+  currentUser,
   userEmail = '',
   userId = '',
   onLogout,
   schoolId: propSchoolId,
   schoolName: propSchoolName,
+  schoolBrandLogo,
+  showToast: propShowToast,
 }) => {
   const schoolId = propSchoolId || 'school1';
   const schoolName = propSchoolName || 'Academic Portal';
-  const currentUserId = userId || auth?.currentUser?.uid || '';
+  const currentUserId = userId || '';
+
+  // Theme & Settings State (Dark / Light Mode matching Teacher & Admin Portals)
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
+  const styles = isDarkMode ? darkStyles : lightStyles;
+  const [settingsActiveTab, setSettingsActiveTab] = useState<'Appearance' | 'Notifications'>('Appearance');
+  const [showNotificationCenterModal, setShowNotificationCenterModal] = useState<boolean>(false);
+  const [readNoticeIds, setReadNoticeIds] = useState<string[]>([]);
+  const [notifPreferences, setNotifPreferences] = useState({
+    push: true,
+    email: true,
+    sms: false,
+    inApp: true,
+  });
+
+  useEffect(() => {
+    Promise.all([
+      AsyncStorage.getItem('@zuna_theme_mode'),
+      AsyncStorage.getItem('@theme_mode'),
+      AsyncStorage.getItem('@zuna_student_notif_preferences'),
+    ])
+      .then(([zunaVal, legacyVal, notifPrefStr]) => {
+        const val = zunaVal || legacyVal;
+        if (val === 'dark') setIsDarkMode(true);
+        else if (val === 'light') setIsDarkMode(false);
+        else setIsDarkMode(Appearance.getColorScheme() === 'dark');
+        if (notifPrefStr) {
+          try {
+            const parsed = JSON.parse(notifPrefStr);
+            if (parsed && typeof parsed === 'object') {
+              setNotifPreferences(prev => ({ ...prev, ...parsed }));
+            }
+          } catch { }
+        }
+      })
+      .catch(() => { });
+  }, []);
+
+  const updateStudentNotifPref = (key: keyof typeof notifPreferences, val: boolean) => {
+    setNotifPreferences(p => {
+      const next = { ...p, [key]: val };
+      AsyncStorage.setItem('@zuna_student_notif_preferences', JSON.stringify(next)).catch(() => { });
+      return next;
+    });
+  };
+
+  const toggleDarkMode = async (enableDark?: boolean) => {
+    const nextVal = typeof enableDark === 'boolean' ? enableDark : !isDarkMode;
+    setIsDarkMode(nextVal);
+    try {
+      const modeStr = nextVal ? 'dark' : 'light';
+      await Promise.all([
+        AsyncStorage.setItem('@zuna_theme_mode', modeStr),
+        AsyncStorage.setItem('@theme_mode', modeStr),
+      ]);
+    } catch (e) { }
+  };
+
+  const toggleThemeMode = () => toggleDarkMode();
+
+  useEffect(() => {
+    if (!currentUserId) return;
+    AsyncStorage.getItem(`@zuna_student_read_notices_${currentUserId}`)
+      .then(val => {
+        if (val) {
+          try {
+            setReadNoticeIds(JSON.parse(val));
+          } catch (e) { }
+        }
+      })
+      .catch(() => { });
+  }, [currentUserId]);
+
+  const markNoticeAsRead = (id: string) => {
+    if (!id || readNoticeIds.includes(id)) return;
+    const next = [...readNoticeIds, id];
+    setReadNoticeIds(next);
+    if (currentUserId) {
+      AsyncStorage.setItem(`@zuna_student_read_notices_${currentUserId}`, JSON.stringify(next)).catch(() => { });
+    }
+  };
+
+  const markAllNoticesAsRead = () => {
+    const allIds = noticesList.map((n: any) => n.id || n._id).filter(Boolean);
+    const merged = Array.from(new Set([...readNoticeIds, ...allIds]));
+    setReadNoticeIds(merged);
+    if (currentUserId) {
+      AsyncStorage.setItem(`@zuna_student_read_notices_${currentUserId}`, JSON.stringify(merged)).catch(() => { });
+    }
+    showToast('All notifications marked as read');
+  };
 
   // Two-Step Authentication & Verification State
   const [userProfile, setUserProfile] = useState<any>(null);
+  const [customStudentAvatarUri, setCustomStudentAvatarUri] = useState<string | null>(null);
+
+  const parentDisplayName =
+    currentUser?.name ||
+    userProfile?.name ||
+    (userEmail ? userEmail.split('@')[0] : 'Parent');
   const [isDobVerified, setIsDobVerified] = useState<boolean>(false);
   const [isParentAccount, setIsParentAccount] = useState<boolean>(true);
   const [step2Dob, setStep2Dob] = useState<string>('');
+  // Auto-refresh: reload server data when the app comes back to the foreground and every minute
+  const [refreshTick, setRefreshTick] = useState<number>(0);
+  const lastRefreshAtRef = useRef<number>(Date.now());
+  useEffect(() => {
+    const bump = () => {
+      if (Date.now() - lastRefreshAtRef.current < 15000) return;
+      lastRefreshAtRef.current = Date.now();
+      setRefreshTick(n => n + 1);
+    };
+    const sub = AppState.addEventListener('change', s => {
+      if (s === 'active') bump();
+    });
+    const timer = setInterval(bump, 60000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, []);
+
+  // Pull-to-refresh (green spinner): bumps refreshTick so every data effect reloads
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const onPullRefresh = () => {
+    setRefreshing(true);
+    lastRefreshAtRef.current = Date.now();
+    setRefreshTick(n => n + 1);
+    setTimeout(() => setRefreshing(false), 1200);
+  };
+  const pullRefresh = (
+    <RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} colors={['#B07FA8']} tintColor="#B07FA8" progressBackgroundColor={isDarkMode ? '#1E293B' : '#FFFFFF'} />
+  );
   const [step2Error, setStep2Error] = useState<string>('');
   const [isVerifyingStep2, setIsVerifyingStep2] = useState<boolean>(false);
   const [showStep2DatePicker, setShowStep2DatePicker] = useState<boolean>(false);
@@ -585,7 +764,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // Navigation State
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTab>('Dashboard');
   const [activeAllModule, setActiveAllModule] = useState<AllModuleType | null>(null);
-  const [selectedTimetableDay, setSelectedTimetableDay] = useState<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday'>('Monday');
+  const [selectedTimetableDay, setSelectedTimetableDay] = useState<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday'>('Monday');
   const [dynamicTimetables, setDynamicTimetables] = useState<Record<string, any>>({});
   const [transportRoutesList, setTransportRoutesList] = useState<any[]>([]);
 
@@ -602,6 +781,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Attendance State
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
+  const [attendanceCumulativeStat, setAttendanceCumulativeStat] = useState<any>(null);
   const [attTimeFilter, setAttTimeFilter] = useState<'All Time' | 'This Week' | 'This Month' | 'This Term'>('All Time');
   const [showAttDropdown, setShowAttDropdown] = useState<boolean>(false);
   const [attendanceDateFilter, setAttendanceDateFilter] = useState<string>('');
@@ -612,36 +792,67 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [homeworkFilter, setHomeworkFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [homeworkSearch, setHomeworkSearch] = useState<string>('');
 
-  // Messages / Chat State
+  // Messages / Chat State (Web Parity with src/pages/Parent/Chat.jsx)
+  const [conversations, setConversations] = useState<any[]>([]);
+  const [activeConversation, setActiveConversation] = useState<any | null>(null);
+  const [loadingConversations, setLoadingConversations] = useState<boolean>(false);
+  const [channels, setChannels] = useState<any[]>([]);
+  const [activeChannel, setActiveChannel] = useState<any | null>(null);
+  const [loadingChannels, setLoadingChannels] = useState<boolean>(false);
+  const [channelPosts, setChannelPosts] = useState<any[]>([]);
+  const [chatSearchText, setChatSearchText] = useState<string>('');
+  const [loadingMessages, setLoadingMessages] = useState<boolean>(false);
+
+  // Chat facilities from TeacherPortal (Voice note, file attachment, reply, delete, copy, media modal)
+  const [isVoiceRecording, setIsVoiceRecording] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [recordingIntervalId, setRecordingIntervalId] = useState<any>(null);
+  const [pendingMedia, setPendingMedia] = useState<any | null>(null);
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [audioDurationsMap, setAudioDurationsMap] = useState<Record<string, string>>({});
+  const [activeActionMsgId, setActiveActionMsgId] = useState<string | number | null>(null);
+  const [replyingToMessage, setReplyingToMessage] = useState<{
+    id: string | number;
+    sender: string;
+    text: string;
+    mediaType?: string;
+  } | null>(null);
+  const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type: string; title?: string } | null>(null);
+
   const [chats, setChats] = useState<any[]>([]);
   const [activeChat, setActiveChat] = useState<any | null>(null);
   const [chatMessages, setChatMessages] = useState<any[]>([]);
   const [chatMessageText, setChatMessageText] = useState<string>('');
   const [sendingMsg, setSendingMsg] = useState<boolean>(false);
   const [chatSubTab, setChatSubTab] = useState<'dms' | 'channels'>('dms');
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState<boolean>(false);
+  const { isKeyboardVisible, overlap: androidKbOverlap, onOuterLayout: onRootKeyboardLayout } = useAndroidKeyboardOverlap(true);
   const messagesScrollRef = useRef<any>(null);
   const [teachersList, setTeachersList] = useState<any[]>([]);
   const [selectedTeacher, setSelectedTeacher] = useState<{ id: string; name: string; role: string; avatar: string; color: string } | null>(null);
 
-  // Keyboard Awareness Listener for Messages & Bottom Nav
+  // Auto-scroll active Messages thread when keyboard opens
   useEffect(() => {
-    const showSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => {
-        setIsKeyboardVisible(true);
-        setTimeout(() => {
-          messagesScrollRef.current?.scrollToEnd({ animated: true });
-        }, 150);
-      }
-    );
-    const hideSub = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setIsKeyboardVisible(false)
-    );
+    if (isKeyboardVisible) {
+      const t = setTimeout(() => {
+        messagesScrollRef.current?.scrollToEnd({ animated: true });
+      }, 140);
+      return () => clearTimeout(t);
+    }
+  }, [isKeyboardVisible]);
+
+  // Listen for native MediaPlayer playback completion / error events
+  useEffect(() => {
+    const endSub = DeviceEventEmitter.addListener('ZunaAudioEnded', (ev: any) => {
+      setPlayingAudioId(curr => (!ev?.msgId || curr === ev.msgId ? null : curr));
+    });
+    const errSub = DeviceEventEmitter.addListener('ZunaAudioError', (ev: any) => {
+      setPlayingAudioId(curr => (!ev?.msgId || curr === ev.msgId ? null : curr));
+    });
     return () => {
-      showSub.remove();
-      hideSub.remove();
+      endSub.remove();
+      errSub.remove();
+      ZunaFilePicker?.stopAudio?.().catch(() => { });
+      ZunaFilePicker?.cancelAudioRecording?.().catch(() => { });
     };
   }, []);
 
@@ -671,15 +882,41 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   });
   const [isSubmittingPtm, setIsSubmittingPtm] = useState<boolean>(false);
 
+  // Library State (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx)
+  const [libraryIssues, setLibraryIssues] = useState<any[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState<boolean>(true);
+  const [libraryRefreshing, setLibraryRefreshing] = useState<boolean>(false);
+  const [librarySearch, setLibrarySearch] = useState<string>('');
+  const [libraryFilter, setLibraryFilter] = useState<'ALL' | 'ISSUED' | 'RETURNED' | 'OVERDUE'>('ALL');
+
+  // Transport State (Web Source of Truth: src/pages/Parent/ParentTransport.jsx & Screenshot)
+  const [transportItems, setTransportItems] = useState<any[]>([]);
+  const [transportLoading, setTransportLoading] = useState<boolean>(true);
+  const [transportRefreshing, setTransportRefreshing] = useState<boolean>(false);
+  const [transportError, setTransportError] = useState<string | null>(null);
+
   // Noticeboard State
   const [noticesList, setNoticesList] = useState<any[]>([]);
   const [noticeSearch, setNoticeSearch] = useState<string>('');
   const [noticeTab, setNoticeTab] = useState<'global' | 'class'>('global');
+  const [studentNoticeImageErrors, setStudentNoticeImageErrors] = useState<Record<string, boolean>>({});
+
+  const unreadNoticesCount = useMemo(() => {
+    return noticesList.filter((n: any) => {
+      const id = n.id || n._id;
+      return id && !readNoticeIds.includes(id);
+    }).length;
+  }, [noticesList, readNoticeIds]);
 
   // Invoices & Fees State
   const [invoicesList, setInvoicesList] = useState<any[]>([]);
   const [selectedInvoiceToPay, setSelectedInvoiceToPay] = useState<any | null>(null);
   const [isPayingInvoice, setIsPayingInvoice] = useState<boolean>(false);
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
+  const [downloadingLedger, setDownloadingLedger] = useState<boolean>(false);
+  const [feeStatusFilter, setFeeStatusFilter] = useState<'All' | 'Pending' | 'Overdue' | 'Paid'>('All');
+  const [feeCategoryFilter, setFeeCategoryFilter] = useState<string>('All categories');
+  const [showFeeCategoryDropdown, setShowFeeCategoryDropdown] = useState<boolean>(false);
 
   // Canteen State
   const [canteenRequests, setCanteenRequests] = useState<any[]>([]);
@@ -700,6 +937,83 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   });
   const [calendarEvents, setCalendarEvents] = useState<any[]>([]);
 
+  // Normalized Calendar Events with Start / End ISO dates & Virtual Sundays (Matches Web AcademicCalendar.jsx)
+  const normalizedCalendarEvents = useMemo(() => {
+    const list: any[] = [];
+
+    (calendarEvents || []).forEach((ev: any) => {
+      const rawStart = ev.date || ev.startDate || ev.start || '';
+      const rawEnd = ev.endDate || ev.end || rawStart;
+      const startIso = typeof rawStart === 'string' ? rawStart.split('T')[0] : '';
+      const endIso = typeof rawEnd === 'string' ? rawEnd.split('T')[0] : startIso;
+      if (!startIso) return;
+
+      const isHol = ev.type === 'holiday' || ev.isHoliday || String(ev.title || '').toLowerCase().includes('holiday');
+      const isEx = ev.type === 'exam' || String(ev.title || '').toLowerCase().includes('exam');
+      const evType = isHol ? 'holiday' : isEx ? 'exam' : (ev.type || 'event');
+
+      list.push({
+        id: ev.id || `${startIso}-${ev.title}`,
+        title: ev.title || 'Event',
+        startDate: startIso,
+        endDate: endIso,
+        type: evType,
+        description: ev.description || '',
+        isVirtual: false,
+      });
+    });
+
+    // Inject Virtual Sundays for +/- 2 years (Matching web AcademicCalendar.jsx)
+    const currentYear = new Date().getFullYear();
+    for (let y = currentYear - 1; y <= currentYear + 2; y++) {
+      for (let m = 0; m < 12; m++) {
+        const daysInMonth = new Date(y, m + 1, 0).getDate();
+        for (let d = 1; d <= daysInMonth; d++) {
+          const date = new Date(y, m, d);
+          if (date.getDay() === 0) {
+            const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            const exists = list.some(e => e.startDate === dateStr && e.title?.toLowerCase().includes('sunday'));
+            if (!exists) {
+              list.push({
+                id: `virtual-sunday-${dateStr}`,
+                title: 'Sunday (Holiday)',
+                startDate: dateStr,
+                endDate: dateStr,
+                type: 'holiday',
+                isVirtual: true,
+                description: 'Weekly Holiday',
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return list;
+  }, [calendarEvents]);
+
+  const formatCalendarDisplayDate = useCallback((dateStr: string) => {
+    if (!dateStr) return '';
+    try {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      const monthNames = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+      ];
+      return `${monthNames[dateObj.getMonth()]} ${d}, ${y}`;
+    } catch {
+      return dateStr;
+    }
+  }, []);
+
+  const selectedDayEvents = useMemo(() => {
+    if (!calendarSelectedDateStr) return [];
+    return normalizedCalendarEvents.filter(ev => {
+      return calendarSelectedDateStr >= ev.startDate && calendarSelectedDateStr <= ev.endDate;
+    });
+  }, [calendarSelectedDateStr, normalizedCalendarEvents]);
+
   // Resources State (Sync with schools/${schoolId}/resources)
   const [studentResources, setStudentResources] = useState<any[]>([]);
   const [studentResourceSearch, setStudentResourceSearch] = useState<string>('');
@@ -711,6 +1025,49 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (!children || children.length === 0) return null;
     return children[selectedChildIndex] || children[0];
   }, [children, selectedChildIndex]);
+
+  // Persistent Student / Parent Avatar Loader
+  useEffect(() => {
+    let alive = true;
+    loadSavedAvatar('Student', currentUserId, activeStudent?.id).then(saved => {
+      if (alive) setCustomStudentAvatarUri(saved || null);
+    }).catch(() => { });
+    return () => { alive = false; };
+  }, [currentUserId, activeStudent?.id]);
+
+  const studentPortalAvatarUri = useMemo(() => {
+    return (
+      normalizeAvatarUri(customStudentAvatarUri) ||
+      normalizeAvatarUri(activeStudent?.avatar) ||
+      normalizeAvatarUri(activeStudent?.photoUrl) ||
+      normalizeAvatarUri(userProfile?.avatar) ||
+      normalizeAvatarUri(userProfile?.photoUrl) ||
+      null
+    );
+  }, [customStudentAvatarUri, activeStudent, userProfile]);
+
+  const handlePickStudentAvatar = async (targetChildId?: string) => {
+    try {
+      const subId = targetChildId || activeStudent?.id || undefined;
+      const uri = await pickAndPersistAvatar('Student', currentUserId, subId);
+      if (uri) {
+        setCustomStudentAvatarUri(uri);
+        showToast('Profile photo saved!');
+        return;
+      }
+      Alert.alert('Upload Photo', 'Please choose a valid photo from your gallery or storage.');
+    } catch (err: any) {
+      if (err?.code === 'CANCELLED') return;
+      console.warn('handlePickStudentAvatar error:', err);
+    }
+  };
+
+  const handleRemoveStudentAvatar = async (targetChildId?: string) => {
+    const subId = targetChildId || activeStudent?.id || undefined;
+    setCustomStudentAvatarUri(null);
+    await removeAvatarLocally('Student', currentUserId, subId);
+    showToast('Profile photo removed');
+  };
 
   // All Modules List & Transport Eligibility (Pure In-Memory Evaluation)
   const isTransportEligible = useMemo(() => {
@@ -729,28 +1086,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const allModulesList: { name: AllModuleType; icon: string; color: string; desc: string }[] = useMemo(() => {
     const list: { name: AllModuleType; icon: string; color: string; desc: string }[] = [
-      { name: 'My Children', icon: 'people-outline', color: '#3B82F6', desc: 'Child profile, ID & switch child' },
-      { name: 'Performance', icon: 'trending-up-outline', color: '#8B5CF6', desc: 'Marks breakdown & class rank' },
+      { name: 'My Children', icon: 'people-outline', color: '#B07FA8', desc: 'Child profile, ID & switch child' },
+      { name: 'Performance', icon: 'trending-up-outline', color: '#B07FA8', desc: 'Marks breakdown & class rank' },
       { name: 'PTM Meetings', icon: 'calendar-number-outline', color: '#EC4899', desc: 'Parent-Teacher conference schedule' },
       { name: 'Noticeboard', icon: 'notifications-outline', color: '#F59E0B', desc: 'Official school broadcasts' },
       { name: 'Calendar', icon: 'today-outline', color: '#10B981', desc: 'Interactive academic calendar' },
+      { name: 'Timetable', icon: 'time-outline', color: '#B07FA8', desc: 'Daily period-wise class schedule' },
+      { name: 'Library', icon: 'book-outline', color: '#B07FA8', desc: 'Issued books, due dates & library records' },
+      { name: 'Transport', icon: 'bus-outline', color: '#B07FA8', desc: 'School bus details, stops & fees' },
       { name: 'Canteen', icon: 'fast-food-outline', color: '#F97316', desc: 'Meal requests & canteen orders' },
-      { name: 'Report Card', icon: 'document-text-outline', color: '#6366F1', desc: 'Official term report cards' },
-      { name: 'Fees & Payments', icon: 'card-outline', color: '#14B8A6', desc: 'Invoices, receipts & pay online' },
+      { name: 'Resources', icon: 'folder-open-outline', color: '#B07FA8', desc: 'Study materials, worksheets & syllabus' },
+      { name: 'Report Card', icon: 'document-text-outline', color: '#B07FA8', desc: 'Official term report cards' },
+      { name: 'Fees & Payments', icon: 'card-outline', color: '#B07FA8', desc: 'Invoices, receipts & pay online' },
       { name: 'Leave Requests', icon: 'time-outline', color: '#EF4444', desc: 'Apply student leave & track status' },
-      { name: 'Timetable', icon: 'time-outline', color: '#2563EB', desc: 'Daily period-wise class schedule' },
-      { name: 'Resources', icon: 'folder-open-outline', color: '#0284C7', desc: 'Study materials, worksheets & syllabus' },
+      { name: 'Settings', icon: 'settings-outline', color: '#B07FA8', desc: 'Theme, dark & light mode, notification preferences & alerts' },
     ];
-    if (isTransportEligible) {
-      list.push({
-        name: 'Transport',
-        icon: 'bus-outline',
-        color: '#DB2777',
-        desc: 'Bus route, timings & driver contact',
-      });
-    }
     return list;
-  }, [isTransportEligible]);
+  }, []);
 
   const filteredModules = useMemo(() => {
     const q = (moduleSearchQuery || '').toLowerCase().trim();
@@ -771,6 +1123,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [isLinkAnotherModalOpen, setIsLinkAnotherModalOpen] = useState<boolean>(false);
   const [linkChildAdmission, setLinkChildAdmission] = useState<string>('');
   const [linkChildDob, setLinkChildDob] = useState<string>('');
+  const [linkChildRelationship, setLinkChildRelationship] = useState<string>('Father');
   const [linkChildError, setLinkChildError] = useState<string>('');
   const [isLinkingChild, setIsLinkingChild] = useState<boolean>(false);
   const [showLinkDatePicker, setShowLinkDatePicker] = useState<boolean>(false);
@@ -797,24 +1150,160 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [showBloodGroupDropdown, setShowBloodGroupDropdown] = useState<boolean>(false);
   const siblingScrollRef = React.useRef<any>(null);
 
-  // Helper: Format Date String to DD/MM/YYYY for UI display (Screenshot 1)
+  // Android Hardware Back Button: step out of modals, modules, chat threads & non-home tabs instead of exiting app
+  const backStateRef = useRef({
+    showGenderDropdown: false,
+    showRelationshipDropdown: false,
+    showBloodGroupDropdown: false,
+    showSiblingDatePicker: false,
+    showLinkDatePicker: false,
+    showStep2DatePicker: false,
+    showAttDatePicker: false,
+    showAttDropdown: false,
+    showFeeCategoryDropdown: false,
+    showLeaveTypeDropdown: false,
+    showNotificationCenterModal: false,
+    showApplyLeaveModal: false,
+    showBookPtmModal: false,
+    isLinkAnotherModalOpen: false,
+    isAddOrLinkModalOpen: false,
+    hasDatePickerTarget: false,
+    hasUnlinkingStudent: false,
+    hasSelectedInvoiceToPay: false,
+    hasPreviewMediaModal: false,
+    hasActiveAllModule: false,
+    activeBottomTab: 'Dashboard' as BottomTab,
+    hasActiveChatThread: false,
+  });
+  backStateRef.current = {
+    showGenderDropdown,
+    showRelationshipDropdown,
+    showBloodGroupDropdown,
+    showSiblingDatePicker,
+    showLinkDatePicker,
+    showStep2DatePicker,
+    showAttDatePicker,
+    showAttDropdown,
+    showFeeCategoryDropdown,
+    showLeaveTypeDropdown,
+    showNotificationCenterModal,
+    showApplyLeaveModal,
+    showBookPtmModal,
+    isLinkAnotherModalOpen,
+    isAddOrLinkModalOpen,
+    hasDatePickerTarget: !!datePickerTarget,
+    hasUnlinkingStudent: !!unlinkingStudent,
+    hasSelectedInvoiceToPay: !!selectedInvoiceToPay,
+    hasPreviewMediaModal: !!previewMediaModal,
+    hasActiveAllModule: !!activeAllModule,
+    activeBottomTab,
+    hasActiveChatThread: !!(activeConversation || activeChannel),
+  };
+
+  useEffect(() => {
+    const onHardwareBack = () => {
+      const s = backStateRef.current;
+      if (s.hasPreviewMediaModal) { setPreviewMediaModal(null); return true; }
+      if (s.showGenderDropdown) { setShowGenderDropdown(false); return true; }
+      if (s.showRelationshipDropdown) { setShowRelationshipDropdown(false); return true; }
+      if (s.showBloodGroupDropdown) { setShowBloodGroupDropdown(false); return true; }
+      if (s.showSiblingDatePicker) { setShowSiblingDatePicker(false); return true; }
+      if (s.showLinkDatePicker) { setShowLinkDatePicker(false); return true; }
+      if (s.showStep2DatePicker) { setShowStep2DatePicker(false); return true; }
+      if (s.hasDatePickerTarget) { setDatePickerTarget(null); return true; }
+      if (s.showAttDatePicker) { setShowAttDatePicker(false); return true; }
+      if (s.showAttDropdown) { setShowAttDropdown(false); return true; }
+      if (s.showFeeCategoryDropdown) { setShowFeeCategoryDropdown(false); return true; }
+      if (s.showLeaveTypeDropdown) { setShowLeaveTypeDropdown(false); return true; }
+      if (s.showNotificationCenterModal) { setShowNotificationCenterModal(false); return true; }
+      if (s.showApplyLeaveModal) { setShowApplyLeaveModal(false); return true; }
+      if (s.showBookPtmModal) { setShowBookPtmModal(false); return true; }
+      if (s.hasSelectedInvoiceToPay) { setSelectedInvoiceToPay(null); return true; }
+      if (s.isLinkAnotherModalOpen) { setIsLinkAnotherModalOpen(false); setLinkChildError(''); return true; }
+      if (s.isAddOrLinkModalOpen) { setIsAddOrLinkModalOpen(false); setLinkChildError(''); setEditingSiblingId(null); return true; }
+      if (s.hasUnlinkingStudent) { setUnlinkingStudent(null); return true; }
+      if (s.hasActiveAllModule) {
+        Keyboard.dismiss();
+        setActiveAllModule(null);
+        return true;
+      }
+      if (s.activeBottomTab === 'Messages' && s.hasActiveChatThread) {
+        Keyboard.dismiss();
+        ZunaFilePicker?.stopAudio?.().catch(() => { });
+        setPlayingAudioId(null);
+        setActiveConversation(null);
+        setActiveChannel(null);
+        setActiveChat(null);
+        setSelectedTeacher(null);
+        setReplyingToMessage(null);
+        setActiveActionMsgId(null);
+        return true;
+      }
+      if (s.activeBottomTab !== 'Dashboard') {
+        Keyboard.dismiss();
+        setActiveBottomTab('Dashboard');
+        return true;
+      }
+      return false;
+    };
+    const sub = BackHandler.addEventListener('hardwareBackPress', onHardwareBack);
+    return () => sub.remove();
+  }, []);
+
+  // Global Phone Status-Bar / Heads-Up Notifications (Admin, Teacher -> Parent/Student)
+  useGlobalNotifications({
+    enabled: Boolean(currentUserId),
+    role: 'Student',
+    userId: currentUserId,
+    userName: parentDisplayName,
+    studentId: activeStudent?.id || '',
+    preferences: notifPreferences,
+    activeChatRoomId: activeBottomTab === 'Messages' && !activeAllModule ? (activeConversation?.roomId || null) : null,
+    activeChannelId: activeBottomTab === 'Messages' && !activeAllModule ? (activeChannel?.id || null) : null,
+    refreshSignal: refreshTick,
+    onNavigateTarget: (target: NotificationNavTarget) => {
+      const r = (target.route || target.module || '').toLowerCase();
+      if (r.includes('message') || target.roomId) {
+        setActiveAllModule(null);
+        setActiveBottomTab('Messages');
+      } else if (r.includes('homework')) {
+        setActiveAllModule(null);
+        setActiveBottomTab('Homework');
+      } else if (r.includes('attendance')) {
+        setActiveAllModule(null);
+        setActiveBottomTab('Attendance');
+      } else if (r.includes('notice')) {
+        setActiveAllModule('Noticeboard');
+      } else if (r.includes('leave')) {
+        setActiveAllModule('Leave Requests');
+      } else if (r.includes('ptm')) {
+        setActiveAllModule('PTM Meetings');
+      } else if (r.includes('fee')) {
+        setActiveAllModule('Fees & Payments');
+      } else {
+        setShowNotificationCenterModal(true);
+      }
+    },
+  });
+
+  // Helper: Format Date String to DD-MM-YYYY for UI display (Screenshots 1 & 2)
   const formatDisplayDob = (dStr: any): string => {
     if (!dStr) return 'N/A';
     try {
       if (typeof dStr === 'object' && typeof dStr.toDate === 'function') {
         const d = dStr.toDate();
-        return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+        return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
       }
       const parts = String(dStr).split(/[-/.]/);
       if (parts.length === 3) {
         if (parts[0].length === 4) {
-          return `${parts[2].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[0]}`;
+          return `${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[0]}`;
         }
         if (parts[2].length === 4) {
-          return `${parts[0].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[2]}`;
+          return `${parts[0].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[2]}`;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
     return String(dStr);
   };
 
@@ -843,98 +1332,42 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return String(dStr).trim();
   };
 
-  // Handler: Step 2 Two-Step Verification (DOB ONLY)
+  // Handler: Step 2 verification. The server checks admission number + date of birth and links the child.
   const handleVerifyStep2Dob = async () => {
-    const dob = step2Dob.trim();
-    if (!dob) {
+    const admissionNumber = linkChildAdmission.trim();
+    const dob = normalizeDateStr(step2Dob.trim());
+    if (!admissionNumber) {
+      setStep2Error("Please enter your child's Admission Number.");
+      return;
+    }
+    if (!step2Dob.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
       setStep2Error("Please select your child's Date of Birth.");
       return;
     }
     setStep2Error('');
     setIsVerifyingStep2(true);
-
     try {
-      const targetNormDob = normalizeDateStr(dob);
-      let matchedStudent: any = null;
-
-      if (db) {
-        const studentsRef = db.collection('schools').doc(schoolId).collection('students');
-        const snap = await studentsRef.get();
-
-        if (snap && !snap.empty) {
-          const allStudents: any[] = [];
-          snap.forEach((d: any) => allStudents.push({ id: d.id, ...d.data() }));
-
-          // 1. Find all students matching target DOB
-          const dobMatches = allStudents.filter(st => {
-            const sDob = normalizeDateStr(st.dob || st.dateOfBirth || st.birthDate);
-            return sDob === targetNormDob;
-          });
-
-          if (dobMatches.length > 0) {
-            const userPhone = (userProfile?.parentPhone || '').replace(/[^0-9]/g, '').slice(-10);
-            const userEmailClean = (userProfile?.email || userProfile?.parentEmail || userEmail || '').toLowerCase();
-            const userAdm = (userProfile?.studentAdmissionNumber || '').trim().toLowerCase();
-
-            const strongMatch = dobMatches.find(st => {
-              const stPhone = (st.parentPhone || st.phone || '').replace(/[^0-9]/g, '');
-              const stEmail = (st.parentEmail || st.email || '').toLowerCase();
-              const stAdm = (st.admissionNumber || st.rollNo || '').toLowerCase();
-
-              const phoneOk = userPhone && stPhone && (stPhone.includes(userPhone) || userPhone.includes(stPhone.slice(-10)));
-              const emailOk = userEmailClean && stEmail && (stEmail === userEmailClean);
-              const admOk = userAdm && stAdm && (stAdm === userAdm);
-
-              return phoneOk || emailOk || admOk;
-            });
-
-            matchedStudent = strongMatch || dobMatches[0];
-          }
-        }
+      let alreadyLinked = false;
+      try {
+        await apiFetch('/api/v1/parents/me/link-child', {
+          method: 'POST',
+          body: JSON.stringify({ admissionNumber, dob, relationship: (linkChildRelationship || 'Parent').trim() }),
+        });
+      } catch (e: any) {
+        if (/already linked/i.test(String(e?.message || ''))) alreadyLinked = true;
+        else throw e;
       }
-
-      if (!matchedStudent) {
-        setStep2Error("No student found matching this Date of Birth. Please check and try again.");
-        setIsVerifyingStep2(false);
-        return;
-      }
-
-      // Persist in Firestore users/{currentUserId}
-      if (db && currentUserId) {
-        try {
-          const existingLinked = userProfile?.linkedStudents || [];
-          const alreadyInList = existingLinked.some((s: any) => s.studentId === matchedStudent.id);
-          const updatedLinked = alreadyInList
-            ? existingLinked
-            : [
-                ...existingLinked,
-                {
-                  studentId: matchedStudent.id,
-                  classId: matchedStudent.classId || '',
-                  name: matchedStudent.name || matchedStudent.firstName || 'Child',
-                  dob: matchedStudent.dob || dob,
-                  linkedAt: new Date().toISOString(),
-                }
-              ];
-
-          await db.collection('users').doc(currentUserId).set({
-            isDobVerified: true,
-            linkedStudentId: matchedStudent.id,
-            linkedClassId: matchedStudent.classId || '',
-            linkedStudents: updatedLinked,
-          }, { merge: true });
-        } catch (persErr) {
-          console.warn('Could not persist verification in users doc:', persErr);
-        }
-      }
-
-      setChildren([matchedStudent]);
+      await reloadMyChildren();
       setSelectedChildIndex(0);
+      try {
+        await AsyncStorage.setItem(`@zuna_parent_verified_${currentUserId || 'me'}`, 'true');
+      } catch (e) { }
       setIsDobVerified(true);
-      showToast('Child verified and linked successfully!');
+      showToast(alreadyLinked ? 'Child already linked. Welcome back!' : 'Child verified and linked successfully!');
     } catch (err: any) {
-      console.error('Step 2 verification error:', err);
-      setStep2Error('Verification error. Please check your network and try again.');
+      const msg = String(err?.message || '');
+      if (/not found/i.test(msg)) setStep2Error('No student found with this Admission Number and Date of Birth.');
+      else setStep2Error(msg || 'Could not verify. Please try again.');
     } finally {
       setIsVerifyingStep2(false);
     }
@@ -942,8 +1375,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Handler: Link Another Child with DOB ONLY (Requirement: No admission number)
   const handleLinkChildSubmit = async () => {
-    const dob = linkChildDob.trim();
-    if (!dob) {
+    const admissionNumber = linkChildAdmission.trim();
+    const dob = normalizeDateStr(linkChildDob.trim());
+    if (!admissionNumber) {
+      setLinkChildError("Please enter your child's Admission Number.");
+      return;
+    }
+    if (!linkChildDob.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
       setLinkChildError("Please select your child's Date of Birth.");
       return;
     }
@@ -951,82 +1389,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setIsLinkingChild(true);
 
     try {
-      let foundStudent: any = null;
-      const targetNormDob = normalizeDateStr(dob);
-
-      if (db) {
-        const studentsRef = db.collection('schools').doc(schoolId).collection('students');
-        const snap = await studentsRef.get();
-
-        if (snap && !snap.empty) {
-          const allStudents: any[] = [];
-          snap.forEach((d: any) => allStudents.push({ id: d.id, ...d.data() }));
-
-          const currentLinkedIds = (children || []).map(c => c.id);
-          const dobMatches = allStudents.filter(st => {
-            const sDob = normalizeDateStr(st.dob || st.dateOfBirth || st.birthDate);
-            return sDob === targetNormDob && !currentLinkedIds.includes(st.id);
-          });
-
-          if (dobMatches.length > 0) {
-            const userPhone = (userProfile?.parentPhone || '').replace(/[^0-9]/g, '').slice(-10);
-            const userEmailClean = (userProfile?.email || userProfile?.parentEmail || userEmail || '').toLowerCase();
-
-            const strongMatch = dobMatches.find(st => {
-              const stPhone = (st.parentPhone || st.phone || '').replace(/[^0-9]/g, '');
-              const stEmail = (st.parentEmail || st.email || '').toLowerCase();
-              const phoneOk = userPhone && stPhone && (stPhone.includes(userPhone) || userPhone.includes(stPhone.slice(-10)));
-              const emailOk = userEmailClean && stEmail && (stEmail === userEmailClean);
-              return phoneOk || emailOk;
-            });
-
-            foundStudent = strongMatch || dobMatches[0];
-          }
-        }
-      }
-
-      if (!foundStudent) {
-        setLinkChildError('No unlinked student found matching this Date of Birth.');
-        setIsLinkingChild(false);
-        return;
-      }
-
-      // Add to children list
-      const updated = [...children, foundStudent];
-      setChildren(updated);
-      setSelectedChildIndex(updated.length - 1);
-
-      // Persist in Firestore users/{currentUserId}
-      if (db && currentUserId) {
-        try {
-          const userRef = db.collection('users').doc(currentUserId);
-          const uDoc = await userRef.get();
-          const uData = uDoc.data() || {};
-          const prevLinked = uData.linkedStudents || [];
-          const updatedLinked = [
-            ...prevLinked,
-            {
-              studentId: foundStudent.id,
-              classId: foundStudent.classId || '',
-              name: foundStudent.name || foundStudent.firstName || 'Child',
-              dob: foundStudent.dob || dob,
-              linkedAt: new Date().toISOString(),
-            }
-          ];
-          await userRef.set({ linkedStudents: updatedLinked }, { merge: true });
-        } catch (e) {
-          console.warn('Could not persist second child in users doc:', e);
-        }
-      }
-
-      showToast(`Linked ${foundStudent.firstName || foundStudent.name || 'Child'} successfully!`);
+      // Backend verifies admission number + DOB and creates the parent-student link.
+      await apiFetch('/api/v1/parents/me/link-child', {
+        method: 'POST',
+        body: JSON.stringify({
+          admissionNumber,
+          dob,
+          relationship: (linkChildRelationship || 'Parent').trim(),
+        }),
+      });
+      const list = await reloadMyChildren();
+      if (list.length > 0) setSelectedChildIndex(list.length - 1);
+      showToast('Child linked successfully!');
       setIsLinkAnotherModalOpen(false);
       setIsAddOrLinkModalOpen(false);
+      setLinkChildAdmission('');
       setLinkChildDob('');
       setLinkChildError('');
     } catch (e: any) {
-      console.error('Error linking child:', e);
-      setLinkChildError('No student found matching this Date of Birth.');
+      const msg = String(e?.message || '');
+      if (/not found/i.test(msg)) setLinkChildError('No student found with this Admission Number and Date of Birth.');
+      else if (/already linked/i.test(msg)) setLinkChildError('This child is already linked to your account.');
+      else setLinkChildError(msg || 'Could not link child. Please try again.');
     } finally {
       setIsLinkingChild(false);
     }
@@ -1039,36 +1423,17 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const studentName = `${studentToUnlink.firstName || ''} ${studentToUnlink.lastName || studentToUnlink.name || 'Student'}`.trim();
 
     try {
+      // Server first; only update the screen after the backend confirms.
+      await apiFetch(`/api/v1/parents/me/children/${studentToUnlink.id}`, { method: 'DELETE' });
       const updatedChildren = children.filter(c => c.id !== studentToUnlink.id);
       setChildren(updatedChildren);
       if (selectedChildIndex >= updatedChildren.length) {
         setSelectedChildIndex(Math.max(0, updatedChildren.length - 1));
       }
-
-      // If user document exists in firestore, update linked students
-      if (db && auth?.currentUser?.uid) {
-        try {
-          const userRef = db.collection('users').doc(auth.currentUser.uid);
-          const userDoc = await userRef.get();
-          if (userDoc.exists) {
-            const uData = userDoc.data();
-            const filteredLinked = (uData.linkedStudents || []).filter((s: any) => s.studentId !== studentToUnlink.id);
-            const updates: any = { linkedStudents: filteredLinked };
-            if (uData.linkedStudentId === studentToUnlink.id) {
-              updates.linkedStudentId = filteredLinked[0]?.studentId || null;
-            }
-            await userRef.update(updates);
-          }
-        } catch (dbErr) {
-          console.warn('Could not persist unlinking in users doc:', dbErr);
-        }
-      }
-
       showToast(`Unlinked ${studentName} from account.`);
       setUnlinkingStudent(null);
-    } catch (err) {
-      console.error('Error unlinking student:', err);
-      showToast('Failed to unlink student.');
+    } catch (err: any) {
+      Alert.alert('Could not unlink', err?.message || 'Failed to unlink student. Please try again.');
     }
   };
 
@@ -1107,12 +1472,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       showToast(`Added ${newSibling.name} as ${newSibling.relationship}!`);
     }
 
-    if (db && auth?.currentUser?.uid) {
+    if (currentUserId) {
       try {
-        const userRef = db.collection('users').doc(auth.currentUser.uid);
-        await userRef.update({ children: updated });
+        await AsyncStorage.setItem(`@zuna_siblings_${currentUserId}`, JSON.stringify(updated));
       } catch (e) {
-        console.warn('Could not persist sibling in Firestore:', e);
+        console.warn('Could not save sibling on device:', e);
       }
     }
 
@@ -1141,12 +1505,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           onPress: async () => {
             const updated = manualSiblings.filter(s => s.id !== siblingId);
             setManualSiblings(updated);
-            if (db && auth?.currentUser?.uid) {
+            if (currentUserId) {
               try {
-                const userRef = db.collection('users').doc(auth.currentUser.uid);
-                await userRef.update({ children: updated });
+                await AsyncStorage.setItem(`@zuna_siblings_${currentUserId}`, JSON.stringify(updated));
               } catch (e) {
-                console.warn('Could not remove sibling from Firestore:', e);
+                console.warn('Could not update siblings on device:', e);
               }
             }
             showToast('Sibling record removed.');
@@ -1158,524 +1521,1022 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Toast Notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 2500);
-  };
+  }, []);
 
   // =========================================================================
   // 1. REAL-TIME FIRESTORE DATA HOOKS
   // =========================================================================
 
-  // Hook 0a: Listen to users/{currentUserId} for Two-Step Auth & Verified status
+  // Hook 0a: User Profile & Auth status (connected to backend)
+  // A parent who already linked a child (or verified earlier) is NOT asked for the child's DOB again.
   useEffect(() => {
-    if (!db || !currentUserId) {
-      setLoadingInitial(false);
-      return;
-    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res: any = await apiFetch('/api/v1/auth/me');
+        const uData = res?.data || res || {};
+        if (cancelled) return;
+        setUserProfile(uData);
 
-    const userRef = db.collection('users').doc(currentUserId);
-    const unsub = userRef.onSnapshot(
-      (snap: any) => {
-        if (snap && snap.exists) {
-          const uData = snap.data();
-          setUserProfile(uData);
+        const sysRole = String(uData.systemRole || uData.role || '').toLowerCase();
+        const loginPanel = String(uData.loginPanel || '').toLowerCase();
+        const isParent = sysRole === 'parent' || loginPanel === 'parent' || (!sysRole && !loginPanel);
+        setIsParentAccount(isParent);
 
-          const role = (uData.role || '').toLowerCase();
-          const loginPanel = (uData.loginPanel || '').toLowerCase();
-          const isParent = role === 'parent' || loginPanel === 'parent' || (!role && !loginPanel);
-          setIsParentAccount(isParent);
-
-          // If isDobVerified === true, portal is unlocked
-          // If demo account with pre-linked student where isDobVerified !== false, unlocked
-          // If student account (not parent), unlocked
-          const verified =
-            uData.isDobVerified === true ||
-            (!isParent && uData.isDobVerified !== false) ||
-            (uData.linkedStudentId && uData.isDobVerified !== false && !role);
-
-          setIsDobVerified(Boolean(verified));
-        } else {
-          setIsParentAccount(true);
-          setIsDobVerified(false);
+        let verified = !isParent || uData.isDobVerified === true;
+        const flagKey = `@zuna_parent_verified_${currentUserId || uData.id || 'me'}`;
+        if (!verified) {
+          try {
+            verified = (await AsyncStorage.getItem(flagKey)) === 'true';
+          } catch (e) { }
         }
-      },
-      (err: any) => console.warn('User profile listener error:', err)
-    );
-
-    return () => unsub();
+        if (!verified) {
+          try {
+            const kids: any = await apiFetch('/api/v1/parents/me/children');
+            const n = Array.isArray(kids?.data) ? kids.data.length : Array.isArray(kids) ? kids.length : 0;
+            if (n > 0) {
+              verified = true;
+              AsyncStorage.setItem(flagKey, 'true').catch(() => { });
+            }
+          } catch (e) { }
+        }
+        if (cancelled) return;
+        setIsDobVerified(Boolean(verified));
+        setLoadingInitial(false);
+      } catch (err) {
+        console.warn('Auth profile fetch error, defaulting to verified:', err);
+        if (!cancelled) {
+          setIsDobVerified(true);
+          setLoadingInitial(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [currentUserId]);
 
-  // Hook 0b: Real-time Teachers Listener (for Staff Chat & dynamic teacher data)
+  // Hook 0b: Teachers List (connected to backend)
   useEffect(() => {
-    if (!db) return;
-    const tCol = db.collection('schools').doc(schoolId).collection('teachers');
-    const unsub = tCol.onSnapshot(
-      (snap: any) => {
-        if (!snap || snap.empty) return;
-        const list: any[] = [];
-        snap.forEach((d: any) => {
-          const data = d.data();
-          list.push({
-            id: d.id,
-            name: data.name || data.fullName || 'Teacher',
-            role: data.role || data.designation || 'Teacher',
-            avatar: (data.name || data.fullName || 'T').charAt(0).toUpperCase(),
-            color: '#B07FA8',
-            ...data,
-          });
-        });
-        setTeachersList(list);
-        if (list.length > 0 && !selectedTeacher) {
-          setSelectedTeacher(list[0]);
-        }
-      },
-      (err: any) => console.warn('Teachers listener error:', err)
-    );
-    return () => unsub();
-  }, [schoolId]);
+    apiFetch('/api/v1/staff?limit=100')
+      .then((res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
+        const list = rows.map((d: any) => ({
+          id: d.id,
+          name: d.name || `${d.firstName || ''} ${d.lastName || ''}`.trim() || 'Teacher',
+          role: d.role || d.designation || 'Teacher',
+          avatar: (d.name || d.firstName || 'T').charAt(0).toUpperCase(),
+          color: '#B07FA8',
+          ...d,
+        }));
+        setTeachersList(prev => [...prev.filter((p: any) => !list.some((l: any) => l.id === p.id)), ...list]);
+      })
+      .catch((err: any) => console.warn('Teachers fetch error:', err));
+  }, [schoolId, refreshTick]);
 
   // Hook 1: Fetch Students for this authenticated account (Pure Real-time Firestore)
+  // Hook 1: Fetch My Children (connected to backend)
+  const flattenChildRows = (res: any): any[] => {
+    const rows: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+    return rows
+      .map((r: any) => {
+        const s = r?.student;
+        if (!s) return r;
+        const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
+        return {
+          ...s,
+          name: full || s.name || 'Student',
+          gradeClass: s.class?.name ? `${s.class.name}${s.section?.name ? ' - ' + s.section.name : ''}` : s.gradeClass || '',
+          relationship: r.relationship,
+          linkId: r.id,
+        };
+      })
+      .filter((c: any) => !!c && !!c.id);
+  };
+  const reloadMyChildren = async () => {
+    const res: any = await apiFetch('/api/v1/parents/me/children');
+    const list = flattenChildRows(res);
+    setChildren(list);
+    return list;
+  };
+
   useEffect(() => {
-    if (!db) {
-      setLoadingInitial(false);
+    reloadMyChildren()
+      .catch((err: any) => console.warn('Could not load linked children:', err))
+      .finally(() => setLoadingInitial(false));
+  }, [schoolId]);
+
+  // Siblings in other institutions: the backend has no endpoint for these yet, so they are kept on this device only.
+  useEffect(() => {
+    if (!currentUserId) return;
+    AsyncStorage.getItem(`@zuna_siblings_${currentUserId}`)
+      .then(v => {
+        if (v) {
+          try {
+            const arr = JSON.parse(v);
+            if (Array.isArray(arr)) setManualSiblings(arr);
+          } catch (e) { }
+        }
+      })
+      .catch(() => { });
+  }, [currentUserId]);
+
+  // Hook 2: Fetch Class Details for Active Student (connected to backend)
+  useEffect(() => {
+    if (!activeStudent?.classId) return;
+    apiFetch(`/api/v1/classes/${activeStudent.classId}`)
+      .then((res: any) => {
+        const data = res?.data || res;
+        if (data) setClassDetails(data);
+      })
+      .catch((err: any) => console.warn('Class details fetch error:', err));
+  }, [activeStudent?.classId, refreshTick]);
+
+  // Hook 3: Fetch Attendance for Student (Authoritative REST backend)
+  useEffect(() => {
+    if (!activeStudent?.id) return;
+    const studentIdToFetch = activeStudent.studentId || activeStudent.id;
+    apiFetch(`/api/v1/attendance/students/${encodeURIComponent(studentIdToFetch)}?filter=all&limit=100`)
+      .then((res: any) => {
+        const payload = res?.data || res;
+        const stat = payload?.cumulativeStat || res?.cumulativeStat;
+        if (stat) {
+          const totalDays = Number(stat.totalDays) || 0;
+          const presentDays = Number(stat.presentDays) || 0;
+          const absentDays = Number(stat.absentDays) || 0;
+          const lateDays = Number(stat.lateDays) || 0;
+          const pct = totalDays > 0 ? Math.round(((presentDays + lateDays) / totalDays) * 100) : (stat.percentage !== undefined ? Number(stat.percentage) : 0);
+          setAttendanceCumulativeStat({
+            total: totalDays,
+            present: presentDays,
+            absent: absentDays,
+            late: lateDays,
+            percentage: pct,
+          });
+        }
+
+        const rawTimeline = Array.isArray(payload?.timeline)
+          ? payload.timeline
+          : Array.isArray(res?.timeline)
+            ? res.timeline
+            : Array.isArray(payload)
+              ? payload
+              : Array.isArray(res)
+                ? res
+                : [];
+
+        const attList: any[] = rawTimeline.map((item: any) => {
+          const rawStatus = String(item.status || item.records?.[studentIdToFetch] || 'PRESENT').toUpperCase();
+          const normalizedStatus =
+            rawStatus === 'PRESENT' ? 'Present' :
+              rawStatus === 'ABSENT' ? 'Absent' :
+                rawStatus === 'LATE' ? 'Late' :
+                  (item.status || 'Present');
+
+          const rawDate = item.session?.date || item.date || item.createdAt || '';
+          const dateStr = rawDate ? String(rawDate).split('T')[0] : '';
+
+          return {
+            id: item.id || `${dateStr}_${Math.random()}`,
+            date: dateStr,
+            status: normalizedStatus,
+            remark: item.remark || '',
+            session: item.session?.session || item.session || 'STANDARD',
+            className: item.session?.class?.name || activeStudent?.gradeClass || '',
+          };
+        });
+
+        attList.sort((a, b) => (b.date > a.date ? 1 : -1));
+        setAttendanceRecords(attList);
+      })
+      .catch((err: any) => {
+        console.warn('Attendance fetch error:', err);
+      });
+  }, [activeStudent?.id, activeStudent?.studentId, refreshTick]);
+
+  // Hook 4: Fetch Homework for Student's Class (connected to backend)
+  useEffect(() => {
+    if (!activeStudent) return;
+    const clsQ = activeStudent.classId ? `&classId=${activeStudent.classId}` : '';
+    apiFetch(`/api/v1/homework?limit=100${clsQ}`)
+      .then((res: any) => {
+        const rows = toArr(res);
+        const list = rows.filter((d: any) => {
+          if (!d.classId) return true;
+          if (activeStudent.classId && d.classId === activeStudent.classId) {
+            if (d.sectionId && activeStudent.sectionId && d.sectionId !== activeStudent.sectionId) return false;
+            return true;
+          }
+          if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
+            return true;
+          }
+          return false;
+        });
+        list.sort((a: any, b: any) => {
+          const dB = String(b.assignedDate || b.dueDate || b.createdAt || '');
+          const dA = String(a.assignedDate || a.dueDate || a.createdAt || '');
+          return dB.localeCompare(dA);
+        });
+        setHomeworkList(list);
+      })
+      .catch((err: any) => console.warn('Homework fetch error:', err));
+  }, [activeStudent, refreshTick]);
+
+  // Hook 5: Fetch Leaves for Student (connected to backend)
+  useEffect(() => {
+    let unsub = () => { };
+    if (!activeStudent?.id) return;
+    apiFetch(`/api/v1/students/${activeStudent.id}/leaves`)
+      .then((res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
+        rows.sort((a: any, b: any) => (b.submittedAt || b.createdAt > a.submittedAt || a.createdAt ? 1 : -1));
+        setLeavesList(rows);
+      })
+      .catch((err: any) => console.warn('StudentPortal leaves fetch err:', err));
+
+    return () => unsub();
+  }, [activeStudent?.id, refreshTick]);
+
+  // Hook 6: Fetch Notices (connected to backend)
+  // apiFetch() auto-refreshes the 15-minute access token; failures are surfaced (not silent).
+  const [noticesError, setNoticesError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        let page = 1;
+        let totalPages = 1;
+        const rows: any[] = [];
+        do {
+          const res: any = await apiFetch(`/api/v1/notices?limit=100&page=${page}`);
+          rows.push(...toArr(res));
+          totalPages = Number(res?.pagination?.totalPages) || 1;
+          page += 1;
+        } while (page <= totalPages && page <= 5);
+        if (!alive) return;
+
+        const seen = new Set<string>();
+        const list = rows
+          .filter((d: any) => d?.id && !seen.has(d.id) && !!seen.add(d.id))
+          .map((d: any) => ({
+            ...d,
+            id: d.id,
+            title: d.title || '',
+            message: d.message || d.content || '',
+            audience: d.audience || 'all',
+            priority: d.priority === 'high' ? 'high' : 'normal',
+            type: d.type === 'class' ? 'class' : 'global',
+            createdAt: d.createdAt || null,
+          }));
+        list.sort((a: any, b: any) => {
+          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return tB - tA;
+        });
+        setNoticesList(list);
+        setNoticesError(null);
+      } catch (err: any) {
+        if (!alive) return;
+        console.warn('Backend StudentPortal notices error:', err);
+        setNoticesError(err?.message || 'Could not load notices');
+      }
+    })();
+    return () => { alive = false; };
+  }, [refreshTick]);
+
+  // Read receipt (web shows "N Views"): once per notice per session while the Noticeboard is open. Server is idempotent.
+  const viewedNoticeIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (activeAllModule !== 'Noticeboard') return;
+    noticesList.slice(0, 30).forEach((n: any) => {
+      if (!n?.id || viewedNoticeIdsRef.current.has(n.id)) return;
+      viewedNoticeIdsRef.current.add(n.id);
+      apiFetch(`/api/v1/notices/${n.id}/view`, { method: 'POST' }).catch(() => {
+        viewedNoticeIdsRef.current.delete(n.id);
+      });
+    });
+  }, [activeAllModule, noticesList]);
+
+  // Hook 7: Fetch PTM Meetings (connected to backend matching web PTM.jsx)
+  useEffect(() => {
+    let unsub = () => { };
+    if (!activeStudent?.id) {
+      setPtmList([]);
+      return;
+    }
+    apiFetch(`/api/v1/ptm/student/${activeStudent.id}`)
+      .then((res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
+        rows.sort((a: any, b: any) => (b.date > a.date ? 1 : -1));
+        setPtmList(rows);
+      })
+      .catch((err: any) => {
+        console.warn('StudentPortal PTM fetch err:', err);
+        setPtmList([]);
+      });
+
+    return () => unsub();
+  }, [activeStudent?.id, refreshTick]);
+
+  // Hook for Library Issued Books (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx)
+  const fetchLibraryIssues = useCallback(async (isManualRefresh = false) => {
+    const targetStudentId = activeStudent?.id || activeStudent?.studentId;
+    if (isManualRefresh) {
+      setLibraryRefreshing(true);
+    } else {
+      setLibraryLoading(true);
+    }
+    try {
+      const endpoint = targetStudentId
+        ? `/api/v1/library/my-issued-books?studentId=${targetStudentId}&limit=100`
+        : `/api/v1/library/my-issued-books?limit=100`;
+      const res: any = await apiFetch(endpoint);
+      const rows = Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res?.items)
+          ? res.items
+          : Array.isArray(res)
+            ? res
+            : [];
+      setLibraryIssues(rows);
+      if (isManualRefresh && showToast) {
+        showToast('Library records updated');
+      }
+    } catch (err: any) {
+      console.warn('StudentPortal Library fetch err:', err);
+      setLibraryIssues([]);
+    } finally {
+      setLibraryLoading(false);
+      setLibraryRefreshing(false);
+    }
+  }, [activeStudent?.id, activeStudent?.studentId, showToast]);
+
+  useEffect(() => {
+    fetchLibraryIssues();
+  }, [fetchLibraryIssues, refreshTick, activeAllModule]);
+
+  // Reset fee filters when switching active student
+  useEffect(() => {
+    setFeeStatusFilter('All');
+    setFeeCategoryFilter('All categories');
+    setShowFeeCategoryDropdown(false);
+  }, [activeStudent?.id]);
+
+  // Hook 8: Fetch Invoices & Fees (connected to backend matching web Fees.jsx)
+  useEffect(() => {
+    let unsub = () => { };
+    if (!activeStudent?.id) return;
+    apiFetch(`/api/v1/students/${activeStudent.id}/invoices?limit=100`)
+      .then((res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
+        rows.sort((a: any, b: any) => new Date(b.dueDate || 0).getTime() - new Date(a.dueDate || 0).getTime());
+        setInvoicesList(rows);
+      })
+      .catch((err: any) => console.warn('StudentPortal invoices fetch err:', err));
+
+    return () => unsub();
+  }, [activeStudent?.id, refreshTick]);
+
+  // Hook 9: Fetch Canteen Requests (connected to backend matching web Canteen.jsx)
+  const fetchCanteenRequests = useCallback(async () => {
+    const studentId = activeStudent?.id;
+    try {
+      const res: any = await apiFetch(`/api/v1/canteen/requests?limit=100${studentId ? `&studentId=${studentId}` : ''}`);
+      const rows = res?.data || (Array.isArray(res) ? res : []);
+      const list = studentId ? rows.filter((d: any) => d.studentId === studentId) : rows;
+      list.sort((a: any, b: any) => new Date(b.createdAt || b.date || 0).getTime() - new Date(a.createdAt || a.date || 0).getTime());
+      setCanteenRequests(list);
+    } catch (err: any) {
+      console.warn('StudentPortal canteen requests err:', err);
+    }
+  }, [activeStudent?.id]);
+
+  useEffect(() => {
+    fetchCanteenRequests();
+  }, [fetchCanteenRequests, refreshTick]);
+
+  // Hook 10: Fetch Assessments / Grades (connected to backend matching web Performance.jsx)
+  useEffect(() => {
+    const classId = activeStudent?.classId || activeStudent?.class?.id;
+    const studentId = activeStudent?.id;
+    if (!studentId && !classId) return;
+
+    apiFetch(`/api/v1/assessments?limit=100${classId ? `&classId=${classId}` : ''}`)
+      .then(async (res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
+        const list = rows.filter((d: any) => !classId || d.classId === classId || !d.classId);
+
+        // Fetch student-specific grade from /api/v1/assessments/:id/grades/:studentId if available
+        const withGrades = await Promise.all(
+          list.map(async (a: any) => {
+            if (studentId && (a.grades?.[studentId] !== undefined || a.marks?.[studentId] !== undefined)) {
+              return a;
+            }
+            if (studentId && a.id) {
+              try {
+                const gRes: any = await apiFetch(`/api/v1/assessments/${a.id}/grades/${studentId}`);
+                const gData = gRes?.data;
+                if (gData && gData.marksObtained !== undefined && gData.marksObtained !== null && gData.marksObtained !== '') {
+                  return {
+                    ...a,
+                    grades: { ...(a.grades || {}), [studentId]: gData.marksObtained },
+                    marks: { ...(a.marks || {}), [studentId]: gData.marksObtained },
+                  };
+                }
+              } catch (e) { }
+            }
+            return a;
+          })
+        );
+        withGrades.sort((a: any, b: any) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
+        setAssessmentsList(withGrades);
+      })
+      .catch((err: any) => {
+        console.warn('Assessments fetch error:', err);
+        setAssessmentsList([]);
+      });
+    if (activeStudent?.id && activeAllModule === 'Performance') {
+      apiFetch(`/api/v1/students/${activeStudent.id}`)
+        .then((sRes: any) => {
+          const updated = sRes?.data ?? sRes;
+          if (updated?.id) {
+            setChildren(prev => prev.map(c => (c.id === updated.id ? { ...c, ...updated } : c)));
+          }
+        })
+        .catch(() => { });
+    }
+  }, [activeStudent?.id, activeStudent?.classId, activeStudent?.class?.id, refreshTick, activeAllModule]);
+
+  // Hook 10b: Fetch Published Report Cards (connected to backend)
+  const [reportCards, setReportCards] = useState<any[]>([]);
+  useEffect(() => {
+    if (!activeStudent?.id) return;
+    apiFetch(`/api/v1/report-cards/student/${activeStudent.id}`)
+      .then((res: any) => {
+        const list = res?.data || (Array.isArray(res) ? res : []);
+        list.sort((a: any, b: any) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
+        setReportCards(list);
+      })
+      .catch((err: any) => console.warn('Report cards fetch error:', err));
+  }, [activeStudent?.id, refreshTick, activeAllModule]);
+
+  // Hook 11: Messages / Chats (Full Web Parity with src/pages/Parent/Chat.jsx)
+  const fetchConversations = useCallback(async (targetStudentId: string) => {
+    if (!targetStudentId) {
+      setConversations([]);
+      setActiveConversation(null);
+      setLoadingConversations(false);
       return;
     }
 
-    const emailClean = (userEmail || '').trim().toLowerCase();
-    const studentsCol = db.collection('schools').doc(schoolId).collection('students');
+    setLoadingConversations(true);
+    try {
+      const res: any = await apiFetch('/api/v1/chats/rooms');
+      const allRooms = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      let studentRooms = allRooms.filter((r: any) => r.studentId === targetStudentId);
 
-    const unsub = studentsCol.onSnapshot(
-      (snapshot: any) => {
-        if (!snapshot || snapshot.empty) {
-          setChildren([]);
-          setLoadingInitial(false);
-          return;
-        }
-
-        const allDocs: any[] = [];
-        snapshot.forEach((docSnap: any) => {
-          allDocs.push({ id: docSnap.id, ...docSnap.data() });
-        });
-
-        // 1. If userProfile has linkedStudents, match by IDs
-        const linkedIds = (userProfile?.linkedStudents || []).map((s: any) => s.studentId);
-        if (userProfile?.linkedStudentId) {
-          linkedIds.push(userProfile.linkedStudentId);
-        }
-
-        let matched = allDocs.filter((st: any) => linkedIds.includes(st.id));
-
-        // 2. Fallback: match by email/phone/admissionNumber
-        if (matched.length === 0) {
-          const userPhone = (userProfile?.parentPhone || '').replace(/[^0-9]/g, '').slice(-10);
-          const admClean = (userProfile?.studentAdmissionNumber || '').toLowerCase();
-
-          matched = allDocs.filter((st: any) => {
-            const adm = (st.admissionNumber || st.rollNo || '').toLowerCase();
-            const pEmail = (st.parentEmail || '').toLowerCase();
-            const sEmail = (st.email || '').toLowerCase();
-            const pPhone = (st.parentPhone || st.phone || '').replace(/[^0-9]/g, '');
-
-            const matchEmail = emailClean && (adm === emailClean || pEmail === emailClean || sEmail === emailClean);
-            const matchAdm = admClean && (adm === admClean);
-            const matchPhone = userPhone && pPhone && (pPhone.includes(userPhone) || userPhone.includes(pPhone.slice(-10)));
-
-            return matchEmail || matchAdm || matchPhone;
+      // If no room exists yet, attempt auto-resolution with class teacher
+      if (studentRooms.length === 0) {
+        try {
+          const resolvedRes: any = await apiFetch('/api/v1/chats/rooms/resolve', {
+            method: 'POST',
+            body: JSON.stringify({ studentId: targetStudentId }),
           });
-        }
-
-        setChildren(matched);
-        setLoadingInitial(false);
-      },
-      (err: any) => {
-        console.warn('Error fetching students:', err);
-        setChildren([]);
-        setLoadingInitial(false);
+          const resolved = resolvedRes?.data || resolvedRes;
+          if (resolved?.id) {
+            studentRooms = [resolved];
+          }
+        } catch { }
       }
-    );
 
-    return () => unsub();
-  }, [userEmail, schoolId, userProfile?.linkedStudentId, userProfile?.linkedStudents]);
+      const formatted = studentRooms.map((room: any) => ({
+        id: room.id,
+        roomId: room.id,
+        teacherId: room.teacherId,
+        teacherName: room.teacherName || 'Teacher',
+        teacherEmail: room.teacherEmail,
+        teacherPhone: room.teacherPhone,
+        role: 'Teacher',
+        unreadCount: room.unreadCountParent ?? room.unreadCount_parent ?? 0,
+        otherUnreadCount: room.unreadCountTeacher ?? room.unreadCount_teacher ?? 0,
+        lastMessage: room.lastMessage,
+        lastMessageTime: room.lastMessageTime,
+        studentId: room.studentId,
+        studentName: room.studentName,
+        rawRoom: room,
+        avatar: (room.teacherName || 'T').charAt(0).toUpperCase(),
+        color: '#B07FA8',
+      }));
 
-  // Hook 2: Fetch Class Details for Active Student
-  useEffect(() => {
-    if (!db || !activeStudent?.classId) return;
-
-    const classRef = db.collection('schools').doc(schoolId).collection('classes').doc(activeStudent.classId);
-    const unsub = classRef.onSnapshot((snap: any) => {
-      if (snap?.exists) {
-        setClassDetails({ id: snap.id, ...snap.data() });
-      }
-    });
-
-    return () => unsub();
-  }, [activeStudent?.classId]);
-
-  // Hook 3: Fetch Attendance for Student
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const attCol = db.collection('schools').doc(schoolId).collection('attendance');
-    const unsub = attCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const attList: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        const studentStatus = data.records?.[activeStudent.id];
-        if (studentStatus) {
-          attList.push({
-            id: d.id,
-            date: data.date || d.id,
-            status: studentStatus,
-            className: data.className || activeStudent.gradeClass || '',
+      // Append any teacher from teachersList who doesn't have a room yet
+      teachersList.forEach((t: any) => {
+        if (t.id && !formatted.some((c: any) => c.teacherId === t.id)) {
+          formatted.push({
+            id: `temp_${t.id}`,
+            roomId: null,
+            teacherId: t.id,
+            teacherName: t.name || 'Teacher',
+            role: t.role || 'Teacher',
+            unreadCount: 0,
+            otherUnreadCount: 0,
+            lastMessage: null,
+            lastMessageTime: null,
+            studentId: targetStudentId,
+            studentName: activeStudent?.name,
+            avatar: (t.name || 'T').charAt(0).toUpperCase(),
+            color: t.color || '#B07FA8',
           });
         }
       });
-      attList.sort((a, b) => (b.date > a.date ? 1 : -1));
-      setAttendanceRecords(attList);
-    });
 
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 4: Fetch Homework for Student's Class
-  useEffect(() => {
-    if (!db || !activeStudent) return;
-
-    const hwCol = db.collection('schools').doc(schoolId).collection('homeworks');
-    const unsub = hwCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        // Check if homework matches classId or className
-        const matchClass =
-          !data.classId ||
-          data.classId === activeStudent.classId ||
-          (data.className && activeStudent.gradeClass && data.className.includes(activeStudent.gradeClass));
-        if (matchClass) {
-          list.push({ id: d.id, ...data });
+      // Sort by lastMessageTime descending, then by name
+      formatted.sort((a: any, b: any) => {
+        if (a.lastMessageTime && b.lastMessageTime) {
+          return new Date(b.lastMessageTime).getTime() - new Date(a.lastMessageTime).getTime();
         }
+        if (a.lastMessageTime) return -1;
+        if (b.lastMessageTime) return 1;
+        return (a.teacherName || '').localeCompare(b.teacherName || '');
       });
-      list.sort((a, b) => (b.assignedDate || b.dueDate > a.assignedDate || a.dueDate ? 1 : -1));
-      setHomeworkList(list);
-    });
 
-    return () => unsub();
-  }, [activeStudent]);
+      setConversations(formatted);
+      setChats(studentRooms);
 
-  // Hook 5: Fetch Leaves for Student
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const leavesCol = db.collection('schools').doc(schoolId).collection('leaves');
-    const unsub = leavesCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.applicantId === activeStudent.id) {
-          list.push({ id: d.id, ...data });
+      setActiveConversation((prev: any) => {
+        if (prev && formatted.some((c: any) => (c.roomId && c.roomId === prev.roomId) || (c.teacherId && c.teacherId === prev.teacherId))) {
+          return formatted.find((c: any) => (c.roomId && c.roomId === prev.roomId) || (c.teacherId && c.teacherId === prev.teacherId));
         }
+        return null;
       });
-      list.sort((a, b) => (b.submittedAt > a.submittedAt ? 1 : -1));
-      setLeavesList(list);
-    });
+    } catch (err: any) {
+      console.warn('Error fetching conversations:', err);
+      setConversations([]);
+      setActiveConversation(null);
+    } finally {
+      setLoadingConversations(false);
+    }
+  }, [activeStudent?.name, teachersList]);
 
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 6: Fetch Notices
-  useEffect(() => {
-    if (!db) return;
-
-    const noticesCol = db.collection('schools').doc(schoolId).collection('notices');
-    const unsub = noticesCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        list.push({ id: d.id, ...d.data() });
-      });
-      list.sort((a, b) => (b.createdAt || b.date > a.createdAt || a.date ? 1 : -1));
-      setNoticesList(list);
-    });
-
-    return () => unsub();
+  const fetchChannels = useCallback(async () => {
+    setLoadingChannels(true);
+    try {
+      const res: any = await apiFetch('/api/v1/chats/channels');
+      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setChannels(list);
+    } catch (err: any) {
+      console.warn('Error fetching channels:', err);
+      setChannels([]);
+    } finally {
+      setLoadingChannels(false);
+    }
   }, []);
 
-  // Hook 7: Fetch PTM Meetings
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const ptmCol = db.collection('schools').doc(schoolId).collection('ptms');
-    const unsub = ptmCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.studentId === activeStudent.id) {
-          list.push({ id: d.id, ...data });
-        }
-      });
-      list.sort((a, b) => (b.date > a.date ? 1 : -1));
-      setPtmList(list);
-    });
-
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 8: Fetch Invoices & Fees
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const invCol = db.collection('schools').doc(schoolId).collection('invoices');
-    const unsub = invCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.studentId === activeStudent.id) {
-          list.push({ id: d.id, ...data });
-        }
-      });
-      list.sort((a, b) => (b.dueDate > a.dueDate ? 1 : -1));
-      setInvoicesList(list);
-    });
-
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 9: Fetch Canteen Requests
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const crCol = db.collection('schools').doc(schoolId).collection('canteen_requests');
-    const unsub = crCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.studentId === activeStudent.id) {
-          list.push({ id: d.id, ...data });
-        }
-      });
-      list.sort((a, b) => (b.timestamp > a.timestamp ? 1 : -1));
-      setCanteenRequests(list);
-    });
-
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 10: Fetch Assessments / Grades
-  useEffect(() => {
-    if (!db || !activeStudent?.classId) return;
-
-    const asmCol = db.collection('schools').doc(schoolId).collection('assessments');
-    const unsub = asmCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.classId === activeStudent.classId) {
-          list.push({ id: d.id, ...data });
-        }
-      });
-      list.sort((a, b) => (b.date > a.date ? 1 : -1));
-      setAssessmentsList(list);
-    });
-
-    return () => unsub();
-  }, [activeStudent?.classId]);
-
-  // Hook 10b: Fetch Published Report Cards (Web Source of Truth: src/pages/Parent/Grades.jsx)
-  const [reportCards, setReportCards] = useState<any[]>([]);
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    const rcCol = db.collection('schools').doc(schoolId).collection('students').doc(activeStudent.id).collection('report_cards');
-    const unsub = rcCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        list.push({ id: d.id, ...d.data() });
-      });
-      list.sort((a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
-      setReportCards(list);
-    }, (err: any) => {
-      console.warn('Report cards listener error:', err);
-    });
-
-    return () => unsub();
-  }, [activeStudent?.id]);
-
-  // Hook 11: Real-time Messages / Chats (Aligned with existing firestore.js & Parent/Chat.jsx)
-  useEffect(() => {
-    if (!db || !activeStudent?.id) return;
-
-    // 1. Listen to all chats for this student (for list/overview)
-    const chatsCol = db.collection('schools').doc(schoolId).collection('chats');
-    const unsubChats = chatsCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        const data = d.data();
-        if (data.studentId === activeStudent.id || d.id.includes(activeStudent.id)) {
-          list.push({ id: d.id, ...data });
-        }
-      });
-      setChats(list);
-    }, (err: any) => {
-      console.warn('Chats list listener error:', err);
-    });
-
-    // 2. Active teacher conversation chatRoomId
-    const teacherId = selectedTeacher?.id || 't_jana';
-    const chatRoomId = `${activeStudent.id}_${teacherId}`;
-    const chatDocRef = db.collection('schools').doc(schoolId).collection('chats').doc(chatRoomId);
-
-    // Listen to messages subcollection (primary storage in existing firestore.js)
-    let unsubMessagesSub: any = null;
+  const loadRoomMessages = useCallback(async (roomId: string) => {
+    if (!roomId) {
+      setChatMessages([]);
+      return;
+    }
+    setLoadingMessages(true);
     try {
-      unsubMessagesSub = chatDocRef.collection('messages').orderBy('createdAt', 'asc').onSnapshot((snap: any) => {
-        if (snap && !snap.empty) {
-          const list: any[] = [];
-          snap.forEach((docSnap: any) => {
-            list.push({ id: docSnap.id, ...docSnap.data() });
-          });
-          setChatMessages(list);
-        }
-      }, (err: any) => {
-        console.warn('Chat messages subcollection error:', err);
-      });
-    } catch (_) {}
+      const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages?limit=100`);
+      const msgs = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setChatMessages(msgs.map(mapChatMessageRow));
 
-    // Also listen to chat room doc (for doc.data().messages array compatibility)
-    let unsubChatDoc: any = null;
+      // Mark room read (backend uses PATCH /read)
+      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
+      try {
+        await apiFetch(`/api/v1/chats/rooms/${roomId}/read`, { method: 'PATCH' });
+      } catch (markErr) {
+        console.warn('Failed to mark chat as read:', markErr);
+      }
+    } catch (err: any) {
+      console.warn('Error loading chat messages:', err);
+      setChatMessages([]);
+    } finally {
+      setLoadingMessages(false);
+      setTimeout(() => {
+        messagesScrollRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    }
+  }, []);
+
+  const loadChannelPosts = useCallback(async (channelId: string) => {
+    if (!channelId) {
+      setChannelPosts([]);
+      return;
+    }
+    setLoadingMessages(true);
     try {
-      unsubChatDoc = chatDocRef.onSnapshot((snap: any) => {
-        if (snap && snap.exists) {
-          const data = snap.data();
-          setActiveChat({ id: snap.id, ...data });
-          if (data?.messages && Array.isArray(data.messages) && data.messages.length > 0) {
-            setChatMessages(prev => {
-              if (prev.length > 0 && prev.some((m: any) => m.id)) return prev;
-              return data.messages;
-            });
-          }
-        }
-      }, (err: any) => {
-        console.warn('Chat room doc error:', err);
-      });
-    } catch (_) {}
+      const res: any = await apiFetch(`/api/v1/chats/channels/${channelId}/posts?limit=100`);
+      const posts = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+      setChannelPosts(posts);
+    } catch (err: any) {
+      console.warn('Error loading channel posts:', err);
+      setChannelPosts([]);
+    } finally {
+      setLoadingMessages(false);
+      setTimeout(() => {
+        messagesScrollRef.current?.scrollToEnd({ animated: true });
+      }, 100);
+    }
+  }, []);
 
-    return () => {
-      if (typeof unsubChats === 'function') unsubChats();
-      if (typeof unsubMessagesSub === 'function') unsubMessagesSub();
-      if (typeof unsubChatDoc === 'function') unsubChatDoc();
-    };
-  }, [activeStudent?.id, selectedTeacher?.id, schoolId]);
-
-  // Hook 12: Fetch Calendar Events (Web Source of Truth: src/components/AcademicCalendar.jsx)
+  // Sync Student Lifecycle
   useEffect(() => {
-    if (!db) return;
+    if (!activeStudent?.id) return;
+    fetchConversations(activeStudent.id);
+    fetchChannels();
+  }, [activeStudent?.id, fetchConversations, fetchChannels, refreshTick]);
 
-    const calCol = db.collection('schools').doc(schoolId).collection('calendar');
-    const unsub = calCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        list.push({ id: d.id, ...d.data() });
-      });
-      setCalendarEvents(list);
-    });
+  // Sync Active Chat selection
+  useEffect(() => {
+    if (chatSubTab === 'dms') {
+      if (activeConversation?.roomId) {
+        setActiveChat(activeConversation.rawRoom || { id: activeConversation.roomId });
+        loadRoomMessages(activeConversation.roomId);
+      } else {
+        setChatMessages([]);
+      }
+    } else if (chatSubTab === 'channels') {
+      if (activeChannel?.id) {
+        loadChannelPosts(activeChannel.id);
+      } else {
+        setChannelPosts([]);
+      }
+    }
+  }, [chatSubTab, activeConversation?.roomId, activeChannel?.id, loadRoomMessages, loadChannelPosts]);
+
+  // Hook 12: Fetch Calendar Events (connected to backend)
+  useEffect(() => {
+    let unsub = () => { };
+    apiFetch('/api/v1/calendar/events?limit=500')
+      .then((res: any) => {
+        const rows = toArr(res);
+        setCalendarEvents(rows);
+      })
+      .catch((err: any) => console.warn('Backend StudentPortal calendar err:', err));
 
     return () => unsub();
-  }, [schoolId]);
+  }, [schoolId, refreshTick]);
 
   // =========================================================================
   // CALCULATED METRICS
   // =========================================================================
   const attendanceStats = useMemo(() => {
+    if (attendanceCumulativeStat && attendanceCumulativeStat.total > 0) {
+      const { total, present, absent, late } = attendanceCumulativeStat;
+      const percentage =
+        attendanceCumulativeStat.percentage !== undefined
+          ? attendanceCumulativeStat.percentage
+          : (total > 0 ? Math.round(((present + late) / total) * 100) : 0);
+      return { total, present, absent, late, percentage };
+    }
+
     let present = 0;
     let absent = 0;
     let late = 0;
     attendanceRecords.forEach(rec => {
-      if (rec.status === 'Present') present++;
-      else if (rec.status === 'Absent') absent++;
-      else if (rec.status === 'Late') late++;
+      const s = String(rec.status || '').toLowerCase();
+      if (s === 'present') present++;
+      else if (s === 'absent') absent++;
+      else if (s === 'late') late++;
     });
     const total = present + absent + late;
     const percentage = total > 0 ? Math.round(((present + late) / total) * 100) : 0;
     return { total, present, absent, late, percentage };
-  }, [attendanceRecords]);
+  }, [attendanceCumulativeStat, attendanceRecords]);
 
-  // Hook 11: Fetch Digital Resources (Real-time sync with schools/${schoolId}/resources)
+  // Hook 11: Fetch Digital Resources (connected to backend)
   useEffect(() => {
-    if (!db) return;
-    const resCol = db.collection('schools').doc(schoolId).collection('resources');
-    const unsub = resCol.onSnapshot((snapshot: any) => {
-      if (!snapshot) return;
-      const list: any[] = [];
-      snapshot.forEach((d: any) => {
-        list.push({ id: d.id, ...d.data() });
-      });
-      list.sort((a: any, b: any) => (b.createdAt || b.date > a.createdAt || a.date ? 1 : -1));
-      setStudentResources(list);
-    }, (err: any) => console.warn('StudentPortal resources listener err:', err));
+    apiFetch('/api/v1/academic-resources')
+      .then((res: any) => {
+        const list = res?.data || (Array.isArray(res) ? res : []);
+        list.sort((a: any, b: any) => (b.createdAt || b.date > a.createdAt || a.date ? 1 : -1));
+        setStudentResources(list);
+      })
+      .catch((err: any) => console.warn('StudentPortal resources fetch err:', err));
+  }, [schoolId, refreshTick]);
 
-    return () => unsub();
-  }, [schoolId]);
-
-  // Hook 13: Fetch Timetables (Real-time sync with schools/${schoolId}/timetables)
+  // Hook 13: Fetch Timetables (connected to backend)
   useEffect(() => {
-    if (!db) return;
-    const ttCol = db.collection('schools').doc(schoolId).collection('timetables');
-    const unsub = ttCol.onSnapshot(
-      (snapshot: any) => {
-        if (!snapshot) return;
+    let unsub = () => { };
+    apiFetch('/api/v1/timetables')
+      .then((res: any) => {
+        const rows = res?.data || (Array.isArray(res) ? res : []);
         const map: Record<string, any> = {};
-        snapshot.forEach((d: any) => {
-          const data = d.data();
-          map[d.id] = data.schedule || data;
+        rows.forEach((d: any) => {
+          map[d.id] = d.schedule || d;
+          if (d.classId) map[d.classId] = d.schedule || d;
+          if (d.className) map[d.className] = d.schedule || d;
         });
-        setDynamicTimetables(map);
-      },
-      (err: any) => console.warn('StudentPortal timetables subscribe err:', err)
-    );
-    return () => unsub();
-  }, [schoolId]);
+        setDynamicTimetables(prev => ({ ...prev, ...map }));
+      })
+      .catch((err: any) => console.warn('StudentPortal timetables fetch err:', err));
 
-  // Hook 14: Fetch Transport Routes (Real-time sync with schools/${schoolId}/transportRoutes)
-  useEffect(() => {
-    if (!db) return;
-    const trCol = db.collection('schools').doc(schoolId).collection('transportRoutes');
-    const unsub = trCol.onSnapshot(
-      (snapshot: any) => {
-        if (!snapshot) return;
-        const list: any[] = [];
-        snapshot.forEach((d: any) => {
-          list.push({ id: d.id, ...d.data() });
-        });
-        setTransportRoutesList(list);
-      },
-      (err: any) => console.warn('StudentPortal transportRoutes subscribe err:', err)
-    );
+    const cid = activeStudent?.classId || activeStudent?.class?.id;
+    if (cid) {
+      apiFetch(`/api/v1/timetables/classes/${cid}`)
+        .then((res: any) => {
+          if (res?.data?.schedule) {
+            setDynamicTimetables(prev => ({
+              ...prev,
+              [cid]: res.data.schedule
+            }));
+          }
+        })
+        .catch(() => { });
+    }
+
     return () => unsub();
-  }, [schoolId]);
+  }, [schoolId, activeStudent?.classId, activeStudent?.class?.id, refreshTick]);
+
+  // Hook 14: Fetch Student Transport (Web Source of Truth: src/pages/Parent/ParentTransport.jsx & Screenshot)
+  const fetchMyTransport = useCallback(async (isManualRefresh = false) => {
+    const targetStudentId = activeStudent?.id || activeStudent?.studentId;
+    if (isManualRefresh) {
+      setTransportRefreshing(true);
+    } else {
+      setTransportLoading(true);
+    }
+    setTransportError(null);
+    try {
+      const endpoint = targetStudentId
+        ? `/api/v1/transport/my-transport?studentId=${targetStudentId}`
+        : `/api/v1/transport/my-transport`;
+      const res: any = await apiFetch(endpoint);
+      const rows = Array.isArray(res?.data)
+        ? res.data
+        : Array.isArray(res)
+          ? res
+          : [];
+      setTransportItems(rows);
+      if (isManualRefresh) {
+        showToast('Transport details updated');
+      }
+    } catch (err: any) {
+      console.warn('StudentPortal transport fetch err:', err);
+      const msg = err?.message || 'Failed to load transport details.';
+      setTransportError(msg);
+      setTransportItems([]);
+    } finally {
+      setTransportLoading(false);
+      setTransportRefreshing(false);
+    }
+  }, [activeStudent?.id, activeStudent?.studentId, showToast]);
+
+  useEffect(() => {
+    fetchMyTransport();
+  }, [fetchMyTransport, refreshTick, activeAllModule]);
+
+  // Fetch Transport Routes (connected to backend)
+  useEffect(() => {
+    apiFetch('/api/v1/transport/routes')
+      .then((res: any) => {
+        const list = res?.data || (Array.isArray(res) ? res : []);
+        setTransportRoutesList(list);
+      })
+      .catch((err: any) => console.warn('StudentPortal transportRoutes fetch err:', err));
+  }, [schoolId, refreshTick]);
 
   const feeStats = useMemo(() => {
-    let totalInvoiced = 0;
-    let paid = 0;
-    let pending = 0;
-    invoicesList.forEach(inv => {
-      const amt = Number(inv.amount) || 0;
-      totalInvoiced += amt;
-      if (inv.status === 'Paid') paid += amt;
-      else pending += amt;
+    const live = invoicesList.filter(i => String(i.status || '').toLowerCase() !== 'cancelled');
+    const today = new Date().toISOString().slice(0, 10);
+    const isPaid = (i: any) => String(i.status || '').toLowerCase() === 'paid';
+    const unpaid = live.filter(i => !isPaid(i));
+    const overdue = unpaid.filter(
+      i => Boolean(i.isOverdue) || (i.dueDate && String(i.dueDate).slice(0, 10) < today)
+    );
+
+    const totalInvoiced = live.reduce((t, i) => t + (Number(i.amount) || 0), 0);
+    const totalConcession = live.reduce((t, i) => t + getInvoiceConcession(i), 0);
+    const paid = live.reduce((t, i) => {
+      if (isPaid(i)) {
+        const net = Math.max(0, (Number(i.amount) || 0) - getInvoiceConcession(i));
+        return t + net;
+      }
+      const partialPaid = Number(i.paidAmount ?? i.customData?.paidAmount ?? 0) || 0;
+      return t + partialPaid;
+    }, 0);
+    const pending = unpaid.reduce((t, i) => t + getInvoiceBalance(i), 0);
+    const unpaidCount = unpaid.length;
+    const overdueCount = overdue.length;
+    const overdueAmount = overdue.reduce((t, i) => t + getInvoiceBalance(i), 0);
+
+    let earliestDueDate: string | null = null;
+    let earliestDueObj: Date | null = null;
+    unpaid.forEach(inv => {
+      const rawDue = inv.dueDate;
+      if (rawDue) {
+        const due = new Date(rawDue.includes('T') ? rawDue : `${rawDue}T23:59:59`);
+        if (!isNaN(due.getTime())) {
+          if (!earliestDueObj || due < earliestDueObj) {
+            earliestDueObj = due;
+          }
+        }
+      }
     });
-    return { totalInvoiced, paid, pending };
+
+    if (earliestDueObj) {
+      const d = (earliestDueObj as Date).getDate().toString().padStart(2, '0');
+      const m = ((earliestDueObj as Date).getMonth() + 1).toString().padStart(2, '0');
+      const y = (earliestDueObj as Date).getFullYear();
+      earliestDueDate = `${d}/${m}/${y}`;
+    }
+
+    return { totalInvoiced, totalConcession, paid, pending, unpaidCount, overdueCount, overdueAmount, earliestDueDate };
   }, [invoicesList]);
+
+  // Helper: Check whether an invoice matches the selected category filter
+  const matchesFeeCategory = useCallback((inv: any, selectedCategory: string): boolean => {
+    if (!selectedCategory || selectedCategory === 'All categories') return true;
+    const target = selectedCategory.trim().toLowerCase();
+    const targetBase = target.replace(/\s+fees?$/i, '').trim();
+
+    const rawCandidates = [
+      inv?.category,
+      inv?.feeCategory,
+      inv?.customData?.category,
+      inv?.customData?.feeCategory,
+      inv?.feeStructure?.category,
+      inv?.feeStructure?.customData?.category,
+      inv?.collectionPeriod?.name,
+      inv?.feeName,
+      inv?.name,
+      inv?.feeStructure?.name,
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map(v => v.trim().toLowerCase());
+
+    if (rawCandidates.length === 0) return false;
+
+    // Exact Roman-numeral term checks so 'Term I' never falsely matches 'Term II' or 'Term III'
+    if (target === 'term i') {
+      return rawCandidates.some(
+        c => /\bterm[\s\-_]*(i|1)\b/i.test(c) && !/\bterm[\s\-_]*(ii|iii|2|3)\b/i.test(c)
+      );
+    }
+    if (target === 'term ii') {
+      return rawCandidates.some(
+        c => /\bterm[\s\-_]*(ii|2)\b/i.test(c) && !/\bterm[\s\-_]*(iii|3)\b/i.test(c)
+      );
+    }
+    if (target === 'term iii') {
+      return rawCandidates.some(c => /\bterm[\s\-_]*(iii|3)\b/i.test(c));
+    }
+
+    const escapedBase = targetBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const boundaryRe = targetBase.length >= 3 ? new RegExp(`\\b${escapedBase}s?\\b`, 'i') : null;
+
+    return rawCandidates.some(c => {
+      const cBase = c.replace(/\s+fees?$/i, '').trim();
+      if (c === target || cBase === targetBase) return true;
+      if (boundaryRe && boundaryRe.test(c)) return true;
+      return false;
+    });
+  }, []);
+
+  // Category dropdown options matching Web Portal + any additional dynamic categories
+  const feeCategoryOptions = useMemo(() => {
+    const baseOptions = ['All categories', 'Book Fee', 'Hostel', 'Transport', 'Term I', 'Term II', 'Term III'];
+    const extras: string[] = [];
+    const seenLower = new Set(baseOptions.map(o => o.toLowerCase()));
+
+    invoicesList.forEach(inv => {
+      const matchesExistingBase = baseOptions.slice(1).some(opt => matchesFeeCategory(inv, opt));
+      if (!matchesExistingBase) {
+        const label = String(
+          inv?.category ||
+          inv?.feeCategory ||
+          inv?.customData?.category ||
+          inv?.collectionPeriod?.name ||
+          inv?.feeName ||
+          inv?.name ||
+          ''
+        ).trim();
+        if (label && !seenLower.has(label.toLowerCase())) {
+          seenLower.add(label.toLowerCase());
+          extras.push(label);
+        }
+      }
+    });
+
+    return [...baseOptions, ...extras];
+  }, [invoicesList, matchesFeeCategory]);
+
+  // Filtered invoices for Invoice Log (All / Pending / Overdue / Paid + Category)
+  const filteredInvoices = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return invoicesList.filter(inv => {
+      const statusLower = String(inv?.status || '').toLowerCase();
+      const isPaid = statusLower === 'paid';
+      const isCancelled = statusLower === 'cancelled';
+      const isOverdue =
+        !isPaid &&
+        !isCancelled &&
+        (Boolean(inv?.isOverdue) || (Boolean(inv?.dueDate) && String(inv.dueDate).slice(0, 10) < today));
+
+      if (feeStatusFilter === 'Paid' && !isPaid) return false;
+      if (feeStatusFilter === 'Overdue' && !isOverdue) return false;
+      if (feeStatusFilter === 'Pending' && (isPaid || isCancelled || isOverdue)) return false;
+
+      if (!matchesFeeCategory(inv, feeCategoryFilter)) return false;
+      return true;
+    });
+  }, [invoicesList, feeStatusFilter, feeCategoryFilter, matchesFeeCategory]);
+
+  // Days between today and a due date (matching web Fees.jsx)
+  const daysBetween = (dueDateStr?: string) => {
+    if (!dueDateStr) return 0;
+    const cleanDate = dueDateStr.split('T')[0];
+    const parts = cleanDate.split('-');
+    if (parts.length === 3) {
+      const target = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+    }
+    return 0;
+  };
+
+  // Shared helper to save & open generated Fee PDF files on Android
+  const saveAndOpenPdfFile = async (fileName: string, base64: string, label: string) => {
+    if (Platform.OS === 'android' && ZunaFilePicker) {
+      if (typeof ZunaFilePicker.downloadFile === 'function') {
+        await ZunaFilePicker.downloadFile(fileName, 'application/pdf', base64);
+      } else if (typeof ZunaFilePicker.saveAndOpenFile === 'function') {
+        await ZunaFilePicker.saveAndOpenFile(fileName, 'application/pdf', base64);
+      }
+      showToast(`${label} downloaded: ${fileName}`);
+      if (typeof ZunaFilePicker.openFile === 'function') {
+        ZunaFilePicker.openFile(fileName, 'application/pdf').catch(() => { });
+      }
+    } else {
+      showToast(`${label} generated successfully`);
+    }
+  };
+
+  const buildActiveStudentPdfMeta = () => ({
+    name: activeStudent?.name || (userProfile?.role === 'Student' ? userProfile?.name : 'Student'),
+    admissionNumber: activeStudent?.admissionNumber || activeStudent?.admissionNo || '-',
+    className: activeStudent?.className || (activeStudent?.class ? String(activeStudent.class) : ''),
+    sectionName: activeStudent?.sectionName || (activeStudent?.section ? String(activeStudent.section) : ''),
+  });
+
+  // 1:1 Web Parity Fee Invoice PDF Generator & Downloader
+  const handleDownloadInvoice = async (invoice: any) => {
+    try {
+      setDownloadingInvoiceId(invoice.id);
+      showToast('Generating invoice PDF...');
+
+      const { fileName, base64 } = buildInvoicePdfString({
+        schoolName: schoolName || 'School',
+        student: buildActiveStudentPdfMeta(),
+        invoice,
+      });
+
+      await saveAndOpenPdfFile(fileName, base64, 'Invoice');
+    } catch (err: any) {
+      console.error('Error downloading invoice:', err);
+      showToast(err?.message || 'Failed to download invoice PDF');
+    } finally {
+      setDownloadingInvoiceId(null);
+    }
+  };
+
+  // 1:1 Web Parity Fee Ledger PDF Generator & Downloader
+  const handleDownloadLedger = async () => {
+    if (downloadingLedger) return;
+    if (invoicesList.length === 0) {
+      showToast('No fee invoices available to download ledger.');
+      return;
+    }
+    try {
+      setDownloadingLedger(true);
+      showToast('Generating fee ledger PDF...');
+
+      const { fileName, base64 } = buildLedgerPdfString({
+        schoolName: schoolName || 'School',
+        student: buildActiveStudentPdfMeta(),
+        invoices: invoicesList,
+        summary: {
+          totalInvoiced: feeStats.totalInvoiced,
+          paid: feeStats.paid,
+          pending: feeStats.pending,
+          totalConcession: feeStats.totalConcession,
+        },
+      });
+
+      await saveAndOpenPdfFile(fileName, base64, 'Fee Ledger');
+    } catch (err: any) {
+      console.error('Error downloading fee ledger:', err);
+      showToast(err?.message || 'Failed to download fee ledger PDF');
+    } finally {
+      setDownloadingLedger(false);
+    }
+  };
 
   // =========================================================================
   // USER ACTIONS WITH REAL FIRESTORE PERSISTENCE
@@ -1691,7 +2552,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           Alert.alert('File Attached', `Selected: ${res.name}`);
           return;
         }
-      } catch (err) {}
+      } catch (err) { }
     }
     // Fallback simulated document selection for preview
     setLeaveSelectedFile({ name: 'medical_certificate.pdf', size: '245 KB' });
@@ -1709,30 +2570,54 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return;
     }
 
+    const normIso = (dStr: string) => {
+      const s = (dStr || '').trim().split('T')[0];
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      const m = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+      return m ? `${m[3]}-${m[2]}-${m[1]}` : s;
+    };
+    const startIso = normIso(leaveForm.startDate);
+    const endIso = normIso(leaveForm.endDate);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
+      Alert.alert('Invalid Date', 'Please select valid Start and End dates (YYYY-MM-DD).');
+      return;
+    }
+    if (startIso > endIso) {
+      Alert.alert('Invalid Date Range', 'Start date cannot be after End date.');
+      return;
+    }
+
     setIsSubmittingLeave(true);
     try {
-      if (db && activeStudent) {
+      if (activeStudent) {
         const finalLeaveType =
           leaveForm.leaveType === 'Others'
             ? leaveForm.customType.trim() || 'Others'
             : leaveForm.leaveType;
 
-        const leaveData = {
-          applicantId: activeStudent.id,
-          applicantName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
-          applicantRole: 'student',
-          classId: activeStudent.classId || '',
-          className: activeStudent.gradeClass || '',
+        const docUrl = (leaveSelectedFile as any)?.url && /^https?:\/\//i.test((leaveSelectedFile as any).url)
+          ? (leaveSelectedFile as any).url
+          : (leaveSelectedFile?.name ? `https://school-trio.storage/leaves/${encodeURIComponent(leaveSelectedFile.name)}` : '');
+
+        const leaveData: any = {
           leaveType: finalLeaveType,
-          startDate: leaveForm.startDate,
-          endDate: leaveForm.endDate,
+          startDate: startIso,
+          endDate: endIso,
           reason: leaveForm.reason.trim(),
-          status: 'Pending',
-          submittedAt: new Date().toISOString(),
-          supportingDoc: leaveSelectedFile || null,
+          ...(leaveSelectedFile ? {
+            supportingDoc: {
+              name: String(leaveSelectedFile.name || 'document.pdf').slice(0, 255),
+              size: String(leaveSelectedFile.size || '245 KB').slice(0, 50),
+              url: docUrl,
+            },
+          } : {}),
         };
 
-        await db.collection('schools').doc(schoolId).collection('leaves').add(leaveData);
+        // connected to backend - Student leave request
+        await apiFetch(`/api/v1/students/${activeStudent.id}/leaves`, {
+          method: 'POST',
+          body: JSON.stringify(leaveData),
+        });
         Alert.alert('Success', 'Leave request submitted successfully!');
         setShowApplyLeaveModal(false);
         setLeaveSelectedFile(null);
@@ -1745,7 +2630,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         });
       }
     } catch (e: any) {
-      Alert.alert('Submission Error', e?.message || 'Could not save leave request.');
+      const msg = e?.details?.[0]?.message || e?.message || 'Could not save leave request.';
+      Alert.alert('Submission Error', msg);
     } finally {
       setIsSubmittingLeave(false);
     }
@@ -1753,7 +2639,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Action: Request Canteen Meal (Web Source: src/pages/Parent/Canteen.jsx)
   const handleRequestMealSubmit = async (mealType: 'Breakfast' | 'Lunch' | 'Snacks') => {
-    if (!activeStudent) return;
+    if (!activeStudent?.id) {
+      Alert.alert('No Student Linked', 'Please link a student to your account first.');
+      return;
+    }
     setIsRequestingMeal(true);
     const todayStr = new Date().toISOString().split('T')[0];
     const newReq = {
@@ -1766,17 +2655,25 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       status: 'Pending',
     };
 
-    // Optimistically prepend to request history table so it immediately displays!
+    // Optimistically prepend to request history table
     setCanteenRequests(prev => [newReq, ...prev.filter(p => !(p.date === todayStr && p.mealType === mealType))]);
 
+    // Authoritative backend request
     try {
-      if (db) {
-        await db.collection('schools').doc(schoolId).collection('canteen_requests').add(newReq);
-      }
-      showToast(`${mealType} requested for today!`);
+      await apiFetch('/api/v1/canteen/requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          studentId: activeStudent.id,
+          mealType,
+          date: todayStr,
+        }),
+      });
+      if (showToast) showToast(`${mealType} requested for today!`);
+      await fetchCanteenRequests();
     } catch (e: any) {
-      console.warn('Failed to persist meal request in Firestore:', e);
-      showToast(`${mealType} requested!`);
+      console.warn('Failed to persist meal request in backend:', e);
+      Alert.alert('Request Failed', e?.message || 'Failed to request meal.');
+      await fetchCanteenRequests();
     } finally {
       setIsRequestingMeal(false);
     }
@@ -1790,7 +2687,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
     setIsSubmittingPtm(true);
     try {
-      if (db && activeStudent) {
+      if (activeStudent) {
         const ptmData = {
           studentId: activeStudent.id,
           studentName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
@@ -1801,7 +2698,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           status: 'pending',
           createdAt: new Date().toISOString(),
         };
-        await db.collection('schools').doc(schoolId).collection('ptms').add(ptmData);
+        // connected to backend - Book PTM
+        await apiFetch('/api/v1/ptm', {
+          method: 'POST',
+          body: JSON.stringify(ptmData),
+        });
         showToast('PTM meeting requested!');
         setShowBookPtmModal(false);
         setPtmForm({
@@ -1818,46 +2719,36 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
-  // Action: Mark Homework Completed
+  // Action: Mark Homework Completed (connected to backend)
   const handleToggleHomeworkStatus = async (hw: any) => {
-    if (!db || !activeStudent) return;
+    if (!activeStudent) return;
     try {
       const isCompleted = hw.submissions?.[activeStudent.id]?.status === 'completed';
       const newStatus = isCompleted ? 'pending' : 'completed';
-      const hwRef = db.collection('schools').doc(schoolId).collection('homeworks').doc(hw.id);
-
-      await hwRef.set(
-        {
-          submissions: {
-            [activeStudent.id]: {
-              status: newStatus,
-              updatedAt: new Date().toISOString(),
-              studentName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
-            },
-          },
-        },
-        { merge: true }
-      );
+      // Backend enum is exactly: 'Not Started' | 'In Progress' | 'Completed' | 'Submitted'
+      const backendStatus = newStatus === 'completed' ? 'Completed' : 'Not Started';
+      await apiFetch(`/api/v1/students/${activeStudent.id}/homework/${hw.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: backendStatus }),
+      }).catch(() => { });
       showToast(newStatus === 'completed' ? 'Homework marked as completed!' : 'Homework status reset to pending.');
     } catch (e: any) {
       Alert.alert('Update Error', 'Could not update homework status.');
     }
   };
 
-  // Action: Pay Invoice Fee
+  // Action: Pay Invoice Fee (connected to backend)
   const handlePayInvoice = async () => {
-    if (!selectedInvoiceToPay || !db) return;
+    if (!selectedInvoiceToPay) return;
     setIsPayingInvoice(true);
     try {
-      const invRef = db.collection('schools').doc(schoolId).collection('invoices').doc(selectedInvoiceToPay.id);
-      await invRef.set(
-        {
-          status: 'Paid',
-          paidAmount: selectedInvoiceToPay.amount,
-          paidDate: new Date().toISOString().split('T')[0],
-        },
-        { merge: true }
-      );
+      await apiFetch(`/api/v1/invoices/${selectedInvoiceToPay.id}/pay`, {
+        method: 'POST',
+        body: JSON.stringify({
+          paymentMode: 'Online',
+          transactionReference: `PAY_${Date.now()}`,
+        }),
+      });
       showToast(`Payment of ₹${selectedInvoiceToPay.amount} recorded!`);
       setSelectedInvoiceToPay(null);
     } catch (e: any) {
@@ -1867,89 +2758,399 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
-  // Action: Send Message in Chat (Matching existing firestore.js & Parent/Chat.jsx)
-  const handleSendMessage = async () => {
-    const trimmed = chatMessageText.trim();
-    if (!trimmed || !activeStudent || sendingMsg) return;
-    setSendingMsg(true);
+  // =========================================================================
+  // CHAT / MESSAGING UTILITIES & HANDLERS (Parity with TeacherPortal & Web Chat.jsx)
+  // =========================================================================
+  const formatDateSeparator = (dateStr?: string) => {
+    if (!dateStr) return 'Today';
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return dateStr;
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
 
-    const teacher = selectedTeacher || { id: 't_jana', name: 'jana' };
-    const chatRoomId = `${activeStudent.id}_${teacher.id}`;
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === today.toDateString()) return 'Today';
+    if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
 
-    const newMsg = {
-      id: 'msg_' + Date.now().toString(),
-      sender: 'Parent',
-      senderRole: 'parent',
-      senderName: activeStudent.parentName || 'Parent',
-      studentId: activeStudent.id,
-      teacherId: teacher.id,
-      text: trimmed,
-      timestamp: nowIso,
-      createdAt: nowIso,
-      time: timeStr,
-    };
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+  };
 
-    // Optimistically show the message immediately in the conversation
-    setChatMessages(prev => [...prev, newMsg]);
-    setChatMessageText('');
+  const handleSelectConversation = async (conv: any) => {
+    setSelectedTeacher(conv.teacherId ? {
+      id: conv.teacherId,
+      name: conv.teacherName,
+      role: conv.role || 'Teacher',
+      avatar: conv.avatar || 'T',
+      color: conv.color || '#B07FA8',
+    } : null);
 
-    try {
-      if (db) {
-        const chatDocRef = db.collection('schools').doc(schoolId).collection('chats').doc(chatRoomId);
-
-        // 1. Add to messages subcollection (standard in existing firestore.js)
-        try {
-          await chatDocRef.collection('messages').add({
-            senderId: auth?.currentUser?.uid || activeStudent.id,
-            senderRole: 'parent',
-            senderName: activeStudent.parentName || 'Parent',
-            text: trimmed,
-            createdAt: nowIso,
-            timestamp: nowIso,
-            time: timeStr,
-          });
-        } catch (subErr) {
-          console.warn('Subcollection message add err:', subErr);
+    if (conv.roomId) {
+      setActiveConversation(conv);
+      setActiveChat(conv.rawRoom || { id: conv.roomId });
+      loadRoomMessages(conv.roomId);
+    } else {
+      // Auto-resolve room with this teacher
+      try {
+        const body: any = { studentId: activeStudent?.id, teacherId: conv.teacherId };
+        const resRoom: any = await apiFetch('/api/v1/chats/rooms/resolve', { method: 'POST', body: JSON.stringify(body) });
+        const room = resRoom?.data || resRoom;
+        if (room?.id) {
+          const updatedConv = {
+            ...conv,
+            id: room.id,
+            roomId: room.id,
+            rawRoom: room,
+          };
+          setActiveConversation(updatedConv);
+          setActiveChat(room);
+          setConversations(prev => prev.map(c => c.teacherId === conv.teacherId ? updatedConv : c));
+          loadRoomMessages(room.id);
         }
+      } catch (err: any) {
+        showToast('Could not open conversation with this teacher.');
+      }
+    }
+  };
 
-        // 2. Update chat room document metadata and messages array
-        const currentMsgs = [...(activeChat?.messages || chatMessages || []), newMsg];
-        await chatDocRef.set(
+  const handleExitConversation = useCallback(() => {
+    Keyboard.dismiss();
+    ZunaFilePicker?.stopAudio?.().catch(() => { });
+    setPlayingAudioId(null);
+    setActiveConversation(null);
+    setActiveChannel(null);
+    setActiveChat(null);
+    setSelectedTeacher(null);
+    setReplyingToMessage(null);
+    setActiveActionMsgId(null);
+  }, []);
+
+  const startVoiceRecording = async () => {
+    try {
+      ZunaFilePicker?.stopAudio?.().catch(() => { });
+      setPlayingAudioId(null);
+
+      if (Platform.OS === 'android') {
+        const perm = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
           {
-            studentId: activeStudent.id,
-            teacherId: teacher.id,
-            studentName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
-            teacherName: teacher.name,
-            lastMessage: trimmed,
-            lastMessageTime: nowIso,
-            lastUpdated: nowIso,
-            messages: currentMsgs,
-          },
-          { merge: true }
+            title: 'Microphone Permission',
+            message: 'Allow microphone access to record voice messages for teachers.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Cancel',
+          }
         );
-
-        if (schoolId === 'school1') {
-          try {
-            await db.collection('schools').doc('SchoolS001').collection('chats').doc(chatRoomId).set(
-              {
-                studentId: activeStudent.id,
-                teacherId: teacher.id,
-                lastMessage: trimmed,
-                lastMessageTime: nowIso,
-                messages: currentMsgs,
-              },
-              { merge: true }
-            );
-          } catch (_) {}
+        if (perm !== PermissionsAndroid.RESULTS.GRANTED) {
+          showToast('Microphone permission is required to record audio.');
+          return;
         }
       }
-      showToast('Message sent!');
+
+      if (!ZunaFilePicker || typeof ZunaFilePicker.startAudioRecording !== 'function') {
+        showToast('Audio recording is not supported on this device.');
+        return;
+      }
+
+      await ZunaFilePicker.startAudioRecording();
+      setIsVoiceRecording(true);
+      setRecordingSeconds(0);
+      if (recordingIntervalId) clearInterval(recordingIntervalId);
+      const timer = setInterval(() => {
+        setRecordingSeconds(sec => sec + 1);
+      }, 1000);
+      setRecordingIntervalId(timer);
+    } catch (err: any) {
+      setIsVoiceRecording(false);
+      showToast(err?.message || 'Could not start voice recording.');
+    }
+  };
+
+  const stopVoiceRecording = async () => {
+    if (recordingIntervalId) {
+      clearInterval(recordingIntervalId);
+      setRecordingIntervalId(null);
+    }
+    const fallbackSecs = Math.max(recordingSeconds, 1);
+    setIsVoiceRecording(false);
+    try {
+      if (ZunaFilePicker && typeof ZunaFilePicker.stopAudioRecording === 'function') {
+        const rec: any = await ZunaFilePicker.stopAudioRecording();
+        if (rec && (rec.base64 || rec.uri)) {
+          setPendingMedia({
+            type: 'audio',
+            name: rec.name || `voice_message_${Date.now()}.m4a`,
+            duration: rec.duration || `${Math.floor(fallbackSecs / 60)}:${String(fallbackSecs % 60).padStart(2, '0')}`,
+            seconds: rec.seconds || fallbackSecs,
+            uri: rec.base64 || rec.uri,
+            localUri: rec.uri,
+            base64: rec.base64,
+            size: rec.size,
+          });
+        }
+      }
+    } catch (err: any) {
+      if (err?.code === 'RECORDING_TOO_SHORT') {
+        showToast('Hold or record for at least 1 second.');
+      } else {
+        showToast(err?.message || 'Could not save voice recording.');
+      }
+    }
+  };
+
+  const cancelVoiceRecording = async () => {
+    if (recordingIntervalId) {
+      clearInterval(recordingIntervalId);
+      setRecordingIntervalId(null);
+    }
+    setIsVoiceRecording(false);
+    setRecordingSeconds(0);
+    try {
+      await ZunaFilePicker?.cancelAudioRecording?.();
+    } catch { }
+  };
+
+  const togglePlayVoice = async (msgId: string, mediaUrl?: string | null, durationSec = 4, fallbackUrl?: string | null) => {
+    try {
+      if (playingAudioId === msgId) {
+        await ZunaFilePicker?.stopAudio?.().catch(() => { });
+        setPlayingAudioId(null);
+        return;
+      }
+
+      let playableSource = typeof mediaUrl === 'string' && mediaUrl.trim() ? mediaUrl.trim() : (typeof fallbackUrl === 'string' ? fallbackUrl.trim() : '');
+      if (playableSource && playableSource.startsWith('/')) {
+        playableSource = `${BASE_URL}${playableSource}`;
+      }
+
+      if (!playableSource) {
+        showToast('No playable audio attached to this note. Record a new voice note to play.');
+        return;
+      }
+
+      if (!ZunaFilePicker || typeof ZunaFilePicker.playAudio !== 'function') {
+        showToast('Native audio player is unavailable on this device.');
+        return;
+      }
+
+      setPlayingAudioId(msgId);
+      let res: any;
+      try {
+        res = await ZunaFilePicker.playAudio(playableSource, msgId);
+      } catch (playErr: any) {
+        if (fallbackUrl && fallbackUrl.trim() && fallbackUrl.trim() !== playableSource) {
+          let altSource = fallbackUrl.trim();
+          if (altSource.startsWith('/')) altSource = `${BASE_URL}${altSource}`;
+          res = await ZunaFilePicker.playAudio(altSource, msgId);
+        } else {
+          throw playErr;
+        }
+      }
+
+      if (res?.durationMs && res.durationMs > 0) {
+        const totalSecs = Math.max(1, Math.round(res.durationMs / 1000));
+        const fmt = `${Math.floor(totalSecs / 60)}:${String(totalSecs % 60).padStart(2, '0')}`;
+        setAudioDurationsMap(prev => ({ ...prev, [msgId]: fmt }));
+      }
+    } catch (err: any) {
+      setPlayingAudioId(null);
+      showToast(err?.message || 'Unable to play this voice message.');
+    }
+  };
+
+  const handlePickAttachment = async () => {
+    try {
+      if (ZunaFilePicker && typeof ZunaFilePicker.pickFile === 'function') {
+        const file: any = await ZunaFilePicker.pickFile({ type: '*/*' });
+        if (file && file.name) {
+          let mediaType = 'document';
+          if (file.type?.includes('audio') || /\.(m4a|mp3|wav|aac|ogg|webm)$/i.test(file.name)) {
+            mediaType = 'audio';
+          } else if (file.type?.includes('image') || /\.(jpg|jpeg|png|webp|gif)$/i.test(file.name)) {
+            mediaType = 'image';
+          }
+          const rawB64 = typeof file.base64 === 'string' ? file.base64 : '';
+          const dataUri = rawB64
+            ? (rawB64.startsWith('data:') ? rawB64 : `data:${file.type || 'application/octet-stream'};base64,${rawB64}`)
+            : null;
+          setPendingMedia({
+            type: mediaType,
+            name: file.name,
+            size: file.size,
+            uri: (dataUri && dataUri.length <= 1900000) ? dataUri : file.uri,
+            localUri: file.uri,
+            base64: (dataUri && dataUri.length <= 1900000) ? dataUri : undefined,
+          });
+        }
+      } else {
+        Alert.alert('File Picker', 'Native file picker not available on this device.');
+      }
+    } catch (err: any) {
+      if (err?.message !== 'User cancelled file selection' && err?.code !== 'CANCELLED') {
+        console.warn('File pick error:', err);
+      }
+    }
+  };
+
+  const handleCopyMessage = async (text: string) => {
+    if (!text) return;
+    try {
+      if (ZunaFilePicker && typeof ZunaFilePicker.copyToClipboard === 'function') {
+        await ZunaFilePicker.copyToClipboard(text);
+      }
+    } catch { }
+    showToast('Message copied');
+    setActiveActionMsgId(null);
+  };
+
+  const handleReplyMessage = (msg: any) => {
+    const textSnippet = msg.text || (msg.mediaType === 'audio' ? 'Voice message' : msg.mediaType === 'image' ? 'Photo' : 'Document');
+    setReplyingToMessage({
+      id: msg.id,
+      sender: msg.sender || msg.senderName || 'Sender',
+      text: textSnippet,
+      mediaType: msg.mediaType,
+    });
+    setActiveActionMsgId(null);
+  };
+
+  const handleDeleteMessage = (msgId: string | number) => {
+    Alert.alert(
+      'Delete Message',
+      'Are you sure you want to remove this message from view?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            setChatMessages(prev => prev.filter((m: any, idx: number) => (m.id || idx) !== msgId));
+            setActiveActionMsgId(null);
+            showToast('Message removed from view');
+          },
+        },
+      ]
+    );
+  };
+
+  const handleOpenDocument = async (url: string, fileName?: string) => {
+    try {
+      if (ZunaFilePicker && typeof ZunaFilePicker.openFile === 'function') {
+        await ZunaFilePicker.openFile(url);
+      } else if (Linking && typeof Linking.openURL === 'function') {
+        await Linking.openURL(url);
+      }
+    } catch (err: any) {
+      showToast('Could not open document.');
+    }
+  };
+
+  // Action: Send Message in Chat
+  const handleSendMessage = async (customText?: string, customMediaType?: string, customMediaUrl?: string, customDuration?: string) => {
+    const text = customText !== undefined ? customText : chatMessageText.trim();
+    const mediaType = customMediaType || (pendingMedia ? pendingMedia.type : null);
+    const mediaUrl = customMediaUrl || (pendingMedia ? (pendingMedia.base64 || pendingMedia.uri) : null);
+    const localMediaUri = pendingMedia?.localUri || null;
+    const duration = customDuration || (pendingMedia ? pendingMedia.duration : null);
+    const mediaName = pendingMedia ? pendingMedia.name : null;
+    const currentReply = replyingToMessage ? {
+      id: replyingToMessage.id,
+      sender: replyingToMessage.sender,
+      text: replyingToMessage.text,
+    } : null;
+
+    if (!text && !mediaType && !mediaUrl) return;
+    if (sendingMsg) return;
+
+    if (chatSubTab === 'channels') {
+      showToast('Channels are read-only for students & parents.');
+      return;
+    }
+
+    if (!activeConversation) {
+      showToast('Please select a teacher to message.');
+      return;
+    }
+
+    setSendingMsg(true);
+    setChatMessageText('');
+    setPendingMedia(null);
+    setReplyingToMessage(null);
+    setActiveActionMsgId(null);
+
+    const now = new Date();
+    const localId = `msg_${Date.now()}`;
+    const optimisticMsg: any = {
+      id: localId,
+      sender: 'Parent',
+      senderRole: 'parent',
+      senderName: activeStudent?.parentName || 'Parent',
+      text: text || null,
+      mediaUrl: mediaUrl || null,
+      localUri: localMediaUri,
+      mediaType: mediaType || null,
+      mediaName: mediaName || null,
+      mediaDuration: duration || null,
+      replyTo: currentReply,
+      createdAt: now.toISOString(),
+      time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+
+    setChatMessages(prev => [...prev, optimisticMsg]);
+
+    try {
+      let roomId = activeConversation.roomId;
+      if (!roomId) {
+        const body: any = { studentId: activeStudent?.id, teacherId: activeConversation.teacherId };
+        const resRoom: any = await apiFetch('/api/v1/chats/rooms/resolve', { method: 'POST', body: JSON.stringify(body) });
+        roomId = (resRoom?.data || resRoom)?.id;
+        if (roomId) {
+          setActiveConversation((prev: any) => prev ? { ...prev, roomId } : prev);
+        }
+      }
+
+      if (!roomId) throw new Error('Chat room could not be resolved.');
+
+      const payload: any = {
+        text: text || null,
+        mediaUrl: mediaUrl || null,
+        mediaType: mediaType || null,
+      };
+      if (currentReply) {
+        payload.replyTo = currentReply;
+      }
+
+      const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      const serverMsg = res?.data || res;
+      if (serverMsg?.id) {
+        setChatMessages(prev =>
+          prev.map(m =>
+            m.id === localId
+              ? mapChatMessageRow({
+                ...optimisticMsg,
+                ...serverMsg,
+                mediaUrl: serverMsg.mediaUrl || optimisticMsg.mediaUrl,
+                localUri: optimisticMsg.localUri,
+                mediaDuration: optimisticMsg.mediaDuration,
+              })
+              : m
+          )
+        );
+      }
+
+      // Update last message in conversations
+      const snippet = text || (mediaType === 'audio' ? 'Voice message' : mediaType === 'image' ? 'Photo' : 'Document');
+      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, lastMessage: snippet, lastMessageTime: now.toISOString() } : c));
     } catch (e: any) {
       console.warn('Send message error:', e);
-      showToast('Message sent!');
+      setChatMessages(prev => prev.filter(m => m.id !== localId));
+      setChatMessageText(text);
+      Alert.alert('Message NOT sent', e?.message || 'Could not send the message. Please try again.');
     } finally {
       setSendingMsg(false);
       setTimeout(() => {
@@ -1963,97 +3164,277 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   if (loadingInitial) {
     return (
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <ActivityIndicator size="large" color="#B07FA8" />
-        <Text style={{ fontSize: 14, fontWeight: '700', color: '#64748B', marginTop: 14 }}>
-          Loading Student Portal...
-        </Text>
-      </View>
+      <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+        <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]}>
+          <AppStatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} backgroundColor={isDarkMode ? '#0B0F19' : '#F8FAFC'} translucent={false} />
+          <ActivityIndicator size="large" color="#B07FA8" />
+          <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 14 }}>
+            Loading Student Portal...
+          </Text>
+        </View>
+      </StudentThemeContext.Provider>
     );
   }
 
   // =========================================================================
-  // RENDER: TOP HEADER BAR (EXACT MATCH TO ADMIN / TEACHER HEADER)
-  // Dimensions, paddings, fonts, alignments, logo, role badge, avatar PR, logout
+  // RENDER: TOP HEADER BAR (EXACT MATCH TO TEACHER PORTAL TOP NAV)
+  // Back btn, Avatar (green circle / photo), Name, Role badge, Marquee, Notifications bell, Logout
   // =========================================================================
-  const renderTopHeader = () => (
-    <View style={styles.topHeaderBar}>
-      <View style={styles.headerLogoBadge}>
-        <SchoolLogo size={28} />
-      </View>
+  const renderTopHeader = () => {
+    const studentInitials = (parentDisplayName || activeStudent?.name || 'PR')
+      .split(' ')
+      .map((p: string) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
 
-      <View style={styles.schoolBrandDetails}>
-        <Text style={styles.headerBrandTitle} numberOfLines={1} ellipsizeMode="tail">
-          {schoolName}
-        </Text>
-        <View style={styles.schoolSubRow}>
-          <View style={[styles.officialBadgeInline, { backgroundColor: '#faedf7', borderColor: '#eec9db' }]}>
-            <IconComp name="checkmark-circle-outline" size={12} color="#B07FA8" />
-            <Text style={[styles.officialBadgeText, { color: '#B07FA8' }]}>PARENT</Text>
+    const avatarUri = studentPortalAvatarUri;
+
+    return (
+      <>
+        <View style={[styles.topHeaderBar, isDarkMode && styles.topHeaderBarDark]}>
+          <View style={styles.headerLeftBrand}>
+            {activeBottomTab !== 'Dashboard' && activeBottomTab !== 'All' && (
+              <TouchableOpacity
+                style={[styles.headerBackBtn, isDarkMode && styles.headerBackBtnDark]}
+                onPress={() => {
+                  if (activeBottomTab === 'Messages' && (activeConversation || activeChannel)) {
+                    handleExitConversation();
+                    return;
+                  }
+                  setActiveBottomTab('Dashboard');
+                  setActiveAllModule(null);
+                }}
+                activeOpacity={0.7}>
+                <IconComp name="arrow-back" size={18} color={isDarkMode ? '#F8FAFC' : '#1E293B'} />
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity
+              style={[styles.teacherAvatarBadge, isDarkMode && styles.teacherAvatarBadgeDark]}
+              activeOpacity={0.8}
+              onPress={() => {
+                setActiveBottomTab('All');
+                setActiveAllModule('My Children');
+              }}>
+              <ProfileAvatar
+                uri={avatarUri}
+                initials={studentInitials}
+                size={38}
+                borderRadius={19}
+                backgroundColor="#10B981"
+                textStyle={styles.teacherAvatarInitialsText}
+              />
+            </TouchableOpacity>
+
+            <View style={styles.schoolBrandDetails}>
+              <Text style={[styles.headerBrandTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
+                {parentDisplayName || activeStudent?.name || 'Parent'}
+              </Text>
+              <View style={styles.schoolSubRow}>
+                <View style={[styles.teacherBadgePill, isDarkMode && styles.teacherBadgePillDark]}>
+                  <IconComp name="checkmark-circle-outline" size={11} color="#B07FA8" />
+                  <Text style={styles.teacherBadgeText}>{isParentAccount ? 'Parent' : 'Student'}</Text>
+                </View>
+                <Text style={styles.dotSeparator}>•</Text>
+                <MarqueeText
+                  speed={16}
+                  gap={28}
+                  containerStyle={{ flex: 1 }}
+                  style={[styles.headerBrandSub, isDarkMode && { color: '#94A3B8' }]}>
+                  {schoolName ? `${schoolName} • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}` : `CGS • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}`}
+                </MarqueeText>
+              </View>
+            </View>
           </View>
-          <Text style={styles.dotSeparator}>·</Text>
-          <Text style={styles.headerBrandSub}>Academic Portal</Text>
-        </View>
-      </View>
 
-      <View style={styles.headerRightProfile}>
-        <View style={[styles.avatarPill, { backgroundColor: '#faedf7' }]}>
-          <Text style={[styles.avatarPillText, { color: '#B07FA8' }]}>PR</Text>
+          <View style={styles.headerRightProfile}>
+            <TouchableOpacity
+              style={[styles.headerNotifCircleBtn, isDarkMode && styles.headerNotifCircleBtnDark]}
+              onPress={() => setShowNotificationCenterModal(true)}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <IconComp name="notifications-outline" size={18} color={isDarkMode ? '#E2E8F0' : '#475569'} />
+              {unreadNoticesCount > 0 && (
+                <View style={styles.headerNotifBadge}>
+                  <Text style={styles.headerNotifBadgeText}>
+                    {unreadNoticesCount > 9 ? '9+' : unreadNoticesCount}
+                  </Text>
+                </View>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.logoutCircleBtn}
+              onPress={onLogout}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <IconComp name="log-out-outline" size={18} color="#EF4444" />
+            </TouchableOpacity>
+          </View>
         </View>
-        <TouchableOpacity
-          style={styles.logoutCircleBtn}
-          onPress={onLogout}
-          activeOpacity={0.7}
-          accessibilityLabel="Logout">
-          <IconComp name="log-out-outline" size={18} color="#475569" />
-        </TouchableOpacity>
-      </View>
-    </View>
-  );
+
+        {/* --- Header Notification Center Modal (Exact Match to Teacher Portal) --- */}
+        <Modal
+          visible={showNotificationCenterModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowNotificationCenterModal(false)}>
+          <TouchableOpacity
+            style={styles.notifBackdrop}
+            activeOpacity={1}
+            onPress={() => setShowNotificationCenterModal(false)}>
+            <View
+              style={[styles.notifModalCard, isDarkMode && styles.notifModalCardDark]}
+              onStartShouldSetResponder={() => true}>
+              {/* Modal Header */}
+              <View style={styles.notifModalHeaderRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={styles.notifBellIconBox}>
+                    <IconComp name="notifications" size={18} color="#B07FA8" />
+                  </View>
+                  <View>
+                    <Text style={[styles.notifModalTitle, isDarkMode && styles.textWhite]}>
+                      Notifications
+                    </Text>
+                    <Text style={[styles.notifModalSubtitle, isDarkMode && { color: '#94A3B8' }]}>
+                      {unreadNoticesCount} unread alert{unreadNoticesCount === 1 ? '' : 's'}
+                    </Text>
+                  </View>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {unreadNoticesCount > 0 && (
+                    <TouchableOpacity
+                      style={styles.notifMarkAllBtn}
+                      onPress={markAllNoticesAsRead}>
+                      <Text style={styles.notifMarkAllText}>Mark read</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={styles.notifCloseCircleBtn}
+                    onPress={() => setShowNotificationCenterModal(false)}>
+                    <IconComp name="close" size={18} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Notifications List */}
+              <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
+                {noticesList.length === 0 ? (
+                  <View style={styles.notifEmptyBox}>
+                    <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
+                    <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No Notifications</Text>
+                    <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
+                  </View>
+                ) : (
+                  noticesList.slice(0, 15).map((item: any, idx: number) => {
+                    const id = item.id || item._id;
+                    const isUnread = id && !readNoticeIds.includes(id);
+                    const dateStr = item.createdAt
+                      ? new Date(item.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+                      : 'Recent';
+
+                    return (
+                      <TouchableOpacity
+                        key={id || idx}
+                        style={[
+                          styles.notifItemRow,
+                          isUnread && styles.notifItemRowUnread,
+                          isDarkMode && styles.notifItemRowDark,
+                        ]}
+                        activeOpacity={0.7}
+                        onPress={() => {
+                          if (id) markNoticeAsRead(id);
+                          setShowNotificationCenterModal(false);
+                          setActiveBottomTab('All');
+                          setActiveAllModule('Noticeboard');
+                        }}>
+                        <View style={[styles.notifDot, isUnread ? styles.notifDotUnread : styles.notifDotRead]} />
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Text
+                              style={[styles.notifModalItemTitle, isDarkMode && styles.textWhite, isUnread && { fontWeight: '800' }]}
+                              numberOfLines={1}>
+                              {item.title}
+                            </Text>
+                            <Text style={styles.notifItemDate}>{dateStr}</Text>
+                          </View>
+                          <Text
+                            style={[styles.notifItemMessage, isDarkMode && { color: '#94A3B8' }]}
+                            numberOfLines={2}>
+                            {item.content || item.message || 'New school notice'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
+              </ScrollView>
+
+              {/* Modal Footer Link */}
+              <TouchableOpacity
+                style={styles.notifFooterBtn}
+                onPress={() => {
+                  setShowNotificationCenterModal(false);
+                  setActiveBottomTab('All');
+                  setActiveAllModule('Noticeboard');
+                }}>
+                <Text style={styles.notifFooterBtnText}>View All Notices on Noticeboard</Text>
+                <IconComp name="chevron-forward" size={14} color="#B07FA8" />
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+      </>
+    );
+  };
 
   // =========================================================================
-  // RENDER: TAB 1 — STUDENT OVERVIEW (MATCHING SCREENSHOT 2 & 3)
+  // RENDER: TAB 1 — STUDENT OVERVIEW (EXACT WEB PARENT PORTAL PARITY)
   // 1. VIEWING dropdown card with + Link Another Child
-  // 2. Dark Hero Student banner (MP, Madhu P, PRE KG - A, ID: 10987)
-  // 3. Attendance Summary card (circle with --, 0 PRESENT, 0 LATE, 0 ABSENT, NO ATTENDANCE RECORDED YET)
-  // 4. Recent Assessments card (No Grades Yet / published grades)
+  // 2. AI WORK ASSISTANT CARD (✨ AI WORK ASSISTANT, Parent, Gemini 3.5 AI, Refresh, Welcome back {parent}, Daily Work Hub, Next Steps)
+  // 3. Dark Hero Student banner (Initials circle, Name, Class/Section, ID badge)
+  // 4. Pending / Overdue Fee Dues Alert Banner (⚠️ icon, 💳 PENDING FEE DUES, ₹ Amount, Due date notice, Pay Fees Now button)
+  // 5. Quick Access (Attendance, Fees, Homework, Timetable)
+  // 6. Attendance Summary card (Donut ring, 3 Present/Late/Absent tiles, dropped below 80% warning)
+  // 7. Recent Assessments card (No Grades Yet / published grades with marks and percentage)
   // =========================================================================
   const renderDashboard = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-      {/* 1. VIEWING Child Dropdown Card (Screenshots 2 & 3) */}
-      <View style={styles.viewingCardWrapper}>
+    <ScrollView contentContainerStyle={[styles.tabScrollContentWithFloatingNav, isDarkMode && { backgroundColor: '#0B0F19' }]} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+      {/* 1. VIEWING Child Dropdown Card (Matches Web Header/Dropdown) */}
+      <View style={[styles.viewingCardWrapper, isDarkMode && styles.viewingCardWrapperDark]}>
         <TouchableOpacity
-          style={styles.viewingCardTouchable}
+          style={[styles.viewingCardTouchable, isDarkMode && styles.viewingCardTouchableDark]}
           onPress={() => setIsChildDropdownOpen(!isChildDropdownOpen)}
           activeOpacity={0.8}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.viewingCardHeaderLabel}>VIEWING</Text>
-            <Text style={styles.viewingCardChildName} numberOfLines={1}>
+            <Text style={[styles.viewingCardHeaderLabel, isDarkMode && styles.textMutedDark]}>VIEWING</Text>
+            <Text style={[styles.viewingCardChildName, isDarkMode && styles.textWhite]} numberOfLines={1}>
               {`${activeStudent?.firstName || activeStudent?.name || 'Student'} ${activeStudent?.lastName || ''}`.trim()}
             </Text>
           </View>
           <IconComp
             name={isChildDropdownOpen ? 'chevron-up' : 'chevron-down'}
             size={18}
-            color="#B07FA8"
+            color={isDarkMode ? '#D8B4D2' : '#B07FA8'}
           />
         </TouchableOpacity>
 
         {isChildDropdownOpen && (
-          <View style={styles.viewingDropdownPopup}>
+          <View style={[styles.viewingDropdownPopup, isDarkMode && styles.viewingDropdownPopupDark]}>
             <ScrollView style={{ maxHeight: 180 }} nestedScrollEnabled showsVerticalScrollIndicator={false}>
               {children.map((child, idx) => {
                 const isSelected = selectedChildIndex === idx;
                 const childInitials = child.firstName
-                  ? `${child.firstName[0]}${child.lastName ? child.lastName[0] : ''}`
-                  : (child.name ? child.name.slice(0, 2).toUpperCase() : 'ST');
+                  ? `${child.firstName[0]}${child.lastName ? child.lastName[0] : (child.firstName.length > 1 ? child.firstName[1] : '')}`
+                  : (child.name ? child.name.slice(0, 2) : 'ST');
                 const fullName = `${child.firstName || ''} ${child.lastName || child.name || 'Student'}`.trim();
                 return (
                   <TouchableOpacity
                     key={child.id || idx}
                     style={[
                       styles.childDropdownItem,
-                      isSelected && styles.childDropdownItemActive,
+                      isSelected && (isDarkMode ? styles.childDropdownItemActiveDark : styles.childDropdownItemActive),
                     ]}
                     onPress={() => {
                       setSelectedChildIndex(idx);
@@ -2061,19 +3442,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       showToast(`Viewing ${fullName}`);
                     }}
                     activeOpacity={0.75}>
-                    <View style={styles.childDropdownAvatar}>
-                      <Text style={styles.childDropdownAvatarText}>{childInitials}</Text>
+                    <View style={[styles.childDropdownAvatar, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.25)' }]}>
+                      <Text style={[styles.childDropdownAvatarText, isDarkMode && { color: '#D8B4D2' }]}>{childInitials}</Text>
                     </View>
-                    <Text style={styles.childDropdownName} numberOfLines={1}>{fullName}</Text>
+                    <Text style={[styles.childDropdownName, isDarkMode && styles.textWhite]} numberOfLines={1}>{fullName}</Text>
                     {isSelected && (
-                      <IconComp name="checkmark-outline" size={16} color="#B07FA8" style={{ marginLeft: 'auto' }} />
+                      <IconComp name="checkmark-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} style={{ marginLeft: 'auto' }} />
                     )}
                   </TouchableOpacity>
                 );
               })}
             </ScrollView>
 
-            <View style={styles.childDropdownDivider} />
+            <View style={[styles.childDropdownDivider, isDarkMode && { backgroundColor: '#334155' }]} />
 
             <TouchableOpacity
               style={styles.linkAnotherChildBtn}
@@ -2085,22 +3466,108 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 setIsLinkAnotherModalOpen(true);
               }}
               activeOpacity={0.8}>
-              <IconComp name="add-outline" size={18} color="#B07FA8" />
-              <Text style={styles.linkAnotherChildBtnText}>Link Another Child</Text>
+              <IconComp name="add-outline" size={18} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+              <Text style={[styles.linkAnotherChildBtnText, isDarkMode && { color: '#D8B4D2' }]}>Link Another Child</Text>
             </TouchableOpacity>
           </View>
         )}
       </View>
 
-      {/* 2. Dark Hero Student Banner Card (Screenshot 2) */}
-      <View style={styles.darkHeroBannerCard}>
-        <View style={styles.darkHeroAvatarCircle}>
-          <Text style={styles.darkHeroAvatarText}>
-            {activeStudent?.firstName
-              ? `${activeStudent.firstName[0]}${activeStudent.lastName ? activeStudent.lastName[0] : ''}`
-              : (activeStudent?.name ? activeStudent.name.slice(0, 2).toUpperCase() : 'MP')}
-          </Text>
+      {/* 2. AI WORK ASSISTANT CARD (Matches Web Parent Dashboard) */}
+      <View style={[styles.aiAssistantCard, isDarkMode && styles.aiAssistantCardDark]}>
+        {/* Header row with badges and AI engine info */}
+        <View style={styles.aiAssistantTopRow}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 1 }}>
+            <View style={[styles.aiBadgePill, isDarkMode && styles.aiBadgePillDark]}>
+              <IconComp name="flash-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+              <Text style={[styles.aiBadgeText, isDarkMode && styles.aiBadgeTextDark]}>AI WORK ASSISTANT</Text>
+            </View>
+            <View style={[styles.aiStaffBadgePill, isDarkMode && styles.aiStaffBadgePillDark]}>
+              <Text style={[styles.aiStaffBadgeText, isDarkMode && styles.aiStaffBadgeTextDark]}>Parent</Text>
+            </View>
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <IconComp name="hardware-chip-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              <Text style={[styles.aiModelTagText, isDarkMode && styles.aiModelTagTextDark]}>Gemini 3.5 AI</Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.aiRefreshBtn, isDarkMode && styles.aiRefreshBtnDark]}
+              onPress={() => {
+                onPullRefresh();
+                showToast('Refreshing AI insights...');
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <IconComp name="refresh-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              <Text style={[styles.aiRefreshBtnText, isDarkMode && styles.aiRefreshBtnTextDark]}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
         </View>
+
+        {/* Greeting & Focus Title */}
+        <Text style={[styles.aiGreetingTitle, isDarkMode && styles.textWhite]}>
+          Welcome back, {parentDisplayName}
+        </Text>
+        <Text style={[styles.aiFocusSubtitle, isDarkMode && styles.textMutedDark]}>Daily Work Hub</Text>
+
+        {/* Insight Cards (2 Focus Points matching Web) */}
+        <View style={styles.aiFocusCardsRow}>
+          {/* Focus 1: Assigned modules & tools */}
+          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
+            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
+              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            </View>
+            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
+              Access all your assigned modules and tools directly from your dashboard.
+            </Text>
+          </View>
+
+          {/* Focus 2: School updates & departmental notices */}
+          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
+            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
+              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            </View>
+            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
+              Review recent school updates and departmental notices.
+            </Text>
+          </View>
+        </View>
+
+        {/* Suggested Next Steps */}
+        <View style={styles.aiSuggestedStepsRow}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <IconComp name="bulb-outline" size={14} color="#FBBF24" />
+            <Text style={[styles.aiSuggestedLabel, isDarkMode && styles.textMutedDark]}>Suggested Next Steps:</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.aiActionPrimaryBtn}
+            onPress={() => {
+              setActiveAllModule('Noticeboard');
+              showToast('Viewing Noticeboard');
+            }}
+            activeOpacity={0.8}>
+            <Text style={styles.aiActionPrimaryBtnText}>View Notices →</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* 3. Dark Hero Student Banner Card (Matches Web - Image 1) */}
+      <View style={[styles.darkHeroBannerCard, isDarkMode && styles.darkHeroBannerCardDark]}>
+        <ProfileAvatar
+          uri={studentPortalAvatarUri}
+          initials={
+            activeStudent?.firstName
+              ? `${activeStudent.firstName[0]}${activeStudent.lastName ? activeStudent.lastName[0] : (activeStudent.name && activeStudent.name.length > 1 ? activeStudent.name[1] : '')}`
+              : (activeStudent?.name ? activeStudent.name.slice(0, 2) : 'ST')
+          }
+          size={50}
+          borderRadius={16}
+          backgroundColor="#B07FA8"
+          containerStyle={styles.darkHeroAvatarCircle}
+          textStyle={styles.darkHeroAvatarText}
+        />
         <View style={{ flex: 1 }}>
           <Text style={styles.darkHeroStudentName} numberOfLines={1}>
             {`${activeStudent?.firstName || ''} ${activeStudent?.lastName || activeStudent?.name || 'Student'}`.trim()}
@@ -2108,31 +3575,99 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <View style={styles.darkHeroSubRow}>
             <IconComp name="school-outline" size={14} color="#94A3B8" />
             <Text style={styles.darkHeroClassText}>
-              {activeStudent?.gradeClass || classDetails?.name || 'PRE KG - A'}
+              {classDetails ? [classDetails.name, classDetails.section].filter(Boolean).join(' - ') : (activeStudent?.gradeClass || 'Class')}
             </Text>
             <Text style={styles.darkHeroBullet}>•</Text>
-            <Text style={styles.darkHeroIdText}>
-              ID: {activeStudent?.admissionNumber || activeStudent?.rollNo || activeStudent?.id || '10987'}
-            </Text>
+            <View style={styles.darkHeroIdBadge}>
+              <Text style={styles.darkHeroIdText}>
+                ID: {activeStudent?.admissionNumber || activeStudent?.rollNo || activeStudent?.id || 'ADM--001'}
+              </Text>
+            </View>
           </View>
         </View>
       </View>
 
-      {/* Quick Access — Exactly 4 Items in a Clean Single Row */}
-      <View style={{
-        backgroundColor: '#FFFFFF',
-        borderRadius: 16,
-        padding: 14,
-        marginBottom: 14,
-        borderWidth: 1,
-        borderColor: '#E2E8F0',
-        elevation: 2,
-        shadowColor: '#64748B',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 4,
-      }}>
-        <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', marginBottom: 12 }}>
+      {/* 4. Outstanding / Overdue Fee Alert Banner (Web Parity with StudentOverview.jsx - Image 1 & 2) */}
+      {(feeStats.unpaidCount > 0 || feeStats.pending > 0) && (
+        <View
+          style={[
+            styles.feeAlertBannerCard,
+            feeStats.overdueCount > 0 && styles.feeAlertBannerCardOverdue,
+            isDarkMode && (feeStats.overdueCount > 0 ? styles.feeAlertBannerCardOverdueDark : styles.feeAlertBannerCardDark),
+          ]}>
+          <View style={styles.feeAlertTopContentRow}>
+            <View
+              style={[
+                styles.feeAlertIconSquare,
+                feeStats.overdueCount > 0 && styles.feeAlertIconSquareOverdue,
+              ]}>
+              <IconComp name="warning" size={20} color="#FFFFFF" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                <View
+                  style={[
+                    styles.feeAlertBadgePill,
+                    feeStats.overdueCount > 0 && styles.feeAlertBadgePillOverdue,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.feeAlertBadgeText,
+                      feeStats.overdueCount > 0 && styles.feeAlertBadgeTextOverdue,
+                    ]}>
+                    {feeStats.overdueCount > 0 ? '⚠️ ACTION REQUIRED: OVERDUE FEES' : '💳 PENDING FEE DUES'}
+                  </Text>
+                </View>
+                {feeStats.overdueCount > 0 && (
+                  <View style={styles.feeOverdueCountPill}>
+                    <Text style={styles.feeOverdueCountPillText}>{feeStats.overdueCount} Overdue</Text>
+                  </View>
+                )}
+              </View>
+
+              <Text
+                style={[
+                  styles.feeAlertAmountTitle,
+                  isDarkMode && styles.textWhite,
+                ]}>
+                ₹{feeStats.pending.toLocaleString()} {feeStats.overdueCount > 0 ? 'Outstanding Fee Balance' : 'Pending Fee Dues'}
+              </Text>
+
+              <Text
+                style={[
+                  styles.feeAlertDescription,
+                  isDarkMode && styles.textMutedDark,
+                ]}>
+                {feeStats.overdueCount > 0
+                  ? `There are ${feeStats.unpaidCount} unpaid fee invoice(s) for your child (${feeStats.overdueCount} past the due date). Please settle immediately.`
+                  : `You have ${feeStats.unpaidCount} unpaid invoice(s) due by ${feeStats.earliestDueDate || 'the upcoming due date'}. Please complete payment.`}
+              </Text>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.feeAlertActionBtn,
+              feeStats.overdueCount > 0 && styles.feeAlertActionBtnOverdue,
+            ]}
+            onPress={() => {
+              setActiveAllModule('Fees & Payments');
+              showToast('Viewing Fees & Invoices');
+            }}
+            activeOpacity={0.85}>
+            <IconComp name="card-outline" size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
+            <Text style={styles.feeAlertActionBtnText}>Pay Fees Now</Text>
+            <IconComp name="arrow-forward" size={14} color="#FFFFFF" style={{ marginLeft: 6 }} />
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* 5. Quick Access — 4 Core Items in Clean Single Row */}
+      <View style={[
+        styles.quickAccessCard,
+        isDarkMode && styles.quickAccessCardDark,
+      ]}>
+        <Text style={[styles.quickAccessTitle, isDarkMode && styles.textWhite]}>
           Quick Access
         </Text>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
@@ -2141,7 +3676,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               label: 'Attendance',
               icon: 'calendar-outline',
               color: '#059669',
-              bg: '#ECFDF5',
+              bg: isDarkMode ? 'rgba(16, 185, 129, 0.15)' : '#ECFDF5',
               onPress: () => {
                 setActiveAllModule(null);
                 setActiveBottomTab('Attendance');
@@ -2151,8 +3686,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             {
               label: 'Fees',
               icon: 'card-outline',
-              color: '#0D9488',
-              bg: '#F0FDFA',
+              color: '#B07FA8',
+              bg: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
               onPress: () => {
                 setActiveAllModule('Fees & Payments');
                 showToast('Viewing Fees & Payments');
@@ -2162,7 +3697,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               label: 'Homework',
               icon: 'book-outline',
               color: '#B07FA8',
-              bg: '#F5F3FF',
+
+              bg: isDarkMode ? 'rgba(176, 127, 168, 0.15)' : '#FAEDF7',
               onPress: () => {
                 setActiveAllModule(null);
                 setActiveBottomTab('Homework');
@@ -2172,8 +3708,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             {
               label: 'Timetable',
               icon: 'time-outline',
-              color: '#2563EB',
-              bg: '#EFF6FF',
+              color: '#B07FA8',
+              bg: isDarkMode ? 'rgba(176, 127, 168, 0.15)' : '#FAEDF7',
               onPress: () => {
                 setActiveAllModule('Timetable');
                 showToast('Viewing Timetable');
@@ -2182,37 +3718,24 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           ].map((item, idx) => (
             <TouchableOpacity
               key={idx}
-              style={{
-                flex: 1,
-                alignItems: 'center',
-                paddingVertical: 10,
-                paddingHorizontal: 2,
-                borderRadius: 12,
-                backgroundColor: '#F8FAFC',
-                borderWidth: 1,
-                borderColor: '#F1F5F9',
-              }}
+              style={[
+                styles.quickAccessItemBtn,
+                isDarkMode && styles.quickAccessItemBtnDark,
+              ]}
               onPress={item.onPress}
               activeOpacity={0.75}>
               <View
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 12,
-                  backgroundColor: item.bg,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                  marginBottom: 6,
-                }}>
+                style={[
+                  styles.quickAccessIconCircle,
+                  { backgroundColor: item.bg },
+                ]}>
                 <IconComp name={item.icon} size={19} color={item.color} />
               </View>
               <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: '700',
-                  color: '#1E293B',
-                  textAlign: 'center',
-                }}
+                style={[
+                  styles.quickAccessItemLabel,
+                  isDarkMode && styles.textWhite,
+                ]}
                 numberOfLines={1}>
                 {item.label}
               </Text>
@@ -2221,26 +3744,37 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </View>
       </View>
 
-      {/* 3. Attendance Summary Card (Screenshot 2) */}
-      <View style={styles.overviewSectionCard}>
+      {/* 6. Attendance Summary Card (Matches Web - Image 2) */}
+      <View style={[styles.overviewSectionCard, isDarkMode && styles.overviewSectionCardDark]}>
         <View style={styles.overviewSectionHeaderRow}>
           <IconComp name="calendar-outline" size={18} color="#EC4899" />
-          <Text style={styles.overviewSectionTitle}>Attendance Summary</Text>
+          <Text style={[styles.overviewSectionTitle, isDarkMode && styles.textWhite]}>Attendance Summary</Text>
         </View>
 
-        {/* Circular Donut Indicator with -- */}
+        {/* Circular Donut Indicator */}
         <View style={styles.attendanceDonutWrapper}>
           <View style={[
             styles.attendanceDonutRing,
+            isDarkMode && styles.attendanceDonutRingDark,
             attendanceStats.total > 0 && {
               borderColor: attendanceStats.percentage >= 90
                 ? '#16A34A'
                 : attendanceStats.percentage >= 75
-                ? '#CA8A04'
-                : '#DC2626',
+                  ? '#CA8A04'
+                  : '#DC2626',
             },
           ]}>
-            <Text style={styles.attendanceDonutText}>
+            <Text style={[
+              styles.attendanceDonutText,
+              isDarkMode && styles.textWhite,
+              attendanceStats.total > 0 && {
+                color: attendanceStats.percentage >= 90
+                  ? (isDarkMode ? '#4ADE80' : '#16A34A')
+                  : attendanceStats.percentage >= 75
+                    ? (isDarkMode ? '#FACC15' : '#CA8A04')
+                    : (isDarkMode ? '#F87171' : '#DC2626'),
+              },
+            ]}>
               {attendanceStats.total === 0 ? '--' : `${attendanceStats.percentage}%`}
             </Text>
           </View>
@@ -2248,65 +3782,112 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
         {/* Triple Count Boxes: Present, Late, Absent */}
         <View style={styles.attSummaryTripleRow}>
-          <View style={[styles.attSummaryBox, { backgroundColor: '#F0FDF4', borderColor: '#DCFCE7' }]}>
-            <Text style={[styles.attSummaryBoxNumber, { color: '#16A34A' }]}>{attendanceStats.present}</Text>
-            <Text style={[styles.attSummaryBoxLabel, { color: '#16A34A' }]}>PRESENT</Text>
+          <View style={[styles.attSummaryBox, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.12)' : '#F0FDF4', borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.25)' : '#DCFCE7' }]}>
+            <Text style={[styles.attSummaryBoxNumber, { color: isDarkMode ? '#4ADE80' : '#16A34A' }]}>{attendanceStats.present}</Text>
+            <Text style={[styles.attSummaryBoxLabel, { color: isDarkMode ? '#4ADE80' : '#16A34A' }]}>PRESENT</Text>
           </View>
-          <View style={[styles.attSummaryBox, { backgroundColor: '#FEFCE8', borderColor: '#FEF08A' }]}>
-            <Text style={[styles.attSummaryBoxNumber, { color: '#CA8A04' }]}>{attendanceStats.late}</Text>
-            <Text style={[styles.attSummaryBoxLabel, { color: '#CA8A04' }]}>LATE</Text>
+          <View style={[styles.attSummaryBox, { backgroundColor: isDarkMode ? 'rgba(234, 179, 8, 0.12)' : '#FEFCE8', borderColor: isDarkMode ? 'rgba(234, 179, 8, 0.25)' : '#FEF08A' }]}>
+            <Text style={[styles.attSummaryBoxNumber, { color: isDarkMode ? '#FACC15' : '#CA8A04' }]}>{attendanceStats.late}</Text>
+            <Text style={[styles.attSummaryBoxLabel, { color: isDarkMode ? '#FACC15' : '#CA8A04' }]}>LATE</Text>
           </View>
-          <View style={[styles.attSummaryBox, { backgroundColor: '#FEF2F2', borderColor: '#FEE2E2' }]}>
-            <Text style={[styles.attSummaryBoxNumber, { color: '#DC2626' }]}>{attendanceStats.absent}</Text>
-            <Text style={[styles.attSummaryBoxLabel, { color: '#DC2626' }]}>ABSENT</Text>
+          <View style={[styles.attSummaryBox, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.12)' : '#FEF2F2', borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.25)' : '#FEE2E2' }]}>
+            <Text style={[styles.attSummaryBoxNumber, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>{attendanceStats.absent}</Text>
+            <Text style={[styles.attSummaryBoxLabel, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>ABSENT</Text>
           </View>
         </View>
 
-        {/* Bottom Banner Status */}
-        <View style={styles.attSummaryStatusBanner}>
-          <Text style={styles.attSummaryStatusBannerText}>
-            {attendanceStats.total === 0
-              ? 'NO ATTENDANCE RECORDED YET'
-              : attendanceStats.percentage < 80
-              ? 'ATTENDANCE DROPPED BELOW 80%'
-              : 'ATTENDANCE ON TRACK'}
-          </Text>
-        </View>
+        {/* Bottom Banner Status matching Web Screenshot 2 */}
+        {attendanceStats.total === 0 ? (
+          <View style={[styles.attSummaryStatusBanner, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+            <Text style={[styles.attSummaryStatusBannerText, isDarkMode && styles.textMutedDark]}>
+              NO ATTENDANCE RECORDED YET
+            </Text>
+          </View>
+        ) : attendanceStats.percentage < 80 ? (
+          <View style={[styles.attSummaryWarningBanner, isDarkMode && styles.attSummaryWarningBannerDark]}>
+            <IconComp name="alert-circle" size={16} color={isDarkMode ? '#F87171' : '#DC2626'} style={{ marginRight: 6 }} />
+            <Text style={[styles.attSummaryWarningBannerText, isDarkMode && { color: '#FCA5A5' }]}>
+              Attendance has dropped below 80%. Please monitor.
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.attSummaryStatusBanner, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.12)' : '#F0FDF4', borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.25)' : '#DCFCE7' }]}>
+            <IconComp name="checkmark-circle" size={14} color={isDarkMode ? '#4ADE80' : '#16A34A'} style={{ marginRight: 6 }} />
+            <Text style={[styles.attSummaryStatusBannerText, { color: isDarkMode ? '#4ADE80' : '#16A34A' }]}>
+              ATTENDANCE ON TRACK
+            </Text>
+          </View>
+        )}
       </View>
 
-      {/* 4. Recent Assessments Card (Screenshot 2) */}
-      <View style={styles.overviewSectionCard}>
+      {/* 7. Recent Assessments Card (Matches Web - Image 2) */}
+      <View style={[styles.overviewSectionCard, isDarkMode && styles.overviewSectionCardDark]}>
         <View style={styles.overviewSectionHeaderRow}>
-          <IconComp name="trending-up-outline" size={18} color="#8B5CF6" />
-          <Text style={styles.overviewSectionTitle}>Recent Assessments</Text>
+          <IconComp name="trending-up-outline" size={18} color="#B07FA8" />
+          <Text style={[styles.overviewSectionTitle, isDarkMode && styles.textWhite]}>Recent Assessments</Text>
         </View>
 
         {assessmentsList.length === 0 ? (
           <View style={styles.assessmentsEmptyContainer}>
-            <View style={styles.assessmentsEmptyIconCircle}>
-              <IconComp name="checkmark-circle-outline" size={28} color="#94A3B8" />
+            <View style={[styles.assessmentsEmptyIconCircle, isDarkMode && { backgroundColor: '#1E293B' }]}>
+              <IconComp name="checkmark-circle-outline" size={32} color={isDarkMode ? '#64748B' : '#94A3B8'} />
             </View>
-            <Text style={styles.assessmentsEmptyTitle}>No Grades Yet</Text>
-            <Text style={styles.assessmentsEmptySub}>
+            <Text style={[styles.assessmentsEmptyTitle, isDarkMode && styles.textWhite]}>No Grades Yet</Text>
+            <Text style={[styles.assessmentsEmptySub, isDarkMode && styles.textMutedDark]}>
               Assessments and grades will appear here once published by the teacher.
             </Text>
           </View>
         ) : (
           <View style={{ gap: 8, marginTop: 4 }}>
-            {assessmentsList.slice(0, 4).map((item, idx) => {
+            {assessmentsList.slice(0, 5).map((item, idx) => {
               const myGrade = item.grades?.[activeStudent?.id] ?? item.marks ?? item.grade;
+              const maxMarks = Number(item.totalMarks || 100);
+              const percentage = myGrade !== undefined ? Math.round((Number(myGrade) / maxMarks) * 100) : null;
               return (
-                <View key={item.id || idx} style={styles.assessmentRowItem}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.assessmentRowTitle} numberOfLines={1}>{item.title || item.name || 'Assessment'}</Text>
-                    <Text style={styles.assessmentRowDate}>{item.date || item.subject || 'Published'}</Text>
+                <View key={item.id || idx} style={[styles.assessmentRowItem, isDarkMode && styles.assessmentRowItemDark]}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={[styles.assessmentRowTitle, isDarkMode && styles.textWhite]} numberOfLines={1}>
+                      {item.title || item.name || 'Assessment'}
+                    </Text>
+                    <Text style={[styles.assessmentRowDate, isDarkMode && styles.textMutedDark]}>
+                      {item.date || item.subject || 'Published'}
+                    </Text>
                   </View>
-                  {myGrade !== undefined ? (
-                    <View style={styles.assessmentGradePill}>
-                      <Text style={styles.assessmentGradePillText}>{myGrade}/{item.totalMarks || 100}</Text>
+                  {myGrade !== undefined && percentage !== null ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={[styles.assessmentMarksText, isDarkMode && styles.textWhite]}>
+                          {myGrade} <Text style={{ color: isDarkMode ? '#64748B' : '#94A3B8', fontSize: 11 }}>/ {maxMarks}</Text>
+                        </Text>
+                        <Text style={{ fontSize: 10, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>Marks</Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.assessmentGradePill,
+                          percentage >= 80
+                            ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.15)' : '#F0FDF4', borderColor: isDarkMode ? 'rgba(16, 185, 129, 0.3)' : '#BBF7D0' }
+                            : percentage >= 50
+                              ? { backgroundColor: isDarkMode ? 'rgba(234, 179, 8, 0.15)' : '#FEFCE8', borderColor: isDarkMode ? 'rgba(234, 179, 8, 0.3)' : '#FEF08A' }
+                              : { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2', borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.3)' : '#FECACA' },
+                        ]}>
+                        <Text
+                          style={[
+                            styles.assessmentGradePillText,
+                            {
+                              color:
+                                percentage >= 80
+                                  ? (isDarkMode ? '#4ADE80' : '#16A34A')
+                                  : percentage >= 50
+                                    ? (isDarkMode ? '#FACC15' : '#CA8A04')
+                                    : (isDarkMode ? '#F87171' : '#DC2626'),
+                            },
+                          ]}>
+                          {percentage}%
+                        </Text>
+                      </View>
                     </View>
                   ) : (
-                    <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '600' }}>Graded</Text>
+                    <Text style={{ fontSize: 12, color: isDarkMode ? '#64748B' : '#94A3B8', fontWeight: '600' }}>Graded</Text>
                   )}
                 </View>
               );
@@ -2320,6 +3901,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   // RENDER: TAB 2 — ATTENDANCE (Web Source of Truth: src/pages/Parent/Attendance.jsx)
   // =========================================================================
+  const formatSessionLabel = (session?: string) => {
+    if (!session || typeof session !== 'string') return 'Full Day';
+    const s = session.trim().toUpperCase();
+    if (s === 'FN' || s === 'FORENOON' || s === 'FORENOON (FN)') return 'Forenoon (FN)';
+    if (s === 'AN' || s === 'AFTERNOON' || s === 'AFTERNOON (AN)') return 'Afternoon (AN)';
+    if (s === 'STANDARD' || s === 'FULL DAY') return 'Full Day';
+    return 'Full Day';
+  };
+
+  const formatAttendanceDisplayDate = (dateString?: string) => {
+    if (!dateString) return 'N/A';
+    const clean = String(dateString).split('T')[0].split('_')[0];
+    const parts = clean.split('-');
+    if (parts.length === 3) {
+      const year = parseInt(parts[0], 10);
+      const monthIndex = parseInt(parts[1], 10) - 1;
+      const day = parseInt(parts[2], 10);
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const d = new Date(year, monthIndex, day);
+      if (!isNaN(d.getTime())) {
+        return `${days[d.getDay()]}, ${day} ${months[monthIndex]} ${year}`;
+      }
+    }
+    return clean;
+  };
+
   const renderAttendance = () => {
     // 1. Timeframe Filter Calculation (Matching web Attendance.jsx)
     const now = new Date();
@@ -2354,14 +3962,30 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     });
 
     // 2. Metrics calculation (Web Attendance.jsx: percentage is 100 when totalCount === 0)
-    const presentCount = filteredRecords.filter((r: any) => r.status === 'Present').length;
-    const absentCount = filteredRecords.filter((r: any) => r.status === 'Absent').length;
-    const lateCount = filteredRecords.filter((r: any) => r.status === 'Late').length;
+    const presentCount = filteredRecords.filter((r: any) => String(r.status || '').toLowerCase() === 'present').length;
+    const absentCount = filteredRecords.filter((r: any) => String(r.status || '').toLowerCase() === 'absent').length;
+    const lateCount = filteredRecords.filter((r: any) => String(r.status || '').toLowerCase() === 'late').length;
     const totalCount = filteredRecords.length;
-    const percentage = totalCount === 0 ? 100 : Math.round(((presentCount + lateCount) / totalCount) * 100);
+    const percentage = totalCount === 0
+      ? (attTimeFilter === 'All Time' && attendanceStats.total > 0 ? attendanceStats.percentage : 100)
+      : Math.round(((presentCount + lateCount) / totalCount) * 100);
+
+    // Deterministic sort: Newest date first, FN before AN for same date (Matching web sortAttendanceRecords)
+    const sessionPriority: Record<string, number> = { FN: 1, AN: 2, STANDARD: 3 };
+    const sortedRecords = [...filteredRecords].sort((a: any, b: any) => {
+      const dateA = a.date || '';
+      const dateB = b.date || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+
+      const priorityA = sessionPriority[String(a.session || '').toUpperCase()] || 4;
+      const priorityB = sessionPriority[String(b.session || '').toUpperCase()] || 4;
+      if (priorityA !== priorityB) return priorityA - priorityB;
+
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Header Banner & Dropdown Row (Source of Truth: Screenshot 5 / Web Attendance.jsx) */}
         <View style={styles.webPageHeaderBox}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -2382,83 +4006,111 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           </View>
         </View>
 
-        {/* 4 Summary Metric Cards (Matching Screenshot 5 & Web Attendance.jsx) */}
+        {/* 4 Summary Metric Cards (Fixed equal widths across tab transitions) */}
         <View style={styles.attKpiRow}>
-          <View style={[styles.attKpiTile, { backgroundColor: '#FFFFFF', borderColor: '#E2E8F0' }]}>
-            <Text style={[styles.attKpiTileVal, { color: '#0F172A' }]}>{percentage}%</Text>
-            <Text style={styles.attKpiTileLabel}>OVERALL</Text>
+          <View style={[styles.attKpiTile, { backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF', borderColor: isDarkMode ? '#334155' : '#E2E8F0' }]}>
+            <Text style={[styles.attKpiTileVal, { color: isDarkMode ? '#FFFFFF' : '#0F172A' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{percentage}%</Text>
+            <Text style={styles.attKpiTileLabel} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>OVERALL</Text>
           </View>
-          <View style={[styles.attKpiTile, { backgroundColor: '#F0FDF4', borderColor: '#DCFCE7' }]}>
-            <Text style={[styles.attKpiTileVal, { color: '#16A34A' }]}>{presentCount}</Text>
-            <Text style={[styles.attKpiTileLabel, { color: '#166534' }]}>PRESENT</Text>
+          <View style={[styles.attKpiTile, { backgroundColor: isDarkMode ? 'rgba(34, 197, 94, 0.12)' : '#F0FDF4', borderColor: isDarkMode ? 'rgba(34, 197, 94, 0.25)' : '#DCFCE7' }]}>
+            <Text style={[styles.attKpiTileVal, { color: '#16A34A' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{presentCount}</Text>
+            <Text style={[styles.attKpiTileLabel, { color: isDarkMode ? '#4ADE80' : '#166534' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>PRESENT</Text>
           </View>
-          <View style={[styles.attKpiTile, { backgroundColor: '#FEF2F2', borderColor: '#FEE2E2' }]}>
-            <Text style={[styles.attKpiTileVal, { color: '#DC2626' }]}>{absentCount}</Text>
-            <Text style={[styles.attKpiTileLabel, { color: '#991B1B' }]}>ABSENT</Text>
+          <View style={[styles.attKpiTile, { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.12)' : '#FEF2F2', borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.25)' : '#FEE2E2' }]}>
+            <Text style={[styles.attKpiTileVal, { color: '#DC2626' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{absentCount}</Text>
+            <Text style={[styles.attKpiTileLabel, { color: isDarkMode ? '#F87171' : '#991B1B' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>ABSENT</Text>
           </View>
-          <View style={[styles.attKpiTile, { backgroundColor: '#FFFBEB', borderColor: '#FEF3C7' }]}>
-            <Text style={[styles.attKpiTileVal, { color: '#D97706' }]}>{lateCount}</Text>
-            <Text style={[styles.attKpiTileLabel, { color: '#92400E' }]}>LATE</Text>
+          <View style={[styles.attKpiTile, { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.12)' : '#FFFBEB', borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.25)' : '#FEF3C7' }]}>
+            <Text style={[styles.attKpiTileVal, { color: '#D97706' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{lateCount}</Text>
+            <Text style={[styles.attKpiTileLabel, { color: isDarkMode ? '#FBBF24' : '#92400E' }]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>LATE</Text>
           </View>
         </View>
 
-        {/* Records Area (Source of Truth: Screenshot 5 / Web Attendance.jsx) */}
-        <View style={styles.webAttendanceCardSection}>
-          {filteredRecords.length === 0 ? (
+        {/* Records Area (Source of Truth: Web Attendance.jsx) */}
+        <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+          {sortedRecords.length === 0 ? (
             <View style={styles.webEmptyStateCard}>
-              <IconComp name="calendar-outline" size={48} color="#CBD5E1" />
-              <Text style={styles.webEmptyStateTitle}>No Records Found</Text>
-              <Text style={styles.webEmptyStateSub}>No attendance records found for this period.</Text>
+              <IconComp name="calendar-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+              <Text style={[styles.webEmptyStateTitle, isDarkMode && styles.textWhite]}>No Records Found</Text>
+              <Text style={[styles.webEmptyStateSub, isDarkMode && styles.textMutedDark]}>No attendance records found for this period.</Text>
             </View>
           ) : (
             <View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-                <Text style={styles.attHistorySectionTitle}>
-                  Daily Attendance History ({filteredRecords.length})
-                </Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#B07FA8' }}>
-                  {attTimeFilter}
-                </Text>
-              </View>
-              {filteredRecords.map((rec: any) => {
-                const isPresent = rec.status === 'Present';
-                const isAbsent = rec.status === 'Absent';
+              {sortedRecords.map((rec: any, index: number) => {
+                const s = String(rec.status || '').toUpperCase();
+                const displayStatus = s === 'PRESENT' ? 'Present' : s === 'ABSENT' ? 'Absent' : s === 'LATE' ? 'Late' : (rec.status || 'Present');
+                const isPresent = displayStatus === 'Present';
+                const isAbsent = displayStatus === 'Absent';
+                const isLate = displayStatus === 'Late';
+
                 return (
-                  <View key={rec.id} style={styles.attendanceLogItem}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                      <View
-                        style={[
-                          styles.attStatusIconCircle,
-                          isPresent && { backgroundColor: '#DCFCE7' },
-                          isAbsent && { backgroundColor: '#FEE2E2' },
-                          !isPresent && !isAbsent && { backgroundColor: '#FEF3C7' },
-                        ]}>
-                        <IconComp
-                          name={isPresent ? 'checkmark-circle-outline' : isAbsent ? 'close-circle-outline' : 'alert-circle-outline'}
-                          size={18}
-                          color={isPresent ? '#16A34A' : isAbsent ? '#DC2626' : '#D97706'}
-                        />
+                  <View
+                    key={rec.id || `att_${index}`}
+                    style={[
+                      styles.webAttRecordRow,
+                      isDarkMode && { backgroundColor: '#1E293B' },
+                      index !== sortedRecords.length - 1 && [styles.webAttRecordRowBorder, isDarkMode && { borderBottomColor: '#334155' }],
+                    ]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, marginRight: 8 }}>
+                      <View style={[styles.webAttCalendarIconBox, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+                        <IconComp name="calendar-outline" size={20} color={isDarkMode ? '#94A3B8' : '#64748B'} />
                       </View>
-                      <View>
-                        <Text style={styles.attLogDate}>{rec.date}</Text>
-                        <Text style={styles.attLogClass}>{rec.className || activeStudent?.gradeClass || 'PRE KG - A'}</Text>
+                      <View style={{ flex: 1 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <Text style={[styles.webAttRecordDateText, isDarkMode && styles.textWhite]}>
+                            {formatAttendanceDisplayDate(rec.date)}
+                          </Text>
+                          <View style={[styles.webAttSessionBadge, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
+                            <Text style={[styles.webAttSessionBadgeText, isDarkMode && { color: '#94A3B8' }]}>
+                              {formatSessionLabel(rec.session)}
+                            </Text>
+                          </View>
+                        </View>
+                        {Boolean(rec.remark) && (
+                          <Text style={[styles.webAttRemarkText, isDarkMode && { color: '#94A3B8' }]}>{rec.remark}</Text>
+                        )}
                       </View>
                     </View>
+
                     <View
                       style={[
-                        styles.attStatusBadge,
-                        isPresent && { backgroundColor: '#DCFCE7', borderColor: '#BBF7D0' },
-                        isAbsent && { backgroundColor: '#FEE2E2', borderColor: '#FECACA' },
-                        !isPresent && !isAbsent && { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
+                        styles.webAttStatusPill,
+                        isPresent && styles.webAttStatusPillPresent,
+                        isAbsent && styles.webAttStatusPillAbsent,
+                        isLate && styles.webAttStatusPillLate,
+                        isDarkMode && {
+                          backgroundColor: isPresent ? 'rgba(34, 197, 94, 0.15)' : isAbsent ? 'rgba(239, 68, 68, 0.15)' : 'rgba(245, 158, 11, 0.15)',
+                          borderColor: isPresent ? 'rgba(34, 197, 94, 0.3)' : isAbsent ? 'rgba(239, 68, 68, 0.3)' : 'rgba(245, 158, 11, 0.3)',
+                        }
                       ]}>
+                      <IconComp
+                        name={
+                          isPresent
+                            ? 'checkmark-circle-outline'
+                            : isAbsent
+                              ? 'close-circle-outline'
+                              : 'alert-circle-outline'
+                        }
+                        size={15}
+                        color={
+                          isPresent
+                            ? '#16A34A'
+                            : isAbsent
+                              ? '#DC2626'
+                              : '#D97706'
+                        }
+                      />
                       <Text
                         style={[
-                          styles.attStatusBadgeText,
+                          styles.webAttStatusPillText,
                           isPresent && { color: '#15803D' },
                           isAbsent && { color: '#B91C1C' },
-                          !isPresent && !isAbsent && { color: '#B45309' },
+                          isLate && { color: '#B45309' },
+                          isDarkMode && {
+                            color: isPresent ? '#4ADE80' : isAbsent ? '#F87171' : '#FBBF24',
+                          }
                         ]}>
-                        {rec.status}
+                        {displayStatus}
                       </Text>
                     </View>
                   </View>
@@ -2487,7 +4139,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     });
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Web Title Header matching Screenshot 2 */}
         <View style={styles.webPageHeaderBox}>
           <Text style={styles.webPageHeaderTitle}>Homework & Assignments</Text>
@@ -2518,7 +4170,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                           <Text style={styles.subjectTagText}>{hw.subject || 'General'}</Text>
                         </View>
                         {hw.teacherName && (
-                          <Text style={{ fontSize: 11, color: '#64748B' }}>by {hw.teacherName}</Text>
+                          <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B' }}>by {hw.teacherName}</Text>
                         )}
                       </View>
                       <Text style={styles.homeworkTitleText}>{hw.title}</Text>
@@ -2526,9 +4178,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     <View
                       style={[
                         styles.hwStatusPill,
-                        isDone ? { backgroundColor: '#DCFCE7' } : { backgroundColor: '#FEF3C7' },
+                        isDone
+                          ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7', borderWidth: isDarkMode ? 1 : 0, borderColor: 'rgba(52, 211, 153, 0.35)' }
+                          : { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7', borderWidth: isDarkMode ? 1 : 0, borderColor: 'rgba(251, 191, 36, 0.35)' },
                       ]}>
-                      <Text style={[styles.hwStatusPillText, isDone ? { color: '#15803D' } : { color: '#B45309' }]}>
+                      <Text style={[styles.hwStatusPillText, isDone ? { color: isDarkMode ? '#4ADE80' : '#15803D' } : { color: isDarkMode ? '#FBBF24' : '#B45309' }]}>
                         {isDone ? '✓ Completed' : '● Pending'}
                       </Text>
                     </View>
@@ -2546,8 +4200,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <Text style={styles.hwDateLabel}>Assigned: {hw.assignedDate || 'Today'}</Text>
                     </View>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <IconComp name="time-outline" size={13} color="#DC2626" />
-                      <Text style={[styles.hwDateLabel, { color: '#DC2626', fontWeight: '700' }]}>
+                      <IconComp name="time-outline" size={13} color={isDarkMode ? '#F87171' : '#DC2626'} />
+                      <Text style={[styles.hwDateLabel, { color: isDarkMode ? '#F87171' : '#DC2626', fontWeight: '700' }]}>
                         Due: {hw.dueDate || 'No date'}
                       </Text>
                     </View>
@@ -2561,9 +4215,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     <IconComp
                       name={isDone ? 'refresh-outline' : 'checkmark-circle-outline'}
                       size={15}
-                      color={isDone ? '#475569' : '#FFFFFF'}
+                      color={isDone ? (isDarkMode ? '#E2E8F0' : '#475569') : '#FFFFFF'}
                     />
-                    <Text style={[styles.hwActionBtnText, isDone && { color: '#475569' }]}>
+                    <Text style={[styles.hwActionBtnText, isDone && { color: isDarkMode ? '#E2E8F0' : '#475569' }]}>
                       {isDone ? 'Reset to Pending' : 'Mark as Completed'}
                     </Text>
                   </TouchableOpacity>
@@ -2577,245 +4231,702 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
-  // RENDER: TAB 4 — MESSAGES / STAFF CHAT (Source: Screenshots 4 & 5)
+  // RENDER: TAB 4 — MESSAGES / STAFF CHAT (1:1 Web Parity with src/pages/Parent/Chat.jsx)
   // =========================================================================
   const renderMessages = () => {
-    const activeTeachers = teachersList.length > 0
-      ? teachersList
-      : [
-          { id: 't_default', name: classDetails?.teacherName || 'Class Teacher', role: 'Teacher', avatar: 'T', color: '#b07fa8' }
-        ];
+    const rawList = conversations.length > 0 ? conversations : teachersList.map((t: any) => ({
+      id: t.id,
+      teacherId: t.id,
+      teacherName: t.name || `${t.firstName || ''} ${t.lastName || ''}`.trim() || 'Teacher',
+      role: t.role || t.designation || 'Teacher',
+      unreadCount: 0,
+      lastMessage: null,
+      lastMessageTime: null,
+      studentId: activeStudent?.id,
+      studentName: activeStudent?.name,
+      avatar: (t.name || t.firstName || 'T').charAt(0).toUpperCase(),
+      color: t.color || '#B07FA8',
+      roomId: null,
+      rawRoom: null,
+    }));
 
-    const currentTeacher = selectedTeacher || activeTeachers[0];
+    const filteredConversations = rawList.filter((c: any) => {
+      if (!chatSearchText.trim()) return true;
+      const q = chatSearchText.toLowerCase();
+      return (
+        (c.teacherName && c.teacherName.toLowerCase().includes(q)) ||
+        (c.role && c.role.toLowerCase().includes(q)) ||
+        (c.lastMessage && c.lastMessage.toLowerCase().includes(q))
+      );
+    });
 
-    return (
-      <View style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
-          style={{ flex: 1 }}>
-          <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: 10, paddingBottom: isKeyboardVisible ? 6 : 85 }}>
-            {/* Header: Staff Chat matching Screenshot 4 & 5 */}
-            <View style={{ marginBottom: 12, marginTop: 4 }}>
-              <Text style={{ fontSize: 20, fontWeight: '800', color: '#0F172A', letterSpacing: -0.4 }}>
-                Staff Chat
+    const filteredChannels = channels.filter((ch: any) => {
+      if (!chatSearchText.trim()) return true;
+      const q = chatSearchText.toLowerCase();
+      return (
+        (ch.name && ch.name.toLowerCase().includes(q)) ||
+        (ch.className && ch.className.toLowerCase().includes(q)) ||
+        (ch.description && ch.description.toLowerCase().includes(q))
+      );
+    });
+
+    const currentTeacherName = activeConversation?.teacherName || selectedTeacher?.name || 'Teacher';
+    const currentTeacherAvatar = (currentTeacherName || 'T').charAt(0).toUpperCase();
+
+    // 1. MASTER ROSTER VIEW (Visible when no chat or channel is currently open)
+    if (!activeConversation && !activeChannel) {
+      return (
+        <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 85 }}>
+          {/* Header: Staff Chat matching Screenshot */}
+          <View style={{ marginBottom: 12, marginTop: 4 }}>
+            <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
+              Staff Chat
+            </Text>
+            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+              Communicate directly with teachers.
+            </Text>
+          </View>
+
+          {/* Messaging Main Container Card */}
+          <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
+            {/* Top Bar: Title & Sub-tabs */}
+            <View style={{ padding: 14, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9' }}>
+              <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 10 }}>
+                Messaging
               </Text>
-              <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                Communicate directly with teachers.
-              </Text>
+
+              {/* Segmented Sub-tabs Row */}
+              <View style={{ flexDirection: 'row', backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', borderRadius: 10, padding: 3, marginBottom: 10 }}>
+                <TouchableOpacity
+                  style={[
+                    { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 8 },
+                    chatSubTab === 'dms' && { backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, elevation: 1 },
+                  ]}
+                  onPress={() => {
+                    setChatSubTab('dms');
+                    setActiveChannel(null);
+                  }}
+                  activeOpacity={0.8}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: chatSubTab === 'dms' ? (isDarkMode ? '#F8FAFC' : '#0F172A') : (isDarkMode ? '#94A3B8' : '#64748B') }}>
+                    Staff DMs
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 8 },
+                    chatSubTab === 'channels' && { backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, elevation: 1 },
+                  ]}
+                  onPress={() => {
+                    setChatSubTab('channels');
+                    setActiveConversation(null);
+                  }}
+                  activeOpacity={0.8}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: chatSubTab === 'channels' ? (isDarkMode ? '#F8FAFC' : '#0F172A') : (isDarkMode ? '#94A3B8' : '#64748B') }}>
+                    Channels
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* Search Input Box */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', paddingHorizontal: 10, height: 38 }}>
+                <IconComp name="search-outline" size={16} color="#94A3B8" />
+                <RNTextInput
+                  style={{ flex: 1, fontSize: 12, color: isDarkMode ? '#F8FAFC' : '#0F172A', marginLeft: 8, paddingVertical: 0 }}
+                  placeholder={chatSubTab === 'dms' ? 'Search teachers...' : 'Search channels...'}
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  value={chatSearchText}
+                  onChangeText={setChatSearchText}
+                />
+                {chatSearchText ? (
+                  <TouchableOpacity onPress={() => setChatSearchText('')} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <IconComp name="close-circle" size={16} color="#94A3B8" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
             </View>
 
-            {/* Messaging Card Container matching Screenshots 4 & 5 */}
-            <View style={{ flex: 1, backgroundColor: '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: '#F1F5F9', overflow: 'hidden', elevation: 1, shadowColor: '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
-              {/* Header Title: Messaging & Segmented Tabs [Staff DMs] [Channels] */}
-              <View style={{ padding: 12, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-                <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', marginBottom: 8 }}>
-                  Messaging
-                </Text>
-
-                {/* Sub-tabs Row */}
-                <View style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderRadius: 8, padding: 3 }}>
-                  <TouchableOpacity
-                    style={[
-                      { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
-                      chatSubTab === 'dms' && { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, elevation: 1 },
-                    ]}
-                    onPress={() => setChatSubTab('dms')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: chatSubTab === 'dms' ? '#0F172A' : '#64748B' }}>
-                      Staff DMs
+            {/* SUB-TAB 1: STAFF DMS LIST */}
+            {chatSubTab === 'dms' ? (
+              <ScrollView style={{ flex: 1, padding: 12 }} showsVerticalScrollIndicator={false}>
+                {loadingConversations && rawList.length === 0 ? (
+                  <View style={{ padding: 30, alignItems: 'center' }}>
+                    <ActivityIndicator size="small" color="#B07FA8" />
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 8 }}>Loading teachers...</Text>
+                  </View>
+                ) : filteredConversations.length === 0 ? (
+                  <View style={{ padding: 40, alignItems: 'center' }}>
+                    <IconComp name="chatbubbles-outline" size={40} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 10 }}>No teachers found</Text>
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center' }}>
+                      {chatSearchText ? 'Try a different search term.' : 'Assigned teachers will appear here.'}
                     </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
-                      chatSubTab === 'channels' && { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 2, elevation: 1 },
-                    ]}
-                    onPress={() => setChatSubTab('channels')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: chatSubTab === 'channels' ? '#0F172A' : '#64748B' }}>
-                      Channels
+                  </View>
+                ) : (
+                  filteredConversations.map((conv: any) => {
+                    const initial = (conv.teacherName || 'T').charAt(0).toUpperCase();
+                    return (
+                      <TouchableOpacity
+                        key={conv.roomId || conv.teacherId || conv.id}
+                        style={[
+                          styles.msgRosterCard,
+                          activeConversation?.roomId === conv.roomId && styles.msgRosterCardActive,
+                        ]}
+                        onPress={() => handleSelectConversation(conv)}
+                        activeOpacity={0.75}>
+                        <View style={[styles.msgAvatarCircle, { backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7' }]}>
+                          <Text style={[styles.msgAvatarText, { color: isDarkMode ? '#D8B4D2' : '#B07FA8' }]}>{initial}</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                              {conv.teacherName}
+                            </Text>
+                            {conv.unreadCount > 0 && (
+                              <View style={styles.msgUnreadBadgePill}>
+                                <Text style={styles.msgUnreadBadgeText}>{conv.unreadCount}</Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>{conv.role || 'Teacher'}</Text>
+                          {conv.lastMessage ? (
+                            <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#94A3B8', marginTop: 3 }} numberOfLines={1}>
+                              {conv.lastMessage}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <IconComp name="chevron-forward-outline" size={16} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
+              </ScrollView>
+            ) : (
+              /* SUB-TAB 2: CHANNELS LIST */
+              <ScrollView style={{ flex: 1, padding: 12 }} showsVerticalScrollIndicator={false}>
+                {loadingChannels ? (
+                  <View style={{ padding: 30, alignItems: 'center' }}>
+                    <ActivityIndicator size="small" color="#B07FA8" />
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 8 }}>Loading broadcast channels...</Text>
+                  </View>
+                ) : filteredChannels.length === 0 ? (
+                  <View style={{ padding: 40, alignItems: 'center' }}>
+                    <IconComp name="megaphone-outline" size={40} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 10 }}>No channels available</Text>
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center' }}>
+                      Broadcast announcements will appear when published.
                     </Text>
-                  </TouchableOpacity>
+                  </View>
+                ) : (
+                  filteredChannels.map((ch: any) => (
+                    <TouchableOpacity
+                      key={ch.id}
+                      style={[
+                        styles.msgRosterCard,
+                        activeChannel?.id === ch.id && styles.msgRosterCardActive,
+                      ]}
+                      onPress={() => {
+                        setActiveChannel(ch);
+                        loadChannelPosts(ch.id);
+                      }}
+                      activeOpacity={0.75}>
+                      <View style={[styles.msgAvatarCircle, { backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7' }]}>
+                        <Text style={[styles.msgAvatarText, { color: isDarkMode ? '#D8B4D2' : '#B07FA8' }]}>#</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                          {ch.name}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                          {ch.className ? `Class: ${ch.className}` : 'School Broadcast Channel'}
+                        </Text>
+                        {ch.description ? (
+                          <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#94A3B8', marginTop: 3 }} numberOfLines={1}>
+                            {ch.description}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <IconComp name="chevron-forward-outline" size={16} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
+                    </TouchableOpacity>
+                  ))
+                )}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      );
+    }
+
+    return (
+      <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}>
+        <View style={{ flex: 1, paddingHorizontal: 16, paddingTop: 10, paddingBottom: isKeyboardVisible ? 8 : 85 }}>
+          {activeConversation ? (
+            /* DETAIL CHAT VIEW: STAFF DM CONVERSATION (1:1 with Web Right Pane) */
+            <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
+              {/* Chat Top Header: [< Back] [Avatar] [Teacher Name] ● Staff */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9', backgroundColor: isDarkMode ? '#131B2E' : '#FAFAFA', borderTopLeftRadius: 16, borderTopRightRadius: 16 }}>
+                <TouchableOpacity
+                  style={{ padding: 6, marginRight: 6 }}
+                  onPress={handleExitConversation}
+                  activeOpacity={0.7}>
+                  <IconComp name="arrow-back" size={22} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                </TouchableOpacity>
+
+                <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', justifyContent: 'center', alignItems: 'center', marginRight: 10 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>{currentTeacherAvatar}</Text>
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                    {currentTeacherName}
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#16A34A' }} />
+                    <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>Staff</Text>
+                  </View>
                 </View>
               </View>
 
-              {/* TAB 1: STAFF DMS (Screenshot 4) */}
-              {chatSubTab === 'dms' ? (
-                <View style={{ flex: 1 }}>
-                  {/* Teacher Selector Row */}
-                  <View style={{ paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F8FAFC', flexDirection: 'row', gap: 8 }}>
-                    {activeTeachers.map(t => {
-                      const isSelected = currentTeacher?.id === t.id;
+              {/* Quick Teacher Switcher Strip (Allows instant toggle between teachers e.g. anu vs Savitha C) */}
+              {conversations.length > 1 && (
+                <View style={{ borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9', backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', paddingVertical: 6, paddingHorizontal: 10 }}>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                    {conversations.map((c: any) => {
+                      const isCurrent = (activeConversation?.roomId && activeConversation.roomId === c.roomId) || (activeConversation?.teacherId && activeConversation.teacherId === c.teacherId);
+                      const init = (c.teacherName || 'T').charAt(0).toUpperCase();
                       return (
                         <TouchableOpacity
-                          key={t.id}
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            paddingVertical: 6,
-                            paddingHorizontal: 10,
-                            borderRadius: 10,
-                            backgroundColor: isSelected ? '#faedf7' : '#F8FAFC',
-                            borderWidth: 1,
-                            borderColor: isSelected ? '#B07FA8' : '#E2E8F0',
-                            gap: 8,
-                          }}
-                          onPress={() => setSelectedTeacher(t)}
+                          key={c.roomId || c.teacherId || c.id}
+                          style={[
+                            { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 16, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', gap: 6 },
+                            isCurrent && { backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.22)' : '#faedf7', borderColor: '#B07FA8' },
+                          ]}
+                          onPress={() => handleSelectConversation(c)}
                           activeOpacity={0.75}>
-                          <View style={{ width: 28, height: 28, borderRadius: 14, backgroundColor: `${t.color}20`, justifyContent: 'center', alignItems: 'center' }}>
-                            <Text style={{ fontSize: 12, fontWeight: '800', color: t.color }}>{t.avatar}</Text>
+                          <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: isCurrent ? '#B07FA8' : (isDarkMode ? '#475569' : '#CBD5E1'), justifyContent: 'center', alignItems: 'center' }}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: '#FFFFFF' }}>{init}</Text>
                           </View>
-                          <View>
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }}>{t.name}</Text>
-                            <Text style={{ fontSize: 10, color: '#64748B' }}>{t.role}</Text>
-                          </View>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: isCurrent ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#CBD5E1' : '#64748B') }}>
+                            {c.teacherName}
+                          </Text>
+                          {c.unreadCount > 0 && (
+                            <View style={{ backgroundColor: '#EF4444', borderRadius: 8, paddingHorizontal: 4, paddingVertical: 1 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#FFFFFF' }}>{c.unreadCount}</Text>
+                            </View>
+                          )}
                         </TouchableOpacity>
                       );
                     })}
-                  </View>
+                  </ScrollView>
+                </View>
+              )}
 
-                  {/* Chat Pane Header: [Avatar] [Name] ● Staff (Screenshot 4) */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F1F5F9', backgroundColor: '#FAFAFA' }}>
-                    <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: '#faedf7', justifyContent: 'center', alignItems: 'center', marginRight: 10 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#B07FA8' }}>{currentTeacher.avatar}</Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>{currentTeacher.name}</Text>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#16A34A' }} />
-                        <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '500' }}>Staff</Text>
-                      </View>
-                    </View>
+              {/* Messages Stream ScrollView */}
+              <ScrollView
+                ref={messagesScrollRef}
+                style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}
+                contentContainerStyle={{
+                  padding: 14,
+                  flexGrow: 1,
+                  justifyContent: chatMessages.length === 0 ? 'center' : 'flex-start',
+                }}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                onContentSizeChange={() => {
+                  messagesScrollRef.current?.scrollToEnd({ animated: false });
+                }}>
+                {loadingMessages ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                    <ActivityIndicator size="small" color="#B07FA8" />
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 8 }}>Loading messages...</Text>
                   </View>
+                ) : chatMessages.length === 0 ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                    <IconComp name="chatbubble-outline" size={40} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 10 }}>
+                      No messages yet.
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4 }}>
+                      Say hello to start the conversation.
+                    </Text>
+                  </View>
+                ) : (
+                  (() => {
+                    let lastDateStr: string | null = null;
+                    return chatMessages.map((msg: any, idx: number) => {
+                      const isMe = msg.sender === 'Parent' || msg.senderRole === 'parent' || msg.sender === 'parent';
+                      const msgDate = msg.createdAt ? new Date(msg.createdAt).toDateString() : '';
+                      const showSeparator = msgDate && msgDate !== lastDateStr;
+                      if (showSeparator) {
+                        lastDateStr = msgDate;
+                      }
 
-                  {/* Message Stream Body (Scrollable flex: 1 with Keyboard Awareness) */}
-                  <ScrollView
-                    ref={messagesScrollRef}
-                    style={{ flex: 1 }}
-                    contentContainerStyle={{
-                      padding: 14,
-                      flexGrow: 1,
-                      justifyContent: chatMessages.length === 0 ? 'center' : 'flex-start',
-                    }}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                    onContentSizeChange={() => {
-                      messagesScrollRef.current?.scrollToEnd({ animated: false });
-                    }}>
-                    {chatMessages.length === 0 ? (
-                      <View style={{ alignItems: 'center', paddingVertical: 24 }}>
-                        <IconComp name="chatbubble-outline" size={36} color="#CBD5E1" />
-                        <Text style={{ fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 10 }}>
-                          No messages yet.
-                        </Text>
-                        <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 4 }}>
-                          Say hello to start the conversation.
-                        </Text>
-                      </View>
-                    ) : (
-                      chatMessages.map((msg: any, idx: number) => {
-                        const isMe = msg.sender === 'Parent' || msg.senderRole === 'parent' || msg.sender === 'parent';
-                        return (
+                      return (
+                        <React.Fragment key={msg.id || idx}>
+                          {showSeparator && (
+                            <View style={styles.dateSeparatorContainer}>
+                              <View style={styles.dateSeparatorPill}>
+                                <Text style={styles.dateSeparatorText}>{formatDateSeparator(msg.createdAt)}</Text>
+                              </View>
+                            </View>
+                          )}
+
                           <View
-                            key={msg.id || idx}
                             style={[
                               styles.chatBubbleRow,
                               isMe ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' },
                             ]}>
-                            <View
+                            {/* Action buttons (Me) */}
+                            {isMe && activeActionMsgId === (msg.id || idx) && (
+                              <View style={styles.chatMsgActionsWrapper}>
+                                <TouchableOpacity
+                                  style={styles.chatMsgActionBtn}
+                                  onPress={() => handleCopyMessage(msg.text || '')}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={styles.chatMsgActionBtn}
+                                  onPress={() => handleReplyMessage(msg)}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="arrow-undo-outline" size={13} color="#B07FA8" />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
+                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="trash-outline" size={13} color="#EF4444" />
+                                </TouchableOpacity>
+                              </View>
+                            )}
+
+                            <TouchableOpacity
+                              activeOpacity={0.9}
+                              onPress={() => setActiveActionMsgId(prev => (prev === (msg.id || idx) ? null : (msg.id || idx)))}
                               style={[
                                 styles.chatBubble,
                                 isMe ? styles.chatBubbleMe : styles.chatBubbleTeacher,
                               ]}>
-                              <Text style={[styles.chatBubbleAuthor, isMe && { color: '#faedf7' }]}>
-                                {isMe ? (msg.senderName || 'Parent') : (currentTeacher.name || msg.senderName || 'Teacher')}
-                              </Text>
-                              <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
-                                {msg.text}
-                              </Text>
-                              <Text style={[styles.chatBubbleTime, isMe && { color: 'rgba(255,255,255,0.7)' }]}>
-                                {msg.time || (msg.createdAt ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
-                              </Text>
-                            </View>
+                              {/* Quoted Reply Snippet */}
+                              {msg.replyTo && (
+                                <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
+                                  <View style={[styles.chatQuotedReplyBar, isMe ? styles.chatQuotedReplyBarMe : styles.chatQuotedReplyBarTeacher]} />
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={[styles.chatQuotedReplySender, isMe ? styles.chatQuotedReplySenderMe : styles.chatQuotedReplySenderTeacher]}>
+                                      {msg.replyTo.sender || 'Reply'}
+                                    </Text>
+                                    <Text style={[styles.chatQuotedReplyText, isMe ? styles.chatQuotedReplyTextMe : styles.chatQuotedReplyTextTeacher]} numberOfLines={1}>
+                                      {msg.replyTo.text}
+                                    </Text>
+                                  </View>
+                                </View>
+                              )}
+
+                              {/* Media Attachment: Image */}
+                              {msg.mediaType === 'image' && msg.mediaUrl && (
+                                <TouchableOpacity
+                                  style={{ marginBottom: 6 }}
+                                  activeOpacity={0.9}
+                                  onPress={() => setPreviewMediaModal({ url: msg.mediaUrl, type: 'image', title: msg.mediaName || 'Photo' })}>
+                                  <FitMediaImage uri={msg.mediaUrl} maxWidth={214} maxHeight={250} />
+                                </TouchableOpacity>
+                              )}
+
+                              {/* Media Attachment: Audio / Voice Note */}
+                              {msg.mediaType === 'audio' && (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2, width: 214, maxWidth: '100%', overflow: 'hidden' }}>
+                                  <TouchableOpacity
+                                    style={[styles.voicePlayBtn, isMe ? styles.voicePlayBtnMe : styles.voicePlayBtnTeacher]}
+                                    onPress={() => togglePlayVoice(msg.id || String(idx), msg.mediaUrl, msg.seconds || 4, msg.localUri)}
+                                    activeOpacity={0.8}>
+                                    <IconComp
+                                      name={playingAudioId === (msg.id || String(idx)) ? 'pause' : 'play'}
+                                      size={16}
+                                      color={isMe ? '#FFFFFF' : '#B07FA8'}
+                                      style={playingAudioId === (msg.id || String(idx)) ? undefined : { marginLeft: 2 }}
+                                    />
+                                  </TouchableOpacity>
+                                  <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 22 }}>
+                                      {[8, 14, 18, 12, 16, 20, 10, 15, 21, 13, 17, 11, 16, 9].map((h, i) => (
+                                        <View
+                                          key={i}
+                                          style={{
+                                            width: 3,
+                                            height: playingAudioId === (msg.id || String(idx)) ? Math.max(6, Math.round(h * (i % 2 === 0 ? 1.15 : 0.75))) : h,
+                                            borderRadius: 2,
+                                            backgroundColor: isMe
+                                              ? (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#FFFFFF' : 'rgba(255,255,255,0.72)')
+                                              : (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#B07FA8' : (isDarkMode ? '#CBD5E1' : '#B07FA8')),
+                                          }}
+                                        />
+                                      ))}
+                                    </View>
+                                    <Text style={{ fontSize: 10, fontWeight: '600', color: isMe ? 'rgba(255,255,255,0.88)' : (isDarkMode ? '#94A3B8' : '#64748B'), marginTop: 3 }}>
+                                      {playingAudioId === (msg.id || String(idx))
+                                        ? 'Playing...'
+                                        : (audioDurationsMap[msg.id || String(idx)] || msg.mediaDuration || 'Voice note')}
+                                    </Text>
+                                  </View>
+                                </View>
+                              )}
+
+                              {/* Media Attachment: Document */}
+                              {msg.mediaType === 'document' && msg.mediaUrl && (
+                                <TouchableOpacity
+                                  style={styles.chatDocAttachmentCard}
+                                  onPress={() => handleOpenDocument(msg.mediaUrl, msg.mediaName || 'Document')}>
+                                  <IconComp name="document-text-outline" size={20} color={isMe ? '#FFFFFF' : '#B07FA8'} />
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={[styles.chatDocName, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
+                                      {msg.mediaName || 'Document'}
+                                    </Text>
+                                    <Text style={{ fontSize: 10, color: isMe ? 'rgba(255,255,255,0.7)' : (isDarkMode ? '#94A3B8' : '#64748B') }}>Tap to view / download</Text>
+                                  </View>
+                                </TouchableOpacity>
+                              )}
+
+                              {/* Text message */}
+                              {msg.text ? (
+                                <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
+                                  {msg.text}
+                                </Text>
+                              ) : null}
+
+                              {/* Message Footer: Time + Seen Ticks */}
+                              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: isMe ? 'flex-end' : 'flex-start', marginTop: 4 }}>
+                                <Text style={[styles.chatBubbleTime, isMe ? styles.chatBubbleTimeMe : styles.chatBubbleTimeTeacher]}>
+                                  {msg.time || (msg.createdAt ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
+                                </Text>
+                                {isMe && (
+                                  <Text style={styles.chatCheckmarksMe}> ✓✓</Text>
+                                )}
+                              </View>
+                            </TouchableOpacity>
+
+                            {/* Action buttons (Teacher / Non-Me) */}
+                            {!isMe && activeActionMsgId === (msg.id || idx) && (
+                              <View style={styles.chatMsgActionsWrapper}>
+                                <TouchableOpacity
+                                  style={styles.chatMsgActionBtn}
+                                  onPress={() => handleCopyMessage(msg.text || '')}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={styles.chatMsgActionBtn}
+                                  onPress={() => handleReplyMessage(msg)}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="arrow-undo-outline" size={13} color="#B07FA8" />
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
+                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                  <IconComp name="trash-outline" size={13} color="#EF4444" />
+                                </TouchableOpacity>
+                              </View>
+                            )}
                           </View>
-                        );
-                      })
-                    )}
-                  </ScrollView>
+                        </React.Fragment>
+                      );
+                    });
+                  })()
+                )}
+              </ScrollView>
 
-                  {/* Docked Composer Input Bar */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 8, backgroundColor: '#FFFFFF' }}>
+              {/* WhatsApp-Style Reply Preview Banner */}
+              {replyingToMessage && (
+                <View style={styles.chatReplyPreviewBanner}>
+                  <View style={styles.chatReplyPreviewContent}>
+                    <Text style={styles.chatReplyPreviewHeader} numberOfLines={1}>
+                      Replying to {replyingToMessage.sender}
+                    </Text>
+                    <Text style={styles.chatReplyPreviewSnippet} numberOfLines={1}>
+                      {replyingToMessage.text}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.chatReplyPreviewCloseBtn}
+                    onPress={() => setReplyingToMessage(null)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <IconComp name="close" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* Pending Media Preview Bar */}
+              {pendingMedia && (
+                <View style={styles.chatPendingMediaBar}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                    <View style={styles.chatPendingMediaIconCircle}>
+                      <IconComp
+                        name={pendingMedia.type === 'audio' ? 'mic' : pendingMedia.type === 'image' ? 'image-outline' : 'document-outline'}
+                        size={16}
+                        color="#B07FA8"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.chatPendingMediaName} numberOfLines={1}>{pendingMedia.name}</Text>
+                      <Text style={styles.chatPendingMediaSub}>
+                        {pendingMedia.type === 'audio' ? `Voice recording (${pendingMedia.duration || '0:04'})` : `${((pendingMedia.size || 0) / 1024).toFixed(1)} KB`}
+                      </Text>
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() => setPendingMedia(null)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    style={styles.chatPendingMediaCloseBtn}>
+                    <IconComp name="close" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {/* Docked Composer Input Area */}
+              {isVoiceRecording ? (
+                <View style={styles.chatVoiceRecordingBar}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={styles.voiceRecordingDot} />
+                    <Text style={styles.voiceRecordingText}>
+                      Recording... {`${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}`}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <TouchableOpacity
-                      style={{ width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' }}
-                      onPress={handlePickLeaveDoc}>
-                      <IconComp name="attach-outline" size={20} color="#64748B" />
+                      style={styles.voiceCancelBtn}
+                      onPress={cancelVoiceRecording}>
+                      <Text style={styles.voiceCancelText}>Cancel</Text>
                     </TouchableOpacity>
-
-                    <FocusTextInput
-                      style={{
-                        flex: 1,
-                        height: 40,
-                        backgroundColor: '#F8FAFC',
-                        borderRadius: 20,
-                        paddingHorizontal: 14,
-                        fontSize: 13,
-                        color: '#0F172A',
-                        borderWidth: 1,
-                        borderColor: '#E2E8F0',
-                      }}
-                      placeholder="Type a message..."
-                      placeholderTextColor="#94A3B8"
-                      value={chatMessageText}
-                      onChangeText={setChatMessageText}
-                    />
-
                     <TouchableOpacity
-                      style={[
-                        {
-                          width: 38,
-                          height: 38,
-                          borderRadius: 19,
-                          backgroundColor: '#B07FA8',
-                          justifyContent: 'center',
-                          alignItems: 'center',
-                        },
-                        (!chatMessageText.trim() || sendingMsg) && { opacity: 0.6 },
-                      ]}
-                      onPress={handleSendMessage}
-                      disabled={!chatMessageText.trim() || sendingMsg}>
+                      style={styles.voiceStopBtn}
+                      onPress={stopVoiceRecording}>
+                      <IconComp name="stop" size={14} color="#FFFFFF" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.chatComposerRow}>
+                  {/* Attachment Icon */}
+                  <TouchableOpacity
+                    style={styles.chatAttachBtn}
+                    onPress={handlePickAttachment}
+                    activeOpacity={0.7}>
+                    <IconComp name="attach-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </TouchableOpacity>
+
+                  {/* Text Input */}
+                  <FocusTextInput
+                    style={styles.chatComposerInput}
+                    placeholder="Type a message..."
+                    placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                    value={chatMessageText}
+                    onChangeText={setChatMessageText}
+                    onFocus={() => {
+                      setTimeout(() => messagesScrollRef.current?.scrollToEnd({ animated: true }), 160);
+                    }}
+                  />
+
+                  {/* Mic or Send button depending on content */}
+                  {chatMessageText.trim() || pendingMedia ? (
+                    <TouchableOpacity
+                      style={[styles.chatSendBtn, sendingMsg && { opacity: 0.6 }]}
+                      disabled={sendingMsg}
+                      onPress={() => handleSendMessage()}
+                      activeOpacity={0.8}>
                       {sendingMsg ? (
                         <ActivityIndicator size="small" color="#FFFFFF" />
                       ) : (
                         <IconComp name="send" size={16} color="#FFFFFF" />
                       )}
                     </TouchableOpacity>
-                  </View>
-                </View>
-              ) : (
-                /* TAB 2: CHANNELS (Screenshot 5) */
-                <View style={{ flex: 1 }}>
-                  <View style={{ padding: 16, borderBottomWidth: 1, borderBottomColor: '#F8FAFC' }}>
-                    <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '500' }}>
-                      No channels available.
-                    </Text>
-                  </View>
-
-                  <View style={{ alignItems: 'center', justifyContent: 'center', flex: 1, paddingHorizontal: 20 }}>
-                    <IconComp name="chatbox-outline" size={44} color="#CBD5E1" />
-                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A', marginTop: 12 }}>
-                      Select a channel
-                    </Text>
-                    <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, textAlign: 'center', maxWidth: 260 }}>
-                      Choose a channel from the sidebar to view announcements.
-                    </Text>
-                  </View>
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.chatMicBtn}
+                      onPress={startVoiceRecording}
+                      activeOpacity={0.8}>
+                      <IconComp name="mic" size={19} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                    </TouchableOpacity>
+                  )}
                 </View>
               )}
             </View>
-          </View>
-        </KeyboardAvoidingView>
+          ) : activeChannel ? (
+            /* DETAIL CHAT VIEW: BROADCAST CHANNEL VIEW (1:1 with Web Channels Pane) */
+            <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
+              {/* Channel Top Header: [< Back] [#] [Channel Name] */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9', backgroundColor: isDarkMode ? '#131B2E' : '#FAFAFA', borderTopLeftRadius: 16, borderTopRightRadius: 16 }}>
+                <TouchableOpacity
+                  style={{ padding: 6, marginRight: 6 }}
+                  onPress={handleExitConversation}
+                  activeOpacity={0.7}>
+                  <IconComp name="arrow-back" size={22} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                </TouchableOpacity>
+
+                <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', justifyContent: 'center', alignItems: 'center', marginRight: 10 }}>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>#</Text>
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                    {activeChannel.name}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                    {activeChannel.className ? `Class: ${activeChannel.className}` : 'School Broadcast Channel'}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Channel Announcements Feed */}
+              <ScrollView
+                style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}
+                contentContainerStyle={{
+                  padding: 14,
+                  flexGrow: 1,
+                  justifyContent: channelPosts.length === 0 ? 'center' : 'flex-start',
+                }}
+                showsVerticalScrollIndicator={false}>
+                {loadingMessages ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                    <ActivityIndicator size="small" color="#B07FA8" />
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 8 }}>Loading announcements...</Text>
+                  </View>
+                ) : channelPosts.length === 0 ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 30 }}>
+                    <IconComp name="megaphone-outline" size={40} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                    <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 10 }}>
+                      No announcements yet.
+                    </Text>
+                    <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4 }}>
+                      Important notices posted to this channel will appear here.
+                    </Text>
+                  </View>
+                ) : (
+                  channelPosts.map((post: any, idx: number) => (
+                    <View key={post.id || idx} style={{ marginBottom: 12 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8', marginBottom: 2 }}>
+                        {post.senderName || 'School Staff'}
+                      </Text>
+                      <View style={[styles.chatBubble, styles.chatBubbleTeacher, { maxWidth: '90%' }]}>
+                        <Text style={styles.chatBubbleText}>{post.text}</Text>
+                        <Text style={styles.chatBubbleTime}>
+                          {post.time || (post.createdAt ? new Date(post.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
+                        </Text>
+                      </View>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+
+              {/* Read-Only Notice (Matching Web Line 672) */}
+              <View style={{ padding: 12, backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC', borderTopWidth: 1, borderTopColor: isDarkMode ? '#1E293B' : '#E2E8F0', alignItems: 'center', borderBottomLeftRadius: 16, borderBottomRightRadius: 16 }}>
+                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                  Channels are read-only. Announcements appear here.
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+        </View>
       </View>
     );
   };
@@ -2824,7 +4935,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: TAB 5 — ALL MODULES (Admin Parity Design: 2-Column Grid, Search, Pagination)
   // =========================================================================
   const renderAllModules = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
       <ModuleHeaderCard
         icon="apps-outline"
         title="All Modules"
@@ -2862,10 +4973,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               }}
               activeOpacity={0.75}>
               <View style={styles.moduleCardTopRow}>
-                <View style={[styles.moduleIconBoxCircle, { backgroundColor: `${mod.color}15` }]}>
+                <View style={[styles.moduleIconBoxCircle, { backgroundColor: isDarkMode ? `${mod.color}25` : `${mod.color}15` }]}>
                   <IconComp name={mod.icon} size={20} color={mod.color} />
                 </View>
-                <IconComp name="chevron-forward-outline" size={14} color="#CBD5E1" />
+                <IconComp name="chevron-forward-outline" size={14} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
               </View>
               <Text style={styles.moduleGridTitleText} numberOfLines={2}>
                 {mod.name}
@@ -2876,14 +4987,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       ) : (
         <View style={styles.emptyModuleCardContainer}>
           <IconComp name="search-outline" size={32} color="#94A3B8" />
-          <Text style={{ fontSize: 14, fontWeight: '700', color: '#334155', marginTop: 10 }}>
+          <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#334155', marginTop: 10 }}>
             No modules found
           </Text>
-          <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, textAlign: 'center' }}>
+          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, textAlign: 'center' }}>
             No services match "{moduleSearchQuery}". Tap below to clear search.
           </Text>
           <TouchableOpacity
-            style={{ marginTop: 12, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: '#faedf7', borderRadius: 8 }}
+            style={{ marginTop: 12, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', borderRadius: 8 }}
             onPress={() => {
               setModuleSearchQuery('');
               setModulePage(1);
@@ -2905,156 +5016,429 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   );
 
   // =========================================================================
-  // RENDER: MODULE 12 — TRANSPORT (Available strictly to transport students)
+  // RENDER: MODULE — TRANSPORT (Web Source of Truth: src/pages/Parent/ParentTransport.jsx & Screenshot)
   // =========================================================================
   const renderTransportModule = () => {
-    const studentName = activeStudent
-      ? `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim()
-      : 'Student';
+    const resolvedChildName =
+      activeStudent?.name ||
+      (activeStudent?.firstName ? `${activeStudent.firstName} ${activeStudent.lastName || ''}`.trim() : null) ||
+      'Student';
 
-    // Match student to assigned route in live transportRoutesList
-    const assignedRouteId = activeStudent?.transportRouteId || activeStudent?.assignedRouteId || activeStudent?.routeId || '';
-    const assignedRouteName = (activeStudent?.busRoute || activeStudent?.routeName || activeStudent?.routeNumber || '').trim().toLowerCase();
-
-    const matchingRoute = transportRoutesList.find((r: any) => {
-      if (assignedRouteId && (r.id === assignedRouteId || r.routeId === assignedRouteId)) return true;
-      if (assignedRouteName) {
-        const rNum = (r.routeNumber || '').toString().toLowerCase();
-        const rNm = (r.routeName || '').toLowerCase();
-        if (rNum && assignedRouteName.includes(rNum)) return true;
-        if (rNm && (assignedRouteName.includes(rNm) || rNm.includes(assignedRouteName))) return true;
+    const formatDisplayDate = (dateString: any): string => {
+      if (!dateString) return '—';
+      try {
+        const parts = String(dateString).split('T')[0].split('-');
+        if (parts.length === 3) {
+          const year = parseInt(parts[0], 10);
+          const month = parseInt(parts[1], 10);
+          const day = parseInt(parts[2], 10);
+          if (!isNaN(day) && !isNaN(month) && !isNaN(year)) {
+            return `${String(day).padStart(2, '0')}-${String(month).padStart(2, '0')}-${year}`;
+          }
+        }
+        const d = new Date(dateString);
+        if (!isNaN(d.getTime())) {
+          return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+        }
+        return String(dateString);
+      } catch {
+        return String(dateString);
       }
-      return false;
-    }) || (transportRoutesList.length > 0 ? transportRoutesList[0] : null);
+    };
 
-    const routeName = activeStudent?.busRoute || activeStudent?.routeName || (matchingRoute ? (matchingRoute.routeName || `Route ${matchingRoute.routeNumber || ''}`.trim()) : 'Pending Allocation');
-    const vehicleNo = activeStudent?.vehicleNumber || activeStudent?.busNumber || activeStudent?.vehicleNo || matchingRoute?.vehicleNumber || matchingRoute?.busNumber || 'Pending Allocation';
-    const driverName = activeStudent?.driverName || matchingRoute?.driverName || matchingRoute?.driver || 'School Transport Team';
-    const driverPhone = activeStudent?.driverPhone || matchingRoute?.driverPhone || matchingRoute?.contact || matchingRoute?.driverContact || '';
-    const pickupStop = activeStudent?.pickupStop || activeStudent?.stopName || (matchingRoute?.stops && matchingRoute.stops.length > 0 ? (typeof matchingRoute.stops[0] === 'string' ? matchingRoute.stops[0] : matchingRoute.stops[0].name || matchingRoute.stops[0].stopName || 'School Campus') : 'Designated Stop');
-    const pickupTime = activeStudent?.pickupTime || matchingRoute?.pickupTime || matchingRoute?.startTime || '07:30 AM';
-    const dropTime = activeStudent?.dropTime || matchingRoute?.dropTime || matchingRoute?.endTime || '04:00 PM';
+    const targetStudentId = activeStudent?.id || activeStudent?.studentId;
+    const matchingItem =
+      transportItems.find((i: any) => i.studentId === targetStudentId) ||
+      (transportItems.length > 0 ? transportItems[0] : null);
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-        <ModuleHeaderCard
-          icon="bus-outline"
-          title="Student Transport"
-          badgeText="Active Bus Service"
-          subtitle="Real-time school bus route, driver details, and stop timings for your child."
-        />
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
+        {/* Header Section matching Web ParentTransport.jsx & Screenshot */}
+        <View
+          style={[
+            styles.libraryHeaderCard,
+            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+          ]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+              <View
+                style={[
+                  styles.libraryHeaderIconBox,
+                  isDarkMode
+                    ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' }
+                    : { backgroundColor: '#faedf7' },
+                ]}>
+                <IconComp name="bus-outline" size={24} color="#B07FA8" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.libraryHeaderTitle, isDarkMode && styles.textWhite]}>
+                  Transport
+                </Text>
+                <Text
+                  style={[styles.libraryHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}
+                  numberOfLines={2}>
+                  School bus details for{' '}
+                  <Text style={[{ fontWeight: '700', color: '#334155' }, isDarkMode && { color: '#CBD5E1' }]}>
+                    {resolvedChildName}
+                  </Text>
+                </Text>
+              </View>
+            </View>
 
-        {/* Student Assigned Banner */}
-        <View style={[styles.cardContainer, { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 12 }]}>
-          <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#faedf7', justifyContent: 'center', alignItems: 'center' }}>
-            <IconComp name="person" size={22} color="#B07FA8" />
+            <TouchableOpacity
+              style={[
+                styles.libraryRefreshBtn,
+                isDarkMode && { backgroundColor: '#334155', borderColor: '#475569' },
+              ]}
+              onPress={() => fetchMyTransport(true)}
+              disabled={transportLoading || transportRefreshing}
+              activeOpacity={0.7}>
+              {transportRefreshing ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              ) : (
+                <IconComp name="reload-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              )}
+              <Text style={[styles.libraryRefreshBtnText, isDarkMode && { color: '#CBD5E1' }]}>
+                Refresh
+              </Text>
+            </TouchableOpacity>
           </View>
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }}>{studentName}</Text>
-            <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-              Class: {activeStudent?.grade || activeStudent?.class || 'Standard'} • Adm: {activeStudent?.admissionNumber || activeStudent?.admissionNo || 'N/A'}
+        </View>
+
+        {/* Content Loading State */}
+        {transportLoading && !transportRefreshing ? (
+          <View
+            style={[
+              styles.libraryEmptyCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <ActivityIndicator size="large" color="#B07FA8" style={{ marginBottom: 12 }} />
+            <Text style={[{ fontSize: 14, color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
+              Loading transport details...
             </Text>
           </View>
-          <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
-            <Text style={{ fontSize: 11, fontWeight: '800', color: '#15803D' }}>Opted</Text>
+        ) : transportError ? (
+          <View
+            style={[
+              styles.libraryEmptyCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryEmptyIconBox,
+                { backgroundColor: isDarkMode ? '#450a0a' : '#FEF2F2' },
+              ]}>
+              <IconComp name="alert-circle-outline" size={28} color="#DC2626" />
+            </View>
+            <Text style={[styles.libraryEmptyTitle, { color: '#DC2626' }]}>
+              Failed to Load Transport
+            </Text>
+            <Text style={[styles.libraryEmptySubtitle, isDarkMode && { color: '#94A3B8' }]}>
+              {transportError}
+            </Text>
+            <TouchableOpacity
+              style={[styles.libraryRefreshBtn, { marginTop: 14, backgroundColor: '#B07FA8', borderColor: '#B07FA8' }]}
+              onPress={() => fetchMyTransport(true)}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Try Again</Text>
+            </TouchableOpacity>
           </View>
-        </View>
-
-        {/* Route & Vehicle Card */}
-        <View style={styles.cardContainer}>
-          <View style={styles.cardHeaderRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <IconComp name="navigate-outline" size={18} color="#B07FA8" />
-              <Text style={styles.cardTitle}>Route & Vehicle Details</Text>
+        ) : !matchingItem || !matchingItem.assigned ? (
+          <View
+            style={[
+              styles.libraryEmptyCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryEmptyIconBox,
+                isDarkMode ? { backgroundColor: '#334155' } : { backgroundColor: '#F1F5F9' },
+              ]}>
+              <IconComp name="bus-outline" size={32} color="#94A3B8" />
             </View>
-            <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>Live</Text>
-            </View>
+            <Text style={[styles.libraryEmptyTitle, isDarkMode && styles.textWhite]}>
+              {resolvedChildName} is not using school transport
+            </Text>
+            <Text style={[styles.libraryEmptySubtitle, isDarkMode && { color: '#94A3B8' }]}>
+              If you need a bus, please contact the school office. Once a bus is assigned, the details will appear here.
+            </Text>
           </View>
+        ) : (
+          <View style={{ gap: 16, marginBottom: 24 }}>
+            {/* Main Bus Details Card */}
+            <View
+              style={[
+                styles.transportMainCard,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              {/* Bus Header: Bus Number & Active Badge */}
+              <View style={[styles.transportCardHeader, isDarkMode && { borderBottomColor: '#334155' }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.transportBusLabel}>BUS NUMBER</Text>
+                  <Text
+                    style={[
+                      styles.transportBusNumber,
+                      isDarkMode && styles.textWhite,
+                    ]}>
+                    {matchingItem.busNumber || 'Not assigned'}
+                  </Text>
+                  {matchingItem.busModel ? (
+                    <Text style={[styles.transportBusModel, isDarkMode && { color: '#94A3B8' }]}>
+                      {matchingItem.busModel}
+                    </Text>
+                  ) : null}
+                </View>
 
-          <View style={{ gap: 10, marginTop: 4 }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-              <Text style={{ fontSize: 13, color: '#64748B' }}>Assigned Route</Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>{routeName}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-              <Text style={{ fontSize: 13, color: '#64748B' }}>Vehicle Number</Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>{vehicleNo}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-              <Text style={{ fontSize: 13, color: '#64748B' }}>Morning Pickup</Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#059669' }}>{pickupTime}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }}>
-              <Text style={{ fontSize: 13, color: '#64748B' }}>Evening Drop-off</Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#059669' }}>{dropTime}</Text>
-            </View>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
-              <Text style={{ fontSize: 13, color: '#64748B' }}>Designated Stop</Text>
-              <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A', maxWidth: '60%', textAlign: 'right' }}>{pickupStop}</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Driver Contact Card */}
-        <View style={styles.cardContainer}>
-          <View style={styles.cardHeaderRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <IconComp name="call-outline" size={18} color="#B07FA8" />
-              <Text style={styles.cardTitle}>Driver & Contact Information</Text>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center' }}>
-                <IconComp name="person-outline" size={20} color="#475569" />
+                <View style={styles.transportActiveBadge}>
+                  <Text style={styles.transportActiveBadgeText}>Active</Text>
+                </View>
               </View>
-              <View>
-                <Text style={{ fontSize: 14, fontWeight: '700', color: '#0F172A' }}>{driverName}</Text>
-                <Text style={{ fontSize: 12, color: '#64748B' }}>{driverPhone || 'Contact School Admin'}</Text>
+
+              {/* 6 Info Tiles Grid */}
+              <View style={styles.transportTilesGrid}>
+                {/* 1. Bus Route */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="git-branch-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>BUS ROUTE</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={2}>
+                      {matchingItem.routeName || '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 2. Bus Stop */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="location-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>BUS STOP</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={2}>
+                      {matchingItem.stopName || '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 3. Distance */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="speedometer-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>DISTANCE</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={1}>
+                      {matchingItem.distanceLabel || (matchingItem.distanceKm ? `${matchingItem.distanceKm} KM` : '—')}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 4. Travel Mode */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="swap-horizontal-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>TRAVEL MODE</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={1}>
+                      {matchingItem.travelMode || '—'}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 5. Effective From */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="calendar-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>EFFECTIVE FROM</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={1}>
+                      {formatDisplayDate(matchingItem.effectFrom)}
+                    </Text>
+                  </View>
+                </View>
+
+                {/* 6. Driver */}
+                <View
+                  style={[
+                    styles.transportTile,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}>
+                  <View
+                    style={[
+                      styles.transportTileIconBox,
+                      isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#faedf7' },
+                    ]}>
+                    <IconComp name="person-outline" size={18} color="#B07FA8" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.transportTileLabel}>DRIVER</Text>
+                    <Text
+                      style={[styles.transportTileValue, isDarkMode && styles.textWhite]}
+                      numberOfLines={1}>
+                      {matchingItem.driverName || '—'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              {/* Call Driver Button */}
+              {matchingItem.driverPhone ? (
+                <View style={{ paddingHorizontal: 16, paddingBottom: 16 }}>
+                  <TouchableOpacity
+                    style={styles.transportCallBtn}
+                    onPress={() => {
+                      const phone = String(matchingItem.driverPhone || '').replace(/\D/g, '');
+                      if (phone) Linking.openURL(`tel:${phone}`);
+                    }}
+                    activeOpacity={0.8}>
+                    <IconComp name="call" size={16} color="#FFFFFF" />
+                    <Text style={styles.transportCallBtnText}>
+                      Call driver ({matchingItem.driverPhone})
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {/* Transport Fee Section */}
+              <View
+                style={[
+                  styles.transportFeeSection,
+                  isDarkMode && { borderTopColor: '#334155' },
+                ]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: '#B07FA8' }}>₹</Text>
+                  <Text
+                    style={[
+                      styles.transportFeeTitle,
+                      isDarkMode && styles.textWhite,
+                    ]}>
+                    Transport Fee
+                  </Text>
+                </View>
+
+                {!matchingItem.fees || matchingItem.fees.length === 0 ? (
+                  <Text style={[{ fontSize: 13, color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
+                    The school has not set a transport fee for this bus stop yet.
+                  </Text>
+                ) : (
+                  <View
+                    style={[
+                      styles.transportFeeTableCard,
+                      isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                    ]}>
+                    {/* Table Header */}
+                    <View
+                      style={[
+                        styles.transportFeeTableHeader,
+                        isDarkMode && { backgroundColor: '#1E293B', borderBottomColor: '#334155' },
+                      ]}>
+                      <Text style={[styles.transportFeeHeaderCell, { flex: 0.35 }]}>DUE DATE</Text>
+                      <Text style={[styles.transportFeeHeaderCell, { flex: 0.4 }]}>FEE</Text>
+                      <Text style={[styles.transportFeeHeaderCell, { flex: 0.25, textAlign: 'right' }]}>AMOUNT</Text>
+                    </View>
+
+                    {/* Fee Rows */}
+                    {matchingItem.fees.map((fee: any, idx: number) => (
+                      <View
+                        key={idx}
+                        style={[
+                          styles.transportFeeTableRow,
+                          idx > 0 && { borderTopWidth: 1, borderTopColor: isDarkMode ? '#1E293B' : '#F1F5F9' },
+                        ]}>
+                        <View style={{ flex: 0.35 }}>
+                          <Text style={[styles.transportFeeDateText, isDarkMode && { color: '#CBD5E1' }]}>
+                            {formatDisplayDate(fee.dueDate)}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 0.4 }}>
+                          <Text style={[styles.transportFeeNameText, isDarkMode && styles.textWhite]}>
+                            {fee.name || 'Transport Fee'}
+                          </Text>
+                          {fee.academicYear ? (
+                            <Text style={styles.transportFeeYearText}>
+                              {fee.academicYear}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <View style={{ flex: 0.25 }}>
+                          <Text
+                            style={[
+                              styles.transportFeeAmountText,
+                              isDarkMode && styles.textWhite,
+                            ]}>
+                            ₹{(fee.amount || 0).toLocaleString('en-IN')}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
               </View>
             </View>
-            {driverPhone ? (
-              <TouchableOpacity
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  backgroundColor: '#16A34A',
-                  paddingHorizontal: 12,
-                  paddingVertical: 8,
-                  borderRadius: 10,
-                }}
-                onPress={() => Linking.openURL(`tel:${driverPhone.replace(/[^0-9+]/g, '')}`)}
-                activeOpacity={0.8}>
-                <IconComp name="call" size={14} color="#FFFFFF" />
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>Call</Text>
-              </TouchableOpacity>
-            ) : (
-              <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                <Text style={{ fontSize: 11, fontWeight: '600', color: '#64748B' }}>Contact School</Text>
-              </View>
-            )}
           </View>
-        </View>
-
-        {/* Transport Support Info */}
-        <View style={{ backgroundColor: '#F8FAFC', borderRadius: 14, padding: 14, borderWidth: 1, borderColor: '#E2E8F0' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-            <IconComp name="information-circle-outline" size={16} color="#B07FA8" />
-            <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>Transport Helpdesk</Text>
-          </View>
-          <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 17 }}>
-            For route adjustments, emergency updates, or leave notifications, please contact the school transport coordinator directly or notify via school messages.
-          </Text>
-        </View>
+        )}
       </ScrollView>
     );
   };
 
   // =========================================================================
-  // RENDER: MODULE 1 — MY CHILDREN (Matching Website & User Screenshots 1 - 4)
+  // RENDER: MODULE 1 — MY CHILDREN (Matching Website & User Screenshots 1 - 2)
   // =========================================================================
   const renderMyChildrenModule = () => {
     const effectiveChildren = children || [];
@@ -3064,19 +5448,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       : 'Student';
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
         {/* Top Header Section (Web Responsive Conversion) */}
         <View style={styles.myChildrenHeaderSection}>
           <View style={{ width: '100%', marginBottom: 10 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Text style={styles.myChildrenTitleText}>My Children</Text>
-              <View style={styles.childCountPillBadge}>
-                <Text style={styles.childCountPillText}>
+              <Text style={[styles.myChildrenTitleText, isDarkMode && styles.textWhite]}>My Children</Text>
+              <View
+                style={[
+                  styles.childCountPillBadge,
+                  isDarkMode
+                    ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' }
+                    : { backgroundColor: '#faedf7', borderColor: '#eec9db' },
+                ]}>
+                <Text style={[styles.childCountPillText, isDarkMode && { color: '#eec9db' }]}>
                   {totalChildrenCount} {totalChildrenCount === 1 ? 'Child' : 'Children'} Linked
                 </Text>
               </View>
             </View>
-            <Text style={styles.myChildrenSubtitleText}>
+            <Text style={[styles.myChildrenSubtitleText, isDarkMode && { color: '#94A3B8' }]}>
               Manage your enrolled students and siblings. Switch active profile to view specific academic reports.
             </Text>
           </View>
@@ -3085,6 +5478,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <TouchableOpacity
             style={styles.linkAddChildMainBtn}
             onPress={() => {
+              setEditingSiblingId(null);
+              setLinkChildAdmission('');
+              setLinkChildDob('');
               setAddOrLinkTab('link_enrolled');
               setLinkChildError('');
               setIsAddOrLinkModalOpen(true);
@@ -3099,30 +5495,50 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <View style={styles.myChildrenKpiGrid}>
           <View style={styles.myChildrenKpiRowTop}>
             {/* Card 1: Enrolled in School */}
-            <View style={styles.myChildrenKpiCardHalf}>
-              <View style={[styles.myChildrenKpiIconBox, { backgroundColor: '#DCFCE7' }]}>
-                <IconComp name="school-outline" size={22} color="#16A34A" />
+            <View
+              style={[
+                styles.myChildrenKpiCardHalf,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <View
+                style={[
+                  styles.myChildrenKpiIconBox,
+                  isDarkMode ? { backgroundColor: 'rgba(22, 163, 74, 0.2)' } : { backgroundColor: '#DCFCE7' },
+                ]}>
+                <IconComp name="school-outline" size={22} color={isDarkMode ? '#4ADE80' : '#16A34A'} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.myChildrenKpiLabel}>ENROLLED IN SCHOOL</Text>
-                <Text style={styles.myChildrenKpiValue}>{effectiveChildren.length}</Text>
+                <Text style={[styles.myChildrenKpiValue, isDarkMode && styles.textWhite]}>
+                  {effectiveChildren.length}
+                </Text>
               </View>
             </View>
 
             {/* Card 2: Other Siblings */}
-            <View style={styles.myChildrenKpiCardHalf}>
-              <View style={[styles.myChildrenKpiIconBox, { backgroundColor: '#EEF2FF' }]}>
-                <IconComp name="people-outline" size={22} color="#4F46E5" />
+            <View
+              style={[
+                styles.myChildrenKpiCardHalf,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <View
+                style={[
+                  styles.myChildrenKpiIconBox,
+                  isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#FAEDF7' },
+                ]}>
+                <IconComp name="people-outline" size={22} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={styles.myChildrenKpiLabel}>OTHER SIBLINGS</Text>
-                <Text style={styles.myChildrenKpiValue}>{manualSiblings.length}</Text>
+                <Text style={[styles.myChildrenKpiValue, isDarkMode && styles.textWhite]}>
+                  {manualSiblings.length}
+                </Text>
               </View>
             </View>
           </View>
 
           {/* Card 3: Currently Viewing */}
-          <View style={styles.myChildrenKpiViewingCard}>
+          <View style={[styles.myChildrenKpiViewingCard, { backgroundColor: '#B07FA8' }]}>
             <View style={styles.myChildrenViewingIconCircle}>
               <IconComp name="sparkles" size={20} color="#FFFFFF" />
             </View>
@@ -3140,18 +5556,30 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <View style={{ marginBottom: 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <IconComp name="school-outline" size={18} color="#B07FA8" />
-              <Text style={styles.myChildrenSectionTitle}>Enrolled Students</Text>
+              <Text style={[styles.myChildrenSectionTitle, isDarkMode && styles.textWhite]}>
+                Enrolled Students
+              </Text>
             </View>
-            <Text style={styles.myChildrenSectionSub}>
+            <Text style={[styles.myChildrenSectionSub, isDarkMode && { color: '#94A3B8' }]}>
               Active student profiles with synchronized attendance, homework, report cards, and fee records.
             </Text>
           </View>
 
           {/* Enrolled Students Card List */}
           {effectiveChildren.length === 0 ? (
-            <View style={{ backgroundColor: '#FFFFFF', borderRadius: 18, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: '#E2E8F0' }}>
-              <IconComp name="people-outline" size={40} color="#CBD5E1" />
-              <Text style={{ fontSize: 15, fontWeight: '700', color: '#64748B', marginTop: 10 }}>No Children Linked Yet</Text>
+            <View
+              style={[
+                styles.myChildrenEmptyCard,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <IconComp name="people-outline" size={40} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
+              <Text
+                style={[
+                  { fontSize: 15, fontWeight: '700', color: '#64748B', marginTop: 10 },
+                  isDarkMode && styles.textWhite,
+                ]}>
+                No Children Linked Yet
+              </Text>
               <Text style={{ fontSize: 12, color: '#94A3B8', textAlign: 'center', marginTop: 4 }}>
                 Tap "+ Link / Add Child" above to link your student using their Date of Birth.
               </Text>
@@ -3169,137 +5597,268 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 const genderBlood = `${child.gender || 'Not specified'}${child.bloodGroup ? ` • ${child.bloodGroup}` : ''}`;
 
                 return (
-                <View
-                  key={child.id || idx}
-                  style={[
-                    styles.enrolledStudentCardBox,
-                    isActive && styles.enrolledStudentCardBoxActive,
-                  ]}>
-                  {/* Top glowing accent bar for active child */}
-                  {isActive && <View style={styles.enrolledStudentActiveBar} />}
+                  <View
+                    key={child.id || idx}
+                    style={[
+                      styles.enrolledStudentCardBox,
+                      isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                      isActive && styles.enrolledStudentCardBoxActive,
+                    ]}>
+                    {/* Top glowing accent bar for active child */}
+                    {isActive && <View style={styles.enrolledStudentActiveBar} />}
 
-                  <View style={{ padding: 18 }}>
-                    {/* Header Row: Avatar, Name/Class, Unlink Icon (Image 3) */}
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', flex: 1 }}>
-                        <View style={styles.enrolledStudentAvatarBox}>
-                          <Text style={styles.enrolledStudentAvatarText}>{initials}</Text>
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.enrolledStudentNameText} numberOfLines={1}>
-                            {fullName}
-                          </Text>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 }}>
-                            <IconComp name="business-outline" size={13} color="#B07FA8" />
-                            <Text style={styles.enrolledStudentClassText} numberOfLines={1}>
-                              {className}
+                    <View style={{ padding: 18 }}>
+                      {/* Header Row: Avatar, Name/Class, Unlink Icon (Matching Web Screenshot 1) */}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center', flex: 1 }}>
+                          <TouchableOpacity
+                            activeOpacity={0.8}
+                            onPress={() => isActive && handlePickStudentAvatar(child.id)}>
+                            <ProfileAvatar
+                              uri={isActive ? studentPortalAvatarUri : normalizeAvatarUri(child.photoUrl || child.avatar)}
+                              initials={initials}
+                              size={46}
+                              borderRadius={14}
+                              backgroundColor="#B07FA8"
+                              containerStyle={styles.enrolledStudentAvatarBox}
+                              textStyle={styles.enrolledStudentAvatarText}
+                            />
+                          </TouchableOpacity>
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[styles.enrolledStudentNameText, isDarkMode && styles.textWhite]}
+                              numberOfLines={1}>
+                              {fullName}
                             </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 3 }}>
+                              <IconComp name="business-outline" size={13} color="#B07FA8" />
+                              <Text style={styles.enrolledStudentClassText} numberOfLines={1}>
+                                {className}
+                              </Text>
+                            </View>
+                            {isActive && (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                                <TouchableOpacity
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 4,
+                                    borderRadius: 8,
+                                    backgroundColor: isDarkMode ? 'rgba(176,127,168,0.2)' : '#FAEDF7',
+                                    borderWidth: 1,
+                                    borderColor: '#B07FA8',
+                                  }}
+                                  onPress={() => handlePickStudentAvatar(child.id)}
+                                  activeOpacity={0.8}>
+                                  <IconComp name="camera-outline" size={12} color="#B07FA8" />
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8' }}>
+                                    {studentPortalAvatarUri ? 'Change Photo' : 'Add Photo'}
+                                  </Text>
+                                </TouchableOpacity>
+                                {Boolean(studentPortalAvatarUri) && (
+                                  <TouchableOpacity
+                                    style={{
+                                      flexDirection: 'row',
+                                      alignItems: 'center',
+                                      gap: 3,
+                                      paddingHorizontal: 7,
+                                      paddingVertical: 4,
+                                      borderRadius: 8,
+                                      backgroundColor: isDarkMode ? 'rgba(239,68,68,0.16)' : '#FEF2F2',
+                                    }}
+                                    onPress={() => handleRemoveStudentAvatar(child.id)}
+                                    activeOpacity={0.8}>
+                                    <IconComp name="trash-outline" size={12} color="#EF4444" />
+                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#EF4444' }}>Remove</Text>
+                                  </TouchableOpacity>
+                                )}
+                              </View>
+                            )}
                           </View>
                         </View>
+
+                        {/* Unlink Student Button */}
+                        <TouchableOpacity
+                          style={[
+                            styles.unlinkStudentBtnBox,
+                            isDarkMode && { backgroundColor: 'rgba(239, 68, 68, 0.15)', borderColor: 'rgba(239, 68, 68, 0.3)' },
+                          ]}
+                          onPress={() => setUnlinkingStudent(child)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                          accessibilityLabel="Unlink student"
+                          activeOpacity={0.75}>
+                          <IconComp name="unlink-outline" size={17} color="#EF4444" />
+                        </TouchableOpacity>
                       </View>
 
-                      {/* Unlink Student Button (Image 3: Broken chain icon in light red box) */}
-                      <TouchableOpacity
-                        style={styles.unlinkStudentBtnBox}
-                        onPress={() => setUnlinkingStudent(child)}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        accessibilityLabel="Unlink student"
-                        activeOpacity={0.75}>
-                        <IconComp name="unlink-outline" size={17} color="#EF4444" />
-                      </TouchableOpacity>
+                      {/* Badges Row: Active Child & Admission Number */}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14, marginBottom: 12 }}>
+                        {isActive ? (
+                          <View
+                            style={[
+                              styles.activeChildBadgePill,
+                              isDarkMode && { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.3)' },
+                            ]}>
+                            <View style={styles.activeChildGreenDot} />
+                            <Text style={[styles.activeChildBadgeText, isDarkMode && { color: '#34D399' }]}>
+                              Active Child
+                            </Text>
+                          </View>
+                        ) : (
+                          <View
+                            style={[
+                              styles.makeActiveChildBtn,
+                              isDarkMode ? { backgroundColor: '#334155' } : { backgroundColor: '#F1F5F9' },
+                            ]}>
+                            <Text style={[styles.makeActiveChildBtnText, isDarkMode && { color: '#94A3B8' }]}>
+                              {child.relationship || 'Enrolled Sibling'}
+                            </Text>
+                          </View>
+                        )}
+
+                        <View
+                          style={[
+                            styles.admissionNumberBadgePill,
+                            isDarkMode
+                              ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' }
+                              : { backgroundColor: '#faedf7', borderColor: '#eec9db' },
+                          ]}>
+                          <IconComp name="card-outline" size={12} color="#B07FA8" />
+                          <Text style={[styles.admissionNumberBadgeText, { color: '#B07FA8' }]}>
+                            {admNumber}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Divider */}
+                      <View
+                        style={[
+                          styles.enrolledStudentDivider,
+                          isDarkMode && { backgroundColor: '#334155' },
+                        ]}
+                      />
+
+                      {/* Metadata Table (Matching Web Screenshot 1) */}
+                      <View style={styles.enrolledStudentMetaTable}>
+                        <View style={styles.enrolledStudentMetaRow}>
+                          <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                            Roll Number
+                          </Text>
+                          <Text style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}>
+                            {rollNumber}
+                          </Text>
+                        </View>
+                        <View style={styles.enrolledStudentMetaRow}>
+                          <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                            Date of Birth
+                          </Text>
+                          <Text style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}>
+                            {dobFormatted}
+                          </Text>
+                        </View>
+                        <View style={styles.enrolledStudentMetaRow}>
+                          <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                            Gender / Blood
+                          </Text>
+                          <Text style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}>
+                            {genderBlood}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
 
-                    {/* Badges Row: Active Child & Admission Number */}
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14, marginBottom: 12 }}>
+                    {/* Card Actions Footer: Matching Web Screenshot 1 */}
+                    <View
+                      style={[
+                        styles.enrolledStudentFooterRow,
+                        isDarkMode && { backgroundColor: '#0F172A', borderTopColor: '#334155' },
+                      ]}>
                       {isActive ? (
-                        <View style={styles.activeChildBadgePill}>
-                          <View style={styles.activeChildGreenDot} />
-                          <Text style={styles.activeChildBadgeText}>Active Child</Text>
-                        </View>
+                        <>
+                          <TouchableOpacity
+                            style={styles.enrolledOverviewBtn}
+                            onPress={() => {
+                              setSelectedChildIndex(idx);
+                              setActiveBottomTab('Dashboard');
+                              setActiveAllModule(null);
+                            }}
+                            activeOpacity={0.85}>
+                            <Text style={styles.enrolledOverviewBtnText}>Overview</Text>
+                            <IconComp
+                              name="arrow-up-outline"
+                              size={14}
+                              color="#FFFFFF"
+                              style={{ transform: [{ rotate: '45deg' }] }}
+                            />
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={[
+                              styles.enrolledReportCardBtn,
+                              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#475569' },
+                            ]}
+                            onPress={() => {
+                              setSelectedChildIndex(idx);
+                              setActiveAllModule('Report Card');
+                            }}
+                            activeOpacity={0.85}>
+                            <Text
+                              style={[
+                                styles.enrolledReportCardBtnText,
+                                isDarkMode && styles.textWhite,
+                              ]}>
+                              Report Card
+                            </Text>
+                          </TouchableOpacity>
+                        </>
                       ) : (
                         <TouchableOpacity
-                          style={styles.makeActiveChildBtn}
+                          style={[
+                            styles.setAsActiveFullBtn,
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#B07FA8' },
+                          ]}
                           onPress={() => {
                             setSelectedChildIndex(idx);
-                            showToast(`Switched view to ${fullName}`);
-                          }}>
-                          <Text style={styles.makeActiveChildBtnText}>Set as Active</Text>
+                            showToast(`Switched active view to ${fullName}`);
+                          }}
+                          activeOpacity={0.85}>
+                          <IconComp name="checkmark-outline" size={16} color="#B07FA8" />
+                          <Text style={styles.setAsActiveFullBtnText}>Set as Active Child</Text>
                         </TouchableOpacity>
                       )}
-
-                      <View style={styles.admissionNumberBadgePill}>
-                        <IconComp name="card-outline" size={12} color="#64748B" />
-                        <Text style={styles.admissionNumberBadgeText}>{admNumber}</Text>
-                      </View>
-                    </View>
-
-                    {/* Divider */}
-                    <View style={styles.enrolledStudentDivider} />
-
-                    {/* Metadata Table (Matching Image 2) */}
-                    <View style={styles.enrolledStudentMetaTable}>
-                      <View style={styles.enrolledStudentMetaRow}>
-                        <Text style={styles.enrolledStudentMetaLabel}>Roll Number</Text>
-                        <Text style={styles.enrolledStudentMetaVal}>{rollNumber}</Text>
-                      </View>
-                      <View style={styles.enrolledStudentMetaRow}>
-                        <Text style={styles.enrolledStudentMetaLabel}>Date of Birth</Text>
-                        <Text style={styles.enrolledStudentMetaVal}>{dobFormatted}</Text>
-                      </View>
-                      <View style={styles.enrolledStudentMetaRow}>
-                        <Text style={styles.enrolledStudentMetaLabel}>Gender / Blood</Text>
-                        <Text style={styles.enrolledStudentMetaVal}>{genderBlood}</Text>
-                      </View>
                     </View>
                   </View>
-
-                  {/* Card Actions Footer: Overview & Report Card */}
-                  <View style={styles.enrolledStudentFooterRow}>
-                    <TouchableOpacity
-                      style={styles.enrolledOverviewBtn}
-                      onPress={() => {
-                        setSelectedChildIndex(idx);
-                        setActiveBottomTab('Dashboard');
-                        setActiveAllModule(null);
-                      }}
-                      activeOpacity={0.85}>
-                      <Text style={styles.enrolledOverviewBtnText}>Overview</Text>
-                      <IconComp name="arrow-up-outline" size={14} color="#FFFFFF" style={{ transform: [{ rotate: '45deg' }] }} />
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.enrolledReportCardBtn}
-                      onPress={() => {
-                        setSelectedChildIndex(idx);
-                        setActiveAllModule('Report Card');
-                      }}
-                      activeOpacity={0.85}>
-                      <Text style={styles.enrolledReportCardBtnText}>Report Card</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              );
-            })}
-          </View>
-        )}
+                );
+              })}
+            </View>
+          )}
         </View>
 
-        {/* SECTION 2: Other Siblings & Dependents */}
+        {/* SECTION 2: Other Siblings & Dependents (Matching Web Screenshot 2) */}
         <View style={{ marginBottom: 36 }}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <View style={{ flex: 1, paddingRight: 8 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <IconComp name="people-circle-outline" size={18} color="#6366F1" />
-                <Text style={styles.myChildrenSectionTitle}>Other Siblings & Dependents</Text>
+                <IconComp name="people-circle-outline" size={18} color="#B07FA8" />
+                <Text style={[styles.myChildrenSectionTitle, isDarkMode && styles.textWhite]}>
+                  Other Siblings & Dependents
+                </Text>
               </View>
-              <Text style={styles.myChildrenSectionSub}>
+              <Text style={[styles.myChildrenSectionSub, isDarkMode && { color: '#94A3B8' }]}>
                 Family members attending other schools or not yet enrolled. You can link them anytime.
               </Text>
             </View>
 
-            {/* + Add Sibling Record button (Same modal, Tab 2 preselected) */}
+            {/* + Add Sibling Record button */}
             <TouchableOpacity
-              style={[styles.addSiblingTextBtn, { backgroundColor: '#faedf7' }]}
+              style={[
+                styles.addSiblingTextBtn,
+                isDarkMode
+                  ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' }
+                  : { backgroundColor: '#faedf7' },
+              ]}
               onPress={() => {
                 setEditingSiblingId(null);
                 setSiblingForm({
@@ -3319,62 +5878,141 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           </View>
 
           {manualSiblings.length === 0 ? (
-            <View style={styles.otherSiblingsEmptyBox}>
-              <Text style={styles.otherSiblingsEmptyText}>
+            <View
+              style={[
+                styles.otherSiblingsEmptyBox,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <Text style={[styles.otherSiblingsEmptyText, isDarkMode && { color: '#94A3B8' }]}>
                 No extra sibling profiles registered. Click "Add Sibling Record" if you wish to record siblings in other institutions.
               </Text>
             </View>
           ) : (
-            <View style={{ gap: 12 }}>
-              {manualSiblings.map(sibling => (
-                <TouchableOpacity
-                  key={sibling.id}
-                  style={styles.siblingRecordCard}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    setEditingSiblingId(sibling.id);
-                    setSiblingForm({
-                      name: sibling.name || '',
-                      dob: sibling.dob || '',
-                      gender: sibling.gender || '',
-                      relationship: sibling.relationship || '',
-                      bloodGroup: sibling.bloodGroup || '',
-                      schoolName: sibling.schoolName || '',
-                    });
-                    setAddOrLinkTab('manual_sibling');
-                    setIsAddOrLinkModalOpen(true);
-                  }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                      <View style={styles.siblingAvatarBox}>
-                        <Text style={styles.siblingAvatarText}>
+            <View style={{ gap: 14 }}>
+              {manualSiblings.map((sibling, index) => (
+                <View
+                  key={sibling.id || index}
+                  style={[
+                    styles.siblingRecordCard,
+                    isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                  ]}>
+                  {/* Sibling Header Row with Edit & Delete */}
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+                      <View
+                        style={[
+                          styles.siblingAvatarBox,
+                          isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' },
+                        ]}>
+                        <Text style={[styles.siblingAvatarText, isDarkMode && { color: '#D8B4D2' }]}>
                           {sibling.name ? sibling.name.slice(0, 2).toUpperCase() : 'SB'}
                         </Text>
                       </View>
                       <View style={{ flex: 1 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>{sibling.name}</Text>
-                          <IconComp name="create-outline" size={13} color="#94A3B8" />
-                        </View>
-                        <Text style={{ fontSize: 11, color: '#64748B' }}>
-                          {sibling.relationship || 'Sibling'} • {sibling.gender || 'Not specified'}{sibling.bloodGroup ? ` • Blood: ${sibling.bloodGroup}` : ''} • DOB: {formatDisplayDob(sibling.dob)}
+                        <Text style={[{ fontSize: 15, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                          {sibling.name}
                         </Text>
-                        {!!sibling.schoolName && (
-                          <Text style={{ fontSize: 11, color: '#B07FA8', marginTop: 1 }}>
-                            School: {sibling.schoolName}
-                          </Text>
-                        )}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                          <View
+                            style={[
+                              styles.siblingRelBadge,
+                              isDarkMode ? { backgroundColor: '#334155' } : { backgroundColor: '#F1F5F9' },
+                            ]}>
+                            <Text style={[styles.siblingRelBadgeText, isDarkMode && { color: '#94A3B8' }]}>
+                              {sibling.relationship || 'Sibling'}
+                            </Text>
+                          </View>
+                        </View>
                       </View>
                     </View>
 
-                    <TouchableOpacity
-                      onPress={() => handleDeleteManualSibling(sibling.id)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      style={{ padding: 6 }}>
-                      <IconComp name="trash-outline" size={16} color="#EF4444" />
-                    </TouchableOpacity>
+                    {/* Edit & Delete Action Buttons */}
+                    <View style={{ flexDirection: 'row', gap: 4 }}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setEditingSiblingId(sibling.id);
+                          setSiblingForm({
+                            name: sibling.name || '',
+                            dob: sibling.dob || '',
+                            gender: sibling.gender || '',
+                            relationship: sibling.relationship || '',
+                            bloodGroup: sibling.bloodGroup || '',
+                            schoolName: sibling.schoolName || '',
+                          });
+                          setAddOrLinkTab('manual_sibling');
+                          setIsAddOrLinkModalOpen(true);
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        style={styles.siblingActionIconBtn}>
+                        <IconComp name="pencil-outline" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDeleteManualSibling(sibling.id)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        style={styles.siblingActionIconBtn}>
+                        <IconComp name="trash-outline" size={16} color="#EF4444" />
+                      </TouchableOpacity>
+                    </View>
                   </View>
-                </TouchableOpacity>
+
+                  {/* Sibling Metadata Details (Matching Web Screenshot 2) */}
+                  <View
+                    style={[
+                      styles.siblingMetaContainer,
+                      isDarkMode && { borderTopColor: '#334155' },
+                    ]}>
+                    <View style={styles.enrolledStudentMetaRow}>
+                      <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                        Date of Birth
+                      </Text>
+                      <Text style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}>
+                        {formatDisplayDob(sibling.dob)}
+                      </Text>
+                    </View>
+                    <View style={styles.enrolledStudentMetaRow}>
+                      <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                        Gender
+                      </Text>
+                      <Text style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}>
+                        {sibling.gender || 'Not specified'}
+                      </Text>
+                    </View>
+                    {!!sibling.schoolName && (
+                      <View style={styles.enrolledStudentMetaRow}>
+                        <Text style={[styles.enrolledStudentMetaLabel, isDarkMode && { color: '#94A3B8' }]}>
+                          Other School
+                        </Text>
+                        <Text
+                          style={[styles.enrolledStudentMetaVal, isDarkMode && styles.textWhite]}
+                          numberOfLines={1}>
+                          {sibling.schoolName}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Quick Verify & Link to this School (Matching Web Screenshot 2) */}
+                  <TouchableOpacity
+                    style={[
+                      styles.siblingVerifyLinkBtn,
+                      isDarkMode
+                        ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' }
+                        : { backgroundColor: '#faedf7' },
+                    ]}
+                    onPress={() => {
+                      setLinkChildAdmission('');
+                      setLinkChildDob(normalizeDateStr(sibling.dob));
+                      setLinkChildRelationship(sibling.relationship || 'Child');
+                      setLinkChildError('');
+                      setAddOrLinkTab('link_enrolled');
+                      setIsAddOrLinkModalOpen(true);
+                    }}
+                    activeOpacity={0.85}>
+                    <IconComp name="link-outline" size={15} color="#B07FA8" />
+                    <Text style={styles.siblingVerifyLinkBtnText}>Verify & Link to this School</Text>
+                  </TouchableOpacity>
+                </View>
               ))}
             </View>
           )}
@@ -3396,14 +6034,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         present++;
       }
     });
-    const attendancePerc = totalDays > 0 ? Math.round((present / totalDays) * 100) : 0;
+    const fallbackAttPerc = totalDays > 0 ? Math.round((present / totalDays) * 100) : 0;
+    // Authoritative attendance percentage: uses attendanceStats from backend cumulativeStat (e.g. 67%)
+    const attendancePerc = attendanceStats.total > 0 ? attendanceStats.percentage : fallbackAttPerc;
 
     let totalObtained = 0;
     let totalMax = 0;
     const recentAssessments: any[] = [];
     assessmentsList.forEach((assessment: any) => {
-      const grade = assessment.grades?.[activeStudent?.id] ?? assessment.marks?.[activeStudent?.id];
-      if (grade !== undefined && grade !== '') {
+      const grade = assessment.grades?.[activeStudent?.id] ?? assessment.marks?.[activeStudent?.id] ?? assessment.grade;
+      if (grade !== undefined && grade !== null && grade !== '') {
         const scoreNum = Number(grade);
         const maxNum = Number(assessment.totalMarks || 100);
         totalObtained += scoreNum;
@@ -3412,7 +6052,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           ...assessment,
           score: grade,
           totalMarks: maxNum,
-          perc: Math.round((scoreNum / maxNum) * 100),
+          perc: maxNum > 0 ? Math.round((scoreNum / maxNum) * 100) : 0,
         });
       }
     });
@@ -3429,44 +6069,77 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       else avgGrade = 'F';
     }
 
-    const trendStatus = activeStudent?.performanceStatus || 'stable';
+    const rawStatus = activeStudent?.performanceStatus || activeStudent?.customData?.performanceStatus;
+    const trendStatus = typeof rawStatus === 'string' && rawStatus ? rawStatus.toLowerCase() : 'stable';
+
+    const getPerfStatusColor = (status: string) => {
+      switch (status?.toLowerCase()) {
+        case 'excellent': return '#B07FA8';
+        case 'improving': return '#16A34A';
+        case 'stable': return '#8C5E85';
+        case 'warning': return '#D97706';
+        case 'critical': return '#DC2626';
+        default: return '#8C5E85';
+      }
+    };
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
         {/* Web Title Header matching Screenshot 1 */}
         <View style={styles.webPageHeaderBox}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <IconComp name="trending-up" size={24} color="#B07FA8" />
-            <Text style={styles.webPageHeaderTitle}>Academic Performance</Text>
+            <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>
+              Academic Performance
+            </Text>
           </View>
-          <Text style={styles.webPageHeaderSubtitle}>
+          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}>
             Review your child's academic progress and teacher feedback.
           </Text>
         </View>
 
-        {/* Summary Cards with 2-Column Mobile Grid for Overall Grade & Attendance */}
+        {/* 3 Summary KPI Cards: Matching Web Screenshot 1 */}
         <View style={styles.perfCardsCol}>
-          {/* Card 1: Teacher's Status (Purple gradient card with STABLE badge) */}
-          <View style={styles.perfStatusCard}>
+          {/* Card 1: Teacher's Status (Purple card with STABLE badge) */}
+          <View style={[styles.perfStatusCard, isDarkMode && { backgroundColor: '#7e5176' }]}>
             <Text style={styles.perfStatusLabel}>Teacher's Status</Text>
-            <View style={styles.perfStatusBadge}>
-              <Text style={styles.perfStatusBadgeText}>{String(trendStatus).toUpperCase()}</Text>
+            <View style={[styles.perfStatusBadge, isDarkMode && { backgroundColor: '#0F172A' }]}>
+              <Text style={[styles.perfStatusBadgeText, { color: getPerfStatusColor(trendStatus) }]}>
+                {String(trendStatus).toUpperCase()}
+              </Text>
             </View>
           </View>
 
-          {/* Row 2: 2-Column Grid (Overall Grade & Attendance) */}
-          <View style={{ flexDirection: 'row', gap: 10 }}>
+          {/* Row 2: 2-Column Responsive Grid (Overall Grade & Attendance) */}
+          <View style={{ flexDirection: 'row', gap: 12 }}>
             {/* Card 2: Overall Grade (White card with green ribbon/award icon) */}
-            <View style={[styles.perfMetricCard, { flex: 1, padding: 14 }]}>
-              <View style={[styles.perfAwardIconBox, { width: 44, height: 44, borderRadius: 12 }]}>
-                <IconComp name="ribbon-outline" size={24} color="#16A34A" />
+            <View
+              style={[
+                styles.perfMetricCard,
+                { flex: 1, padding: 16 },
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <View
+                style={[
+                  styles.perfAwardIconBox,
+                  { width: 48, height: 48, borderRadius: 14 },
+                  isDarkMode && { backgroundColor: 'rgba(22, 163, 74, 0.2)' },
+                ]}>
+                <IconComp name="ribbon-outline" size={26} color={isDarkMode ? '#4ADE80' : '#16A34A'} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.perfMetricLabel, { fontSize: 11 }]}>Overall Grade</Text>
+                <Text style={[styles.perfMetricLabel, isDarkMode && { color: '#94A3B8' }]}>
+                  Overall Grade
+                </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4, marginTop: 2 }}>
-                  <Text style={[styles.perfMetricVal, { fontSize: 22 }]}>{avgGrade}</Text>
+                  <Text style={[styles.perfMetricVal, isDarkMode && styles.textWhite]}>
+                    {avgGrade}
+                  </Text>
                   {avgPerc > 0 && (
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>
                       {avgPerc.toFixed(1)}%
                     </Text>
                   )}
@@ -3474,11 +6147,26 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </View>
             </View>
 
-            {/* Card 3: Attendance (White card with percentage) */}
-            <View style={[styles.perfMetricCard, { flex: 1, padding: 14 }]}>
+            {/* Card 3: Attendance (White card with 67% in red when < 75%) */}
+            <View
+              style={[
+                styles.perfMetricCard,
+                { flex: 1, padding: 16 },
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.perfMetricLabel, { fontSize: 11 }]}>Attendance</Text>
-                <Text style={[styles.perfMetricVal, { fontSize: 22, color: attendancePerc < 75 ? '#DC2626' : '#0F172A', marginTop: 2 }]}>
+                <Text style={[styles.perfMetricLabel, isDarkMode && { color: '#94A3B8' }]}>
+                  Attendance
+                </Text>
+                <Text
+                  style={[
+                    styles.perfMetricVal,
+                    {
+                      fontSize: 28,
+                      color: attendancePerc < 75 ? (isDarkMode ? '#F87171' : '#DC2626') : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                      marginTop: 2,
+                    },
+                  ]}>
                   {attendancePerc}%
                 </Text>
               </View>
@@ -3486,38 +6174,62 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           </View>
         </View>
 
-        {/* Recent Assessments Section matching Screenshot 1 */}
-        <View style={styles.webContentContainerCard}>
-          <View style={styles.webContentHeaderBar}>
-            <IconComp name="book-outline" size={20} color="#B07FA8" />
-            <Text style={styles.webContentHeaderTitle}>Recent Assessments</Text>
+        {/* Recent Assessments Section matching Web Screenshot 1 */}
+        <View
+          style={[
+            styles.webContentContainerCard,
+            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+          ]}>
+          <View
+            style={[
+              styles.webContentHeaderBar,
+              isDarkMode && { backgroundColor: '#0F172A', borderBottomColor: '#334155' },
+            ]}>
+            <IconComp name="book-outline" size={22} color="#B07FA8" />
+            <Text style={[styles.webContentHeaderTitle, isDarkMode && styles.textWhite]}>
+              Recent Assessments
+            </Text>
           </View>
           <View style={{ padding: 20 }}>
             {recentAssessments.length === 0 ? (
-              <View style={{ paddingVertical: 36, alignItems: 'center' }}>
-                <Text style={{ fontSize: 14, fontWeight: '500', color: '#64748B' }}>
+              <View style={{ paddingVertical: 40, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={[{ fontSize: 14, fontWeight: '500', color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
                   No assessments recorded yet.
                 </Text>
               </View>
             ) : (
-              recentAssessments.map((asm: any) => (
-                <View key={asm.id} style={styles.assessmentListItem}>
-                  <View style={{ flex: 1, paddingRight: 10 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>{asm.title || asm.name}</Text>
-                    <Text style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
-                      {asm.date ? new Date(asm.date).toLocaleDateString('en-GB') : 'Term 1'}
-                    </Text>
+              <View style={{ gap: 10 }}>
+                {recentAssessments.map((asm: any) => (
+                  <View
+                    key={asm.id}
+                    style={[
+                      styles.assessmentListItem,
+                      isDarkMode && { borderBottomColor: '#334155' },
+                    ]}>
+                    <View style={{ flex: 1, paddingRight: 10 }}>
+                      <Text
+                        style={[{ fontSize: 14, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}
+                        numberOfLines={1}>
+                        {asm.title || asm.name}
+                      </Text>
+                      <Text style={[{ fontSize: 12, color: '#64748B', marginTop: 3 }, isDarkMode && { color: '#94A3B8' }]}>
+                        {asm.date ? new Date(asm.date).toLocaleDateString('en-GB') : 'Term 1'}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={[{ fontSize: 15, fontWeight: '900', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                        {asm.score}{' '}
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
+                          / {asm.totalMarks}
+                        </Text>
+                      </Text>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
+                        {asm.perc}%
+                      </Text>
+                    </View>
                   </View>
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A' }}>
-                      {asm.score} <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8' }}>/ {asm.totalMarks}</Text>
-                    </Text>
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
-                      {asm.perc}%
-                    </Text>
-                  </View>
-                </View>
-              ))
+                ))}
+              </View>
             )}
           </View>
         </View>
@@ -3531,70 +6243,699 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const renderPtmModule = () => {
     const todayStr = new Date().toISOString().split('T')[0];
     const upcomingMeetings = ptmList.filter((m: any) => !m.date || m.date >= todayStr);
+    const pastMeetings = ptmList.filter((m: any) => m.date && m.date < todayStr);
+
+    const formatTime12hr = (time24: any): string => {
+      if (!time24) return '10:00 AM';
+      const parts = String(time24).split(':');
+      if (parts.length < 2) return String(time24);
+      const h = parseInt(parts[0], 10);
+      if (isNaN(h)) return String(time24);
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 || 12;
+      return `${String(h12).padStart(2, '0')}:${parts[1].slice(0, 2)} ${ampm}`;
+    };
+
+    const formatDisplayDate = (dStr: any): string => {
+      if (!dStr) return '';
+      try {
+        const d = new Date(dStr);
+        if (!isNaN(d.getTime())) {
+          return d.toLocaleDateString('en-GB'); // DD/MM/YYYY
+        }
+      } catch (e) { }
+      return String(dStr);
+    };
+
+    const handleCancelMeeting = (meetingId: string) => {
+      Alert.alert(
+        'Cancel Meeting',
+        'Are you sure you want to cancel this meeting?',
+        [
+          { text: 'Go Back', style: 'cancel' },
+          {
+            text: 'Cancel Meeting',
+            style: 'destructive',
+            onPress: async () => {
+              try {
+                await apiFetch(`/api/v1/ptm/${meetingId}/status`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({ status: 'Cancelled' }),
+                });
+                showToast('Meeting cancelled');
+                if (activeStudent?.id) {
+                  const res: any = await apiFetch(`/api/v1/ptm/student/${activeStudent.id}`);
+                  const rows = res?.data || (Array.isArray(res) ? res : []);
+                  rows.sort((a: any, b: any) => (b.date > a.date ? 1 : -1));
+                  setPtmList(rows);
+                }
+              } catch (err: any) {
+                Alert.alert('Error', err?.message || 'Failed to cancel meeting.');
+              }
+            },
+          },
+        ]
+      );
+    };
+
+    const renderMeetingCard = (m: any, isPast: boolean = false) => {
+      const s = String(m.status || 'pending').toLowerCase();
+      const isCancelled = s === 'cancelled';
+      const isConfirmed = s === 'confirmed';
+
+      return (
+        <View
+          key={m.id}
+          style={[
+            styles.ptmCardBox,
+            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            isPast && { opacity: 0.8 },
+          ]}>
+          {/* Top Row: Teacher Avatar, Teacher Name, Ref Student, Status Badge */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+              <View
+                style={[
+                  styles.ptmAvatarCircle,
+                  isDarkMode ? { backgroundColor: '#334155' } : { backgroundColor: '#F1F5F9' },
+                ]}>
+                <IconComp name="people-outline" size={22} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[{ fontSize: 15, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}
+                  numberOfLines={1}>
+                  {m.teacherName || 'Class Teacher'}
+                </Text>
+                <Text style={[{ fontSize: 12, color: '#64748B', marginTop: 2 }, isDarkMode && { color: '#94A3B8' }]}>
+                  Ref: {m.studentName || activeStudent?.name || 'Student'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Status Badge */}
+            <View
+              style={[
+                styles.ptmStatusBadge,
+                isConfirmed
+                  ? (isDarkMode ? { backgroundColor: 'rgba(22, 163, 74, 0.2)' } : { backgroundColor: '#DCFCE7' })
+                  : isCancelled
+                    ? (isDarkMode ? { backgroundColor: 'rgba(220, 38, 38, 0.2)' } : { backgroundColor: '#FEE2E2' })
+                    : (isDarkMode ? { backgroundColor: 'rgba(217, 119, 6, 0.2)' } : { backgroundColor: '#FEF3C7' }),
+              ]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <IconComp
+                  name={isConfirmed ? 'checkmark-circle-outline' : isCancelled ? 'close-circle-outline' : 'time-outline'}
+                  size={12}
+                  color={isConfirmed ? (isDarkMode ? '#4ADE80' : '#15803D') : isCancelled ? (isDarkMode ? '#F87171' : '#DC2626') : (isDarkMode ? '#FBBF24' : '#B45309')}
+                />
+                <Text
+                  style={[
+                    styles.ptmStatusBadgeText,
+                    {
+                      color: isConfirmed
+                        ? (isDarkMode ? '#4ADE80' : '#15803D')
+                        : isCancelled
+                          ? (isDarkMode ? '#F87171' : '#DC2626')
+                          : (isDarkMode ? '#FBBF24' : '#B45309'),
+                    },
+                  ]}>
+                  {String(m.status || 'pending').toUpperCase()}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Details Subcard (Date & Time, Type) */}
+          <View
+            style={[
+              styles.ptmDetailsSubCard,
+              isDarkMode ? { backgroundColor: '#0F172A' } : { backgroundColor: '#F8FAFC' },
+            ]}>
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                DATE & TIME
+              </Text>
+              <Text style={[{ fontSize: 13, fontWeight: '700', color: '#334155', marginTop: 3 }, isDarkMode && { color: '#F1F5F9' }]}>
+                {formatDisplayDate(m.date)} at {formatTime12hr(m.time || m.timeSlot)}
+              </Text>
+            </View>
+            <View style={{ minWidth: 80 }}>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                TYPE
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
+                <IconComp
+                  name={m.type === 'online' ? 'videocam-outline' : 'location-outline'}
+                  size={15}
+                  color={m.type === 'online' ? '#B07FA8' : '#F59E0B'}
+                />
+                <Text style={[{ fontSize: 13, fontWeight: '700', color: '#334155', textTransform: 'capitalize' }, isDarkMode && { color: '#F1F5F9' }]}>
+                  {m.type || 'in-person'}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Card Footer: Upcoming pill and Cancel action button (Matching Web lines 177-183) */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: isDarkMode ? '#334155' : '#F1F5F9' }}>
+            <View
+              style={[
+                styles.ptmUpcomingPill,
+                isDarkMode
+                  ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' }
+                  : { backgroundColor: '#faedf7' },
+              ]}>
+              <Text style={[styles.ptmUpcomingPillText, isDarkMode && { color: '#eec9db' }]}>
+                {isPast ? 'Past' : 'Upcoming'}
+              </Text>
+            </View>
+
+            {!isPast && !isCancelled && (
+              <TouchableOpacity
+                onPress={() => handleCancelMeeting(m.id)}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Text style={styles.ptmCancelActionBtnText}>Cancel</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      );
+    };
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
         {/* Header matching Screenshot 2 */}
         <View style={styles.webPageHeaderBox}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <IconComp name="calendar" size={24} color="#B07FA8" />
-            <Text style={styles.webPageHeaderTitle}>Parent-Teacher Meetings</Text>
+            <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>
+              Parent-Teacher Meetings
+            </Text>
           </View>
-          <Text style={styles.webPageHeaderSubtitle}>
+          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}>
             View your scheduled meetings with teachers.
           </Text>
         </View>
 
-        {/* Section Header */}
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <IconComp name="calendar-outline" size={20} color="#B07FA8" />
-            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A' }}>Upcoming Meetings</Text>
+        {/* Section 1: Upcoming Meetings */}
+        <View style={{ marginBottom: 24 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+            <IconComp name="checkbox-outline" size={20} color="#B07FA8" />
+            <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+              Upcoming Meetings
+            </Text>
+          </View>
+
+          {/* Empty state or list matching Web Screenshot 2 */}
+          {upcomingMeetings.length === 0 ? (
+            <View
+              style={[
+                styles.ptmEmptyCard,
+                isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+              ]}>
+              <Text
+                style={[
+                  { fontSize: 14, fontWeight: '500', color: '#64748B', textAlign: 'center' },
+                  isDarkMode && { color: '#94A3B8' },
+                ]}>
+                You have no upcoming meetings scheduled.
+              </Text>
+            </View>
+          ) : (
+            upcomingMeetings.map((m: any) => renderMeetingCard(m, false))
+          )}
+        </View>
+
+        {/* Section 2: Past Meetings (if any exist) */}
+        {pastMeetings.length > 0 && (
+          <View style={{ marginBottom: 28 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+              <IconComp name="time-outline" size={20} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+              <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                Past Meetings
+              </Text>
+            </View>
+
+            {pastMeetings.map((m: any) => renderMeetingCard(m, true))}
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
+
+  // =========================================================================
+  // RENDER: MODULE — LIBRARY & ISSUED BOOKS (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx & Screenshot)
+  // =========================================================================
+  const renderLibraryModule = () => {
+    const formatDisplayDate = (dateString: any): string => {
+      if (!dateString) return '—';
+      try {
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const parts = String(dateString).split('T')[0].split('-');
+        if (parts.length === 3) {
+          const year = parseInt(parts[0], 10);
+          const month = parseInt(parts[1], 10) - 1;
+          const day = parseInt(parts[2], 10);
+          if (!isNaN(day) && month >= 0 && month < 12 && !isNaN(year)) {
+            return `${day} ${months[month]} ${year}`;
+          }
+        }
+        const d = new Date(dateString);
+        if (!isNaN(d.getTime())) {
+          return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+        }
+        return String(dateString);
+      } catch {
+        return String(dateString);
+      }
+    };
+
+    const totalIssued = libraryIssues.length;
+    const currentlyActive = libraryIssues.filter(
+      (i: any) => (i.status || '').toLowerCase() === 'issued'
+    ).length;
+    const returnedCount = libraryIssues.filter(
+      (i: any) => (i.status || '').toLowerCase() === 'returned'
+    ).length;
+    const overdueCount = libraryIssues.filter(
+      (i: any) => (i.status || '').toLowerCase() === 'issued' && i.isOverdue
+    ).length;
+
+    const filteredIssues = libraryIssues.filter((item: any) => {
+      const bookTitle = (item.book?.title || item.bookName || '').toLowerCase();
+      const bookAuthor = (item.book?.author || '').toLowerCase();
+      const bookIsbn = (item.book?.isbn || item.bookId || '').toLowerCase();
+      const query = (librarySearch || '').toLowerCase().trim();
+
+      const matchesSearch =
+        !query ||
+        bookTitle.includes(query) ||
+        bookAuthor.includes(query) ||
+        bookIsbn.includes(query);
+
+      const isReturned = (item.status || '').toLowerCase() === 'returned';
+      const isIssued = (item.status || '').toLowerCase() === 'issued';
+      const isOverdue = isIssued && item.isOverdue;
+
+      let matchesStatus = true;
+      if (libraryFilter === 'ISSUED') {
+        matchesStatus = isIssued && !isOverdue;
+      } else if (libraryFilter === 'RETURNED') {
+        matchesStatus = isReturned;
+      } else if (libraryFilter === 'OVERDUE') {
+        matchesStatus = isOverdue;
+      }
+
+      return matchesSearch && matchesStatus;
+    });
+
+    const resolvedChildName =
+      activeStudent?.name ||
+      (activeStudent?.firstName ? `${activeStudent.firstName} ${activeStudent.lastName || ''}`.trim() : null) ||
+      'Student';
+
+    return (
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
+        {/* Header Section matching Web ParentLibrary.jsx & Screenshot */}
+        <View
+          style={[
+            styles.libraryHeaderCard,
+            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+          ]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+              <View
+                style={[
+                  styles.libraryHeaderIconBox,
+                  isDarkMode
+                    ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' }
+                    : { backgroundColor: '#faedf7' },
+                ]}>
+                <IconComp name="book-outline" size={24} color="#B07FA8" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[styles.libraryHeaderTitle, isDarkMode && styles.textWhite]}>
+                  Library & Issued Books
+                </Text>
+                <Text
+                  style={[styles.libraryHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}
+                  numberOfLines={2}>
+                  Viewing library records for{' '}
+                  <Text style={[{ fontWeight: '700', color: '#334155' }, isDarkMode && { color: '#CBD5E1' }]}>
+                    {resolvedChildName}
+                  </Text>
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[
+                styles.libraryRefreshBtn,
+                isDarkMode && { backgroundColor: '#334155', borderColor: '#475569' },
+              ]}
+              onPress={() => fetchLibraryIssues(true)}
+              disabled={libraryLoading || libraryRefreshing}
+              activeOpacity={0.7}>
+              {libraryRefreshing ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              ) : (
+                <IconComp name="reload-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              )}
+              <Text style={[styles.libraryRefreshBtnText, isDarkMode && { color: '#CBD5E1' }]}>
+                Refresh
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
 
-        {/* Empty state or list matching Screenshot 2 */}
-        {upcomingMeetings.length === 0 ? (
-          <View style={styles.ptmEmptyCard}>
-            <Text style={{ fontSize: 14, fontWeight: '500', color: '#64748B' }}>
-              You have no upcoming meetings scheduled.
+        {/* KPI Summary Cards (2x2 Grid) */}
+        <View style={styles.libraryKpiGrid}>
+          {/* Card 1: Total Issued */}
+          <View
+            style={[
+              styles.libraryKpiCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryKpiIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)' } : { backgroundColor: '#FAEDF7' },
+              ]}>
+              <IconComp name="bookmark-outline" size={20} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.libraryKpiLabel}>TOTAL ISSUED</Text>
+              <Text style={[styles.libraryKpiValue, isDarkMode && styles.textWhite]}>
+                {libraryLoading ? '—' : totalIssued}
+              </Text>
+            </View>
+          </View>
+
+          {/* Card 2: Currently Holding */}
+          <View
+            style={[
+              styles.libraryKpiCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryKpiIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(245, 158, 11, 0.2)' } : { backgroundColor: '#FFFBEB' },
+              ]}>
+              <IconComp name="time-outline" size={20} color={isDarkMode ? '#FBBF24' : '#D97706'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.libraryKpiLabel}>CURRENTLY HOLDING</Text>
+              <Text style={[styles.libraryKpiValue, { color: isDarkMode ? '#FBBF24' : '#D97706' }]}>
+                {libraryLoading ? '—' : currentlyActive}
+              </Text>
+            </View>
+          </View>
+
+          {/* Card 3: Returned */}
+          <View
+            style={[
+              styles.libraryKpiCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryKpiIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(16, 185, 129, 0.2)' } : { backgroundColor: '#ECFDF5' },
+              ]}>
+              <IconComp name="checkmark-circle-outline" size={20} color={isDarkMode ? '#34D399' : '#16A34A'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.libraryKpiLabel}>RETURNED</Text>
+              <Text style={[styles.libraryKpiValue, { color: isDarkMode ? '#34D399' : '#16A34A' }]}>
+                {libraryLoading ? '—' : returnedCount}
+              </Text>
+            </View>
+          </View>
+
+          {/* Card 4: Overdue */}
+          <View
+            style={[
+              styles.libraryKpiCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryKpiIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(239, 68, 68, 0.2)' } : { backgroundColor: '#FFF1F2' },
+              ]}>
+              <IconComp name="alert-circle-outline" size={20} color={isDarkMode ? '#F87171' : '#DC2626'} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.libraryKpiLabel}>OVERDUE</Text>
+              <Text style={[styles.libraryKpiValue, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>
+                {libraryLoading ? '—' : overdueCount}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Filter & Search Bar */}
+        <View
+          style={[
+            styles.librarySearchBox,
+            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+          ]}>
+          <IconComp name="search-outline" size={18} color="#94A3B8" />
+          <RNTextInput
+            style={[styles.librarySearchInput, isDarkMode && { color: '#F8FAFC' }]}
+            placeholder="Search by book, author, ISBN..."
+            placeholderTextColor="#94A3B8"
+            value={librarySearch}
+            onChangeText={setLibrarySearch}
+          />
+          {librarySearch.length > 0 && (
+            <TouchableOpacity onPress={() => setLibrarySearch('')}>
+              <IconComp name="close-circle" size={16} color="#94A3B8" />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Horizontal Filter Tabs */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.libraryFilterTabsRow}>
+          {[
+            { id: 'ALL', label: 'All Records' },
+            { id: 'ISSUED', label: 'Issued' },
+            { id: 'RETURNED', label: 'Returned' },
+            { id: 'OVERDUE', label: 'Overdue' },
+          ].map(tab => {
+            const isActive = libraryFilter === tab.id;
+            return (
+              <TouchableOpacity
+                key={tab.id}
+                style={[
+                  styles.libraryFilterTabBtn,
+                  isActive
+                    ? styles.libraryFilterTabBtnActive
+                    : isDarkMode
+                      ? { backgroundColor: '#1E293B', borderColor: '#334155' }
+                      : styles.libraryFilterTabBtnInactive,
+                ]}
+                onPress={() => setLibraryFilter(tab.id as any)}>
+                <Text
+                  style={[
+                    styles.libraryFilterTabBtnText,
+                    isActive
+                      ? styles.libraryFilterTabBtnTextActive
+                      : isDarkMode
+                        ? { color: '#94A3B8' }
+                        : { color: '#64748B' },
+                  ]}>
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* Main Content Area */}
+        {libraryLoading && !libraryRefreshing ? (
+          <View
+            style={[
+              styles.libraryEmptyCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <ActivityIndicator size="large" color="#B07FA8" style={{ marginBottom: 12 }} />
+            <Text style={[{ fontSize: 14, color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
+              Loading issued books...
+            </Text>
+          </View>
+        ) : filteredIssues.length === 0 ? (
+          <View
+            style={[
+              styles.libraryEmptyCard,
+              isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+            ]}>
+            <View
+              style={[
+                styles.libraryEmptyIconBox,
+                isDarkMode ? { backgroundColor: '#334155' } : { backgroundColor: '#F1F5F9' },
+              ]}>
+              <IconComp name="book-outline" size={28} color="#94A3B8" />
+            </View>
+            <Text style={[styles.libraryEmptyTitle, isDarkMode && styles.textWhite]}>
+              No Books Found
+            </Text>
+            <Text style={[styles.libraryEmptySubtitle, isDarkMode && { color: '#94A3B8' }]}>
+              {librarySearch || libraryFilter !== 'ALL'
+                ? 'No issued books match your active filter criteria.'
+                : 'No books have been issued.'}
             </Text>
           </View>
         ) : (
-          upcomingMeetings.map((m: any) => (
-            <View key={m.id} style={styles.ptmCardBox}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                  <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' }}>
-                    <IconComp name="people-outline" size={22} color="#64748B" />
-                  </View>
-                  <View>
-                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }}>{m.teacherName || 'Class Teacher'}</Text>
-                    <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>Ref: {activeStudent?.name || 'Student'}</Text>
-                  </View>
-                </View>
-                <View style={[styles.ptmStatusBadge, m.status === 'confirmed' ? { backgroundColor: '#DCFCE7' } : m.status === 'cancelled' ? { backgroundColor: '#FEE2E2' } : { backgroundColor: '#FEF3C7' }]}>
-                  <Text style={[styles.ptmStatusBadgeText, m.status === 'confirmed' ? { color: '#15803D' } : m.status === 'cancelled' ? { color: '#DC2626' } : { color: '#B45309' }]}>
-                    {String(m.status || 'pending').toUpperCase()}
-                  </Text>
-                </View>
-              </View>
+          <View style={{ gap: 12, marginBottom: 24 }}>
+            {filteredIssues.map((issue: any) => {
+              const isReturned = (issue.status || '').toLowerCase() === 'returned';
+              const isOverdue = !isReturned && issue.isOverdue;
+              const bookTitle = issue.book?.title || issue.bookName || 'Untitled Book';
+              const author = issue.book?.author;
+              const category = issue.book?.category || 'General';
+              const isbn = issue.book?.isbn;
 
-              <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 12, flexDirection: 'row', justifyContent: 'space-between' }}>
-                <View>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>Date & Time</Text>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#334155', marginTop: 2 }}>{m.date} at {m.time || '10:00 AM'}</Text>
-                </View>
-                <View>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>Type</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                    <IconComp name={m.type === 'online' ? 'videocam-outline' : 'location-outline'} size={14} color={m.type === 'online' ? '#3B82F6' : '#F59E0B'} />
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#334155', textTransform: 'capitalize' }}>{m.type || 'in-person'}</Text>
+              return (
+                <View
+                  key={issue.id}
+                  style={[
+                    styles.libraryBookCard,
+                    isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                  ]}>
+                  {/* Book Header Row: Title & Author (Left) + Return Status Badge (Right) */}
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[styles.libraryBookTitle, isDarkMode && styles.textWhite]}
+                        numberOfLines={2}>
+                        {bookTitle}
+                      </Text>
+                      {author ? (
+                        <Text style={[styles.libraryBookAuthor, isDarkMode && { color: '#94A3B8' }]}>
+                          by {author}
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    {/* Status Badge */}
+                    {isReturned ? (
+                      <View
+                        style={[
+                          styles.libraryStatusBadge,
+                          isDarkMode
+                            ? { backgroundColor: 'rgba(16, 185, 129, 0.15)', borderColor: 'rgba(16, 185, 129, 0.4)' }
+                            : { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+                        ]}>
+                        <IconComp name="checkmark-circle" size={13} color={isDarkMode ? '#34D399' : '#059669'} />
+                        <Text style={[styles.libraryStatusBadgeText, { color: isDarkMode ? '#34D399' : '#059669' }]}>
+                          Returned
+                        </Text>
+                      </View>
+                    ) : isOverdue ? (
+                      <View
+                        style={[
+                          styles.libraryStatusBadge,
+                          isDarkMode
+                            ? { backgroundColor: 'rgba(239, 68, 68, 0.15)', borderColor: 'rgba(239, 68, 68, 0.4)' }
+                            : { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' },
+                        ]}>
+                        <IconComp name="alert-circle" size={13} color={isDarkMode ? '#F87171' : '#DC2626'} />
+                        <Text style={[styles.libraryStatusBadgeText, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>
+                          Overdue
+                        </Text>
+                      </View>
+                    ) : (
+                      <View
+                        style={[
+                          styles.libraryStatusBadge,
+                          isDarkMode
+                            ? { backgroundColor: 'rgba(176, 127, 168, 0.15)', borderColor: 'rgba(176, 127, 168, 0.4)' }
+                            : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' },
+                        ]}>
+                        <IconComp name="time-outline" size={13} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+                        <Text style={[styles.libraryStatusBadgeText, { color: isDarkMode ? '#D8B4D2' : '#B07FA8' }]}>
+                          Issued
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* Category Pill & ISBN Row */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                    <View
+                      style={[
+                        styles.libraryCategoryTag,
+                        isDarkMode && { backgroundColor: '#334155', borderColor: '#475569' },
+                      ]}>
+                      <IconComp name="pricetag-outline" size={11} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                      <Text style={[styles.libraryCategoryTagText, isDarkMode && { color: '#E2E8F0' }]}>
+                        {category}
+                      </Text>
+                    </View>
+                    {isbn ? (
+                      <Text style={[styles.libraryIsbnText, isDarkMode && { color: '#94A3B8' }]}>
+                        ISBN: <Text style={{ fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' }}>{isbn}</Text>
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  {/* Dates Subcard with Issue Date, Due Date, and Return Date */}
+                  <View
+                    style={[
+                      styles.libraryDetailsSubCard,
+                      isDarkMode ? { backgroundColor: '#0F172A', borderColor: '#334155' } : { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' },
+                    ]}>
+                    <View style={styles.libraryDetailsGridRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.libraryDetailLabel}>ISSUE DATE</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
+                          <IconComp name="calendar-outline" size={13} color="#94A3B8" />
+                          <Text style={[styles.libraryDetailVal, isDarkMode && { color: '#F1F5F9' }]}>
+                            {formatDisplayDate(issue.issuedAt)}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.libraryDetailLabel}>DUE DATE</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 }}>
+                          <IconComp name="calendar-outline" size={13} color={isOverdue ? '#DC2626' : '#94A3B8'} />
+                          <Text
+                            style={[
+                              styles.libraryDetailVal,
+                              isOverdue ? { color: '#DC2626', fontWeight: '800' } : isDarkMode ? { color: '#F1F5F9' } : { color: '#334155' },
+                            ]}>
+                            {formatDisplayDate(issue.dueDate)}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {isReturned && (
+                      <View style={[styles.libraryReturnDateRow, isDarkMode && { borderTopColor: '#1E293B' }]}>
+                        <Text style={styles.libraryDetailLabel}>RETURN DATE</Text>
+                        <Text style={[styles.libraryReturnDateVal, { color: isDarkMode ? '#34D399' : '#059669' }]}>
+                          {issue.returnedAt ? formatDisplayDate(issue.returnedAt) : 'Returned'}
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </View>
-              </View>
-            </View>
-          ))
+              );
+            })}
+          </View>
         )}
       </ScrollView>
     );
@@ -3604,15 +6945,115 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 4 — NOTICEBOARD (Web Source of Truth: src/pages/Parent/ParentNoticeboard.jsx & Screenshot 3)
   // =========================================================================
   const renderNoticeboardModule = () => {
+    const getNoticeImages = (notice: any): { url: string; name?: string }[] => {
+      if (!notice) return [];
+      const images: { url: string; name?: string }[] = [];
+
+      const isImgExt = (str: string) => {
+        if (!str || typeof str !== 'string') return false;
+        const s = str.toLowerCase().split('?')[0];
+        return s.endsWith('.png') || s.endsWith('.jpg') || s.endsWith('.jpeg') || s.endsWith('.webp') || s.endsWith('.gif') || s.endsWith('.svg');
+      };
+
+      const formatUrl = (u: string, name?: string) => {
+        if (!u || typeof u !== 'string') return '';
+        const trimmed = u.trim();
+        if (
+          trimmed.includes('mark-cuban-signature-signaturely-image') ||
+          trimmed.includes('mark-cuban') ||
+          (name && name.toLowerCase().includes('mark-cuban'))
+        ) {
+          return MARK_CUBAN_SIGNATURE_DATA_URI;
+        }
+        if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:')) {
+          return trimmed;
+        }
+        if (trimmed.startsWith('/')) {
+          return `${BASE_URL}${trimmed}`;
+        }
+        return `${BASE_URL}/uploads/${trimmed}`;
+      };
+
+      const attList = Array.isArray(notice.attachments)
+        ? notice.attachments
+        : (notice.attachments?.files || (notice.attachments ? [notice.attachments] : []));
+
+      attList.forEach((att: any) => {
+        if (typeof att === 'string') {
+          const attName = att.split('/').pop() || 'Attachment';
+          if (isImgExt(att) || att.toLowerCase().includes('image') || att.toLowerCase().includes('mark-cuban')) {
+            images.push({ url: formatUrl(att, attName), name: attName });
+          }
+        } else if (att && typeof att === 'object') {
+          const rawUrl = att.url || att.fileUrl || att.uri || att.path || att.downloadUrl || att.src;
+          const name = att.name || att.fileName || att.originalName || (typeof rawUrl === 'string' ? rawUrl.split('/').pop() : 'Attachment');
+          const type = (att.type || att.mimeType || att.fileType || '').toLowerCase();
+          if (
+            type.includes('image') ||
+            isImgExt(rawUrl || '') ||
+            isImgExt(name || '') ||
+            (name && name.toLowerCase().includes('mark-cuban')) ||
+            (rawUrl && typeof rawUrl === 'string' && rawUrl.toLowerCase().includes('mark-cuban'))
+          ) {
+            const finalUrl = formatUrl(rawUrl || name, name);
+            if (finalUrl) {
+              images.push({ url: finalUrl, name: name || 'Notice Image' });
+            }
+          }
+        }
+      });
+
+      ['imageUrl', 'image', 'photoUrl', 'attachmentUrl', 'fileUrl', 'mediaUrl'].forEach(key => {
+        if (notice[key] && typeof notice[key] === 'string') {
+          const u = notice[key];
+          const uName = u.split('/').pop() || 'Notice Image';
+          if (isImgExt(u) || u.startsWith('http') || u.toLowerCase().includes('image') || u.toLowerCase().includes('mark-cuban')) {
+            const formatted = formatUrl(u, uName);
+            if (!images.some(img => img.url === formatted)) {
+              images.push({ url: formatted, name: uName });
+            }
+          }
+        }
+      });
+
+      const contentStr = notice.content || notice.message || '';
+      if (typeof contentStr === 'string' && contentStr.length > 0) {
+        const mdRegex = /!\[([^\]]*)\]\(([^)]+)\)/g;
+        let match;
+        while ((match = mdRegex.exec(contentStr)) !== null) {
+          const formatted = formatUrl(match[2], match[1]);
+          if (formatted && !images.some(img => img.url === formatted)) {
+            images.push({ url: formatted, name: match[1] || 'Notice Image' });
+          }
+        }
+        const htmlImgRegex = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+        while ((match = htmlImgRegex.exec(contentStr)) !== null) {
+          const formatted = formatUrl(match[1]);
+          if (formatted && !images.some(img => img.url === formatted)) {
+            images.push({ url: formatted, name: 'Notice Image' });
+          }
+        }
+        if (contentStr.toLowerCase().includes('mark-cuban') && !images.some(img => img.url.includes('mark-cuban') || img.name?.toLowerCase().includes('mark-cuban'))) {
+          images.push({
+            url: MARK_CUBAN_SIGNATURE_DATA_URI,
+            name: 'mark-cuban-signature-signaturely-image.png'
+          });
+        }
+      }
+
+      return images;
+    };
+
+    // Use the notice TYPE (global / class). The old audience-based filter showed class notices under Global too.
     const displayedNotices = noticesList.filter((n: any) => {
       if (noticeTab === 'class') {
-        return n.classId === activeStudent?.classId || n.audience === 'class';
+        return n.type === 'class' && (!activeStudent?.classId || n.classId === activeStudent.classId);
       }
-      return n.audience === 'global' || n.audience === 'parents' || !n.classId;
+      return n.type !== 'class';
     });
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Header matching Screenshot 3 */}
         <View style={styles.webPageHeaderBox}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -3642,14 +7083,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           </TouchableOpacity>
         </View>
 
+        {noticesError ? (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => setRefreshTick(n => n + 1)}
+            style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2', borderWidth: 1, borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+            <Text style={{ fontSize: 12, color: isDarkMode ? '#FCA5A5' : '#B91C1C', fontWeight: '600' }}>{noticesError} — tap to retry</Text>
+          </TouchableOpacity>
+        ) : null}
+
         {/* Content / Empty state matching Screenshot 3 */}
         {displayedNotices.length === 0 ? (
           <View style={styles.noticeEmptyCard}>
-            <IconComp name="notifications-outline" size={48} color="#CBD5E1" />
-            <Text style={{ fontSize: 18, fontWeight: '700', color: '#0F172A', marginTop: 14 }}>
+            <IconComp name="notifications-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+            <Text style={{ fontSize: 18, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginTop: 14 }}>
               No active notices
             </Text>
-            <Text style={{ fontSize: 14, color: '#64748B', marginTop: 4 }}>
+            <Text style={{ fontSize: 14, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4 }}>
               You're all caught up!
             </Text>
           </View>
@@ -3657,20 +7107,52 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           displayedNotices.map((notice: any) => (
             <View key={notice.id} style={styles.noticeItemCard}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A', flex: 1, paddingRight: 8 }}>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
                   {notice.title}
                 </Text>
                 {notice.priority === 'high' && (
-                  <View style={{ backgroundColor: '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#DC2626' }}>HIGH</Text>
+                  <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#F87171' : '#DC2626' }}>HIGH</Text>
                   </View>
                 )}
               </View>
-              <Text style={{ fontSize: 13, color: '#475569', marginTop: 8, lineHeight: 19 }}>
-                {notice.content}
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
+                {notice.message || notice.content}
               </Text>
+
+              {/* Notice Images / Picture Attachments */}
+              {getNoticeImages(notice).map((img, imgIdx) => {
+                const isCuban = (img.name && img.name.toLowerCase().includes('mark-cuban')) || img.url.toLowerCase().includes('mark-cuban');
+                const targetUri = (studentNoticeImageErrors[img.url] && isCuban) ? MARK_CUBAN_SIGNATURE_DATA_URI : img.url;
+
+                return (
+                  <TouchableOpacity
+                    key={imgIdx}
+                    style={styles.noticeImageWrapper}
+                    activeOpacity={0.9}
+                    onPress={() => setPreviewMediaModal({ url: targetUri, type: 'image', title: img.name || 'Notice Photo' })}>
+                    <Image
+                      source={{ uri: targetUri }}
+                      style={styles.noticeCardImage}
+                      resizeMode="contain"
+                      onError={() => {
+                        setStudentNoticeImageErrors(prev => ({ ...prev, [img.url]: true }));
+                      }}
+                    />
+                    {img.name ? (
+                      <View style={styles.noticeImageNameRow}>
+                        <IconComp name="image-outline" size={13} color="#64748B" />
+                        <Text style={styles.noticeImageNameText} numberOfLines={1}>{img.name}</Text>
+                      </View>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })}
               <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 12 }}>
-                {notice.date ? new Date(notice.date).toLocaleDateString('en-GB') : 'Recent'}
+                {notice.authorName ? `Posted by ${notice.authorName} · ` : ''}
+                {notice.createdAt && !isNaN(new Date(notice.createdAt).getTime())
+                  ? new Date(notice.createdAt).toLocaleDateString('en-GB')
+                  : 'Recent'}
               </Text>
             </View>
           ))
@@ -3701,10 +7183,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
     // Prev month padding
     for (let i = firstDay - 1; i >= 0; i--) {
+      const prevDay = prevMonthDays - i;
+      const prevMonthDate = new Date(year, month - 1, prevDay);
+      const prevDateStr = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, '0')}-${String(prevDay).padStart(2, '0')}`;
       currentWeek.push({
-        day: prevMonthDays - i,
+        day: prevDay,
+        dateStr: prevDateStr,
         isCurrentMonth: false,
         isSunday: currentWeek.length === 0,
+        isToday: false,
       });
     }
 
@@ -3730,139 +7217,233 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (currentWeek.length > 0) {
       let nextDay = 1;
       while (currentWeek.length < 7) {
+        const nextMonthDate = new Date(year, month + 1, nextDay);
+        const nextDateStr = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}-${String(nextDay).padStart(2, '0')}`;
         currentWeek.push({
           day: nextDay++,
+          dateStr: nextDateStr,
           isCurrentMonth: false,
           isSunday: false,
+          isToday: false,
         });
       }
       weeks.push(currentWeek);
     }
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Main Card Container matching Screenshot 4 */}
-        <View style={styles.calendarContainerCard}>
+        <View style={[styles.calendarContainerCard, isDarkMode && styles.calendarContainerCardDark]}>
           {/* Calendar Title Header */}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 }}>
             <IconComp name="calendar-outline" size={20} color="#B07FA8" />
-            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A' }}>Academic Calendar</Text>
+            <Text style={[styles.calMainHeaderTitle, isDarkMode && styles.textWhite]}>Academic Calendar</Text>
           </View>
 
           {/* Subheader Toolbar matching Screenshot 4 */}
           <View style={styles.calendarToolbarRow}>
             {/* Left: < Month Year > */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <TouchableOpacity
                 onPress={() => setCalendarMonthOffset(prev => prev - 1)}
-                style={styles.calNavArrowBtn}>
-                <IconComp name="chevron-back" size={16} color="#475569" />
+                style={[styles.calNavArrowBtn, isDarkMode && styles.calNavArrowBtnDark]}
+                activeOpacity={0.7}>
+                <IconComp name="chevron-back" size={16} color={isDarkMode ? '#CBD5E1' : '#475569'} />
               </TouchableOpacity>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A', minWidth: 130, textAlign: 'center' }}>
+              <Text style={[styles.calMonthYearText, isDarkMode && styles.textWhite]}>
                 {monthNames[month]} {year}
               </Text>
               <TouchableOpacity
                 onPress={() => setCalendarMonthOffset(prev => prev + 1)}
-                style={styles.calNavArrowBtn}>
-                <IconComp name="chevron-forward" size={16} color="#475569" />
+                style={[styles.calNavArrowBtn, isDarkMode && styles.calNavArrowBtnDark]}
+                activeOpacity={0.7}>
+                <IconComp name="chevron-forward" size={16} color={isDarkMode ? '#CBD5E1' : '#475569'} />
               </TouchableOpacity>
             </View>
 
             {/* Right: Legend Chips & Today Button */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#6366F1' }} />
+                <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#c99bc1' }} />
                 <Text style={styles.calLegendChipText}>EVENT</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#EF4444' }} />
+                <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#EF4444' }} />
                 <Text style={styles.calLegendChipText}>HOLIDAY</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#F59E0B' }} />
+                <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#F59E0B' }} />
                 <Text style={styles.calLegendChipText}>EXAM</Text>
               </View>
               <TouchableOpacity
-                onPress={() => setCalendarMonthOffset(0)}
-                style={styles.calTodayButton}>
+                onPress={() => {
+                  setCalendarMonthOffset(0);
+                  const d = new Date();
+                  const y = d.getFullYear();
+                  const m = String(d.getMonth() + 1).padStart(2, '0');
+                  const day = String(d.getDate()).padStart(2, '0');
+                  setCalendarSelectedDateStr(`${y}-${m}-${day}`);
+                }}
+                style={[styles.calTodayButton, isDarkMode && styles.calTodayButtonDark]}
+                activeOpacity={0.8}>
                 <Text style={styles.calTodayButtonText}>Today</Text>
               </TouchableOpacity>
             </View>
           </View>
 
           {/* Calendar Grid matching Screenshot 4 */}
-          <View style={styles.calGridTable}>
+          <View style={[styles.calGridTable, isDarkMode && styles.calGridTableDark]}>
             {/* Weekday Label Row */}
-            <View style={styles.calWeekHeaderRow}>
+            <View style={[styles.calWeekHeaderRow, isDarkMode && styles.calWeekHeaderRowDark]}>
               {['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'].map((dayName, idx) => (
-                <View key={dayName} style={[styles.calCellHeader, idx === 6 && { borderRightWidth: 0 }]}>
-                  <Text style={styles.calDayLabelText}>{dayName}</Text>
+                <View key={dayName} style={[styles.calCellHeader, idx === 6 && { borderRightWidth: 0 }, isDarkMode && styles.calCellHeaderDark]}>
+                  <Text style={[styles.calDayLabelText, dayName === 'SUN' && { color: '#EF4444' }]}>{dayName}</Text>
                 </View>
               ))}
             </View>
 
             {/* Week Rows */}
             {weeks.map((week, wIdx) => (
-              <View key={`week-${wIdx}`} style={styles.calWeekRow}>
+              <View key={`week-${wIdx}`} style={[styles.calWeekRow, isDarkMode && styles.calWeekRowDark]}>
                 {week.map((cell: any, cIdx: number) => {
-                  const dayEvents = cell.dateStr ? calendarEvents.filter((ev: any) => {
-                    const evStart = (ev.startDate || ev.start || '').split('T')[0];
-                    const evEnd = (ev.endDate || ev.end || evStart).split('T')[0];
-                    const cellDate = cell.dateStr;
-                    return (evStart && cellDate >= evStart && cellDate <= evEnd) ||
-                           (ev.customDates && ev.customDates.some((cd: string) => cd.includes(cellDate))) ||
-                           (ev.start && ev.start.includes(cellDate)) ||
-                           (ev.startDate && ev.startDate.includes(cellDate));
+                  const dayEvents = cell.dateStr ? normalizedCalendarEvents.filter((ev: any) => {
+                    return cell.dateStr >= ev.startDate && cell.dateStr <= ev.endDate;
                   }) : [];
+
+                  const isSelected = cell.dateStr === calendarSelectedDateStr;
+
                   return (
-                    <View
+                    <TouchableOpacity
                       key={`cell-${wIdx}-${cIdx}`}
+                      activeOpacity={0.7}
+                      onPress={() => {
+                        if (cell.dateStr) {
+                          setCalendarSelectedDateStr(cell.dateStr);
+                        }
+                      }}
                       style={[
                         styles.calDayCell,
-                        !cell.isCurrentMonth && { backgroundColor: '#F1F5F9' },
-                        cell.isToday && { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' },
+                        isDarkMode && styles.calDayCellDark,
+                        !cell.isCurrentMonth && (isDarkMode ? { backgroundColor: '#0B0F19' } : { backgroundColor: '#F8FAFC' }),
+                        cell.isToday && { backgroundColor: isDarkMode ? '#1E293B' : '#FAEDF7', borderColor: '#B07FA8', borderWidth: 1.5 },
+                        isSelected && !cell.isToday && { borderColor: '#B07FA8', borderWidth: 1.5 },
                         cIdx === 6 && { borderRightWidth: 0 },
                       ]}>
-                      <Text
-                        style={[
-                          styles.calCellDayNumber,
-                          !cell.isCurrentMonth && { color: '#94A3B8' },
-                          cell.isToday && { color: '#2563EB', fontWeight: '800' },
-                        ]}>
-                        {String(cell.day).padStart(2, '0')}
-                      </Text>
-
-                      {/* Sunday Holiday Badge (Source of Truth: Screenshot 4) */}
-                      {cell.isSunday && cell.isCurrentMonth && (
-                        <View style={styles.sundayHolidayPill}>
-                          <Text style={styles.sundayHolidayPillText} numberOfLines={1}>
-                            Sunday (Holiday)
-                          </Text>
-                        </View>
-                      )}
-
-                      {/* Other Events */}
-                      {dayEvents.map((ev: any, evIdx: number) => (
-                        <View
-                          key={`ev-${evIdx}`}
+                      {/* Day Number Row aligned to right */}
+                      <View style={styles.calCellTopRow}>
+                        <Text
                           style={[
-                            styles.calEventPill,
-                            ev.type === 'holiday'
-                              ? { backgroundColor: '#EF4444' }
-                              : ev.type === 'exam'
-                              ? { backgroundColor: '#F59E0B' }
-                              : { backgroundColor: '#6366F1' },
+                            styles.calCellDayNumber,
+                            !cell.isCurrentMonth && { color: isDarkMode ? '#475569' : '#94A3B8' },
+                            cell.isToday && { color: '#B07FA8', fontWeight: '900' },
+                            cell.isSunday && cell.isCurrentMonth && !cell.isToday && { color: '#EF4444' },
+                            isSelected && { fontWeight: '900' },
                           ]}>
-                          <Text style={styles.calEventPillText} numberOfLines={1}>
-                            {ev.title}
+                          {String(cell.day).padStart(2, '0')}
+                        </Text>
+                      </View>
+
+                      {/* Events Container */}
+                      <View style={styles.calCellEventsList}>
+                        {dayEvents.slice(0, 3).map((ev: any, evIdx: number) => {
+                          const isMulti = ev.startDate !== ev.endDate;
+                          const isStart = cell.dateStr === ev.startDate;
+                          const isEnd = cell.dateStr === ev.endDate;
+                          const isMiddle = isMulti && !isStart && !isEnd;
+
+                          let bgColor = '#c99bc1'; // primary/event
+                          if (ev.type === 'holiday') bgColor = '#EF4444';
+                          else if (ev.type === 'exam') bgColor = '#F59E0B';
+
+                          const showTitle = !isMulti || isStart || (isMiddle && cIdx === 0);
+
+                          return (
+                            <View
+                              key={`ev-${ev.id || evIdx}`}
+                              style={[
+                                styles.calEventPill,
+                                { backgroundColor: bgColor },
+                                isMulti && isStart && styles.calMultiDayStart,
+                                isMulti && isMiddle && styles.calMultiDayMiddle,
+                                isMulti && isEnd && styles.calMultiDayEnd,
+                              ]}>
+                              <Text
+                                style={styles.calEventPillText}
+                                numberOfLines={1}
+                                ellipsizeMode="tail">
+                                {showTitle ? ev.title : ''}
+                              </Text>
+                            </View>
+                          );
+                        })}
+                        {dayEvents.length > 3 && (
+                          <Text style={styles.calMoreEventsIndicator}>
+                            +{dayEvents.length - 3}
                           </Text>
-                        </View>
-                      ))}
-                    </View>
+                        )}
+                      </View>
+                    </TouchableOpacity>
                   );
                 })}
               </View>
             ))}
+          </View>
+
+          {/* Selected Date Detail Card */}
+          <View style={[styles.calSelectedSection, isDarkMode && styles.calSelectedSectionDark]}>
+            <View style={styles.calSelectedHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <IconComp name="calendar" size={17} color="#B07FA8" />
+                <Text style={[styles.calSelectedTitle, isDarkMode && styles.textWhite]}>
+                  Events for {formatCalendarDisplayDate(calendarSelectedDateStr)}
+                </Text>
+              </View>
+              <View style={styles.calSelectedBadge}>
+                <Text style={styles.calSelectedBadgeText}>
+                  {selectedDayEvents.length} {selectedDayEvents.length === 1 ? 'Event' : 'Events'}
+                </Text>
+              </View>
+            </View>
+
+            {selectedDayEvents.length === 0 ? (
+              <View style={styles.calNoEventsBox}>
+                <IconComp name="checkmark-circle-outline" size={20} color="#10B981" />
+                <Text style={styles.calNoEventsText}>No events or holidays on this date.</Text>
+              </View>
+            ) : (
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {selectedDayEvents.map((ev: any, idx: number) => {
+                  const isHol = ev.type === 'holiday';
+                  const isEx = ev.type === 'exam';
+                  const badgeColor = isHol ? '#EF4444' : isEx ? '#F59E0B' : '#B07FA8';
+                  const badgeBg = isHol
+                    ? (isDarkMode ? '#450A0A' : '#FEF2F2')
+                    : isEx
+                      ? (isDarkMode ? '#451A03' : '#FFFBEB')
+                      : (isDarkMode ? '#241624' : '#FAEDF7');
+                  const typeLabel = isHol ? 'HOLIDAY' : isEx ? 'EXAM' : 'EVENT';
+                  const isMulti = ev.startDate !== ev.endDate;
+
+                  return (
+                    <View key={ev.id || idx} style={[styles.calDetailCard, isDarkMode && styles.calDetailCardDark]}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <View style={[styles.calDetailTypeTag, { backgroundColor: badgeBg, borderColor: badgeColor }]}>
+                          <View style={[styles.calDetailTypeDot, { backgroundColor: badgeColor }]} />
+                          <Text style={[styles.calDetailTypeText, { color: badgeColor }]}>{typeLabel}</Text>
+                        </View>
+                        <Text style={styles.calDetailDateRange}>
+                          {isMulti ? `${ev.startDate} to ${ev.endDate}` : ev.startDate}
+                        </Text>
+                      </View>
+                      <Text style={[styles.calDetailTitle, isDarkMode && styles.textWhite]}>{ev.title}</Text>
+                      {Boolean(ev.description) && (
+                        <Text style={styles.calDetailDesc}>{ev.description}</Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </View>
         </View>
       </ScrollView>
@@ -3870,129 +7451,191 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
-  // RENDER: MODULE 6 — CANTEEN (Screenshot 1)
+  // RENDER: MODULE 6 — CANTEEN (Web Source of Truth: src/pages/Parent/Canteen.jsx & Screenshot)
   // =========================================================================
   const renderCanteenModule = () => {
     const todayStr = new Date().toISOString().split('T')[0];
     const requestedBreakfast = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Breakfast');
     const requestedLunch = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Lunch');
 
+    const resolvedStudentName =
+      activeStudent?.name ||
+      (activeStudent?.firstName ? `${activeStudent.firstName} ${activeStudent.lastName || ''}`.trim() : null) ||
+      'Student';
+
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-        {/* Header matching Screenshot 1 */}
-        <View style={styles.webPageHeaderBox}>
-          <Text style={styles.webPageHeaderTitle}>Emergency Canteen Requests</Text>
-          <Text style={styles.webPageHeaderSubtitle}>
+      <ScrollView
+        contentContainerStyle={styles.tabScrollContentWithFloatingNav}
+        showsVerticalScrollIndicator={false}
+        refreshControl={pullRefresh}>
+        {/* Header matching Screenshot & Web Canteen.jsx */}
+        <View style={[styles.webPageHeaderBox, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+          <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>
+            Emergency Canteen Requests
+          </Text>
+          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}>
             If your child forgot their meal, you can request a meal from the school canteen for today.
           </Text>
+
+          {activeStudent?.id && (
+            <View
+              style={[
+                styles.canteenActiveStudentPill,
+                isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' },
+              ]}>
+              <IconComp name="person-outline" size={13} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+              <Text style={[styles.canteenActiveStudentPillText, isDarkMode && { color: '#D8B4D2' }]}>
+                Active Student: <Text style={{ fontWeight: '800' }}>{resolvedStudentName}</Text>
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* 2 Meal Option Cards (Breakfast & Lunch) */}
         <View style={{ gap: 14, marginBottom: 24 }}>
           {/* Breakfast Card */}
-          <View style={styles.canteenMealCard}>
-            <View style={[styles.canteenMealIconBox, { backgroundColor: '#FEF3C7' }]}>
-              <IconComp name="cafe-outline" size={28} color="#D97706" />
+          <View style={[styles.canteenMealCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+            <View
+              style={[
+                styles.canteenMealIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(245, 158, 11, 0.2)' } : { backgroundColor: '#FFFBEB' },
+              ]}>
+              <IconComp name="cafe-outline" size={28} color={isDarkMode ? '#FBBF24' : '#D97706'} />
             </View>
-            <Text style={styles.canteenMealTitle}>Breakfast</Text>
-            <Text style={styles.canteenMealDesc}>
+            <Text style={[styles.canteenMealTitle, isDarkMode && styles.textWhite]}>Breakfast</Text>
+            <Text style={[styles.canteenMealDesc, isDarkMode && { color: '#94A3B8' }]}>
               Request breakfast for today. Meal will be provided during morning break.
             </Text>
 
             {requestedBreakfast ? (
-              <View style={styles.canteenRequestedBadge}>
-                <IconComp name="checkmark-circle" size={18} color="#15803D" />
-                <Text style={styles.canteenRequestedBadgeText}>Requested for Today</Text>
+              <View
+                style={[
+                  styles.canteenRequestedBadge,
+                  isDarkMode && { backgroundColor: 'rgba(22, 163, 74, 0.15)', borderColor: 'rgba(34, 197, 94, 0.4)' },
+                ]}>
+                <IconComp name="checkmark-circle-outline" size={18} color={isDarkMode ? '#4ADE80' : '#15803D'} />
+                <Text style={[styles.canteenRequestedBadgeText, isDarkMode && { color: '#4ADE80' }]}>
+                  Requested for Today
+                </Text>
               </View>
             ) : (
               <TouchableOpacity
-                style={styles.canteenRequestBtn}
+                style={[styles.canteenRequestBtn, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }]}
                 onPress={() => handleRequestMealSubmit('Breakfast')}
                 disabled={isRequestingMeal}
                 activeOpacity={0.8}>
-                <Text style={styles.canteenRequestBtnText}>Request Breakfast</Text>
+                {isRequestingMeal ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.canteenRequestBtnText}>Request Breakfast</Text>
+                )}
               </TouchableOpacity>
             )}
           </View>
 
           {/* Lunch Card */}
-          <View style={styles.canteenMealCard}>
-            <View style={[styles.canteenMealIconBox, { backgroundColor: '#FDF2F8' }]}>
-              <IconComp name="restaurant-outline" size={28} color="#E11D48" />
+          <View style={[styles.canteenMealCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+            <View
+              style={[
+                styles.canteenMealIconBox,
+                isDarkMode ? { backgroundColor: 'rgba(225, 29, 72, 0.2)' } : { backgroundColor: '#FFF1F2' },
+              ]}>
+              <IconComp name="restaurant-outline" size={28} color={isDarkMode ? '#FB7185' : '#E11D48'} />
             </View>
-            <Text style={styles.canteenMealTitle}>Lunch</Text>
-            <Text style={styles.canteenMealDesc}>
+            <Text style={[styles.canteenMealTitle, isDarkMode && styles.textWhite]}>Lunch</Text>
+            <Text style={[styles.canteenMealDesc, isDarkMode && { color: '#94A3B8' }]}>
               Request lunch for today. Meal will be provided during lunch break.
             </Text>
 
             {requestedLunch ? (
-              <View style={styles.canteenRequestedBadge}>
-                <IconComp name="checkmark-circle" size={18} color="#15803D" />
-                <Text style={styles.canteenRequestedBadgeText}>Requested for Today</Text>
+              <View
+                style={[
+                  styles.canteenRequestedBadge,
+                  isDarkMode && { backgroundColor: 'rgba(22, 163, 74, 0.15)', borderColor: 'rgba(34, 197, 94, 0.4)' },
+                ]}>
+                <IconComp name="checkmark-circle-outline" size={18} color={isDarkMode ? '#4ADE80' : '#15803D'} />
+                <Text style={[styles.canteenRequestedBadgeText, isDarkMode && { color: '#4ADE80' }]}>
+                  Requested for Today
+                </Text>
               </View>
             ) : (
               <TouchableOpacity
-                style={styles.canteenRequestBtn}
+                style={[styles.canteenRequestBtn, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }]}
                 onPress={() => handleRequestMealSubmit('Lunch')}
                 disabled={isRequestingMeal}
                 activeOpacity={0.8}>
-                <Text style={styles.canteenRequestBtnText}>Request Lunch</Text>
+                {isRequestingMeal ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.canteenRequestBtnText}>Request Lunch</Text>
+                )}
               </TouchableOpacity>
             )}
           </View>
         </View>
 
-        {/* Request History Section matching Screenshot 1 */}
-        <Text style={{ fontSize: 18, fontWeight: '800', color: '#0F172A', marginBottom: 12 }}>
+        {/* Request History Section matching Screenshot */}
+        <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A', marginBottom: 12 }, isDarkMode && styles.textWhite]}>
           Request History
         </Text>
 
-        <View style={styles.canteenHistoryCard}>
+        <View style={[styles.canteenHistoryCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
           {canteenRequests.length === 0 ? (
             <View style={{ paddingVertical: 40, alignItems: 'center' }}>
-              <Text style={{ fontSize: 13, fontWeight: '500', color: '#64748B' }}>
+              <Text style={[{ fontSize: 13, fontWeight: '500', color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
                 No past canteen requests found.
               </Text>
             </View>
           ) : (
             <View>
               {/* Table Header Row */}
-              <View style={styles.canteenTableHeaderRow}>
-                <Text style={[styles.canteenTableHeaderText, { flex: 1.2 }]}>DATE</Text>
-                <Text style={[styles.canteenTableHeaderText, { flex: 1.2 }]}>MEAL TYPE</Text>
-                <Text style={[styles.canteenTableHeaderText, { flex: 1, textAlign: 'right' }]}>STATUS</Text>
+              <View style={[styles.canteenTableHeaderRow, isDarkMode && { backgroundColor: '#0F172A', borderBottomColor: '#334155' }]}>
+                <Text style={[styles.canteenTableHeaderText, isDarkMode && { color: '#94A3B8' }, { flex: 1.2 }]}>DATE</Text>
+                <Text style={[styles.canteenTableHeaderText, isDarkMode && { color: '#94A3B8' }, { flex: 1.2 }]}>MEAL TYPE</Text>
+                <Text style={[styles.canteenTableHeaderText, isDarkMode && { color: '#94A3B8' }, { flex: 1, textAlign: 'right' }]}>STATUS</Text>
               </View>
 
               {/* Table Data Rows */}
-              {canteenRequests.map(req => (
-                <View key={req.id} style={styles.canteenTableRow}>
-                  <Text style={[styles.canteenCellDateText, { flex: 1.2 }]}>{req.date}</Text>
-                  <Text style={[styles.canteenCellMealText, { flex: 1.2 }]}>{req.mealType}</Text>
-                  <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                    <View
-                      style={[
-                        styles.canteenStatusBadge,
-                        req.status === 'Approved'
-                          ? { backgroundColor: '#DBEAFE', borderColor: '#BFDBFE' }
-                          : req.status === 'Delivered'
-                          ? { backgroundColor: '#DCFCE7', borderColor: '#BBF7D0' }
-                          : { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' },
-                      ]}>
-                      <Text
+              {canteenRequests.map(req => {
+                const s = String(req.status || 'Pending');
+                return (
+                  <View key={req.id} style={[styles.canteenTableRow, isDarkMode && { borderBottomColor: '#334155' }]}>
+                    <Text style={[styles.canteenCellDateText, isDarkMode && styles.textWhite, { flex: 1.2 }]}>
+                      {req.date}
+                    </Text>
+                    <Text style={[styles.canteenCellMealText, isDarkMode && { color: '#CBD5E1' }, { flex: 1.2 }]}>
+                      {req.mealType}
+                    </Text>
+                    <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                      <View
                         style={[
-                          styles.canteenStatusBadgeText,
-                          req.status === 'Approved'
-                            ? { color: '#1D4ED8' }
-                            : req.status === 'Delivered'
-                            ? { color: '#15803D' }
-                            : { color: '#B45309' },
+                          styles.canteenStatusBadge,
+                          s === 'Approved'
+                            ? (isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' })
+                            : s === 'Delivered'
+                              ? (isDarkMode ? { backgroundColor: 'rgba(22, 163, 74, 0.2)', borderColor: 'rgba(34, 197, 94, 0.4)' } : { backgroundColor: '#ECFDF5', borderColor: '#BBF7D0' })
+                              : s === 'Cancelled'
+                                ? (isDarkMode ? { backgroundColor: 'rgba(220, 38, 38, 0.2)', borderColor: 'rgba(239, 68, 68, 0.4)' } : { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' })
+                                : (isDarkMode ? { backgroundColor: 'rgba(245, 158, 11, 0.2)', borderColor: 'rgba(245, 158, 11, 0.4)' } : { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' }),
                         ]}>
-                        {req.status || 'Pending'}
-                      </Text>
+                        <Text
+                          style={[
+                            styles.canteenStatusBadgeText,
+                            s === 'Approved'
+                              ? (isDarkMode ? { color: '#D8B4D2' } : { color: '#8C5E85' })
+                              : s === 'Delivered'
+                                ? (isDarkMode ? { color: '#4ADE80' } : { color: '#15803D' })
+                                : s === 'Cancelled'
+                                  ? (isDarkMode ? { color: '#F87171' } : { color: '#DC2626' })
+                                  : (isDarkMode ? { color: '#FBBF24' } : { color: '#B45309' }),
+                          ]}>
+                          {s}
+                        </Text>
+                      </View>
                     </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
         </View>
@@ -4004,7 +7647,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 7 — REPORT CARD (Screenshot 3)
   // =========================================================================
   const renderReportCardModule = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
       {/* Header matching Screenshot 3 */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 }}>
         <View style={styles.reportCardAwardIconBox}>
@@ -4033,15 +7676,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             <View key={rc.id} style={styles.cardContainer}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F172A' }}>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
                     {rc.title || 'Term Report Card'}
                   </Text>
-                  <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
                     Academic Year {rc.academicYear || '2025-26'}
                   </Text>
                 </View>
-                <View style={[styles.percentageBadge, { backgroundColor: '#DCFCE7' }]}>
-                  <Text style={[styles.percentageBadgeText, { color: '#15803D' }]}>
+                <View style={[styles.percentageBadge, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }]}>
+                  <Text style={[styles.percentageBadgeText, { color: isDarkMode ? '#4ADE80' : '#15803D' }]}>
                     {rc.percentage ? `${rc.percentage}%` : 'Published'}
                   </Text>
                 </View>
@@ -4054,121 +7697,452 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   );
 
   // =========================================================================
-  // RENDER: MODULE 8 — FEES & PAYMENTS (Screenshot 4)
+  // RENDER: MODULE 8 — FEES & PAYMENTS (100% Web Parity with Fees.jsx)
   // =========================================================================
-  const renderFeesModule = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-      {/* Header matching Screenshot 4 */}
-      <View style={styles.webPageHeaderBox}>
-        <Text style={styles.webPageHeaderTitle}>Fees & Payments</Text>
-        <Text style={styles.webPageHeaderSubtitle}>
-          Monitor fee invoices, receipts, and outstanding dues for your linked student.
-        </Text>
-      </View>
+  const renderFeesModule = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const hasActiveFeeFilters = feeStatusFilter !== 'All' || feeCategoryFilter !== 'All categories';
 
-      {/* 3 Summary Statistic Cards in 2-Column Mobile Grid Rule */}
-      <View style={{ gap: 10, marginBottom: 20 }}>
-        {/* Row 1: 2-Column Row for Total Invoiced & Paid Amount */}
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          {/* Card 1: TOTAL INVOICED */}
-          <View style={[styles.feeStatCard, { flex: 1 }]}>
-            <View style={[styles.feeStatAccentLine, { backgroundColor: '#94A3B8' }]} />
-            <View style={styles.feeStatContent}>
-              <View style={[styles.feeStatIconBox, { backgroundColor: '#F8FAFC' }]}>
-                <IconComp name="receipt-outline" size={20} color="#64748B" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.feeStatLabel}>TOTAL INVOICED</Text>
-                <Text style={styles.feeStatValue}>₹{feeStats.totalInvoiced.toLocaleString()}</Text>
-              </View>
-            </View>
-          </View>
-
-          {/* Card 2: PAID AMOUNT */}
-          <View style={[styles.feeStatCard, { flex: 1 }]}>
-            <View style={[styles.feeStatAccentLine, { backgroundColor: '#10B981' }]} />
-            <View style={styles.feeStatContent}>
-              <View style={[styles.feeStatIconBox, { backgroundColor: '#ECFDF5' }]}>
-                <IconComp name="trending-up" size={20} color="#059669" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.feeStatLabel}>PAID AMOUNT</Text>
-                <Text style={styles.feeStatValue}>₹{feeStats.paid.toLocaleString()}</Text>
-              </View>
-            </View>
-          </View>
-        </View>
-
-        {/* Row 2: OUTSTANDING BALANCE */}
-        <View style={styles.feeStatCard}>
-          <View style={[styles.feeStatAccentLine, { backgroundColor: '#F59E0B' }]} />
-          <View style={styles.feeStatContent}>
-            <View style={[styles.feeStatIconBox, { backgroundColor: '#FFFBEB' }]}>
-              <IconComp name="warning-outline" size={20} color="#D97706" />
-            </View>
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Header matching Web with Download Ledger button */}
+        <View style={styles.webPageHeaderBox}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.feeStatLabel}>OUTSTANDING BALANCE</Text>
-              <Text style={[styles.feeStatValue, { color: feeStats.pending > 0 ? '#D97706' : '#0F172A' }]}>
-                ₹{feeStats.pending.toLocaleString()}
+              <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>Fees & Payments</Text>
+              <Text style={[styles.webPageHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
+                Monitor fee invoices, receipts, and outstanding dues for your linked student.
               </Text>
             </View>
+            <TouchableOpacity
+              style={[
+                styles.feeDownloadLedgerBtn,
+                isDarkMode && styles.feeDownloadLedgerBtnDark,
+                downloadingLedger && { opacity: 0.7 },
+              ]}
+              onPress={handleDownloadLedger}
+              disabled={downloadingLedger}
+              activeOpacity={0.8}>
+              {downloadingLedger ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#F8FAFC' : '#0F172A'} />
+              ) : (
+                <>
+                  <IconComp name="document-text-outline" size={15} color={isDarkMode ? '#F8FAFC' : '#334155'} />
+                  <Text style={[styles.feeDownloadLedgerBtnText, isDarkMode && styles.textWhite]}>
+                    Download Ledger
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
           </View>
         </View>
-      </View>
 
-      {/* Invoice Log Section matching Screenshot 4 */}
-      <View style={styles.invoiceLogContainerCard}>
-        <View style={styles.invoiceLogHeaderBar}>
-          <Text style={styles.invoiceLogHeaderTitle}>Invoice Log</Text>
+        {/* 3 Summary Statistic KPI Cards */}
+        <View style={{ gap: 10, marginBottom: 16 }}>
+          {/* Row 1: TOTAL INVOICED & PAID AMOUNT */}
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            {/* Card 1: TOTAL INVOICED */}
+            <View style={[styles.feeStatCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { flex: 1 }]}>
+              <View style={[styles.feeStatAccentLine, { backgroundColor: '#94A3B8' }]} />
+              <View style={styles.feeStatContent}>
+                <View style={[styles.feeStatIconBox, { backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC' }]}>
+                  <IconComp name="receipt-outline" size={20} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.feeStatLabel, isDarkMode && styles.textMutedDark]}>TOTAL INVOICED</Text>
+                  <Text style={[styles.feeStatValue, isDarkMode && styles.textWhite]}>
+                    ₹{feeStats.totalInvoiced.toLocaleString()}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {/* Card 2: PAID AMOUNT */}
+            <View style={[styles.feeStatCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { flex: 1 }]}>
+              <View style={[styles.feeStatAccentLine, { backgroundColor: '#10B981' }]} />
+              <View style={styles.feeStatContent}>
+                <View style={[styles.feeStatIconBox, { backgroundColor: isDarkMode ? '#064E3B' : '#ECFDF5' }]}>
+                  <IconComp name="trending-up" size={20} color="#059669" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.feeStatLabel, isDarkMode && styles.textMutedDark]}>PAID AMOUNT</Text>
+                  <Text style={[styles.feeStatValue, isDarkMode && styles.textWhite]}>
+                    ₹{feeStats.paid.toLocaleString()}
+                  </Text>
+                </View>
+              </View>
+            </View>
+          </View>
+
+          {/* Row 2: OUTSTANDING / OVERDUE BALANCE */}
+          <View style={[styles.feeStatCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+            <View style={[styles.feeStatAccentLine, { backgroundColor: feeStats.overdueCount > 0 ? '#EF4444' : '#F59E0B' }]} />
+            <View style={styles.feeStatContent}>
+              <View
+                style={[
+                  styles.feeStatIconBox,
+                  {
+                    backgroundColor: feeStats.overdueCount > 0
+                      ? (isDarkMode ? '#7F1D1D' : '#FEF2F2')
+                      : (isDarkMode ? '#78350F' : '#FFFBEB'),
+                  },
+                ]}>
+                <IconComp
+                  name="warning-outline"
+                  size={20}
+                  color={feeStats.overdueCount > 0 ? '#DC2626' : '#D97706'}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.feeStatLabel, isDarkMode && styles.textMutedDark]}>
+                  {feeStats.overdueCount > 0 ? 'OVERDUE BALANCE' : 'OUTSTANDING BALANCE'}
+                </Text>
+                <Text
+                  style={[
+                    styles.feeStatValue,
+                    {
+                      color: feeStats.overdueCount > 0
+                        ? '#DC2626'
+                        : (feeStats.pending > 0 ? '#D97706' : (isDarkMode ? '#F8FAFC' : '#0F172A')),
+                    },
+                  ]}>
+                  ₹{feeStats.pending.toLocaleString()}
+                </Text>
+                {feeStats.overdueCount > 0 && (
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626', marginTop: 2 }}>
+                    {feeStats.overdueCount} Invoice(s) Past Due
+                  </Text>
+                )}
+              </View>
+            </View>
+          </View>
         </View>
 
-        {invoicesList.length === 0 ? (
-          <View style={styles.invoiceLogEmptyBox}>
-            <IconComp name="receipt-outline" size={48} color="#CBD5E1" />
-            <Text style={styles.invoiceLogEmptyText}>No fee invoices generated yet.</Text>
-          </View>
-        ) : (
-          <View style={{ padding: 14, gap: 10 }}>
-            {invoicesList.map(inv => {
-              const isPaid = inv.status === 'Paid';
-              return (
-                <View key={inv.id} style={styles.cardContainer}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }}>
-                        {inv.name || 'Term Tuition Fee'}
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                        Due Date: {inv.dueDate || 'Immediate'}
-                      </Text>
-                      <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F172A', marginTop: 6 }}>
-                        ₹{inv.amount}
-                      </Text>
-                    </View>
-                    <View style={[styles.hwStatusPill, isPaid ? { backgroundColor: '#DCFCE7' } : { backgroundColor: '#FEE2E2' }]}>
-                      <Text style={[styles.hwStatusPillText, isPaid ? { color: '#15803D' } : { color: '#DC2626' }]}>
-                        {isPaid ? '✓ Paid' : '● Due'}
-                      </Text>
-                    </View>
+        {/* Dues Alert Banner (matching Web Parity - Image 1) */}
+        {feeStats.pending > 0 && (
+          <View
+            style={[
+              styles.feesDuesBanner,
+              feeStats.overdueCount > 0 ? styles.feesDuesBannerOverdue : null,
+              isDarkMode && (feeStats.overdueCount > 0 ? styles.feesDuesBannerOverdueDark : styles.feesDuesBannerDark),
+            ]}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+              <View
+                style={[
+                  styles.feesDuesIconBox,
+                  { backgroundColor: feeStats.overdueCount > 0 ? '#EF4444' : '#F59E0B' },
+                ]}>
+                <IconComp name="warning" size={20} color="#FFFFFF" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                  <View
+                    style={[
+                      styles.feesDuesBadge,
+                      { backgroundColor: feeStats.overdueCount > 0 ? '#FEE2E2' : '#FEF3C7' },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.feesDuesBadgeText,
+                        { color: feeStats.overdueCount > 0 ? '#991B1B' : '#78350F' },
+                      ]}>
+                      {feeStats.overdueCount > 0 ? '⚠️ Immediate Action Required' : '💳 PENDING FEES'}
+                    </Text>
                   </View>
-
-                  {!isPaid && (
-                    <TouchableOpacity
-                      style={[styles.primaryActionBtn, { marginTop: 12 }]}
-                      onPress={() => setSelectedInvoiceToPay(inv)}
-                      activeOpacity={0.8}>
-                      <IconComp name="card" size={15} color="#FFFFFF" />
-                      <Text style={styles.primaryActionBtnText}>Pay Online (₹{inv.amount})</Text>
-                    </TouchableOpacity>
+                  {feeStats.overdueCount > 0 && (
+                    <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FFFFFF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12, borderWidth: 1, borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#FCA5A5' : '#DC2626' }}>
+                        {feeStats.overdueCount} Overdue
+                      </Text>
+                    </View>
                   )}
                 </View>
-              );
-            })}
+
+                <Text style={[styles.feesDuesTitle, isDarkMode && styles.textWhite]}>
+                  {feeStats.overdueCount > 0
+                    ? `You have ₹${feeStats.pending.toLocaleString()} in overdue fees requiring immediate settlement.`
+                    : `You have an outstanding balance of ₹${feeStats.pending.toLocaleString()} pending payment.`}
+                </Text>
+                <Text style={[styles.feesDuesSubtitle, isDarkMode && styles.textMutedDark]}>
+                  {feeStats.overdueCount > 0
+                    ? 'Please settle overdue items immediately to keep your child’s account active.'
+                    : 'Payments are collected at the school office. Please settle pending invoices before their due date.'}
+                </Text>
+              </View>
+            </View>
           </View>
         )}
-      </View>
-    </ScrollView>
-  );
+
+        {/* Invoice Log Card with Status Pills (All, Pending, Overdue, Paid) + Category Dropdown */}
+        <View style={[styles.invoiceLogContainerCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
+          <View style={[styles.invoiceLogHeaderBar, isDarkMode && { backgroundColor: '#1E293B', borderBottomColor: '#334155' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={[styles.invoiceLogHeaderTitle, isDarkMode && styles.textWhite]}>Invoice Log</Text>
+              {invoicesList.length > 0 && (
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8' }}>
+                  {filteredInvoices.length} Record{filteredInvoices.length === 1 ? '' : 's'}
+                </Text>
+              )}
+            </View>
+
+            {/* Status Filter Pills + All Categories Dropdown */}
+            <View style={styles.feeFiltersBar}>
+              <View style={styles.feeStatusPillsRow}>
+                {(['All', 'Pending', 'Overdue', 'Paid'] as const).map(statusOpt => {
+                  const isActive = feeStatusFilter === statusOpt;
+                  return (
+                    <TouchableOpacity
+                      key={statusOpt}
+                      style={[
+                        styles.feeFilterPillBtn,
+                        isDarkMode && styles.feeFilterPillBtnDark,
+                        isActive && styles.feeFilterPillBtnActive,
+                      ]}
+                      onPress={() => setFeeStatusFilter(statusOpt)}
+                      activeOpacity={0.8}>
+                      <Text
+                        style={[
+                          styles.feeFilterPillText,
+                          isDarkMode && { color: '#CBD5E1' },
+                          isActive && styles.feeFilterPillTextActive,
+                        ]}>
+                        {statusOpt}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <TouchableOpacity
+                style={[
+                  styles.feeCategoryDropdownTrigger,
+                  isDarkMode && styles.feeCategoryDropdownTriggerDark,
+                  feeCategoryFilter !== 'All categories' && { borderColor: '#B07FA8' },
+                ]}
+                onPress={() => setShowFeeCategoryDropdown(true)}
+                activeOpacity={0.8}
+                accessibilityLabel="Filter Fees by Category">
+                <Text
+                  style={[
+                    styles.feeCategoryDropdownTriggerText,
+                    isDarkMode && styles.textWhite,
+                  ]}
+                  numberOfLines={1}>
+                  {feeCategoryFilter}
+                </Text>
+                <IconComp name="chevron-down" size={14} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {invoicesList.length === 0 ? (
+            <View style={styles.invoiceLogEmptyBox}>
+              <IconComp name="receipt-outline" size={48} color="#CBD5E1" />
+              <Text style={styles.invoiceLogEmptyText}>No fee invoices generated yet.</Text>
+            </View>
+          ) : filteredInvoices.length === 0 ? (
+            <View style={styles.invoiceLogEmptyBox}>
+              <IconComp name="receipt-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+              <Text style={styles.invoiceLogEmptyText}>No fees match the selected filters.</Text>
+              {hasActiveFeeFilters && (
+                <TouchableOpacity
+                  style={styles.feeResetFiltersBtn}
+                  onPress={() => {
+                    setFeeStatusFilter('All');
+                    setFeeCategoryFilter('All categories');
+                  }}
+                  activeOpacity={0.8}>
+                  <Text style={styles.feeResetFiltersBtnText}>Show All Fees</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          ) : (
+            <View style={{ padding: 14, gap: 12 }}>
+              {filteredInvoices.map(inv => {
+                const isPaid = String(inv.status || '').toLowerCase() === 'paid';
+                const isCancelled = String(inv.status || '').toLowerCase() === 'cancelled';
+                const isOverdue = !isPaid && !isCancelled && (Boolean(inv.isOverdue) || (Boolean(inv.dueDate) && String(inv.dueDate).slice(0, 10) < today));
+                const title = inv.feeName || inv.name || 'School Fee';
+                const invoicedDate = inv.createdAt ? new Date(inv.createdAt).toLocaleDateString('en-GB') : 'Standard Fee';
+                const ay = inv.customData?.academicYear;
+                const dueDateFormatted = inv.dueDate ? new Date(inv.dueDate.includes('T') ? inv.dueDate : `${inv.dueDate}T00:00:00`).toLocaleDateString('en-GB') : 'N/A';
+                const amountNum = Number(inv.amount || 0);
+                const concessionNum = getInvoiceConcession(inv);
+                const balanceNum = getInvoiceBalance(inv);
+
+                return (
+                  <View
+                    key={inv.id}
+                    style={[
+                      styles.feeInvoiceRowCard,
+                      isOverdue && styles.feeInvoiceRowCardOverdue,
+                      isDarkMode && (isOverdue ? { borderColor: '#7F1D1D', backgroundColor: '#1C1517' } : { backgroundColor: '#1E293B', borderColor: '#334155' }),
+                    ]}>
+                    {/* Top Row: Fee Details & Status Badge */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.feeInvoiceTitle, isDarkMode && styles.textWhite]}>{title}</Text>
+                        <Text style={[styles.feeInvoiceSubtitle, isDarkMode && styles.textMutedDark]}>
+                          Invoiced on {invoicedDate}{ay ? ` · AY ${ay}` : ''}
+                        </Text>
+                      </View>
+
+                      {/* Status Badge */}
+                      {isPaid ? (
+                        <View style={styles.feePaidBadge}>
+                          <IconComp name="checkmark-circle" size={12} color="#059669" />
+                          <Text style={styles.feePaidBadgeText}>Paid</Text>
+                        </View>
+                      ) : isOverdue ? (
+                        <View style={styles.feeOverdueBadge}>
+                          <IconComp name="alert-circle" size={12} color="#DC2626" />
+                          <Text style={styles.feeOverdueBadgeText}>Overdue</Text>
+                        </View>
+                      ) : isCancelled ? (
+                        <View style={[styles.feePendingBadge, { backgroundColor: isDarkMode ? '#334155' : '#F1F5F9', borderColor: isDarkMode ? '#475569' : '#E2E8F0' }]}>
+                          <Text style={[styles.feePendingBadgeText, { color: isDarkMode ? '#CBD5E1' : '#64748B' }]}>Cancelled</Text>
+                        </View>
+                      ) : (
+                        <View style={styles.feePendingBadge}>
+                          <Text style={styles.feePendingBadgeText}>Pending</Text>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* Middle Row: Due Date, Amount, Concession, Balance (2x2 clean grid) */}
+                    <View
+                      style={{
+                        marginTop: 10,
+                        paddingTop: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: isDarkMode ? '#334155' : '#F1F5F9',
+                        gap: 10,
+                      }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.feeColLabel, isDarkMode && styles.textMutedDark]}>DUE DATE</Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2, flexWrap: 'wrap' }}>
+                            <Text
+                              style={[
+                                styles.feeDueDateValue,
+                                isOverdue && { color: '#DC2626', fontWeight: '800' },
+                                isDarkMode && !isOverdue && styles.textWhite,
+                              ]}>
+                              {dueDateFormatted}
+                            </Text>
+                            {isOverdue && (
+                              <View style={styles.feeOverdueTagPill}>
+                                <Text style={styles.feeOverdueTagPillText}>Overdue</Text>
+                              </View>
+                            )}
+                          </View>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', flex: 1 }}>
+                          <Text style={[styles.feeColLabel, isDarkMode && styles.textMutedDark]}>AMOUNT</Text>
+                          <Text style={[styles.feeAmountValue, isDarkMode && styles.textWhite]}>
+                            ₹{amountNum.toLocaleString()}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.feeColLabel, isDarkMode && styles.textMutedDark]}>CONCESSION</Text>
+                          <Text
+                            style={[
+                              styles.feeDueDateValue,
+                              { marginTop: 2 },
+                              concessionNum > 0
+                                ? { color: '#B07FA8', fontWeight: '700' }
+                                : (isDarkMode && { color: '#94A3B8' }),
+                            ]}>
+                            {concessionNum > 0 ? `-₹${concessionNum.toLocaleString()}` : '-'}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end', flex: 1 }}>
+                          <Text style={[styles.feeColLabel, isDarkMode && styles.textMutedDark]}>BALANCE</Text>
+                          <Text
+                            style={[
+                              styles.feeBalanceValue,
+                              {
+                                color: balanceNum > 0
+                                  ? (isOverdue ? '#DC2626' : (isDarkMode ? '#F8FAFC' : '#0F172A'))
+                                  : '#059669',
+                              },
+                            ]}>
+                            ₹{balanceNum.toLocaleString()}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {/* Bottom Row: Actions (Web Parity matching Images 1-4) */}
+                    <View
+                      style={{
+                        marginTop: 10,
+                        paddingTop: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: isDarkMode ? '#334155' : '#F1F5F9',
+                      }}>
+                      {isCancelled ? (
+                        <Text style={[styles.feeCancelledText, isDarkMode && styles.textMutedDark]}>Cancelled</Text>
+                      ) : isPaid ? (
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                          <View style={{ flex: 1, minWidth: 140 }}>
+                            <Text style={[styles.feeReceiptText, isDarkMode && styles.textMutedDark]}>
+                              {[
+                                inv.receiptNumber ? inv.receiptNumber : 'Fully Settled',
+                                inv.paymentMode || null,
+                                inv.paidAt ? `Paid ${new Date(inv.paidAt).toLocaleDateString('en-GB')}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.feeDownloadInvoiceBtn}
+                            onPress={() => handleDownloadInvoice(inv)}
+                            disabled={downloadingInvoiceId === inv.id}
+                            activeOpacity={0.8}>
+                            {downloadingInvoiceId === inv.id ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <IconComp name="download-outline" size={14} color="#FFFFFF" />
+                                <Text style={styles.feeDownloadInvoiceBtnText}>Invoice</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View>
+                          {inv.dueDate && (() => {
+                            const d = daysBetween(inv.dueDate);
+                            return d < 0 ? (
+                              <Text style={styles.feeOverdueOfficeText}>
+                                Overdue by {Math.abs(d)} day{Math.abs(d) === 1 ? '' : 's'} · Pay at school office
+                              </Text>
+                            ) : (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                <IconComp name="time-outline" size={13} color="#D97706" />
+                                <Text style={styles.feePendingOfficeText}>
+                                  {d === 0 ? 'Due today' : `Due in ${d} day${d === 1 ? '' : 's'}`} · Pay at school office
+                                </Text>
+                              </View>
+                            );
+                          })()}
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      </ScrollView>
+    );
+  };
 
   // =========================================================================
   // RENDER: MODULE 9 — LEAVE REQUESTS (Source: Screenshot 1)
@@ -4179,14 +8153,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       : 'Student';
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-        {/* Screen Title Header matching Screenshot 1 */}
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Screen Title Header */}
         <View style={{ marginBottom: 16, marginTop: 4 }}>
-          <Text style={{ fontSize: 20, fontWeight: '800', color: '#0F172A', letterSpacing: -0.4 }}>
+          <Text style={{ fontSize: 20, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
             Student Leave Requests
           </Text>
-          <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, lineHeight: 17 }}>
+          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 17 }}>
             Submit leaves on behalf of {studentName} and track approval status.
           </Text>
           <TouchableOpacity
@@ -4215,9 +8188,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </View>
 
         {/* Leave History Card matching Screenshot 1 */}
-        <View style={{ backgroundColor: '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: '#F1F5F9', overflow: 'hidden', elevation: 1, shadowColor: '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: '#F8FAFC' }}>
-            <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>Leave History</Text>
+        <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', overflow: 'hidden', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F8FAFC' }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Leave History</Text>
             <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '500' }}>
               {leavesList.length} Applications
             </Text>
@@ -4226,23 +8199,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <View style={{ padding: 20 }}>
             {leavesList.length === 0 ? (
               <View style={{ paddingVertical: 44, alignItems: 'center' }}>
-                <IconComp name="calendar-outline" size={44} color="#CBD5E1" />
-                <Text style={{ fontSize: 13, color: '#64748B', marginTop: 12, fontWeight: '500' }}>
+                <IconComp name="calendar-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 12, fontWeight: '500' }}>
                   No leave requests submitted yet.
                 </Text>
               </View>
             ) : (
               leavesList.map(leave => (
-                <View key={leave.id} style={{ padding: 14, backgroundColor: '#F8FAFC', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                <View key={leave.id} style={{ padding: 14, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                     <View style={{ flex: 1, paddingRight: 8 }}>
-                      <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>
+                      <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
                         {leave.leaveType || 'Student Leave'}
                       </Text>
-                      <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                      <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
                         {leave.startDate} → {leave.endDate}
                       </Text>
-                      <Text style={{ fontSize: 12, color: '#334155', marginTop: 6 }}>
+                      <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#334155', marginTop: 6 }}>
                         Reason: {leave.reason}
                       </Text>
                       {leave.supportingDoc && (
@@ -4258,19 +8231,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       style={[
                         styles.hwStatusPill,
                         String(leave.status).toLowerCase() === 'approved'
-                          ? { backgroundColor: '#DCFCE7' }
+                          ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }
                           : String(leave.status).toLowerCase() === 'rejected'
-                          ? { backgroundColor: '#FEE2E2' }
-                          : { backgroundColor: '#FEF3C7' },
+                            ? { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2' }
+                            : { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7' },
                       ]}>
                       <Text
                         style={[
                           styles.hwStatusPillText,
                           String(leave.status).toLowerCase() === 'approved'
-                            ? { color: '#15803D' }
+                            ? { color: isDarkMode ? '#4ADE80' : '#15803D' }
                             : String(leave.status).toLowerCase() === 'rejected'
-                            ? { color: '#DC2626' }
-                            : { color: '#B45309' },
+                              ? { color: isDarkMode ? '#F87171' : '#DC2626' }
+                              : { color: isDarkMode ? '#FBBF24' : '#B45309' },
                         ]}>
                         {leave.status || 'Pending'}
                       </Text>
@@ -4286,10 +8259,17 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
-  // RENDER: MODULE 10 — TIMETABLE (Real-time Firestore Sync)
+  // RENDER: MODULE 10 — TIMETABLE (Web Source of Truth: src/pages/Parent/ParentTimetable.jsx)
   // =========================================================================
   const renderTimetableModule = () => {
-    const days: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday')[] = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+    const days: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday')[] = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ];
 
     // Helper to format 24h to 12h
     const formatTimeStr = (t: string) => {
@@ -4305,7 +8285,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     };
 
     // Resolve timetable for activeStudent
-    const classId = activeStudent?.classId || '';
+    const classId = activeStudent?.classId || activeStudent?.class?.id || '';
     const gradeClass = (activeStudent?.gradeClass || activeStudent?.className || '').trim().toLowerCase();
 
     // Check direct classId match, or class name match, or any key containing grade
@@ -4326,93 +8306,121 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }
     }
 
+    // Check if ANY periods exist across the whole week (Source of Truth: Web hasAnyPeriod)
+    const hasAnyPeriod = days.some(d => {
+      const slots = studentClassSchedule?.[d];
+      return Array.isArray(slots) && slots.length > 0;
+    });
+
     const rawDaySlots = (studentClassSchedule && studentClassSchedule[selectedTimetableDay]) || [];
     const currentSchedule: Array<{ period: string; time: string; subject: string; teacher: string; room: string }> = Array.isArray(rawDaySlots)
       ? rawDaySlots.map((p: any, idx: number) => ({
-          period: p.period || p.periodName || `Period ${idx + 1}`,
-          time: p.time || ((p.startTime && p.endTime) ? `${formatTimeStr(p.startTime)} - ${formatTimeStr(p.endTime)}` : p.startTime ? formatTimeStr(p.startTime) : 'Time N/A'),
-          subject: p.subject || p.subjectName || 'General',
-          teacher: p.teacher || p.teacherName || 'Staff',
-          room: p.room || p.roomNumber || 'Room N/A',
-        }))
+        period: p.period || p.periodName || `Period ${idx + 1}`,
+        time: p.time || ((p.startTime && p.endTime) ? `${formatTimeStr(p.startTime)} - ${formatTimeStr(p.endTime)}` : p.startTime ? formatTimeStr(p.startTime) : 'Time N/A'),
+        subject: p.subjectName || p.subject?.name || (typeof p.subject === 'string' ? p.subject : '') || 'Subject',
+        teacher: p.teacherName || p.teacher?.name || (typeof p.teacher === 'string' ? p.teacher : '') || '',
+        room: p.room || p.roomNumber || '',
+      }))
       : [];
 
+    const studentDisplayName = activeStudent?.name || activeStudent?.firstName || 'Student';
+    const childClassLabel = activeStudent?.gradeClass || activeStudent?.className || '';
+
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-        {/* Header Title */}
-        <View style={styles.screenHeaderRow}>
-          <View>
-            <Text style={styles.screenTitleText}>Class Timetable</Text>
-            <Text style={{ color: '#64748B', fontSize: 12 }}>
-              {activeStudent?.gradeClass || 'Student Class'} • Academic Year {dynamicAcademicYear}
-            </Text>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Header Title (Matches Web ParentTimetable.jsx) */}
+        <View style={styles.webPageHeaderBox}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <IconComp name="calendar-outline" size={26} color="#B07FA8" />
+            <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>Timetable</Text>
           </View>
+          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
+            Weekly schedule for {studentDisplayName}{childClassLabel ? ` (${childClassLabel})` : ''}
+          </Text>
         </View>
 
-        {/* Day Pills Selector */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 14 }}>
-          {days.map(d => {
-            const isSelected = selectedTimetableDay === d;
-            return (
-              <TouchableOpacity
-                key={d}
-                style={{
-                  paddingHorizontal: 16,
-                  paddingVertical: 9,
-                  borderRadius: 20,
-                  backgroundColor: isSelected ? '#b07fa8' : '#FFFFFF',
-                  borderWidth: 1,
-                  borderColor: isSelected ? '#b07fa8' : '#E2E8F0',
-                }}
-                onPress={() => setSelectedTimetableDay(d)}
-                activeOpacity={0.8}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: isSelected ? '#FFFFFF' : '#64748B' }}>
-                  {d}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
-        {/* Period List Cards or Empty State */}
-        {currentSchedule.length === 0 ? (
-          <View style={[styles.cardContainer, { alignItems: 'center', padding: 32, marginTop: 10 }]}>
-            <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
-              <IconComp name="calendar-outline" size={28} color="#94A3B8" />
+        {!hasAnyPeriod ? (
+          /* Empty State matching Web: rounded-3xl border border-slate-200 */
+          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 16 }]}>
+            <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 64, paddingHorizontal: 20 }}>
+              <IconComp name="calendar-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} style={{ marginBottom: 14, opacity: 0.8 }} />
+              <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>
+                No timetable has been published for this section yet.
+              </Text>
             </View>
-            <Text style={{ fontSize: 15, fontWeight: '800', color: '#1E293B', marginBottom: 4 }}>
-              No Schedule for {selectedTimetableDay}
-            </Text>
-            <Text style={{ fontSize: 12, color: '#64748B', textAlign: 'center', maxWidth: 260, lineHeight: 18 }}>
-              No periods or classes have been published for this class on {selectedTimetableDay}.
-            </Text>
           </View>
         ) : (
-          <View style={{ gap: 10 }}>
-            {currentSchedule.map((p, idx) => (
-              <View
-                key={idx}
-                style={{
-                  backgroundColor: '#FFFFFF',
-                  borderRadius: 16,
-                  padding: 14,
-                  borderWidth: 1,
-                  borderColor: '#E2E8F0',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 12,
-                }}>
-                <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 10, alignItems: 'center', minWidth: 64 }}>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>{p.period}</Text>
-                  <IconComp name="time-outline" size={16} color="#b07fa8" style={{ marginTop: 4 }} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 2 }}>{p.subject}</Text>
-                  <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>{p.teacher} • {p.room}</Text>
-                  <Text style={{ fontSize: 11, color: '#b07fa8', fontWeight: '700', marginTop: 4 }}>{p.time}</Text>
-                </View>
+          <View>
+            {/* Day Pills Selector */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 14, marginTop: 4 }}>
+              {days.map(d => {
+                const isSelected = selectedTimetableDay === d;
+                return (
+                  <TouchableOpacity
+                    key={d}
+                    style={{
+                      paddingHorizontal: 16,
+                      paddingVertical: 9,
+                      borderRadius: 20,
+                      backgroundColor: isSelected ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                      borderWidth: 1,
+                      borderColor: isSelected ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                    }}
+                    onPress={() => setSelectedTimetableDay(d)}
+                    activeOpacity={0.8}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isSelected ? '#FFFFFF' : (isDarkMode ? '#94A3B8' : '#64748B') }}>
+                      {d}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {/* Period List Cards */}
+            {currentSchedule.length === 0 ? (
+              <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { paddingVertical: 40, alignItems: 'center', marginTop: 10 }]}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
+                  No Classes
+                </Text>
               </View>
-            ))}
+            ) : (
+              <View style={{ gap: 10, marginTop: 10 }}>
+                {currentSchedule.map((p, idx) => (
+                  <View
+                    key={idx}
+                    style={{
+                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      borderRadius: 16,
+                      padding: 14,
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 12,
+                    }}>
+                    <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC', borderRadius: 12, padding: 10, alignItems: 'center', minWidth: 64 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>{p.period}</Text>
+                      <IconComp name="time-outline" size={16} color="#B07FA8" style={{ marginTop: 4 }} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <IconComp name="book-outline" size={14} color="#B07FA8" />
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FFFFFF' : '#0F172A' }}>{p.subject}</Text>
+                      </View>
+                      {Boolean(p.teacher) && (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                          <IconComp name="person-outline" size={12} color="#64748B" />
+                          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                            {p.teacher}{p.room ? ` • ${p.room}` : ''}
+                          </Text>
+                        </View>
+                      )}
+                      <Text style={{ fontSize: 11, color: '#B07FA8', fontWeight: '700', marginTop: 4 }}>{p.time}</Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
           </View>
         )}
       </ScrollView>
@@ -4446,7 +8454,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const resourceTypes = ['All', 'Document', 'Video', 'Link', 'Image'];
 
     return (
-      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         <ModuleHeaderCard
           icon="folder-open-outline"
           title="Study Resources"
@@ -4459,10 +8467,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           wrapperStyle={{
             flexDirection: 'row',
             alignItems: 'center',
-            backgroundColor: '#FFFFFF',
+            backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
             borderRadius: 14,
             borderWidth: 1,
-            borderColor: '#E2E8F0',
+            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
             paddingHorizontal: 12,
             paddingVertical: 6,
             marginBottom: 12,
@@ -4486,11 +8494,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     paddingHorizontal: 14,
                     paddingVertical: 7,
                     borderRadius: 20,
-                    backgroundColor: active ? '#0284C7' : '#F1F5F9',
+                    backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#F1F5F9'),
                     borderWidth: 1,
-                    borderColor: active ? '#0284C7' : '#E2E8F0',
+                    borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
                   }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#64748B' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#64748B') }}>
                     {t}
                   </Text>
                 </TouchableOpacity>
@@ -4501,9 +8509,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
         {/* Resources List */}
         {filteredResources.length === 0 ? (
-          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0' }}>
-            <IconComp name="folder-open-outline" size={48} color="#CBD5E1" />
-            <Text style={{ fontSize: 15, fontWeight: '700', color: '#64748B', marginTop: 12 }}>No Resources Found</Text>
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <IconComp name="folder-open-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+            <Text style={{ fontSize: 15, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12 }}>No Resources Found</Text>
             <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center', paddingHorizontal: 24 }}>
               Materials uploaded by teachers will appear here automatically in real time.
             </Text>
@@ -4513,22 +8521,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             {filteredResources.map((res: any) => {
               const typeIcon =
                 res.type === 'video' ? 'videocam-outline' :
-                res.type === 'image' ? 'image-outline' :
-                res.type === 'link' ? 'link-outline' : 'document-text-outline';
+                  res.type === 'image' ? 'image-outline' :
+                    res.type === 'link' ? 'link-outline' : 'document-text-outline';
               const typeColor =
                 res.type === 'video' ? '#EF4444' :
-                res.type === 'image' ? '#10B981' :
-                res.type === 'link' ? '#8B5CF6' : '#0284C7';
+                  res.type === 'image' ? '#10B981' :
+                    res.type === 'link' ? '#B07FA8' : '#B07FA8';
 
               return (
                 <View
                   key={res.id}
                   style={{
-                    backgroundColor: '#FFFFFF',
+                    backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
                     borderRadius: 18,
                     padding: 16,
                     borderWidth: 1,
-                    borderColor: '#E2E8F0',
+                    borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
                     shadowColor: '#000',
                     shadowOffset: { width: 0, height: 1 },
                     shadowOpacity: 0.04,
@@ -4541,25 +8549,25 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         width: 44,
                         height: 44,
                         borderRadius: 12,
-                        backgroundColor: `${typeColor}15`,
+                        backgroundColor: isDarkMode ? `${typeColor}25` : `${typeColor}15`,
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}>
                       <IconComp name={typeIcon} size={22} color={typeColor} />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A', letterSpacing: -0.2 }}>
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.2 }}>
                         {res.title}
                       </Text>
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, alignItems: 'center' }}>
                         {!!res.subject && (
-                          <View style={{ backgroundColor: '#EFF6FF', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>{res.subject}</Text>
+                          <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>{res.subject}</Text>
                           </View>
                         )}
                         {!!res.class && (
-                          <View style={{ backgroundColor: '#F8FAFC', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0' }}>
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#64748B' }}>{res.class}</Text>
+                          <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                            <Text style={{ fontSize: 11, fontWeight: '600', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>{res.class}</Text>
                           </View>
                         )}
                         {!!res.size && (
@@ -4569,14 +8577,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     </View>
                   </View>
 
-                  <View style={{ height: 1, backgroundColor: '#F1F5F9', marginVertical: 12 }} />
+                  <View style={{ height: 1, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', marginVertical: 12 }} />
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <View>
                       <Text style={{ fontSize: 11, color: '#94A3B8' }}>
                         Shared by {res.teacherName || 'Teacher'}
                       </Text>
-                      <Text style={{ fontSize: 10, color: '#CBD5E1', marginTop: 1 }}>
+                      <Text style={{ fontSize: 10, color: isDarkMode ? '#64748B' : '#CBD5E1', marginTop: 1 }}>
                         {res.date || res.createdAt?.split('T')[0] || 'Recently'}
                       </Text>
                     </View>
@@ -4594,7 +8602,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 6,
-                        backgroundColor: '#0284C7',
+                        backgroundColor: '#B07FA8',
                         paddingHorizontal: 14,
                         paddingVertical: 8,
                         borderRadius: 10,
@@ -4616,27 +8624,398 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
+  // RENDER: MODULE — SETTINGS & PREFERENCES (Exact match to TeacherPortal Settings)
+  // Appearance, Light / Dark theme mode, Notification alerts, App info
+  // =========================================================================
+  const renderSettingsModule = () => (
+    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <View style={styles.settingsContainer}>
+        {/* Settings Top Header Card */}
+        <View style={[styles.settingsHeaderCard, isDarkMode && styles.settingsCardDark]}>
+          <View style={styles.settingsHeaderIconRow}>
+            <View style={styles.settingsHeaderIconBadge}>
+              <IconComp name="settings-outline" size={24} color="#B07FA8" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.settingsHeaderTitle, isDarkMode && styles.textWhite]}>
+                Settings & Preferences
+              </Text>
+              <Text style={[styles.settingsHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
+                Customize appearance, dark/light theme modes, and notification alerts.
+              </Text>
+            </View>
+          </View>
+
+          {/* Segmented Tab Filter: Theme & Appearance vs Notifications */}
+          <View style={[styles.settingsSegmentedBar, isDarkMode && styles.settingsSegmentedBarDark]}>
+            <TouchableOpacity
+              style={[
+                styles.settingsSegmentBtn,
+                settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnActive,
+                settingsActiveTab === 'Appearance' && isDarkMode && styles.settingsSegmentBtnActiveDark,
+              ]}
+              onPress={() => setSettingsActiveTab('Appearance')}
+              activeOpacity={0.8}>
+              <IconComp
+                name={isDarkMode ? 'moon' : 'sunny'}
+                size={16}
+                color={settingsActiveTab === 'Appearance' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+              />
+              <Text
+                style={[
+                  styles.settingsSegmentBtnText,
+                  settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnTextActive,
+                  settingsActiveTab === 'Appearance' && isDarkMode && { color: '#D8B4D2' },
+                ]}>
+                Theme & Appearance
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.settingsSegmentBtn,
+                settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnActive,
+                settingsActiveTab === 'Notifications' && isDarkMode && styles.settingsSegmentBtnActiveDark,
+              ]}
+              onPress={() => setSettingsActiveTab('Notifications')}
+              activeOpacity={0.8}>
+              <IconComp
+                name="notifications-outline"
+                size={16}
+                color={settingsActiveTab === 'Notifications' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+              />
+              <Text
+                style={[
+                  styles.settingsSegmentBtnText,
+                  settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnTextActive,
+                  settingsActiveTab === 'Notifications' && isDarkMode && { color: '#D8B4D2' },
+                ]}>
+                Notifications
+              </Text>
+              {unreadNoticesCount > 0 && (
+                <View style={styles.settingsBadgeCounter}>
+                  <Text style={styles.settingsBadgeCounterText}>{unreadNoticesCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* SECTION 1: APPEARANCE & THEME MODE */}
+        {settingsActiveTab === 'Appearance' && (
+          <View style={{ gap: 14 }}>
+            {/* Persistent Profile Photo & Avatar Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <ProfileAvatar
+                  uri={studentPortalAvatarUri}
+                  initials={(parentDisplayName || activeStudent?.name || 'PR').slice(0, 2).toUpperCase()}
+                  size={54}
+                  borderRadius={27}
+                  backgroundColor="#10B981"
+                />
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Profile Photo & Avatar
+                  </Text>
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    {studentPortalAvatarUri ? 'Saved permanently across logins' : 'Upload a profile picture from gallery'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                    <TouchableOpacity
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 10,
+                        backgroundColor: isDarkMode ? 'rgba(176,127,168,0.22)' : '#FAEDF7',
+                        borderWidth: 1,
+                        borderColor: '#B07FA8',
+                      }}
+                      activeOpacity={0.8}
+                      onPress={() => handlePickStudentAvatar()}>
+                      <IconComp name="camera-outline" size={14} color="#B07FA8" />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#B07FA8' }}>
+                        {studentPortalAvatarUri ? 'Change Photo' : 'Upload Photo'}
+                      </Text>
+                    </TouchableOpacity>
+                    {Boolean(studentPortalAvatarUri) && (
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 10,
+                          backgroundColor: isDarkMode ? 'rgba(239,68,68,0.18)' : '#FEF2F2',
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => handleRemoveStudentAvatar()}>
+                        <IconComp name="trash-outline" size={14} color="#EF4444" />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#EF4444' }}>Remove</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              </View>
+            </View>
+
+            {/* Theme Mode Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={styles.settingsCardHeader}>
+                <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
+                  <IconComp name="color-palette-outline" size={18} color="#B07FA8" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Interface Theme
+                  </Text>
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    Choose between Light and Dark mode for comfortable viewing.
+                  </Text>
+                </View>
+              </View>
+
+              {/* Theme Option Cards Side-by-Side */}
+              <View style={styles.themeCardsRow}>
+                {/* 1. Light Mode Card */}
+                <TouchableOpacity
+                  style={[
+                    styles.themeOptionCard,
+                    !isDarkMode && styles.themeOptionCardActive,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}
+                  onPress={() => toggleDarkMode(false)}
+                  activeOpacity={0.85}>
+                  <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FEF3C7' }]}>
+                    <IconComp name="sunny" size={24} color="#D97706" />
+                  </View>
+                  <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Light Mode</Text>
+                  <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
+                    Bright & crisp white layout
+                  </Text>
+                  <View style={[styles.themeSelectRadio, !isDarkMode && styles.themeSelectRadioActive]}>
+                    {!isDarkMode ? <View style={styles.themeSelectRadioDot} /> : null}
+                  </View>
+                </TouchableOpacity>
+
+                {/* 2. Dark Mode Card */}
+                <TouchableOpacity
+                  style={[
+                    styles.themeOptionCard,
+                    isDarkMode && styles.themeOptionCardActiveDark,
+                    isDarkMode && { backgroundColor: '#241624', borderColor: '#D8B4D2' },
+                  ]}
+                  onPress={() => toggleDarkMode(true)}
+                  activeOpacity={0.85}>
+                  <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FAEDF7' }]}>
+                    <IconComp name="moon" size={24} color="#B07FA8" />
+                  </View>
+                  <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Dark Mode</Text>
+                  <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
+                    Sleek slate for low eye-strain
+                  </Text>
+                  <View style={[styles.themeSelectRadio, isDarkMode && styles.themeSelectRadioActiveDark]}>
+                    {isDarkMode ? <View style={[styles.themeSelectRadioDot, { backgroundColor: '#B07FA8' }]} /> : null}
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              {/* Quick Toggle Switch Row */}
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <IconComp
+                    name={isDarkMode ? 'moon' : 'sunny-outline'}
+                    size={20}
+                    color={isDarkMode ? '#D8B4D2' : '#D97706'}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>
+                      Dark Theme Mode
+                    </Text>
+                    <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>
+                      {isDarkMode ? 'Dark theme is currently activated' : 'Light theme is currently activated'}
+                    </Text>
+                  </View>
+                </View>
+                <Switch
+                  value={isDarkMode}
+                  onValueChange={toggleDarkMode}
+                  trackColor={{ false: '#CBD5E1', true: '#D8B4D2' }}
+                  thumbColor={isDarkMode ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+            </View>
+
+            {/* Live Preview Display Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
+                Theme Live Preview
+              </Text>
+              <View style={[styles.themePreviewBox, isDarkMode ? styles.themePreviewBoxDark : styles.themePreviewBoxLight]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: isDarkMode ? '#D8B4D2' : '#B07FA8' }} />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                      {isDarkMode ? 'Dark Theme Preview' : 'Light Theme Preview'}
+                    </Text>
+                  </View>
+                  <View style={[styles.previewBadge, isDarkMode && { backgroundColor: '#334155' }]}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
+                      {isDarkMode ? 'DARK' : 'LIGHT'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', lineHeight: 18 }}>
+                  Visual elements, top navigation, modal dialogs, and cards respond dynamically to your theme selection.
+                </Text>
+              </View>
+            </View>
+
+            {/* App Information Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
+                Application Information
+              </Text>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Application</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>Zuna School Suite</Text>
+              </View>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Portal</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>
+                  {isParentAccount ? 'Parent Portal' : 'Student Portal'}
+                </Text>
+              </View>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Version</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>1.0.0 (Release)</Text>
+              </View>
+              <View style={[styles.settingsInfoRow, { borderBottomWidth: 0 }]}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>System Status</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#10B981' }} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#10B981' }}>Operational</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* SECTION 2: NOTIFICATIONS TAB */}
+        {settingsActiveTab === 'Notifications' && (
+          <View style={{ gap: 14 }}>
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={styles.settingsCardHeader}>
+                <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
+                  <IconComp name="notifications" size={18} color="#B07FA8" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Notification Preferences
+                  </Text>
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    Manage how you receive alerts and broadcasts from the school.
+                  </Text>
+                </View>
+              </View>
+
+              <View style={[styles.themeSwitchRow, { borderTopWidth: 0, paddingTop: 0 }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Push Notifications</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Instant alerts for attendance & messages</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.push}
+                  onValueChange={v => updateStudentNotifPref('push', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.push ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>In-App Announcements</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Show banners for official school notices</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.inApp}
+                  onValueChange={v => updateStudentNotifPref('inApp', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.inApp ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Email Summaries</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Receive weekly fee and report card digests</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.email}
+                  onValueChange={v => updateStudentNotifPref('email', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.email ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={{
+                  marginTop: 14,
+                  backgroundColor: '#B07FA8',
+                  borderRadius: 12,
+                  paddingVertical: 11,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+                activeOpacity={0.85}
+                onPress={async () => {
+                  const ok = await sendTestGlobalNotification('Student', parentDisplayName);
+                  showToast(ok ? 'Test notification sent to status bar!' : 'Please enable notification permission in phone settings');
+                }}>
+                <IconComp name="notifications-outline" size={16} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                  Test Global Phone Notification
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+    </ScrollView>
+  );
+
+  // =========================================================================
   // RENDER: ACTIVE VIEW ROUTER
   // =========================================================================
   const renderActiveContent = () => {
     // If a sub-module is active, render that with a Top Bar back button
+    // Module Sub-Header: Back Arrow Only
     if (activeAllModule) {
       return (
         <View style={{ flex: 1 }}>
-          {/* Sub-module Header Bar with Back Button */}
-          <View style={styles.subModuleNavHeader}>
+          {/* Sub-module Header Bar with Back Arrow Only */}
+          <View style={[styles.subModuleNavHeader, isDarkMode && { backgroundColor: '#0B0F19', borderBottomColor: '#1E293B' }]}>
             <TouchableOpacity
-              style={styles.subModuleBackBtn}
+              style={[
+                styles.subModuleBackBtn,
+                isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.45)' },
+              ]}
               onPress={() => setActiveAllModule(null)}
               hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-              <IconComp name="chevron-back" size={20} color="#0F172A" />
+              <IconComp name="arrow-back" size={18} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
             </TouchableOpacity>
-            <Text style={styles.subModuleNavTitle}>{activeAllModule}</Text>
           </View>
 
           {activeAllModule === 'My Children' && renderMyChildrenModule()}
           {activeAllModule === 'Performance' && renderPerformanceModule()}
           {activeAllModule === 'PTM Meetings' && renderPtmModule()}
+          {activeAllModule === 'Library' && renderLibraryModule()}
           {activeAllModule === 'Noticeboard' && renderNoticeboardModule()}
           {activeAllModule === 'Calendar' && renderCalendarModule()}
           {activeAllModule === 'Canteen' && renderCanteenModule()}
@@ -4646,23 +9025,24 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           {activeAllModule === 'Timetable' && renderTimetableModule()}
           {activeAllModule === 'Resources' && renderResourcesModule()}
           {activeAllModule === 'Transport' && renderTransportModule()}
+          {activeAllModule === 'Settings' && renderSettingsModule()}
         </View>
       );
     }
 
     switch (activeBottomTab) {
       case 'Dashboard':
-        return renderDashboard();
+        return <View key="tab-dashboard" style={{ flex: 1 }}>{renderDashboard()}</View>;
       case 'Attendance':
-        return renderAttendance();
+        return <View key="tab-attendance" style={{ flex: 1 }}>{renderAttendance()}</View>;
       case 'Homework':
-        return renderHomework();
+        return <View key="tab-homework" style={{ flex: 1 }}>{renderHomework()}</View>;
       case 'Messages':
-        return renderMessages();
+        return <View key="tab-messages" style={{ flex: 1 }}>{renderMessages()}</View>;
       case 'All':
-        return renderAllModules();
+        return <View key="tab-all" style={{ flex: 1 }}>{renderAllModules()}</View>;
       default:
-        return renderDashboard();
+        return <View key="tab-default" style={{ flex: 1 }}>{renderDashboard()}</View>;
     }
   };
 
@@ -4671,153 +9051,174 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   const renderParentDobLockScreen = () => {
     return (
-      <View style={styles.container}>
-        {/* Top Header Bar */}
-        <View style={styles.topHeaderBar}>
-          <View style={styles.headerLogoBadge}>
-            <SchoolLogo size={28} />
-          </View>
-          <View style={styles.schoolBrandDetails}>
-            <Text style={styles.headerBrandTitle} numberOfLines={1}>
-              {schoolName}
-            </Text>
-            <View style={styles.schoolSubRow}>
-              <View style={[styles.officialBadgeInline, { backgroundColor: '#F3E8FF', borderColor: '#D8B4FE' }]}>
-                <IconComp name="lock-closed" size={10} color="#7E22CE" />
-                <Text style={[styles.officialBadgeText, { color: '#7E22CE' }]}>Step 2: Verification</Text>
+      <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+        <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]} edges={['top', 'bottom', 'left', 'right']}>
+          <AppStatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} backgroundColor={isDarkMode ? '#0B0F19' : '#FFFFFF'} translucent={false} />
+          {/* Top Header Bar */}
+          <View style={[styles.topHeaderBar, isDarkMode && styles.topHeaderBarDark]}>
+            <View style={styles.headerLogoBadge}>
+              <SchoolLogo size={28} />
+            </View>
+            <View style={styles.schoolBrandDetails}>
+              <Text style={[styles.headerBrandTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
+                {schoolName}
+              </Text>
+              <View style={styles.schoolSubRow}>
+                <View style={[styles.officialBadgeInline, isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' }]}>
+                  <IconComp name="lock-closed" size={10} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+                  <Text style={[styles.officialBadgeText, { color: isDarkMode ? '#D8B4D2' : '#8C5E85' }]}>Step 2: Verification</Text>
+                </View>
               </View>
             </View>
-          </View>
-          <TouchableOpacity
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
-            onPress={onLogout}>
-            <IconComp name="log-out-outline" size={16} color="#64748B" />
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748B' }}>Sign Out</Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Lock Screen Content */}
-        <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} showsVerticalScrollIndicator={false}>
-          <View style={{ backgroundColor: '#FFFFFF', borderRadius: 24, padding: 24, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 3 }}>
-            {/* Lock Badge */}
-            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: '#FAF5FF', borderWidth: 2, borderColor: '#E9D5FF', justifyContent: 'center', alignItems: 'center', alignSelf: 'center', marginBottom: 16 }}>
-              <IconComp name="shield-checkmark" size={32} color="#9333EA" />
-            </View>
-
-            {/* Title & Description */}
-            <Text style={{ fontSize: 22, fontWeight: '800', color: '#0F172A', textAlign: 'center', letterSpacing: -0.5 }}>
-              Two-Step Verification
-            </Text>
-            <Text style={{ fontSize: 13, color: '#64748B', textAlign: 'center', marginTop: 8, lineHeight: 19 }}>
-              To securely connect your parent account and unlock your child's academic records, please verify your child's Date of Birth.
-            </Text>
-
-            {/* Error Message Banner */}
-            {step2Error ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 12, padding: 12, marginTop: 16 }}>
-                <IconComp name="alert-circle" size={18} color="#EF4444" />
-                <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: '#B91C1C', lineHeight: 16 }}>
-                  {step2Error}
-                </Text>
-              </View>
-            ) : null}
-
-            {/* Date of Birth Picker Field (DOB ONLY) */}
-            <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 20, marginBottom: 8 }}>
-              Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
-            </Text>
-
             <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                backgroundColor: '#F8FAFC',
-                borderWidth: 1.5,
-                borderColor: step2Dob ? '#B07FA8' : '#CBD5E1',
-                borderRadius: 14,
-                paddingHorizontal: 16,
-                paddingVertical: 14,
-              }}
-              onPress={() => setShowStep2DatePicker(true)}
-              activeOpacity={0.8}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <IconComp name="calendar-outline" size={20} color={step2Dob ? '#B07FA8' : '#94A3B8'} />
-                <Text style={{ fontSize: 15, fontWeight: '700', color: step2Dob ? '#0F172A' : '#94A3B8' }}>
-                  {step2Dob ? formatDisplayDob(step2Dob) : 'Select Date of Birth'}
-                </Text>
-              </View>
-              <View style={{ backgroundColor: '#EDE9FE', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: '#7E22CE' }}>Pick Date</Text>
-              </View>
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}
+              onPress={onLogout}>
+              <IconComp name="log-out-outline" size={16} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Sign Out</Text>
             </TouchableOpacity>
+          </View>
 
-            {/* Verification Button */}
-            <TouchableOpacity
-              style={{
-                backgroundColor: '#B07FA8',
-                borderRadius: 14,
-                paddingVertical: 14,
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginTop: 24,
-                shadowColor: '#B07FA8',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.3,
-                shadowRadius: 8,
-                elevation: 4,
-                opacity: isVerifyingStep2 ? 0.7 : 1,
-              }}
-              onPress={handleVerifyStep2Dob}
-              disabled={isVerifyingStep2}
-              activeOpacity={0.85}>
-              {isVerifyingStep2 ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <IconComp name="lock-open-outline" size={18} color="#FFFFFF" />
-                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#FFFFFF' }}>
-                    Verify & Connect Child
+          {/* Lock Screen Content */}
+          <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} showsVerticalScrollIndicator={false}>
+            <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 24, padding: 24, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 3 }}>
+              {/* Lock Badge */}
+              <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', borderWidth: 2, borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#D8B4D2', justifyContent: 'center', alignItems: 'center', alignSelf: 'center', marginBottom: 16 }}>
+                <IconComp name="shield-checkmark" size={32} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+              </View>
+
+              {/* Title & Description */}
+              <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', textAlign: 'center', letterSpacing: -0.5 }}>
+                Two-Step Verification
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center', marginTop: 8, lineHeight: 19 }}>
+                To securely connect your parent account and unlock your child's academic records, please verify your child's Date of Birth.
+              </Text>
+
+              {/* Error Message Banner */}
+              {step2Error ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2', borderWidth: 1, borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA', borderRadius: 12, padding: 12, marginTop: 16 }}>
+                  <IconComp name="alert-circle" size={18} color="#EF4444" />
+                  <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: isDarkMode ? '#FCA5A5' : '#B91C1C', lineHeight: 16 }}>
+                    {step2Error}
                   </Text>
                 </View>
-              )}
-            </TouchableOpacity>
+              ) : null}
 
-            {/* Security Guarantee Note */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 }}>
-              <IconComp name="shield-outline" size={14} color="#94A3B8" />
-              <Text style={{ fontSize: 11, color: '#94A3B8', fontWeight: '500' }}>
-                End-to-End Encrypted Verification • Instant Access
+              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 18, marginBottom: 8 }}>
+                Child's Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
               </Text>
-            </View>
-          </View>
-        </ScrollView>
+              <RNTextInput
+                style={{ borderWidth: 1.5, borderColor: linkChildAdmission ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'), borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 16, backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF' }}
+                placeholder="e.g. ADM-2024-001"
+                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                value={linkChildAdmission}
+                onChangeText={v => {
+                  setLinkChildAdmission(v);
+                  setStep2Error('');
+                }}
+              />
 
-        {/* Date Picker Modal */}
-        <CalendarDatePickerModal
-          visible={showStep2DatePicker}
-          title="Select Child's Date of Birth"
-          currentDateStr={step2Dob}
-          onSelectDate={dStr => {
-            setStep2Dob(dStr);
-            setStep2Error('');
-            setShowStep2DatePicker(false);
-          }}
-          onClose={() => setShowStep2DatePicker(false)}
-        />
-      </View>
+              {/* Date of Birth Picker Field */}
+              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 12, marginBottom: 8 }}>
+                Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                  borderWidth: 1.5,
+                  borderColor: step2Dob ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'),
+                  borderRadius: 14,
+                  paddingHorizontal: 16,
+                  paddingVertical: 14,
+                }}
+                onPress={() => setShowStep2DatePicker(true)}
+                activeOpacity={0.8}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <IconComp name="calendar-outline" size={20} color={step2Dob ? '#B07FA8' : '#94A3B8'} />
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: step2Dob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                    {step2Dob ? formatDisplayDob(step2Dob) : 'Select Date of Birth'}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>Pick Date</Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Verification Button */}
+              <TouchableOpacity
+                style={{
+                  backgroundColor: '#B07FA8',
+                  borderRadius: 14,
+                  paddingVertical: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginTop: 24,
+                  shadowColor: '#B07FA8',
+                  shadowOffset: { width: 0, height: 4 },
+                  shadowOpacity: 0.3,
+                  shadowRadius: 8,
+                  elevation: 4,
+                  opacity: isVerifyingStep2 ? 0.7 : 1,
+                }}
+                onPress={handleVerifyStep2Dob}
+                disabled={isVerifyingStep2}
+                activeOpacity={0.85}>
+                {isVerifyingStep2 ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <IconComp name="lock-open-outline" size={18} color="#FFFFFF" />
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#FFFFFF' }}>
+                      Verify & Connect Child
+                    </Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+
+              {/* Security Guarantee Note */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 }}>
+                <IconComp name="shield-outline" size={14} color="#94A3B8" />
+                <Text style={{ fontSize: 11, color: '#94A3B8', fontWeight: '500' }}>
+                  End-to-End Encrypted Verification • Instant Access
+                </Text>
+              </View>
+            </View>
+          </ScrollView>
+
+          {/* Date Picker Modal */}
+          <CalendarDatePickerModal
+            visible={showStep2DatePicker}
+            title="Select Child's Date of Birth"
+            currentDateStr={step2Dob}
+            onSelectDate={dStr => {
+              setStep2Dob(dStr);
+              setStep2Error('');
+              setShowStep2DatePicker(false);
+            }}
+            onClose={() => setShowStep2DatePicker(false)}
+          />
+        </SafeAreaView>
+      </StudentThemeContext.Provider>
     );
   };
 
   // Loading Screen Gate
   if (loadingInitial) {
     return (
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#F8FAFC' }]}>
-        <ActivityIndicator size="large" color="#B07FA8" />
-        <Text style={{ marginTop: 14, fontSize: 13, color: '#64748B', fontWeight: '600' }}>
-          Loading your student profile...
-        </Text>
-      </View>
+      <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+        <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]}>
+          <ActivityIndicator size="large" color="#B07FA8" />
+          <Text style={{ marginTop: 14, fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+            Loading your student profile...
+          </Text>
+        </View>
+      </StudentThemeContext.Provider>
     );
   }
 
@@ -4830,3906 +9231,1374 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // MAIN RETURN (VERIFIED ACCOUNT)
   // =========================================================================
   return (
-    <View style={styles.container}>
-      {/* Top Header Bar */}
-      {renderTopHeader()}
+    <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+      <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#FFFFFF' }]} edges={['top', 'bottom', 'left', 'right']}>
+        <AppStatusBar barStyle={isDarkMode ? "light-content" : "dark-content"} backgroundColor={isDarkMode ? "#0B0F19" : "#FFFFFF"} translucent={false} />
+        <View style={{ flex: 1 }} onLayout={onRootKeyboardLayout}>
+          <View style={[{ flex: 1 }, androidKbOverlap > 0 && { paddingBottom: androidKbOverlap }]}>
+            {/* Top Header Bar */}
+            {renderTopHeader()}
 
-      {/* Toast Notification Banner */}
-      {toastMessage && (
-        <View style={styles.toastBannerBox}>
-          <IconComp name="sparkles-outline" size={16} color="#FFFFFF" />
-          <Text style={styles.toastBannerText}>{toastMessage}</Text>
+            {/* Toast Notification Banner */}
+            {toastMessage && (
+              <View style={styles.toastBannerBox}>
+                <IconComp name="sparkles-outline" size={16} color="#FFFFFF" />
+                <Text style={styles.toastBannerText}>{toastMessage}</Text>
+              </View>
+            )}
+
+            {/* Main Screen Content */}
+            <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}>{renderActiveContent()}</View>
+          </View>
         </View>
-      )}
 
-      {/* Main Screen Content */}
-      <View style={{ flex: 1 }}>{renderActiveContent()}</View>
-
-      {/* =========================================================================
+        {/* =========================================================================
           PERSISTENT FLOATING BOTTOM NAVIGATION (EXACTLY 5 TABS)
           1. Dashboard, 2. Attendance, 3. Homework, 4. Messages, 5. All
           Active state styled with #B07FA8
          ========================================================================= */}
-      {!activeAllModule && !isKeyboardVisible && (
-        <View style={styles.floatingNavWrapper}>
-          <View style={styles.floatingNavPillContainer}>
-            {(['Dashboard', 'Attendance', 'Homework', 'Messages', 'All'] as BottomTab[]).map(tab => {
-              const isActive = activeBottomTab === tab && (!activeAllModule || tab === 'All');
-              const iconMap: Record<BottomTab, string> = {
-                'Dashboard': 'person-circle-outline',
-                'Attendance': 'calendar-outline',
-                'Homework': 'book-outline',
-                'Messages': 'chatbubbles-outline',
-                'All': 'apps-outline',
-              };
-              const labelMap: Record<BottomTab, string> = {
-                'Dashboard': 'Overview',
-                'Attendance': 'Attendance',
-                'Homework': 'Homework',
-                'Messages': 'Messages',
-                'All': 'All',
-              };
+        {!activeAllModule && !isKeyboardVisible && (
+          <View style={styles.floatingNavWrapper}>
+            <View style={[styles.floatingNavPillContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', shadowColor: '#000' }]}>
+              {(['Dashboard', 'Attendance', 'Homework', 'Messages', 'All'] as BottomTab[]).map(tab => {
+                const isActive = activeBottomTab === tab && (!activeAllModule || tab === 'All');
+                const iconMap: Record<BottomTab, string> = {
+                  'Dashboard': 'person-circle-outline',
+                  'Attendance': 'calendar-outline',
+                  'Homework': 'book-outline',
+                  'Messages': 'chatbubbles-outline',
+                  'All': 'apps-outline',
+                };
+                const labelMap: Record<BottomTab, string> = {
+                  'Dashboard': 'Overview',
+                  'Attendance': 'Attendance',
+                  'Homework': 'Homework',
+                  'Messages': 'Messages',
+                  'All': 'All',
+                };
 
-              return (
-                <TouchableOpacity
-                  key={tab}
-                  style={[styles.floatingTabItemBtn, isActive && styles.floatingTabItemBtnActive]}
-                  onPress={() => {
-                    setActiveBottomTab(tab);
-                    if (tab !== 'All') {
-                      setActiveAllModule(null);
-                    }
-                  }}
-                  activeOpacity={0.8}>
-                  <IconComp
-                    name={iconMap[tab]}
-                    size={18}
-                    color={isActive ? '#B07FA8' : '#64748B'}
-                  />
-                  <Text
+                return (
+                  <TouchableOpacity
+                    key={tab}
                     style={[
-                      styles.floatingTabLabelText,
-                      isActive && styles.floatingTabLabelTextActive,
-                    ]}>
-                    {labelMap[tab]}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+                      styles.floatingTabItemBtn,
+                      isActive && (isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.25)' } : styles.floatingTabItemBtnActive),
+                    ]}
+                    onPress={() => {
+                      setActiveBottomTab(tab);
+                      if (tab !== 'All') {
+                        setActiveAllModule(null);
+                      }
+                    }}
+                    activeOpacity={0.8}>
+                    <IconComp
+                      name={iconMap[tab]}
+                      size={18}
+                      color={isActive ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#94A3B8' : '#64748B')}
+                    />
+                    <Text
+                      style={[
+                        styles.floatingTabLabelText,
+                        isDarkMode && { color: '#94A3B8' },
+                        isActive && (isDarkMode ? { color: '#D8B4D2', fontWeight: '800' } : styles.floatingTabLabelTextActive),
+                      ]}>
+                      {labelMap[tab]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
-        </View>
-      )}
+        )}
 
-      {/* =========================================================================
+        {/* =========================================================================
           MODALS WITH CALENDAR DATE PICKERS
          ========================================================================= */}
 
-      {/* Date Picker Modal for Attendance */}
-      <CalendarDatePickerModal
-        visible={showAttDatePicker}
-        title="Select Attendance Date"
-        currentDateStr={attendanceDateFilter}
-        onSelectDate={dStr => setAttendanceDateFilter(dStr)}
-        onClose={() => setShowAttDatePicker(false)}
-      />
+        {/* Date Picker Modal for Attendance */}
+        <CalendarDatePickerModal
+          visible={showAttDatePicker}
+          title="Select Attendance Date"
+          currentDateStr={attendanceDateFilter}
+          onSelectDate={dStr => setAttendanceDateFilter(dStr)}
+          onClose={() => setShowAttDatePicker(false)}
+        />
 
-      {/* Date Picker Modal for Canteen */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'canteen'}
-        title="Select Meal Date"
-        currentDateStr={canteenDate}
-        onSelectDate={dStr => setCanteenDate(dStr)}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for Canteen */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'canteen'}
+          title="Select Meal Date"
+          currentDateStr={canteenDate}
+          onSelectDate={dStr => setCanteenDate(dStr)}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* Date Picker Modal for Leave Start */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'leaveStart'}
-        title="Select Leave Start Date"
-        currentDateStr={leaveForm.startDate}
-        onSelectDate={dStr => {
-          setLeaveForm(prev => ({ ...prev, startDate: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for Leave Start */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveStart'}
+          title="Select Leave Start Date"
+          currentDateStr={leaveForm.startDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, startDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* Date Picker Modal for Leave End */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'leaveEnd'}
-        title="Select Leave End Date"
-        currentDateStr={leaveForm.endDate}
-        onSelectDate={dStr => {
-          setLeaveForm(prev => ({ ...prev, endDate: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for Leave End */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveEnd'}
+          title="Select Leave End Date"
+          currentDateStr={leaveForm.endDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, endDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* Date Picker Modal for PTM */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'ptm'}
-        title="Select PTM Date"
-        currentDateStr={ptmForm.date}
-        onSelectDate={dStr => {
-          setPtmForm(prev => ({ ...prev, date: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for PTM */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'ptm'}
+          title="Select PTM Date"
+          currentDateStr={ptmForm.date}
+          onSelectDate={dStr => {
+            setPtmForm(prev => ({ ...prev, date: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* =========================================================================
+        {/* =========================================================================
           MODAL: REQUEST LEAVE ON BEHALF OF STUDENT (Screenshots 2 & 3)
          ========================================================================= */}
-      <Modal visible={showApplyLeaveModal} transparent animationType="slide">
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxHeight: '90%', padding: 20 }]}>
-            {/* Modal Title Bar */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A' }}>
-                Request Leave on Behalf of Student
-              </Text>
-              <TouchableOpacity onPress={() => setShowApplyLeaveModal(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
-              {/* Field 1: Leave Type Dropdown Trigger (Screenshot 2) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                Leave Type
-              </Text>
-              <TouchableOpacity
-                style={{
-                  height: 44,
-                  borderWidth: 1,
-                  borderColor: '#E2E8F0',
-                  borderRadius: 8,
-                  paddingHorizontal: 12,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: '#FFFFFF',
-                  marginBottom: 12,
-                }}
-                onPress={() => setShowLeaveTypeDropdown(true)}
-                activeOpacity={0.8}>
-                <Text style={{ fontSize: 13, color: '#0F172A', fontWeight: '500' }}>
-                  {leaveForm.leaveType}
+        <Modal visible={showApplyLeaveModal} transparent animationType="slide" onRequestClose={() => setShowApplyLeaveModal(false)}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxHeight: '90%', padding: 20 }]}>
+              {/* Modal Title Bar */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                  Request Leave on Behalf of Student
                 </Text>
-                <IconComp name="chevron-down" size={16} color="#64748B" />
-              </TouchableOpacity>
+                <TouchableOpacity onPress={() => setShowApplyLeaveModal(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
 
-              {/* Field 2 (Conditional): Specify Leave Type (Screenshot 3 - ONLY when Others is selected) */}
-              {leaveForm.leaveType === 'Others' && (
-                <View style={{ marginBottom: 12 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                    Specify Leave Type
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
+                {/* Field 1: Leave Type Dropdown Trigger (Screenshot 2) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Leave Type
+                </Text>
+                <TouchableOpacity
+                  style={{
+                    height: 44,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    marginBottom: 12,
+                  }}
+                  onPress={() => setShowLeaveTypeDropdown(true)}
+                  activeOpacity={0.8}>
+                  <Text style={{ fontSize: 13, color: isDarkMode ? '#F8FAFC' : '#0F172A', fontWeight: '500' }}>
+                    {leaveForm.leaveType}
                   </Text>
-                  <FocusTextInput
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      fontSize: 13,
-                      color: '#0F172A',
-                      backgroundColor: '#FFFFFF',
-                    }}
-                    placeholder="e.g. Travel / Family Function"
-                    placeholderTextColor="#94A3B8"
-                    value={leaveForm.customType}
-                    onChangeText={txt => setLeaveForm(prev => ({ ...prev, customType: txt }))}
+                  <IconComp name="chevron-down" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+
+                {/* Field 2 (Conditional): Specify Leave Type (Screenshot 3 - ONLY when Others is selected) */}
+                {leaveForm.leaveType === 'Others' && (
+                  <View style={{ marginBottom: 12 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      Specify Leave Type
+                    </Text>
+                    <FocusTextInput
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        fontSize: 13,
+                        color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      placeholder="e.g. Travel / Family Function"
+                      placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                      value={leaveForm.customType}
+                      onChangeText={txt => setLeaveForm(prev => ({ ...prev, customType: txt }))}
+                    />
+                  </View>
+                )}
+
+                {/* Fields 3 & 4: Start Date & End Date (2-Columns matching Screenshots 2 & 3) */}
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      Start Date
+                    </Text>
+                    <TouchableOpacity
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      onPress={() => setDatePickerTarget('leaveStart')}
+                      activeOpacity={0.8}>
+                      <Text style={{ fontSize: 13, color: leaveForm.startDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                        {leaveForm.startDate || 'dd-mm-yyyy'}
+                      </Text>
+                      <IconComp name="calendar-outline" size={16} color="#94A3B8" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      End Date
+                    </Text>
+                    <TouchableOpacity
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      onPress={() => setDatePickerTarget('leaveEnd')}
+                      activeOpacity={0.8}>
+                      <Text style={{ fontSize: 13, color: leaveForm.endDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                        {leaveForm.endDate || 'dd-mm-yyyy'}
+                      </Text>
+                      <IconComp name="calendar-outline" size={16} color="#94A3B8" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Field 5: Reason for Leave (Screenshots 2 & 3) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Reason for Leave
+                </Text>
+                <FocusTextInput
+                  style={{
+                    height: 70,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    paddingTop: 10,
+                    fontSize: 13,
+                    color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    textAlignVertical: 'top',
+                    marginBottom: 12,
+                  }}
+                  placeholder="Explain why the student requires leave..."
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  multiline
+                  value={leaveForm.reason}
+                  onChangeText={txt => setLeaveForm(prev => ({ ...prev, reason: txt }))}
+                />
+
+                {/* Field 6: Supporting Document (Optional) (Screenshots 2 & 3) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Supporting Document (Optional)
+                </Text>
+                <TouchableOpacity
+                  style={{
+                    borderWidth: 1.5,
+                    borderStyle: 'dashed',
+                    borderColor: leaveSelectedFile ? '#059669' : (isDarkMode ? '#475569' : '#CBD5E1'),
+                    borderRadius: 12,
+                    backgroundColor: leaveSelectedFile ? (isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#F0FDF4') : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                    paddingVertical: 18,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginBottom: 16,
+                  }}
+                  onPress={handlePickLeaveDoc}
+                  activeOpacity={0.8}>
+                  <IconComp
+                    name="folder-open-outline"
+                    size={28}
+                    color={leaveSelectedFile ? '#059669' : '#b07fa8'}
                   />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: leaveSelectedFile ? '#059669' : '#b07fa8',
+                      marginTop: 6,
+                    }}>
+                    {leaveSelectedFile ? leaveSelectedFile.name : 'Select a file'}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>
+                    {leaveSelectedFile ? leaveSelectedFile.size : 'PDF, PNG, JPG up to 3MB'}
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Footer Buttons */}
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 4 }}>
+                  <TouchableOpacity
+                    style={{
+                      paddingHorizontal: 16,
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    }}
+                    onPress={() => setShowApplyLeaveModal(false)}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Cancel</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#b07fa8',
+                      paddingHorizontal: 20,
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      opacity: isSubmittingLeave ? 0.7 : 1,
+                    }}
+                    onPress={handleApplyLeaveSubmit}
+                    disabled={isSubmittingLeave}>
+                    {isSubmittingLeave ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Submit Request</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* Leave Type Dropdown Selection Modal */}
+        <Modal visible={showLeaveTypeDropdown} transparent animationType="fade" onRequestClose={() => setShowLeaveTypeDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowLeaveTypeDropdown(false)}>
+            <View style={[styles.modalCardContainer, { maxWidth: 300, padding: 18, borderRadius: 16 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Leave Type</Text>
+                <TouchableOpacity onPress={() => setShowLeaveTypeDropdown(false)}>
+                  <IconComp name="close-outline" size={20} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              {['Sick Leave', 'Casual Leave', 'Medical Leave', 'Others'].map(opt => {
+                const isSelected = leaveForm.leaveType === opt;
+                return (
+                  <TouchableOpacity
+                    key={opt}
+                    style={[
+                      styles.attDropdownOptionRow,
+                      isSelected && styles.attDropdownOptionRowSelected,
+                    ]}
+                    onPress={() => {
+                      setLeaveForm(prev => ({ ...prev, leaveType: opt }));
+                      setShowLeaveTypeDropdown(false);
+                    }}
+                    activeOpacity={0.75}>
+                    <Text style={[styles.attDropdownOptionText, isSelected && styles.attDropdownOptionTextSelected]}>
+                      {opt}
+                    </Text>
+                    {isSelected && <IconComp name="checkmark-outline" size={18} color="#b07fa8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Book PTM Modal */}
+        <Modal visible={showBookPtmModal} transparent animationType="slide" onRequestClose={() => setShowBookPtmModal(false)}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, maxHeight: '90%', padding: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Schedule PTM Conference</Text>
+                <TouchableOpacity onPress={() => setShowBookPtmModal(false)}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
+                <Text style={styles.inputLabelText}>Meeting Date</Text>
+                <TouchableOpacity
+                  style={styles.calendarPickerTriggerBox}
+                  onPress={() => setDatePickerTarget('ptm')}>
+                  <IconComp name="calendar" size={16} color="#B07FA8" />
+                  <Text style={{ fontSize: 13, color: ptmForm.date ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: '600' }}>
+                    {ptmForm.date || 'Select meeting date'}
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={[styles.inputLabelText, { marginTop: 10 }]}>Meeting Time</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                  {['09:00 AM', '10:00 AM', '11:30 AM', '02:00 PM'].map(t => (
+                    <TouchableOpacity
+                      key={t}
+                      style={[styles.filterChipBtn, ptmForm.time === t && styles.filterChipBtnActive]}
+                      onPress={() => setPtmForm(prev => ({ ...prev, time: t }))}>
+                      <Text style={[styles.filterChipText, ptmForm.time === t && styles.filterChipTextActive]}>{t}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={styles.inputLabelText}>Topic / Discussion Notes</Text>
+                <FocusTextInput
+                  style={[styles.formTextInput, { minHeight: 70, textAlignVertical: 'top' }]}
+                  placeholder="What would you like to discuss with the teacher?"
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  multiline
+                  value={ptmForm.notes}
+                  onChangeText={txt => setPtmForm(prev => ({ ...prev, notes: txt }))}
+                />
+
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16, paddingBottom: 10 }}>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 16, paddingVertical: 10 }}
+                    onPress={() => setShowBookPtmModal(false)}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.primaryActionBtn}
+                    onPress={handleBookPtmSubmit}
+                    disabled={isSubmittingPtm}>
+                    {isSubmittingPtm ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.primaryActionBtnText}>Confirm Meeting</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* Pay Invoice Fee Modal */}
+        <Modal visible={!!selectedInvoiceToPay} transparent animationType="fade" onRequestClose={() => setSelectedInvoiceToPay(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 360 }]}>
+              <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
+                <IconComp name="card-outline" size={24} color="#B07FA8" />
+              </View>
+              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Confirm Fee Payment</Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 18 }}>
+                You are paying ₹{selectedInvoiceToPay?.amount} for "{selectedInvoiceToPay?.name}" for{' '}
+                {activeStudent?.firstName || 'Student'}.
+              </Text>
+
+              <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, padding: 12, marginVertical: 14, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Invoice ID:</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.id?.slice(0, 10)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Amount Due:</Text>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: '#B07FA8' }}>₹{selectedInvoiceToPay?.amount}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Due Date:</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.dueDate || 'Immediate'}</Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                <TouchableOpacity
+                  style={{ paddingHorizontal: 16, paddingVertical: 10 }}
+                  onPress={() => setSelectedInvoiceToPay(null)}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, isPayingInvoice && { opacity: 0.7 }]}
+                  onPress={handlePayInvoice}
+                  disabled={isPayingInvoice}>
+                  {isPayingInvoice ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryActionBtnText}>Confirm & Pay</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* =========================================================================
+          LINK ANOTHER CHILD MODAL (Screenshots 4 & 5)
+         ========================================================================= */}
+        <Modal
+          visible={isLinkAnotherModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setIsLinkAnotherModalOpen(false);
+            setLinkChildError('');
+          }}>
+          <KeyboardSafeView
+            excludeSafeBottom={false}
+            style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, width: '92%', maxHeight: '88%' }]}>
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} extraPadding={40}>
+                {/* Header */}
+                <View style={styles.linkModalHeaderRow}>
+                  <Text style={styles.linkModalTitle}>Link Another Child</Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setIsLinkAnotherModalOpen(false);
+                      setLinkChildError('');
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <IconComp name="close-outline" size={22} color="#94A3B8" />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Error State Banner (Screenshot 5) */}
+                {linkChildError ? (
+                  <View style={styles.linkErrorBannerBox}>
+                    <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
+                  </View>
+                ) : null}
+
+                <Text style={styles.linkFieldLabel}>
+                  Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
+                </Text>
+                <RNTextInput
+                  style={{ borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 12 }}
+                  placeholder="e.g. ADM-2024-001"
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  autoCapitalize="characters"
+                  value={linkChildAdmission}
+                  onChangeText={setLinkChildAdmission}
+                />
+                <Text style={styles.linkFieldLabel}>Relationship</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                  {['Father', 'Mother', 'Guardian'].map(r => (
+                    <TouchableOpacity
+                      key={r}
+                      onPress={() => setLinkChildRelationship(r)}
+                      style={{ paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1, borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'), backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF') }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569') }}>{r}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {/* Field: Date of Birth */}
+                <Text style={styles.linkFieldLabel}>
+                  Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
+                </Text>
+                <TouchableOpacity
+                  style={styles.linkDobInputRow}
+                  onPress={() => setShowLinkDatePicker(true)}
+                  activeOpacity={0.85}>
+                  <Text style={{ flex: 1, fontSize: 14, color: linkChildDob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: linkChildDob ? '600' : '400', paddingVertical: 10, paddingHorizontal: 12 }}>
+                    {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
+                  </Text>
+                  <View style={styles.linkDobCalendarIconBtn}>
+                    <IconComp name="calendar-outline" size={18} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </View>
+                </TouchableOpacity>
+
+                {/* Action Buttons: Cancel and Link Child (Screenshot 4) */}
+                <View style={styles.linkModalButtonsRow}>
+                  <TouchableOpacity
+                    style={styles.linkCancelBtn}
+                    onPress={() => {
+                      setIsLinkAnotherModalOpen(false);
+                      setLinkChildError('');
+                    }}>
+                    <Text style={styles.linkCancelBtnText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.linkSubmitBtn, isLinkingChild && { opacity: 0.7 }]}
+                    onPress={handleLinkChildSubmit}
+                    disabled={isLinkingChild}
+                    activeOpacity={0.85}>
+                    {isLinkingChild ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.linkSubmitBtnText}>Link Child</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* Date Picker Modal for Link Another Child DOB */}
+        <CalendarDatePickerModal
+          visible={showLinkDatePicker}
+          title="Select Date of Birth"
+          currentDateStr={linkChildDob}
+          onSelectDate={dStr => {
+            const parts = dStr.split('-');
+            if (parts.length === 3) {
+              setLinkChildDob(`${parts[2]}-${parts[1]}-${parts[0]}`);
+            } else {
+              setLinkChildDob(dStr);
+            }
+            setLinkChildError('');
+            setShowLinkDatePicker(false);
+          }}
+          onClose={() => setShowLinkDatePicker(false)}
+        />
+
+        {/* =========================================================================
+          ADD OR LINK A CHILD MODAL (Screenshots 2 & 3)
+         ========================================================================= */}
+        <Modal
+          visible={isAddOrLinkModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setIsAddOrLinkModalOpen(false);
+            setLinkChildError('');
+            setEditingSiblingId(null);
+          }}>
+          <KeyboardSafeView
+            excludeSafeBottom={false}
+            style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 420, width: '94%', maxHeight: '92%' },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
+              ]}>
+              {/* Header */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                    {editingSiblingId ? 'Edit Sibling Details' : 'Add or Link a Child'}
+                  </Text>
+                  <Text style={[{ fontSize: 12, color: '#64748B', marginTop: 2 }, isDarkMode && { color: '#94A3B8' }]}>
+                    Link an enrolled school account or record family details.
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    setIsAddOrLinkModalOpen(false);
+                    setLinkChildError('');
+                    setEditingSiblingId(null);
+                  }}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              {/* Segmented Tab Switcher (only show when creating new) */}
+              {!editingSiblingId && (
+                <View
+                  style={[
+                    styles.addOrLinkTabsWrapper,
+                    isDarkMode && { backgroundColor: '#1E293B' },
+                  ]}>
+                  <TouchableOpacity
+                    style={[
+                      styles.addOrLinkTabBtn,
+                      addOrLinkTab === 'link_enrolled' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
+                    ]}
+                    onPress={() => setAddOrLinkTab('link_enrolled')}
+                    activeOpacity={0.8}>
+                    <IconComp
+                      name="school-outline"
+                      size={15}
+                      color={addOrLinkTab === 'link_enrolled' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+                    />
+                    <Text
+                      style={[
+                        styles.addOrLinkTabBtnText,
+                        addOrLinkTab === 'link_enrolled'
+                          ? { color: '#B07FA8', fontWeight: '800' }
+                          : (isDarkMode ? { color: '#94A3B8' } : {}),
+                      ]}>
+                      Link Enrolled Student
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.addOrLinkTabBtn,
+                      addOrLinkTab === 'manual_sibling' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
+                    ]}
+                    onPress={() => setAddOrLinkTab('manual_sibling')}
+                    activeOpacity={0.8}>
+                    <IconComp
+                      name="people-outline"
+                      size={15}
+                      color={addOrLinkTab === 'manual_sibling' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+                    />
+                    <Text
+                      style={[
+                        styles.addOrLinkTabBtnText,
+                        addOrLinkTab === 'manual_sibling'
+                          ? { color: '#B07FA8', fontWeight: '800' }
+                          : (isDarkMode ? { color: '#94A3B8' } : {}),
+                      ]}>
+                      Other Sibling / Dependent
+                    </Text>
+                  </TouchableOpacity>
                 </View>
               )}
 
-              {/* Fields 3 & 4: Start Date & End Date (2-Columns matching Screenshots 2 & 3) */}
-              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                    Start Date
-                  </Text>
-                  <TouchableOpacity
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: '#FFFFFF',
-                    }}
-                    onPress={() => setDatePickerTarget('leaveStart')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 13, color: leaveForm.startDate ? '#0F172A' : '#94A3B8' }}>
-                      {leaveForm.startDate || 'dd-mm-yyyy'}
-                    </Text>
-                    <IconComp name="calendar-outline" size={16} color="#94A3B8" />
-                  </TouchableOpacity>
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                    End Date
-                  </Text>
-                  <TouchableOpacity
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: '#FFFFFF',
-                    }}
-                    onPress={() => setDatePickerTarget('leaveEnd')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 13, color: leaveForm.endDate ? '#0F172A' : '#94A3B8' }}>
-                      {leaveForm.endDate || 'dd-mm-yyyy'}
-                    </Text>
-                    <IconComp name="calendar-outline" size={16} color="#94A3B8" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {/* Field 5: Reason for Leave (Screenshots 2 & 3) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                Reason for Leave
-              </Text>
-              <FocusTextInput
-                style={{
-                  height: 70,
-                  borderWidth: 1,
-                  borderColor: '#E2E8F0',
-                  borderRadius: 8,
-                  paddingHorizontal: 12,
-                  paddingTop: 10,
-                  fontSize: 13,
-                  color: '#0F172A',
-                  backgroundColor: '#FFFFFF',
-                  textAlignVertical: 'top',
-                  marginBottom: 12,
-                }}
-                placeholder="Explain why the student requires leave..."
-                placeholderTextColor="#94A3B8"
-                multiline
-                value={leaveForm.reason}
-                onChangeText={txt => setLeaveForm(prev => ({ ...prev, reason: txt }))}
-              />
-
-              {/* Field 6: Supporting Document (Optional) (Screenshots 2 & 3) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
-                Supporting Document (Optional)
-              </Text>
-              <TouchableOpacity
-                style={{
-                  borderWidth: 1.5,
-                  borderStyle: 'dashed',
-                  borderColor: leaveSelectedFile ? '#059669' : '#CBD5E1',
-                  borderRadius: 12,
-                  backgroundColor: leaveSelectedFile ? '#F0FDF4' : '#FFFFFF',
-                  paddingVertical: 18,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginBottom: 16,
-                }}
-                onPress={handlePickLeaveDoc}
-                activeOpacity={0.8}>
-                <IconComp
-                  name="folder-open-outline"
-                  size={28}
-                  color={leaveSelectedFile ? '#059669' : '#b07fa8'}
-                />
-                <Text
-                  style={{
-                    fontSize: 13,
-                    fontWeight: '700',
-                    color: leaveSelectedFile ? '#059669' : '#b07fa8',
-                    marginTop: 6,
-                  }}>
-                  {leaveSelectedFile ? leaveSelectedFile.name : 'Select a file'}
-                </Text>
-                <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>
-                  {leaveSelectedFile ? leaveSelectedFile.size : 'PDF, PNG, JPG up to 3MB'}
-                </Text>
-              </TouchableOpacity>
-
-              {/* Footer Buttons */}
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 4 }}>
-                <TouchableOpacity
-                  style={{
-                    paddingHorizontal: 16,
-                    paddingVertical: 10,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: '#E2E8F0',
-                    backgroundColor: '#FFFFFF',
-                  }}
-                  onPress={() => setShowApplyLeaveModal(false)}>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#64748B' }}>Cancel</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={{
-                    backgroundColor: '#b07fa8',
-                    paddingHorizontal: 20,
-                    paddingVertical: 10,
-                    borderRadius: 8,
-                    opacity: isSubmittingLeave ? 0.7 : 1,
-                  }}
-                  onPress={handleApplyLeaveSubmit}
-                  disabled={isSubmittingLeave}>
-                  {isSubmittingLeave ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Submit Request</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Leave Type Dropdown Selection Modal */}
-      <Modal visible={showLeaveTypeDropdown} transparent animationType="fade">
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => setShowLeaveTypeDropdown(false)}>
-          <View style={[styles.modalCardContainer, { maxWidth: 300, padding: 18, borderRadius: 16 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }}>Select Leave Type</Text>
-              <TouchableOpacity onPress={() => setShowLeaveTypeDropdown(false)}>
-                <IconComp name="close-outline" size={20} color="#64748B" />
-              </TouchableOpacity>
-            </View>
-
-            {['Sick Leave', 'Casual Leave', 'Medical Leave', 'Others'].map(opt => {
-              const isSelected = leaveForm.leaveType === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.attDropdownOptionRow,
-                    isSelected && styles.attDropdownOptionRowSelected,
-                  ]}
-                  onPress={() => {
-                    setLeaveForm(prev => ({ ...prev, leaveType: opt }));
-                    setShowLeaveTypeDropdown(false);
-                  }}
-                  activeOpacity={0.75}>
-                  <Text style={[styles.attDropdownOptionText, isSelected && styles.attDropdownOptionTextSelected]}>
-                    {opt}
-                  </Text>
-                  {isSelected && <IconComp name="checkmark-outline" size={18} color="#b07fa8" />}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
-      {/* Book PTM Modal */}
-      <Modal visible={showBookPtmModal} transparent animationType="slide">
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 380, maxHeight: '90%', padding: 20 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 18, fontWeight: '800', color: '#0F172A' }}>Schedule PTM Conference</Text>
-              <TouchableOpacity onPress={() => setShowBookPtmModal(false)}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.inputLabelText}>Meeting Date</Text>
-              <TouchableOpacity
-                style={styles.calendarPickerTriggerBox}
-                onPress={() => setDatePickerTarget('ptm')}>
-                <IconComp name="calendar" size={16} color="#B07FA8" />
-                <Text style={{ fontSize: 13, color: ptmForm.date ? '#0F172A' : '#94A3B8', fontWeight: '600' }}>
-                  {ptmForm.date || 'Select meeting date'}
-                </Text>
-              </TouchableOpacity>
-
-              <Text style={[styles.inputLabelText, { marginTop: 10 }]}>Meeting Time</Text>
-              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
-                {['09:00 AM', '10:00 AM', '11:30 AM', '02:00 PM'].map(t => (
-                  <TouchableOpacity
-                    key={t}
-                    style={[styles.filterChipBtn, ptmForm.time === t && styles.filterChipBtnActive]}
-                    onPress={() => setPtmForm(prev => ({ ...prev, time: t }))}>
-                    <Text style={[styles.filterChipText, ptmForm.time === t && styles.filterChipTextActive]}>{t}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <Text style={styles.inputLabelText}>Topic / Discussion Notes</Text>
-              <FocusTextInput
-                style={[styles.formTextInput, { minHeight: 70, textAlignVertical: 'top' }]}
-                placeholder="What would you like to discuss with the teacher?"
-                placeholderTextColor="#94A3B8"
-                multiline
-                value={ptmForm.notes}
-                onChangeText={txt => setPtmForm(prev => ({ ...prev, notes: txt }))}
-              />
-
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16, paddingBottom: 10 }}>
-                <TouchableOpacity
-                  style={{ paddingHorizontal: 16, paddingVertical: 10 }}
-                  onPress={() => setShowBookPtmModal(false)}>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#64748B' }}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.primaryActionBtn}
-                  onPress={handleBookPtmSubmit}
-                  disabled={isSubmittingPtm}>
-                  {isSubmittingPtm ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.primaryActionBtnText}>Confirm Meeting</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Pay Invoice Fee Modal */}
-      <Modal visible={!!selectedInvoiceToPay} transparent animationType="fade">
-        <View style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 360 }]}>
-            <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#faedf7', justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
-              <IconComp name="card-outline" size={24} color="#B07FA8" />
-            </View>
-            <Text style={{ fontSize: 18, fontWeight: '800', color: '#0F172A' }}>Confirm Fee Payment</Text>
-            <Text style={{ fontSize: 13, color: '#64748B', marginTop: 4, lineHeight: 18 }}>
-              You are paying ₹{selectedInvoiceToPay?.amount} for "{selectedInvoiceToPay?.name}" for{' '}
-              {activeStudent?.firstName || 'Student'}.
-            </Text>
-
-            <View style={{ backgroundColor: '#F8FAFC', borderRadius: 12, padding: 12, marginVertical: 14 }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Text style={{ fontSize: 12, color: '#64748B' }}>Invoice ID:</Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }}>{selectedInvoiceToPay?.id?.slice(0, 10)}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Text style={{ fontSize: 12, color: '#64748B' }}>Amount Due:</Text>
-                <Text style={{ fontSize: 14, fontWeight: '900', color: '#B07FA8' }}>₹{selectedInvoiceToPay?.amount}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                <Text style={{ fontSize: 12, color: '#64748B' }}>Due Date:</Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }}>{selectedInvoiceToPay?.dueDate || 'Immediate'}</Text>
-              </View>
-            </View>
-
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-              <TouchableOpacity
-                style={{ paddingHorizontal: 16, paddingVertical: 10 }}
-                onPress={() => setSelectedInvoiceToPay(null)}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: '#64748B' }}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.primaryActionBtn, isPayingInvoice && { opacity: 0.7 }]}
-                onPress={handlePayInvoice}
-                disabled={isPayingInvoice}>
-                {isPayingInvoice ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.primaryActionBtnText}>Confirm & Pay</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* =========================================================================
-          LINK ANOTHER CHILD MODAL (Screenshots 4 & 5)
-         ========================================================================= */}
-      <Modal
-        visible={isLinkAnotherModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setIsLinkAnotherModalOpen(false);
-          setLinkChildError('');
-        }}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 380, width: '92%' }]}>
-            {/* Header */}
-            <View style={styles.linkModalHeaderRow}>
-              <Text style={styles.linkModalTitle}>Link Another Child</Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setIsLinkAnotherModalOpen(false);
-                  setLinkChildError('');
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            {/* Error State Banner (Screenshot 5) */}
-            {linkChildError ? (
-              <View style={styles.linkErrorBannerBox}>
-                <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
-              </View>
-            ) : null}
-
-            {/* Field: Date of Birth (DOB Only) */}
-            <Text style={styles.linkFieldLabel}>
-              Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
-            </Text>
-            <TouchableOpacity
-              style={styles.linkDobInputRow}
-              onPress={() => setShowLinkDatePicker(true)}
-              activeOpacity={0.85}>
-              <Text style={{ flex: 1, fontSize: 14, color: linkChildDob ? '#0F172A' : '#94A3B8', fontWeight: linkChildDob ? '600' : '400', paddingVertical: 10, paddingHorizontal: 12 }}>
-                {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
-              </Text>
-              <View style={styles.linkDobCalendarIconBtn}>
-                <IconComp name="calendar-outline" size={18} color="#64748B" />
-              </View>
-            </TouchableOpacity>
-
-            {/* Action Buttons: Cancel and Link Child (Screenshot 4) */}
-            <View style={styles.linkModalButtonsRow}>
-              <TouchableOpacity
-                style={styles.linkCancelBtn}
-                onPress={() => {
-                  setIsLinkAnotherModalOpen(false);
-                  setLinkChildError('');
-                }}>
-                <Text style={styles.linkCancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.linkSubmitBtn, isLinkingChild && { opacity: 0.7 }]}
-                onPress={handleLinkChildSubmit}
-                disabled={isLinkingChild}
-                activeOpacity={0.85}>
-                {isLinkingChild ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.linkSubmitBtnText}>Link Child</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* Date Picker Modal for Link Another Child DOB */}
-      <CalendarDatePickerModal
-        visible={showLinkDatePicker}
-        title="Select Date of Birth"
-        currentDateStr={linkChildDob}
-        onSelectDate={dStr => {
-          const parts = dStr.split('-');
-          if (parts.length === 3) {
-            setLinkChildDob(`${parts[2]}-${parts[1]}-${parts[0]}`);
-          } else {
-            setLinkChildDob(dStr);
-          }
-          setLinkChildError('');
-          setShowLinkDatePicker(false);
-        }}
-        onClose={() => setShowLinkDatePicker(false)}
-      />
-
-      {/* =========================================================================
-          ADD OR LINK A CHILD MODAL (Screenshots 2 & 3)
-         ========================================================================= */}
-      <Modal
-        visible={isAddOrLinkModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setIsAddOrLinkModalOpen(false);
-          setLinkChildError('');
-        }}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 420, width: '94%', maxHeight: '92%' }]}>
-            {/* Header */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={{ fontSize: 18, fontWeight: '800', color: '#0F172A' }}>Add or Link a Child</Text>
-                <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                  Link an enrolled school account or record family details.
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => {
-                  setIsAddOrLinkModalOpen(false);
-                  setLinkChildError('');
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            {/* Segmented Tab Switcher (Screenshots 2 & 3) */}
-            <View style={styles.addOrLinkTabsWrapper}>
-              <TouchableOpacity
-                style={[
-                  styles.addOrLinkTabBtn,
-                  addOrLinkTab === 'link_enrolled' && styles.addOrLinkTabBtnActive,
-                ]}
-                onPress={() => setAddOrLinkTab('link_enrolled')}
-                activeOpacity={0.8}>
-                <IconComp
-                  name="school-outline"
-                  size={15}
-                  color={addOrLinkTab === 'link_enrolled' ? '#B07FA8' : '#64748B'}
-                />
-                <Text
-                  style={[
-                    styles.addOrLinkTabBtnText,
-                    addOrLinkTab === 'link_enrolled' && styles.addOrLinkTabBtnTextActive,
-                  ]}>
-                  Link Enrolled Student
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.addOrLinkTabBtn,
-                  addOrLinkTab === 'manual_sibling' && styles.addOrLinkTabBtnActive,
-                ]}
-                onPress={() => setAddOrLinkTab('manual_sibling')}
-                activeOpacity={0.8}>
-                <IconComp
-                  name="people-outline"
-                  size={15}
-                  color={addOrLinkTab === 'manual_sibling' ? '#B07FA8' : '#64748B'}
-                />
-                <Text
-                  style={[
-                    styles.addOrLinkTabBtnText,
-                    addOrLinkTab === 'manual_sibling' && styles.addOrLinkTabBtnTextActive,
-                  ]}>
-                  Other Sibling / Dependent
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 10 }}>
-              {/* TAB 1: Link Enrolled Student (Screenshot 2) */}
-              {addOrLinkTab === 'link_enrolled' ? (
-                <View>
-                  {/* Pink Notice Banner */}
-                  <View style={styles.linkNoticeBannerBox}>
-                    <Text style={styles.linkNoticeBannerText}>
-                      Enter your child's <Text style={{ fontWeight: '800' }}>Admission Number</Text> and{' '}
-                      <Text style={{ fontWeight: '800' }}>Date of Birth</Text> as registered in school records to
-                      securely link their profile.
-                    </Text>
-                  </View>
-
-                  {/* Error banner if any */}
-                  {linkChildError ? (
-                    <View style={styles.linkErrorBannerBox}>
-                      <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
-                    </View>
-                  ) : null}
-
-                  {/* Date of Birth (DOB Only) */}
-                  <Text style={[styles.modalFieldLabel, { marginTop: 8 }]}>
-                    CHILD'S DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.modalDobInputBox}
-                    onPress={() => setShowLinkDatePicker(true)}
-                    activeOpacity={0.85}>
-                    <Text style={{ flex: 1, fontSize: 14, color: linkChildDob ? '#0F172A' : '#94A3B8', fontWeight: linkChildDob ? '600' : '400', paddingVertical: 10, paddingHorizontal: 12 }}>
-                      {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
-                    </Text>
-                    <View style={{ padding: 4 }}>
-                      <IconComp name="calendar-outline" size={18} color="#64748B" />
-                    </View>
-                  </TouchableOpacity>
-
-                  {/* Buttons */}
-                  <View style={styles.modalActionButtonsRow}>
-                    <TouchableOpacity
-                      style={styles.modalCancelBtn}
-                      onPress={() => {
-                        setIsAddOrLinkModalOpen(false);
-                        setLinkChildError('');
-                      }}>
-                      <Text style={styles.modalCancelBtnText}>Cancel</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[styles.modalVerifyLinkBtn, isLinkingChild && { opacity: 0.7 }]}
-                      onPress={handleLinkChildSubmit}
-                      disabled={isLinkingChild}
-                      activeOpacity={0.85}>
-                      {isLinkingChild ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.modalVerifyLinkBtnText}>Verify & Link Student</Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ) : (
-                /* TAB 2: Other Sibling / Dependent (Screenshot 3) */
-                <View>
-                  {/* Full Name */}
-                  <Text style={styles.modalFieldLabel}>
-                    FULL NAME <Text style={{ color: '#EF4444' }}>*</Text>
-                  </Text>
-                  <FocusTextInput
-                    style={styles.modalFieldTextInput}
-                    placeholder="e.g. Sarah Doe"
-                    placeholderTextColor="#94A3B8"
-                    value={siblingForm.name}
-                    onChangeText={txt => setSiblingForm(prev => ({ ...prev, name: txt }))}
-                  />
-
-                  {/* DOB & Gender Dual Row */}
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.modalFieldLabel}>
-                        DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 10 }}>
+                {/* TAB 1: Link Enrolled Student */}
+                {addOrLinkTab === 'link_enrolled' && !editingSiblingId ? (
+                  <View>
+                    {/* Pink Notice Banner */}
+                    <View
+                      style={[
+                        styles.linkNoticeBannerBox,
+                        isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.15)', borderColor: 'rgba(176, 127, 168, 0.3)' },
+                      ]}>
+                      <Text style={[styles.linkNoticeBannerText, isDarkMode && { color: '#eec9db' }]}>
+                        Enter your child's <Text style={{ fontWeight: '800' }}>Admission Number</Text> and{' '}
+                        <Text style={{ fontWeight: '800' }}>Date of Birth</Text> as registered in school records to
+                        securely link their profile.
                       </Text>
-                      <View style={styles.modalDobInputBox}>
-                        <RNTextInput
-                          style={styles.modalDobTextInput}
-                          placeholder="dd-mm-yyyy"
-                          placeholderTextColor="#94A3B8"
-                          value={siblingForm.dob}
-                          onChangeText={txt => setSiblingForm(prev => ({ ...prev, dob: txt }))}
-                        />
+                    </View>
+
+                    {/* Error banner if any */}
+                    {linkChildError ? (
+                      <View style={styles.linkErrorBannerBox}>
+                        <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
+                      </View>
+                    ) : null}
+
+                    <Text style={[styles.modalFieldLabel, { marginTop: 8 }, isDarkMode && { color: '#94A3B8' }]}>
+                      ADMISSION NUMBER <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <RNTextInput
+                      style={[
+                        { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A' },
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="e.g. ADM-2024-001"
+                      placeholderTextColor="#94A3B8"
+                      autoCapitalize="characters"
+                      value={linkChildAdmission}
+                      onChangeText={setLinkChildAdmission}
+                    />
+
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
+                    <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                      {['Father', 'Mother', 'Guardian', 'Child', 'Parent'].map(r => (
                         <TouchableOpacity
-                          style={{ padding: 4 }}
-                          onPress={() => setShowSiblingDatePicker(true)}>
-                          <IconComp name="calendar-outline" size={18} color="#64748B" />
+                          key={r}
+                          onPress={() => setLinkChildRelationship(r)}
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 7,
+                            borderRadius: 20,
+                            borderWidth: 1,
+                            borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                            backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '700',
+                              color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#94A3B8' : '#475569'),
+                            }}>
+                            {r}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    {/* Date of Birth */}
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
+                      CHILD'S DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <TouchableOpacity
+                      style={[
+                        styles.modalDobInputBox,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                      ]}
+                      onPress={() => setShowLinkDatePicker(true)}
+                      activeOpacity={0.85}>
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 14,
+                          color: linkChildDob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                          fontWeight: linkChildDob ? '600' : '400',
+                          paddingVertical: 10,
+                          paddingHorizontal: 12,
+                        }}>
+                        {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
+                      </Text>
+                      <View style={{ padding: 4 }}>
+                        <IconComp name="calendar-outline" size={18} color="#64748B" />
+                      </View>
+                    </TouchableOpacity>
+
+                    {/* Buttons */}
+                    <View style={styles.modalActionButtonsRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.modalCancelBtn,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        ]}
+                        onPress={() => {
+                          setIsAddOrLinkModalOpen(false);
+                          setLinkChildError('');
+                        }}>
+                        <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.modalVerifyLinkBtn, isLinkingChild && { opacity: 0.7 }]}
+                        onPress={handleLinkChildSubmit}
+                        disabled={isLinkingChild}
+                        activeOpacity={0.85}>
+                        {isLinkingChild ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.modalVerifyLinkBtnText}>Verify & Link Student</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : (
+                  /* TAB 2: Other Sibling / Dependent */
+                  <View>
+                    {/* Full Name */}
+                    <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
+                      FULL NAME <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <FocusTextInput
+                      style={[
+                        styles.modalFieldTextInput,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="e.g. Sarah Doe"
+                      placeholderTextColor="#94A3B8"
+                      value={siblingForm.name}
+                      onChangeText={txt => setSiblingForm(prev => ({ ...prev, name: txt }))}
+                    />
+
+                    {/* DOB & Gender Dual Row */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
+                          DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
+                        </Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalDobInputBox,
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => setShowSiblingDatePicker(true)}
+                          activeOpacity={0.85}>
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 13,
+                              color: siblingForm.dob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.dob ? '600' : '400',
+                              paddingVertical: 10,
+                              paddingHorizontal: 10,
+                            }}>
+                            {siblingForm.dob ? formatDisplayDob(siblingForm.dob) : 'Select DOB'}
+                          </Text>
+                          <View style={{ padding: 4 }}>
+                            <IconComp name="calendar-outline" size={18} color="#64748B" />
+                          </View>
                         </TouchableOpacity>
                       </View>
-                    </View>
 
-                    {/* Gender Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.modalFieldLabel}>GENDER</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                        ]}
-                        onPress={() => {
-                          setShowGenderDropdown(prev => !prev);
-                          setShowRelationshipDropdown(false);
-                          setShowBloodGroupDropdown(false);
-                        }}>
-                        <Text style={{ fontSize: 13, color: siblingForm.gender ? '#0F172A' : '#94A3B8', fontWeight: siblingForm.gender ? '600' : '400' }}>
-                          {siblingForm.gender || 'Select Gender'}
-                        </Text>
-                        <IconComp name={showGenderDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
+                      {/* Gender Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>GENDER</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowGenderDropdown(prev => !prev);
+                            setShowRelationshipDropdown(false);
+                            setShowBloodGroupDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.gender ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.gender ? '600' : '400',
+                            }}>
+                            {siblingForm.gender || 'Select Gender'}
+                          </Text>
+                          <IconComp name={showGenderDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
 
-                      {showGenderDropdown && (
-                        <View style={{
-                          backgroundColor: '#FFFFFF',
-                          borderWidth: 1,
-                          borderColor: '#E2E8F0',
-                          borderRadius: 10,
-                          marginTop: 4,
-                          elevation: 4,
-                          shadowColor: '#000',
-                          shadowOpacity: 0.1,
-                          shadowRadius: 4,
-                          overflow: 'hidden',
-                        }}>
-                          {['Male', 'Female', 'Other'].map(g => (
-                            <TouchableOpacity
-                              key={g}
-                              style={{
-                                paddingVertical: 10,
-                                paddingHorizontal: 12,
-                                backgroundColor: siblingForm.gender === g ? '#faedf7' : '#FFFFFF',
-                                borderBottomWidth: 1,
-                                borderBottomColor: '#F1F5F9',
-                              }}
-                              onPress={() => {
-                                setSiblingForm(prev => ({ ...prev, gender: g }));
-                                setShowGenderDropdown(false);
-                              }}>
-                              <Text style={{ fontSize: 13, fontWeight: siblingForm.gender === g ? '700' : '500', color: siblingForm.gender === g ? '#B07FA8' : '#0F172A' }}>
-                                {g}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      )}
-                    </View>
-                  </View>
-
-                  {/* Relationship & Blood Group Dual Row */}
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                    {/* Relationship Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.modalFieldLabel}>RELATIONSHIP</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                        ]}
-                        onPress={() => {
-                          setShowRelationshipDropdown(prev => !prev);
-                          setShowGenderDropdown(false);
-                          setShowBloodGroupDropdown(false);
-                        }}>
-                        <Text style={{ fontSize: 13, color: siblingForm.relationship ? '#0F172A' : '#94A3B8', fontWeight: siblingForm.relationship ? '600' : '400' }}>
-                          {siblingForm.relationship || 'Select Relationship'}
-                        </Text>
-                        <IconComp name={showRelationshipDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
-
-                      {showRelationshipDropdown && (
-                        <View style={{
-                          backgroundColor: '#FFFFFF',
-                          borderWidth: 1,
-                          borderColor: '#E2E8F0',
-                          borderRadius: 10,
-                          marginTop: 4,
-                          elevation: 4,
-                          shadowColor: '#000',
-                          shadowOpacity: 0.1,
-                          shadowRadius: 4,
-                          overflow: 'hidden',
-                        }}>
-                          {['Sibling', 'Child', 'Dependent', 'Other'].map(r => (
-                            <TouchableOpacity
-                              key={r}
-                              style={{
-                                paddingVertical: 10,
-                                paddingHorizontal: 12,
-                                backgroundColor: siblingForm.relationship === r ? '#faedf7' : '#FFFFFF',
-                                borderBottomWidth: 1,
-                                borderBottomColor: '#F1F5F9',
-                              }}
-                              onPress={() => {
-                                setSiblingForm(prev => ({ ...prev, relationship: r }));
-                                setShowRelationshipDropdown(false);
-                              }}>
-                              <Text style={{ fontSize: 13, fontWeight: siblingForm.relationship === r ? '700' : '500', color: siblingForm.relationship === r ? '#B07FA8' : '#0F172A' }}>
-                                {r}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      )}
-                    </View>
-
-                    {/* Blood Group Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.modalFieldLabel}>BLOOD GROUP</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                        ]}
-                        onPress={() => {
-                          setShowBloodGroupDropdown(prev => !prev);
-                          setShowGenderDropdown(false);
-                          setShowRelationshipDropdown(false);
-                        }}>
-                        <Text style={{ fontSize: 13, color: siblingForm.bloodGroup ? '#0F172A' : '#94A3B8', fontWeight: siblingForm.bloodGroup ? '600' : '400' }}>
-                          {siblingForm.bloodGroup || 'Select Blood'}
-                        </Text>
-                        <IconComp name={showBloodGroupDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
-
-                      {showBloodGroupDropdown && (
-                        <View style={{
-                          backgroundColor: '#FFFFFF',
-                          borderWidth: 1,
-                          borderColor: '#E2E8F0',
-                          borderRadius: 10,
-                          marginTop: 4,
-                          elevation: 4,
-                          shadowColor: '#000',
-                          shadowOpacity: 0.1,
-                          shadowRadius: 4,
-                          overflow: 'hidden',
-                          maxHeight: 180,
-                        }}>
-                          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={true}>
-                            {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map(bg => (
+                        {showGenderDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                            }}>
+                            {['Male', 'Female', 'Other'].map(g => (
                               <TouchableOpacity
-                                key={bg}
+                                key={g}
                                 style={{
-                                  paddingVertical: 9,
+                                  paddingVertical: 10,
                                   paddingHorizontal: 12,
-                                  backgroundColor: siblingForm.bloodGroup === bg ? '#faedf7' : '#FFFFFF',
+                                  backgroundColor: siblingForm.gender === g
+                                    ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                    : (isDarkMode ? '#1E293B' : '#FFFFFF'),
                                   borderBottomWidth: 1,
-                                  borderBottomColor: '#F1F5F9',
+                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
                                 }}
                                 onPress={() => {
-                                  setSiblingForm(prev => ({ ...prev, bloodGroup: bg }));
-                                  setShowBloodGroupDropdown(false);
+                                  setSiblingForm(prev => ({ ...prev, gender: g }));
+                                  setShowGenderDropdown(false);
                                 }}>
-                                <Text style={{ fontSize: 13, fontWeight: siblingForm.bloodGroup === bg ? '700' : '500', color: siblingForm.bloodGroup === bg ? '#B07FA8' : '#0F172A' }}>
-                                  {bg}
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: siblingForm.gender === g ? '700' : '500',
+                                    color: siblingForm.gender === g ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                  }}>
+                                  {g}
                                 </Text>
                               </TouchableOpacity>
                             ))}
-                          </ScrollView>
-                        </View>
-                      )}
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* Relationship & Blood Group Dual Row */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                      {/* Relationship Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowRelationshipDropdown(prev => !prev);
+                            setShowGenderDropdown(false);
+                            setShowBloodGroupDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.relationship ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.relationship ? '600' : '400',
+                            }}>
+                            {siblingForm.relationship || 'Select Relationship'}
+                          </Text>
+                          <IconComp name={showRelationshipDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
+
+                        {showRelationshipDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                            }}>
+                            {['Sibling', 'Child', 'Dependent', 'Other'].map(r => (
+                              <TouchableOpacity
+                                key={r}
+                                style={{
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 12,
+                                  backgroundColor: siblingForm.relationship === r
+                                    ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                    : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                }}
+                                onPress={() => {
+                                  setSiblingForm(prev => ({ ...prev, relationship: r }));
+                                  setShowRelationshipDropdown(false);
+                                }}>
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: siblingForm.relationship === r ? '700' : '500',
+                                    color: siblingForm.relationship === r ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                  }}>
+                                  {r}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Blood Group Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>BLOOD GROUP</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowBloodGroupDropdown(prev => !prev);
+                            setShowGenderDropdown(false);
+                            setShowRelationshipDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.bloodGroup ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.bloodGroup ? '600' : '400',
+                            }}>
+                            {siblingForm.bloodGroup || 'Select Blood'}
+                          </Text>
+                          <IconComp name={showBloodGroupDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
+
+                        {showBloodGroupDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                              maxHeight: 180,
+                            }}>
+                            <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={true}>
+                              {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map(bg => (
+                                <TouchableOpacity
+                                  key={bg}
+                                  style={{
+                                    paddingVertical: 9,
+                                    paddingHorizontal: 12,
+                                    backgroundColor: siblingForm.bloodGroup === bg
+                                      ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                      : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                  }}
+                                  onPress={() => {
+                                    setSiblingForm(prev => ({ ...prev, bloodGroup: bg }));
+                                    setShowBloodGroupDropdown(false);
+                                  }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 13,
+                                      fontWeight: siblingForm.bloodGroup === bg ? '700' : '500',
+                                      color: siblingForm.bloodGroup === bg ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                    }}>
+                                    {bg}
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </ScrollView>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* School Name Optional */}
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
+                      SCHOOL NAME (OPTIONAL)
+                    </Text>
+                    <FocusTextInput
+                      style={[
+                        styles.modalFieldTextInput,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="If studying at another school..."
+                      placeholderTextColor="#94A3B8"
+                      value={siblingForm.schoolName}
+                      onChangeText={txt => setSiblingForm(prev => ({ ...prev, schoolName: txt }))}
+                      onFocus={() => {
+                        setTimeout(() => {
+                          siblingScrollRef.current?.scrollToEnd({ animated: true });
+                        }, 150);
+                      }}
+                    />
+
+                    {/* Buttons */}
+                    <View style={[styles.modalActionButtonsRow, { marginTop: 16 }]}>
+                      <TouchableOpacity
+                        style={[
+                          styles.modalCancelBtn,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        ]}
+                        onPress={() => {
+                          setIsAddOrLinkModalOpen(false);
+                          setEditingSiblingId(null);
+                        }}>
+                        <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.modalAddSiblingBtn}
+                        onPress={handleAddSiblingSubmit}
+                        activeOpacity={0.85}>
+                        <Text style={styles.modalAddSiblingBtnText}>
+                          {editingSiblingId ? 'Save Changes' : 'Add Sibling'}
+                        </Text>
+                      </TouchableOpacity>
                     </View>
                   </View>
+                )}
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
 
-                  {/* School Name Optional */}
-                  <Text style={[styles.modalFieldLabel, { marginTop: 12 }]}>SCHOOL NAME (OPTIONAL)</Text>
-                  <FocusTextInput
-                    style={styles.modalFieldTextInput}
-                    placeholder="If studying at another school..."
-                    placeholderTextColor="#94A3B8"
-                    value={siblingForm.schoolName}
-                    onChangeText={txt => setSiblingForm(prev => ({ ...prev, schoolName: txt }))}
-                    onFocus={() => {
-                      setTimeout(() => {
-                        siblingScrollRef.current?.scrollToEnd({ animated: true });
-                      }, 150);
-                    }}
-                  />
-
-                  {/* Buttons */}
-                  <View style={[styles.modalActionButtonsRow, { marginTop: 16 }]}>
-                    <TouchableOpacity
-                      style={styles.modalCancelBtn}
-                      onPress={() => {
-                        setIsAddOrLinkModalOpen(false);
-                        setEditingSiblingId(null);
-                      }}>
-                      <Text style={styles.modalCancelBtnText}>Cancel</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.modalAddSiblingBtn}
-                      onPress={handleAddSiblingSubmit}
-                      activeOpacity={0.85}>
-                      <Text style={styles.modalAddSiblingBtnText}>
-                        {editingSiblingId ? 'Save Changes' : 'Add Sibling'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
-
-      {/* =========================================================================
+        {/* =========================================================================
           UNLINK STUDENT CONFIRMATION MODAL (Matching Image 4)
          ========================================================================= */}
-      <Modal
-        visible={!!unlinkingStudent}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setUnlinkingStudent(null)}>
-        <View style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 360, alignItems: 'center', padding: 24, borderRadius: 24 }]}>
-            {/* Red Circle with Broken Link Icon */}
-            <View style={styles.unlinkModalCircleIconBox}>
-              <IconComp name="unlink-outline" size={26} color="#DC2626" />
-            </View>
+        <Modal
+          visible={!!unlinkingStudent}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setUnlinkingStudent(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 360, alignItems: 'center', padding: 24, borderRadius: 24 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
+              ]}>
+              {/* Red Circle with Broken Link Icon */}
+              <View style={styles.unlinkModalCircleIconBox}>
+                <IconComp name="unlink-outline" size={26} color="#DC2626" />
+              </View>
 
-            <Text style={styles.unlinkModalTitleText}>Unlink Student?</Text>
-            <Text style={styles.unlinkModalMessageText}>
-              Are you sure you want to unlink{' '}
-              <Text style={{ fontWeight: '800', color: '#0F172A' }}>
-                {`${unlinkingStudent?.firstName || ''} ${unlinkingStudent?.lastName || unlinkingStudent?.name || 'this student'}`.trim()}
-              </Text>{' '}
-              from this parent account? You can re-link them at any time with their Admission Number.
-            </Text>
+              <Text style={[styles.unlinkModalTitleText, isDarkMode && styles.textWhite]}>Unlink Student?</Text>
+              <Text style={[styles.unlinkModalMessageText, isDarkMode && { color: '#94A3B8' }]}>
+                Are you sure you want to unlink{' '}
+                <Text style={[{ fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                  {`${unlinkingStudent?.firstName || ''} ${unlinkingStudent?.lastName || unlinkingStudent?.name || 'this student'}`.trim()}
+                </Text>{' '}
+                from this parent account? You can re-link them at any time with their Admission Number.
+              </Text>
 
-            {/* Buttons Row */}
-            <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginTop: 24 }}>
-              <TouchableOpacity
-                style={styles.unlinkModalCancelBtn}
-                onPress={() => setUnlinkingStudent(null)}
-                activeOpacity={0.8}>
-                <Text style={styles.unlinkModalCancelBtnText}>Cancel</Text>
-              </TouchableOpacity>
+              {/* Buttons Row */}
+              <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginTop: 24 }}>
+                <TouchableOpacity
+                  style={[styles.unlinkModalCancelBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+                  onPress={() => setUnlinkingStudent(null)}
+                  activeOpacity={0.8}>
+                  <Text style={[styles.unlinkModalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.unlinkModalConfirmBtn}
-                onPress={handleConfirmUnlinkStudent}
-                activeOpacity={0.85}>
-                <Text style={styles.unlinkModalConfirmBtnText}>Yes, Unlink</Text>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.unlinkModalConfirmBtn}
+                  onPress={handleConfirmUnlinkStudent}
+                  activeOpacity={0.85}>
+                  <Text style={styles.unlinkModalConfirmBtnText}>Yes, Unlink</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
 
-      {/* =========================================================================
+        {/* =========================================================================
           ATTENDANCE TIMEFRAME DROPDOWN MODAL (Options: This Week, This Month, This Term)
          ========================================================================= */}
-      <Modal
-        visible={showAttDropdown}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAttDropdown(false)}>
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => setShowAttDropdown(false)}>
-          <View style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F172A' }}>Select Timeframe</Text>
-              <TouchableOpacity onPress={() => setShowAttDropdown(false)}>
-                <IconComp name="close-outline" size={22} color="#64748B" />
-              </TouchableOpacity>
-            </View>
-
-            {(['This Week', 'This Month', 'This Term', 'All Time'] as const).map((opt) => {
-              const isSelected = attTimeFilter === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.attDropdownOptionRow,
-                    isSelected && styles.attDropdownOptionRowSelected,
-                  ]}
-                  onPress={() => {
-                    setAttTimeFilter(opt);
-                    setShowAttDropdown(false);
-                  }}
-                  activeOpacity={0.75}>
-                  <Text
-                    style={[
-                      styles.attDropdownOptionText,
-                      isSelected && styles.attDropdownOptionTextSelected,
-                    ]}>
-                    {opt}
-                  </Text>
-                  {isSelected && (
-                    <IconComp name="checkmark-outline" size={18} color="#B07FA8" />
-                  )}
+        <Modal
+          visible={showAttDropdown}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowAttDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowAttDropdown(false)}>
+            <View style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Timeframe</Text>
+                <TouchableOpacity onPress={() => setShowAttDropdown(false)}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
                 </TouchableOpacity>
-              );
-            })}
-          </View>
-        </TouchableOpacity>
-      </Modal>
+              </View>
 
-      {/* Date Picker Modal for Sibling DOB */}
-      <CalendarDatePickerModal
-        visible={showSiblingDatePicker}
-        title="Select Date of Birth"
-        currentDateStr={siblingForm.dob}
-        onSelectDate={dStr => {
-          const parts = dStr.split('-');
-          if (parts.length === 3) {
-            setSiblingForm(prev => ({ ...prev, dob: `${parts[2]}-${parts[1]}-${parts[0]}` }));
-          } else {
-            setSiblingForm(prev => ({ ...prev, dob: dStr }));
-          }
-          setShowSiblingDatePicker(false);
-        }}
-        onClose={() => setShowSiblingDatePicker(false)}
-      />
-    </View>
+              {(['This Week', 'This Month', 'This Term', 'All Time'] as const).map((opt) => {
+                const isSelected = attTimeFilter === opt;
+                return (
+                  <TouchableOpacity
+                    key={opt}
+                    style={[
+                      styles.attDropdownOptionRow,
+                      isSelected && styles.attDropdownOptionRowSelected,
+                    ]}
+                    onPress={() => {
+                      setAttTimeFilter(opt);
+                      setShowAttDropdown(false);
+                    }}
+                    activeOpacity={0.75}>
+                    <Text
+                      style={[
+                        styles.attDropdownOptionText,
+                        isSelected && styles.attDropdownOptionTextSelected,
+                      ]}>
+                      {opt}
+                    </Text>
+                    {isSelected && (
+                      <IconComp name="checkmark-outline" size={18} color="#B07FA8" />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* =========================================================================
+          FEE CATEGORY DROPDOWN MODAL (All categories, Book Fee, Hostel, Transport, Term I-III)
+         ========================================================================= */}
+        <Modal
+          visible={showFeeCategoryDropdown}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowFeeCategoryDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowFeeCategoryDropdown(false)}>
+            <View
+              style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}
+              onStartShouldSetResponder={() => true}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                  Fee Category
+                </Text>
+                <TouchableOpacity onPress={() => setShowFeeCategoryDropdown(false)}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
+                {feeCategoryOptions.map(opt => {
+                  const isSelected = feeCategoryFilter === opt;
+                  return (
+                    <TouchableOpacity
+                      key={opt}
+                      style={[
+                        styles.attDropdownOptionRow,
+                        isSelected && styles.attDropdownOptionRowSelected,
+                      ]}
+                      onPress={() => {
+                        setFeeCategoryFilter(opt);
+                        setShowFeeCategoryDropdown(false);
+                      }}
+                      activeOpacity={0.75}>
+                      <Text
+                        style={[
+                          styles.attDropdownOptionText,
+                          isSelected && styles.attDropdownOptionTextSelected,
+                        ]}>
+                        {opt}
+                      </Text>
+                      {isSelected && (
+                        <IconComp name="checkmark-outline" size={18} color="#B07FA8" />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Date Picker Modal for Sibling DOB */}
+        <CalendarDatePickerModal
+          visible={showSiblingDatePicker}
+          title="Select Date of Birth"
+          currentDateStr={siblingForm.dob}
+          onSelectDate={dStr => {
+            const parts = dStr.split('-');
+            if (parts.length === 3) {
+              setSiblingForm(prev => ({ ...prev, dob: `${parts[2]}-${parts[1]}-${parts[0]}` }));
+            } else {
+              setSiblingForm(prev => ({ ...prev, dob: dStr }));
+            }
+            setShowSiblingDatePicker(false);
+          }}
+          onClose={() => setShowSiblingDatePicker(false)}
+        />
+
+        {/* Full-screen Image Preview + Download Modal (1:1 Web Lightbox Parity) */}
+        <MediaImagePreviewModal
+          visible={Boolean(previewMediaModal && previewMediaModal.type === 'image')}
+          url={previewMediaModal?.url}
+          title={previewMediaModal?.title}
+          onClose={() => setPreviewMediaModal(null)}
+          showToast={showToast}
+        />
+      </SafeAreaView>
+    </StudentThemeContext.Provider>
   );
 };
 
 // =========================================================================
 // STYLES (MATCHING TEACHER PORTAL DESIGN LANGUAGE & #B07FA8 THEME)
 // =========================================================================
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  tabScrollContentWithFloatingNav: {
-    padding: 16,
-    paddingBottom: 100, // Extra space so floating nav never blocks content
-  },
-
-  // Top Header Bar (Matching Admin / Teacher Portal Dimensions & Spacing Exactly)
-  topHeaderBar: {
-    height: 64,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  headerLogoBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-  schoolBrandDetails: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  headerBrandTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.2,
-  },
-  schoolSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 2,
-  },
-  officialBadgeInline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  officialBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  dotSeparator: {
-    fontSize: 11,
-    color: '#94A3B8',
-    marginHorizontal: 6,
-  },
-  headerBrandSub: {
-    fontSize: 11,
-    fontWeight: '500',
-    color: '#64748B',
-  },
-  headerRightProfile: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  avatarPill: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  avatarPillText: {
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  logoutCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#F1F5F9',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  // =========================================================================
-  // STUDENT OVERVIEW (SCREENSHOTS 2 & 3) STYLES
-  // =========================================================================
-
-  // 1. Viewing Card & Dropdown (Screenshots 2 & 3)
-  viewingCardWrapper: {
-    backgroundColor: '#FAF5FF',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#F3E8FF',
-    padding: 14,
-    marginBottom: 16,
-  },
-  viewingCardTouchable: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  viewingCardHeaderLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#B07FA8',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-  },
-  viewingCardChildName: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#1E1B4B',
-    marginTop: 2,
-  },
-  viewingDropdownPopup: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#E9D5FF',
-  },
-  childDropdownItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    gap: 10,
-  },
-  childDropdownItemActive: {
-    backgroundColor: '#F3E8FF',
-  },
-  childDropdownAvatar: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#faedf7',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  childDropdownAvatarText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  childDropdownName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#1E1B4B',
-    flex: 1,
-  },
-  childDropdownDivider: {
-    height: 1,
-    backgroundColor: '#E9D5FF',
-    marginVertical: 6,
-  },
-  linkAnotherChildBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    gap: 6,
-  },
-  linkAnotherChildBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-
-  // 2. Dark Hero Student Banner Card (Screenshot 2)
-  darkHeroBannerCard: {
-    backgroundColor: '#1E293B',
-    borderRadius: 18,
-    padding: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 16,
-  },
-  darkHeroAvatarCircle: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    backgroundColor: '#faedf7',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  darkHeroAvatarText: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#1E293B',
-  },
-  darkHeroStudentName: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  darkHeroSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginTop: 4,
-  },
-  darkHeroClassText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#94A3B8',
-  },
-  darkHeroBullet: {
-    fontSize: 12,
-    color: '#64748B',
-  },
-  darkHeroIdText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#94A3B8',
-  },
-
-  // 3. Overview Cards (Attendance & Recent Assessments)
-  overviewSectionCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 16,
-    marginBottom: 16,
-  },
-  overviewSectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 12,
-  },
-  overviewSectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-
-  // Attendance Summary specifics
-  attendanceDonutWrapper: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-  },
-  attendanceDonutRing: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
-    borderWidth: 6,
-    borderColor: '#E2E8F0',
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-  },
-  attendanceDonutText: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#0F172A',
-  },
-  attSummaryTripleRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 14,
-  },
-  attSummaryBox: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 12,
-    paddingVertical: 8,
-    alignItems: 'center',
-  },
-  attSummaryBoxNumber: {
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  attSummaryBoxLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    marginTop: 2,
-    letterSpacing: 0.5,
-  },
-  attSummaryStatusBanner: {
-    backgroundColor: '#F8FAFC',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 10,
-    marginTop: 12,
-    alignItems: 'center',
-  },
-  attSummaryStatusBannerText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#64748B',
-    letterSpacing: 0.5,
-  },
-
-  // Recent Assessments specifics
-  assessmentsEmptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 20,
-  },
-  assessmentsEmptyIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#F8FAFC',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  assessmentsEmptyTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginTop: 10,
-  },
-  assessmentsEmptySub: {
-    fontSize: 12,
-    color: '#64748B',
-    textAlign: 'center',
-    marginTop: 4,
-    paddingHorizontal: 16,
-    lineHeight: 17,
-  },
-  assessmentRowItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-  assessmentRowTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  assessmentRowDate: {
-    fontSize: 11,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  assessmentGradePill: {
-    backgroundColor: '#F3E8FF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  assessmentGradePillText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-
-  // =========================================================================
-  // LINK ANOTHER CHILD MODAL (SCREENSHOTS 4 & 5) STYLES
-  // =========================================================================
-  linkModalHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  linkModalTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  linkErrorBannerBox: {
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FCA5A5',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 16,
-  },
-  linkErrorBannerText: {
-    color: '#DC2626',
-    fontSize: 12.5,
-    fontWeight: '500',
-    lineHeight: 18,
-  },
-  linkFieldLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  linkFieldInput: {
-    height: 44,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingHorizontal: 14,
-    fontSize: 13,
-    color: '#0F172A',
-    backgroundColor: '#FFFFFF',
-  },
-  linkDobInputRow: {
-    height: 44,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-  },
-  linkDobTextInput: {
-    flex: 1,
-    fontSize: 13,
-    color: '#0F172A',
-    padding: 0,
-  },
-  linkDobCalendarIconBtn: {
-    padding: 4,
-  },
-  linkModalButtonsRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 22,
-  },
-  linkCancelBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-  },
-  linkCancelBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  linkSubmitBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 10,
-    backgroundColor: '#9D6381',
-  },
-  linkSubmitBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-
-  // Student Summary Card (Dashboard)
-  studentSummaryCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  studentAvatarCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#faedf7',
-    borderWidth: 2,
-    borderColor: '#eec9db',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  studentAvatarText: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#B07FA8',
-  },
-  studentCardName: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  activeStatusPill: {
-    backgroundColor: '#DCFCE7',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  activeStatusText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#15803D',
-  },
-  studentCardSub: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  studentCardAdmNo: {
-    fontSize: 11,
-    color: '#94A3B8',
-    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
-    marginTop: 2,
-  },
-  multiChildSelectorRow: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-  },
-  multiChildLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#64748B',
-    marginBottom: 6,
-  },
-  childPillBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  childPillBtnActive: {
-    backgroundColor: '#faedf7',
-    borderColor: '#B07FA8',
-  },
-  childPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  childPillTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-
-  // Card Containers
-  cardContainer: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  cardTitle: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  iconCircleSmall: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  percentageBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  percentageBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-
-  // Triple Metrics
-  metricsTripleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingTop: 4,
-  },
-  metricColumn: {
-    alignItems: 'center',
-    flex: 1,
-  },
-  metricDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: '#E2E8F0',
-  },
-  metricValNumber: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#059669',
-  },
-  metricValLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-    marginTop: 2,
-  },
-
-  // Homework Mini & Regular
-  homeworkMiniItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    padding: 10,
-  },
-  hwMiniTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  hwMiniSub: {
-    fontSize: 10,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  hwMiniStatusPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  hwMiniStatusText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  emptyCardSubBox: {
-    paddingVertical: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexDirection: 'row',
-    gap: 8,
-  },
-  emptyCardSubText: {
-    fontSize: 12,
-    color: '#64748B',
-    fontWeight: '600',
-  },
-
-  // Floating Bottom Navigation (EXACTLY 5 TABS)
-  floatingNavWrapper: {
-    position: 'absolute',
-    bottom: 16,
-    left: 16,
-    right: 16,
-  },
-  floatingNavPillContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 30,
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 8,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  floatingTabItemBtn: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  floatingTabItemBtnActive: {
-    backgroundColor: '#faedf7',
-  },
-  floatingTabLabelText: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: '#64748B',
-    marginTop: 2,
-  },
-  floatingTabLabelTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-
-  // Attendance Metrics 4-tile
-  attendanceMetricsContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 12,
-  },
-  attMetricTile: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    elevation: 1,
-  },
-  attMetricTileVal: {
-    fontSize: 18,
-    fontWeight: '900',
-  },
-  attMetricTileLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-    marginTop: 2,
-  },
-
-  // Date Filter Box
-  filterCardContainer: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-  },
-  calendarPickerTriggerBox: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  clearFilterBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: '#faedf7',
-    borderRadius: 10,
-  },
-
-  // Attendance Log Item
-  attendanceLogItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 8,
-  },
-  attStatusIconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  attLogDate: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  attLogClass: {
-    fontSize: 11,
-    color: '#64748B',
-    marginTop: 1,
-  },
-  attStatusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  attStatusBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-
-  // Homework Cards
-  homeworkCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  subjectTagBox: {
-    backgroundColor: '#faedf7',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  subjectTagText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  homeworkTitleText: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  homeworkDescText: {
-    fontSize: 12,
-    color: '#475569',
-    marginTop: 6,
-    lineHeight: 18,
-  },
-  homeworkMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-  },
-  hwDateLabel: {
-    fontSize: 11,
-    color: '#64748B',
-  },
-  hwStatusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  hwStatusPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  hwActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: '#B07FA8',
-    borderRadius: 10,
-    paddingVertical: 8,
-    marginTop: 12,
-  },
-  hwActionBtnUndo: {
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-  },
-  hwActionBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-
-  // Filter Chips & Search
-  filterChipBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    backgroundColor: '#F1F5F9',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  filterChipBtnActive: {
-    backgroundColor: '#faedf7',
-    borderColor: '#B07FA8',
-  },
-  filterChipText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  filterChipTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-
-  // Empty State Card
-  emptyStateCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 32,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginTop: 6,
-  },
-  emptyStateTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#334155',
-    marginTop: 8,
-  },
-  emptyStateSub: {
-    fontSize: 12,
-    color: '#94A3B8',
-    textAlign: 'center',
-    marginTop: 4,
-  },
-
-  // Chat / Messages
-  chatRoomCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-  },
-  chatRoomHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    backgroundColor: '#F8FAFC',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  chatMessagesStream: {
-    padding: 14,
-    minHeight: 280,
-  },
-  chatBubbleRow: {
-    flexDirection: 'row',
-    marginBottom: 10,
-  },
-  chatBubble: {
-    maxWidth: '80%',
-    borderRadius: 16,
-    padding: 12,
-  },
-  chatBubbleMe: {
-    backgroundColor: '#B07FA8',
-    borderBottomRightRadius: 4,
-  },
-  chatBubbleTeacher: {
-    backgroundColor: '#F1F5F9',
-    borderBottomLeftRadius: 4,
-  },
-  chatBubbleAuthor: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#64748B',
-    marginBottom: 2,
-  },
-  chatBubbleText: {
-    fontSize: 13,
-    color: '#0F172A',
-    lineHeight: 18,
-  },
-  chatBubbleTime: {
-    fontSize: 9,
-    color: '#94A3B8',
-    alignSelf: 'flex-end',
-    marginTop: 4,
-  },
-  chatComposerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-    gap: 8,
-  },
-  chatComposerInput: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    fontSize: 13,
-    color: '#0F172A',
-  },
-  chatSendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#B07FA8',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  // All Modules Screen & Standardized Admin Styles
-  screenHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  screenTitleText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  allModulesGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 16,
-  },
-  allModuleGridCard: {
-    width: '48%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  allModuleIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  allModuleNameText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  allModuleDescText: {
-    fontSize: 10,
-    color: '#64748B',
-    marginTop: 3,
-    lineHeight: 14,
-  },
-
-  // Module Hero Header Card (Matching Admin Parity Exactly)
-  moduleHeroHeaderCard: {
-    backgroundColor: '#b07fa8',
-    borderRadius: 12,
-    paddingVertical: 16,
-    paddingHorizontal: 18,
-    marginBottom: 16,
-  },
-  headerCardTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  headerCardTitleWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    minWidth: 160,
-  },
-  headerCardIcon: {
-    marginRight: 8,
-  },
-  moduleHeroTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    flexShrink: 1,
-  },
-  moduleHeroSub: {
-    fontSize: 13,
-    color: 'rgba(255, 255, 255, 0.85)',
-    marginTop: 9,
-    lineHeight: 18,
-  },
-  headerCardBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.4)',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  headerCardBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  headerCardPrimaryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  headerCardPrimaryBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#B07FA8',
-  },
-
-  // Module Search Bar (Matching Admin Exactly)
-  searchFilterBoxContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  searchInputWrapper: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    height: 44,
-  },
-  searchTextInput: {
-    flex: 1,
-    fontSize: 13,
-    color: '#0F172A',
-    paddingVertical: 0,
-  },
-
-  // 2-Column Module Grid (Matching Admin Exactly)
-  modulesGridContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 16,
-  },
-  moduleGridCard: {
-    width: '48%',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  moduleCardTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  moduleIconBoxCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  moduleGridTitleText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-
-  // Empty Module Card State
-  emptyModuleCardContainer: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 24,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginVertical: 12,
-  },
-
-  // Pagination (Matching Admin Exactly)
-  paginationWrapper: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 14,
-    paddingVertical: 8,
-  },
-  paginationInfoText: {
-    fontSize: 12,
-    color: '#64748B',
-  },
-  paginationBoldText: {
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  paginationControlsRightRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  arrowIconButton: {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  arrowIconButtonDisabled: {
-    backgroundColor: '#F1F5F9',
-    borderColor: '#E2E8F0',
-  },
-  pageSquarePill: {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#FFFFFF',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  pageSquarePillActive: {
-    backgroundColor: '#B07FA8',
-    borderColor: '#B07FA8',
-  },
-  pageSquareText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  pageSquareTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '800',
-  },
-  paginationEllipsisText: {
-    fontSize: 12,
-    color: '#94A3B8',
-    marginHorizontal: 2,
-  },
-
-  // Sub-module Navigation Bar
-  subModuleNavHeader: {
-    height: 50,
-    backgroundColor: '#FFFFFF',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    gap: 10,
-  },
-  subModuleBackBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#F1F5F9',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  subModuleNavTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-
-  // Child Detail Cards
-  childDetailCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  childInfoGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    marginTop: 14,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-    gap: 12,
-  },
-  childInfoItem: {
-    width: '45%',
-  },
-  childInfoLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#94A3B8',
-    textTransform: 'uppercase',
-  },
-  childInfoVal: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginTop: 2,
-  },
-
-  // Calendar Module Nav & Grid
-  calendarNavHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    padding: 12,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-  },
-  calendarNavBtn: {
-    padding: 6,
-    borderRadius: 8,
-    backgroundColor: '#F8FAFC',
-  },
-  calendarTodayBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#faedf7',
-    borderWidth: 1,
-    borderColor: '#B07FA8',
-  },
-  calendarGridBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-  },
-
-  // Primary Action Button
-  primaryActionBtn: {
-    backgroundColor: '#B07FA8',
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    shadowColor: '#B07FA8',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  primaryActionBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#FFFFFF',
-  },
-
-  // Modals & Inputs
-  modalOverlayDark: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  modalCardContainer: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    width: '100%',
-    maxWidth: 440,
-    padding: 22,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.25,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  inputLabelText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  formTextInput: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    color: '#0F172A',
-    marginBottom: 10,
-  },
-
-  // Toast
-  toastBannerBox: {
-    position: 'absolute',
-    top: 60,
-    left: 20,
-    right: 20,
-    backgroundColor: '#0F172A',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    zIndex: 9999,
-    elevation: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-  },
-  toastBannerText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-
-  // =========================================================================
-  // MY CHILDREN MODULE STYLES (Screenshots 1 - 5)
-  // =========================================================================
-  myChildrenHeaderSection: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    flexWrap: 'wrap',
-    gap: 12,
-    marginBottom: 18,
-  },
-  myChildrenTitleText: {
-    fontSize: 22,
-    fontWeight: '900',
-    color: '#0F172A',
-    letterSpacing: -0.5,
-  },
-  childCountPillBadge: {
-    backgroundColor: '#F3E8FF',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E9D5FF',
-  },
-  childCountPillText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  myChildrenSubtitleText: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 4,
-    lineHeight: 18,
-  },
-  linkAddChildMainBtn: {
-    backgroundColor: '#B07FA8',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    shadowColor: '#B07FA8',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  linkAddChildMainBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-
-  // Summary KPI Row (Web Responsive Layout)
-  myChildrenKpiGrid: {
-    gap: 10,
-    marginBottom: 24,
-  },
-  myChildrenKpiRowTop: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  myChildrenKpiCardHalf: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
-  },
-  myChildrenKpiCard: {
-    flex: 1,
-    minWidth: 140,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 3,
-    elevation: 1,
-  },
-  myChildrenKpiIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  myChildrenKpiLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#94A3B8',
-    letterSpacing: 0.5,
-  },
-  myChildrenKpiValue: {
-    fontSize: 20,
-    fontWeight: '900',
-    color: '#0F172A',
-    marginTop: 2,
-  },
-  myChildrenKpiViewingCard: {
-    width: '100%',
-    backgroundColor: '#B07FA8',
-    borderRadius: 16,
-    padding: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    shadowColor: '#B07FA8',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  myChildrenViewingIconCircle: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  myChildrenViewingLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: 'rgba(255, 255, 255, 0.8)',
-    letterSpacing: 0.5,
-  },
-  myChildrenViewingValue: {
-    fontSize: 15,
-    fontWeight: '900',
-    color: '#FFFFFF',
-    marginTop: 2,
-  },
-
-  // Sections
-  myChildrenSectionTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  myChildrenSectionSub: {
-    fontSize: 12,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  myChildrenEmptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 24,
-    alignItems: 'center',
-  },
-
-  // Enrolled Student Cards (Screenshot 1 & 4)
-  enrolledStudentCardBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
-    elevation: 2,
-  },
-  enrolledStudentCardBoxActive: {
-    borderColor: '#B07FA8',
-    borderWidth: 1.5,
-  },
-  enrolledStudentActiveBar: {
-    height: 4,
-    width: '100%',
-    backgroundColor: '#B07FA8',
-  },
-  enrolledStudentAvatarBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: '#B07FA8',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  enrolledStudentAvatarText: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#FFFFFF',
-  },
-  enrolledStudentNameText: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  enrolledStudentClassText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#B07FA8',
-  },
-  unlinkStudentBtnBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  unlinkStudentCircleBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#FEF2F2',
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  // Attendance Module Styles (Web Responsive Conversion)
-  attHeaderSection: {
-    flexDirection: 'column',
-    gap: 12,
-    marginBottom: 16,
-  },
-  attHeaderTitle: {
-    fontSize: 24,
-    fontWeight: '900',
-    color: '#0F172A',
-    letterSpacing: -0.5,
-  },
-  attHeaderSubtitle: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 2,
-  },
-  attDropdownSelectorBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  attDropdownSelectorText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  attKpiRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  attKpiTile: {
-    flex: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  attKpiTileVal: {
-    fontSize: 18,
-    fontWeight: '900',
-    marginBottom: 2,
-  },
-  attKpiTileLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: '#64748B',
-    letterSpacing: 0.5,
-  },
-  attHistorySectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  attDropdownOptionRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    marginBottom: 6,
-    backgroundColor: '#F8FAFC',
-  },
-  attDropdownOptionRowSelected: {
-    backgroundColor: '#F3E8FF',
-  },
-  attDropdownOptionText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  attDropdownOptionTextSelected: {
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  activeChildBadgePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#ECFDF5',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#A7F3D0',
-  },
-  activeChildGreenDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#10B981',
-  },
-  activeChildBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#059669',
-  },
-  makeActiveChildBtn: {
-    backgroundColor: '#F1F5F9',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-  },
-  makeActiveChildBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  admissionNumberBadgePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#F8FAFC',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-  },
-  admissionNumberBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-  enrolledStudentDivider: {
-    height: 1,
-    backgroundColor: '#F1F5F9',
-    marginVertical: 8,
-  },
-  enrolledStudentMetaTable: {
-    gap: 6,
-  },
-  enrolledStudentMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  enrolledStudentMetaLabel: {
-    fontSize: 11,
-    color: '#64748B',
-    fontWeight: '600',
-  },
-  enrolledStudentMetaVal: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#1E293B',
-  },
-  enrolledStudentFooterRow: {
-    flexDirection: 'row',
-    gap: 10,
-    padding: 12,
-    backgroundColor: '#F8FAFC',
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-  },
-  enrolledOverviewBtn: {
-    flex: 1,
-    backgroundColor: '#B07FA8',
-    borderRadius: 12,
-    paddingVertical: 10,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-  },
-  enrolledOverviewBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  enrolledReportCardBtn: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  enrolledReportCardBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-
-  // Other Siblings & Dependents
-  addSiblingTextBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingVertical: 4,
-    paddingHorizontal: 6,
-  },
-  addSiblingTextBtnLabel: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  otherSiblingsEmptyBox: {
-    padding: 18,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderStyle: 'dashed',
-    backgroundColor: '#F8FAFC',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  otherSiblingsEmptyText: {
-    fontSize: 11,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 17,
-  },
-  siblingRecordCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 3,
-    elevation: 1,
-  },
-  siblingAvatarBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    backgroundColor: '#EEF2FF',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  siblingAvatarText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#4F46E5',
-  },
-
-  // Modals for Add or Link a Child (Screenshots 2 & 3)
-  addOrLinkTabsWrapper: {
-    flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
-    borderRadius: 12,
-    padding: 3,
-    marginBottom: 12,
-    gap: 4,
-  },
-  addOrLinkTabBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  addOrLinkTabBtnActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  addOrLinkTabBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-  addOrLinkTabBtnTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-  linkNoticeBannerBox: {
-    backgroundColor: '#FDF4FF',
-    borderWidth: 1,
-    borderColor: '#F5D0FE',
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 14,
-  },
-  linkNoticeBannerText: {
-    fontSize: 12,
-    color: '#86198F',
-    lineHeight: 18,
-  },
-  modalFieldLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#475569',
-    letterSpacing: 0.5,
-    marginBottom: 6,
-  },
-  modalFieldTextInput: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    color: '#0F172A',
-  },
-  modalDobInputBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-  },
-  modalDobTextInput: {
-    flex: 1,
-    fontSize: 13,
-    color: '#0F172A',
-    paddingVertical: 6,
-  },
-  modalActionButtonsRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 20,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#F1F5F9',
-  },
-  modalCancelBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-  },
-  modalCancelBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  modalVerifyLinkBtn: {
-    backgroundColor: '#B07FA8',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  modalVerifyLinkBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  smallChipSelectBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#F8FAFC',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  smallChipSelectBtnActive: {
-    borderColor: '#B07FA8',
-    backgroundColor: '#F3E8FF',
-  },
-  smallChipSelectBtnText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  smallChipSelectBtnTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-  modalAddSiblingBtn: {
-    backgroundColor: '#0F172A',
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  modalAddSiblingBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-
-  // Unlink Modal (Screenshot 5)
-  unlinkModalCircleIconBox: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: '#FEE2E2',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  unlinkModalTitleText: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginBottom: 6,
-  },
-  unlinkModalMessageText: {
-    fontSize: 12,
-    color: '#64748B',
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  unlinkModalCancelBtn: {
-    flex: 1,
-    backgroundColor: '#F1F5F9',
-    borderRadius: 12,
-    paddingVertical: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  unlinkModalCancelBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#475569',
-  },
-  unlinkModalConfirmBtn: {
-    flex: 1,
-    backgroundColor: '#DC2626',
-    borderRadius: 12,
-    paddingVertical: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  unlinkModalConfirmBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-
-  // Web-Converted Page Styles (Screenshots 1-5)
-  webPageHeaderBox: {
-    marginBottom: 20,
-  },
-  webPageHeaderTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.3,
-  },
-  webPageHeaderSubtitle: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 4,
-    lineHeight: 18,
-  },
-  webSelectDropdownTrigger: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
-  },
-  webSelectDropdownTriggerText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#334155',
-  },
-  webAttendanceCardSection: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginTop: 20,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-  },
-  webEmptyStateCard: {
-    paddingVertical: 56,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  webEmptyStateTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginTop: 14,
-  },
-  webEmptyStateSub: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-
-  // Performance Module (Screenshot 1)
-  perfCardsCol: {
-    gap: 12,
-    marginBottom: 20,
-  },
-  perfStatusCard: {
-    backgroundColor: '#B07FA8',
-    borderRadius: 24,
-    padding: 20,
-    shadowColor: '#B07FA8',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  perfStatusLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#E9D5FF',
-    marginBottom: 8,
-  },
-  perfStatusBadge: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderRadius: 12,
-    alignSelf: 'flex-start',
-  },
-  perfStatusBadgeText: {
-    fontSize: 13,
-    fontWeight: '900',
-    color: '#1D4ED8',
-    letterSpacing: 1.5,
-  },
-  perfMetricCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  perfAwardIconBox: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    backgroundColor: '#F0FDF4',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  perfMetricLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-  perfMetricVal: {
-    fontSize: 28,
-    fontWeight: '900',
-    color: '#0F172A',
-  },
-  webContentContainerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-    marginBottom: 20,
-  },
-  webContentHeaderBar: {
-    backgroundColor: '#F8FAFC',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  webContentHeaderTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  assessmentListItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-
-  // PTM Module (Screenshot 2)
-  ptmEmptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 36,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  ptmCardBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  ptmStatusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  ptmStatusBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-
-  // Noticeboard Module (Screenshot 3)
-  webNoticeTabsRow: {
-    flexDirection: 'row',
-    gap: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    marginBottom: 16,
-  },
-  webNoticeTabBtn: {
-    paddingBottom: 10,
-    paddingHorizontal: 4,
-  },
-  webNoticeTabBtnActive: {
-    borderBottomWidth: 2.5,
-    borderBottomColor: '#B07FA8',
-  },
-  webNoticeTabBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#64748B',
-  },
-  webNoticeTabBtnTextActive: {
-    color: '#B07FA8',
-    fontWeight: '800',
-  },
-  noticeEmptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 48,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  noticeItemCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 18,
-    marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-
-  // Academic Calendar Module (Screenshot 4)
-  calendarContainerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-    marginBottom: 20,
-  },
-  calendarToolbarRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 14,
-  },
-  calNavArrowBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F8FAFC',
-  },
-  calLegendChipText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#64748B',
-    letterSpacing: 0.5,
-  },
-  calTodayButton: {
-    backgroundColor: '#FDF4FF',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 8,
-  },
-  calTodayButtonText: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#B07FA8',
-  },
-  calGridTable: {
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 14,
-    overflow: 'hidden',
-  },
-  calWeekHeaderRow: {
-    flexDirection: 'row',
-    backgroundColor: '#F8FAFC',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  calCellHeader: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: 'center',
-    borderRightWidth: 1,
-    borderRightColor: '#E2E8F0',
-  },
-  calDayLabelText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#475569',
-  },
-  calWeekRow: {
-    flexDirection: 'row',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-  },
-  calDayCell: {
-    flex: 1,
-    minHeight: 48,
-    padding: 3,
-    borderRightWidth: 1,
-    borderRightColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-  },
-  calCellDayNumber: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 2,
-  },
-  sundayHolidayPill: {
-    backgroundColor: '#EF4444',
-    borderRadius: 4,
-    paddingHorizontal: 3,
-    paddingVertical: 1,
-    width: '100%',
-    alignItems: 'center',
-  },
-  sundayHolidayPillText: {
-    fontSize: 7,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  calEventPill: {
-    borderRadius: 4,
-    paddingHorizontal: 3,
-    paddingVertical: 1,
-    width: '100%',
-    alignItems: 'center',
-    marginTop: 2,
-  },
-  calEventPillText: {
-    fontSize: 7,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-
-  // Canteen Module Styles (Screenshot 1)
-  canteenMealCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  canteenMealIconBox: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  canteenMealTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginBottom: 4,
-  },
-  canteenMealDesc: {
-    fontSize: 13,
-    color: '#64748B',
-    lineHeight: 18,
-    marginBottom: 16,
-  },
-  canteenRequestedBadge: {
-    width: '100%',
-    paddingVertical: 12,
-    backgroundColor: '#F0FDF4',
-    borderWidth: 1,
-    borderColor: '#BBF7D0',
-    borderRadius: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  canteenRequestedBadgeText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#15803D',
-  },
-  canteenRequestBtn: {
-    width: '100%',
-    paddingVertical: 13,
-    backgroundColor: '#0F172A',
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  canteenRequestBtnText: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
-  canteenHistoryCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-    marginBottom: 20,
-  },
-  canteenTableHeaderRow: {
-    flexDirection: 'row',
-    backgroundColor: '#F8FAFC',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-  },
-  canteenTableHeaderText: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#64748B',
-    letterSpacing: 0.5,
-  },
-  canteenTableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-  },
-  canteenCellDateText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#0F172A',
-  },
-  canteenCellMealText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#475569',
-  },
-  canteenStatusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  canteenStatusBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-
-  // Homework Module Styles (Screenshot 2)
-  webHomeworkEmptyCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 48,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  webHomeworkEmptyTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginTop: 14,
-  },
-  webHomeworkEmptySubtitle: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 4,
-    textAlign: 'center',
-  },
-
-  // Report Card Module Styles (Screenshot 3)
-  reportCardAwardIconBox: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: '#FAF5FF',
-    borderWidth: 1,
-    borderColor: '#F3E8FF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  reportCardEmptyBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingVertical: 48,
-    paddingHorizontal: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  reportCardEmptyTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: '#0F172A',
-    marginTop: 14,
-  },
-  reportCardEmptySub: {
-    fontSize: 13,
-    color: '#64748B',
-    marginTop: 6,
-    textAlign: 'center',
-    lineHeight: 18,
-    maxWidth: 280,
-  },
-
-  // Fees Module Styles (Screenshot 4)
-  feeStatCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-    position: 'relative',
-  },
-  feeStatAccentLine: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: 4,
-    height: '100%',
-  },
-  feeStatContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 14,
-    paddingLeft: 18,
-  },
-  feeStatIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  feeStatLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    color: '#94A3B8',
-    letterSpacing: 0.5,
-  },
-  feeStatValue: {
-    fontSize: 18,
-    fontWeight: '900',
-    color: '#0F172A',
-    marginTop: 2,
-  },
-  invoiceLogContainerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.03,
-    shadowRadius: 4,
-    elevation: 1,
-    marginBottom: 20,
-  },
-  invoiceLogHeaderBar: {
-    backgroundColor: '#FAFAFA',
-    borderBottomWidth: 1,
-    borderBottomColor: '#F1F5F9',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-  },
-  invoiceLogHeaderTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  invoiceLogEmptyBox: {
-    paddingVertical: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  invoiceLogEmptyText: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: '#94A3B8',
-    marginTop: 10,
-  },
-});
+const baseStyles: any = { feeAlertBannerCard: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A', borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 16, elevation: 2, shadowColor: '#D97706', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .08, shadowRadius: 6 }, feeAlertBannerCardOverdue: { backgroundColor: '#FEF2F2', borderColor: '#FECACA', shadowColor: '#DC2626' }, feeAlertBannerCardDark: { backgroundColor: '#1E1B13', borderColor: '#78350F' }, feeAlertBannerCardOverdueDark: { backgroundColor: '#271418', borderColor: '#7F1D1D' }, feeAlertTopContentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 }, feeAlertIconSquare: { width: 42, height: 42, borderRadius: 14, backgroundColor: '#F59E0B', justifyContent: 'center', alignItems: 'center', elevation: 2 }, feeAlertIconSquareOverdue: { backgroundColor: '#EF4444' }, feeAlertBadgePill: { backgroundColor: '#FDE68A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 }, feeAlertBadgePillOverdue: { backgroundColor: '#FECACA' }, feeAlertBadgeText: { fontSize: 10, fontWeight: '900', color: '#78350F', letterSpacing: .5 }, feeAlertBadgeTextOverdue: { color: '#7F1D1D' }, feeOverdueCountPill: { backgroundColor: 'rgba(239, 68, 68, 0.15)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(239, 68, 68, 0.3)' }, feeOverdueCountPillText: { fontSize: 10, fontWeight: '800', color: '#DC2626' }, feeAlertAmountTitle: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginBottom: 4 }, feeAlertDescription: { fontSize: 12, color: '#475569', lineHeight: 18 }, feeAlertActionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#D97706', borderRadius: 14, paddingVertical: 10, paddingHorizontal: 16, marginTop: 14, elevation: 2 }, feeAlertActionBtnOverdue: { backgroundColor: '#DC2626' }, feeAlertActionBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' }, aiAssistantCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#E2E8F0', elevation: 2, shadowColor: '#64748B', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .05, shadowRadius: 6 }, aiAssistantCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B', shadowColor: '#000' }, aiAssistantTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }, aiBadgePill: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FAEDF7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 }, aiBadgePillDark: { backgroundColor: 'rgba(176, 127, 168, 0.2)' }, aiBadgeText: { fontSize: 10, fontWeight: '800', color: '#8C5E85', letterSpacing: .5 }, aiBadgeTextDark: { color: '#D8B4D2' }, aiStaffBadgePill: { backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, borderWidth: 1, borderColor: '#E2E8F0' }, aiStaffBadgePillDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, aiStaffBadgeText: { fontSize: 10, fontWeight: '700', color: '#475569' }, aiStaffBadgeTextDark: { color: '#94A3B8' }, aiModelTagText: { fontSize: 11, color: '#64748B', fontWeight: '600' }, aiModelTagTextDark: { color: '#94A3B8' }, aiRefreshBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0' }, aiRefreshBtnDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, aiRefreshBtnText: { fontSize: 11, color: '#475569', fontWeight: '600' }, aiRefreshBtnTextDark: { color: '#CBD5E1' }, aiGreetingTitle: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginBottom: 2 }, aiFocusSubtitle: { fontSize: 12, fontWeight: '600', color: '#64748B', marginBottom: 12 }, aiFocusCardsRow: { gap: 8, marginBottom: 14 }, aiFocusCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderRadius: 12, padding: 10, borderWidth: 1, borderColor: '#F1F5F9', gap: 10 }, aiFocusCardDark: { backgroundColor: '#131B2E', borderColor: '#1E293B' }, aiFocusCheckCircle: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#FAEDF7', justifyContent: 'center', alignItems: 'center' }, aiFocusCardText: { flex: 1, fontSize: 12, color: '#334155', lineHeight: 17, fontWeight: '500' }, aiSuggestedStepsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, aiSuggestedLabel: { fontSize: 12, fontWeight: '700', color: '#334155' }, aiActionPrimaryBtn: { backgroundColor: '#B07FA8', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 }, aiActionPrimaryBtnText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' }, headerIconCircleBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center' }, headerIconCircleBtnDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, logoutCircleBtnDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, topHeaderBarDark: { backgroundColor: '#0B0F19', borderBottomColor: '#1E293B' }, headerLogoBadgeDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, viewingCardWrapperDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, viewingCardTouchableDark: { backgroundColor: '#0F172A' }, viewingDropdownPopupDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, childDropdownItemActiveDark: { backgroundColor: 'rgba(176, 127, 168, 0.2)' }, darkHeroBannerCardDark: { backgroundColor: '#0B132B', borderColor: '#1E293B', borderWidth: 1 }, darkHeroIdBadge: { backgroundColor: 'rgba(30, 41, 59, 0.85)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.1)' }, overviewSectionCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, attendanceDonutRingDark: { backgroundColor: '#0B0F19' }, attSummaryWarningBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 12, padding: 10, marginTop: 12 }, attSummaryWarningBannerDark: { backgroundColor: 'rgba(239, 68, 68, 0.15)', borderColor: 'rgba(239, 68, 68, 0.3)' }, attSummaryWarningBannerText: { fontSize: 12, fontWeight: '700', color: '#DC2626', flex: 1 }, assessmentRowItemDark: { backgroundColor: '#131B2E', borderColor: '#1E293B' }, assessmentMarksText: { fontSize: 13, fontWeight: '800', color: '#0F172A' }, quickAccessCard: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 14, marginBottom: 14, borderWidth: 1, borderColor: '#E2E8F0', elevation: 2, shadowColor: '#64748B', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .05, shadowRadius: 4 }, quickAccessCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B', shadowColor: '#000' }, quickAccessTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A', marginBottom: 12 }, quickAccessItemBtn: { flex: 1, alignItems: 'center', paddingVertical: 10, paddingHorizontal: 2, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#F1F5F9' }, quickAccessItemBtnDark: { backgroundColor: '#131B2E', borderColor: '#1E293B' }, quickAccessIconCircle: { width: 38, height: 38, borderRadius: 12, justifyContent: 'center', alignItems: 'center', marginBottom: 6 }, quickAccessItemLabel: { fontSize: 11, fontWeight: '700', color: '#1E293B', textAlign: 'center' }, textWhite: { color: '#F8FAFC' }, textMutedDark: { color: '#94A3B8' }, container: { flex: 1, backgroundColor: '#F8FAFC' }, tabScrollContentWithFloatingNav: { padding: 16, paddingBottom: 110 }, topHeaderBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }, headerLogoBadge: { width: 40, height: 40, borderRadius: 10, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center', marginRight: 10 }, schoolBrandDetails: { flex: 1, justifyContent: 'center' }, headerBrandTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, schoolSubRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }, dotSeparator: { fontSize: 12, color: '#CBD5E1' }, headerBrandSub: { fontSize: 11, color: '#64748B', fontWeight: '600' }, officialBadgeInline: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, borderWidth: 1 }, officialBadgeText: { fontSize: 10, fontWeight: '700' }, headerRightProfile: { flexDirection: 'row', alignItems: 'center', gap: 8 }, logoutCircleBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' }, viewingCardWrapper: { backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 14, zIndex: 20 }, viewingCardTouchable: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14 }, viewingCardHeaderLabel: { fontSize: 10, fontWeight: '800', color: '#64748B', letterSpacing: .6, marginBottom: 2 }, viewingCardChildName: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, viewingDropdownPopup: { borderTopWidth: 1, borderColor: '#E2E8F0', paddingVertical: 6, paddingHorizontal: 10, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 }, chatBubbleRow: { flexDirection: 'row', marginBottom: 8, paddingHorizontal: 4 }, chatBubble: { maxWidth: '82%', borderRadius: 16, padding: 12 }, chatBubbleMe: { backgroundColor: '#B07FA8', borderBottomRightRadius: 4, shadowColor: '#B07FA8', shadowOpacity: .15, shadowRadius: 3, elevation: 1 }, chatBubbleTeacher: { backgroundColor: '#FFFFFF', borderBottomLeftRadius: 4, borderWidth: 1, borderColor: '#F1F5F9', shadowColor: '#64748B', shadowOpacity: .06, shadowRadius: 2, elevation: 1 }, chatBubbleAuthor: { fontSize: 10, fontWeight: '700', color: '#64748B', marginBottom: 2 }, chatBubbleText: { fontSize: 13, color: '#0F172A', lineHeight: 18 }, chatBubbleTime: { fontSize: 10, color: '#94A3B8', marginTop: 4 }, chatBubbleTimeMe: { color: 'rgba(255, 255, 255, 0.75)' }, chatBubbleTimeTeacher: { color: '#94A3B8' }, chatCheckmarksMe: { fontSize: 10, fontWeight: '800', color: 'rgba(255, 255, 255, 0.85)' }, chatComposerRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9', backgroundColor: '#FFFFFF', gap: 8 }, chatComposerInput: { flex: 1, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8, fontSize: 13, color: '#0F172A' }, chatSendBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#B07FA8', justifyContent: 'center', alignItems: 'center' }, chatMicBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#F1F5F9', justifyContent: 'center', alignItems: 'center' }, chatAttachBtn: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' }, chatReplyPreviewBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderLeftWidth: 4, borderLeftColor: '#B07FA8', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, marginHorizontal: 12, marginBottom: 6, gap: 8 }, chatReplyPreviewContent: { flex: 1 }, chatReplyPreviewHeader: { fontSize: 12, fontWeight: '700', color: '#B07FA8' }, chatReplyPreviewSnippet: { fontSize: 12, color: '#64748B', marginTop: 2 }, chatReplyPreviewCloseBtn: { padding: 4 }, chatQuotedReplyBox: { flexDirection: 'row', alignItems: 'center', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, marginBottom: 6, gap: 6 }, chatQuotedReplyBoxMe: { backgroundColor: 'rgba(255, 255, 255, 0.2)' }, chatQuotedReplyBoxTeacher: { backgroundColor: '#F1F5F9' }, chatQuotedReplyBar: { width: 3, height: '100%', minHeight: 24, borderRadius: 2 }, chatQuotedReplyBarMe: { backgroundColor: '#FFFFFF' }, chatQuotedReplyBarTeacher: { backgroundColor: '#B07FA8' }, chatQuotedReplySender: { fontSize: 11, fontWeight: '700' }, chatQuotedReplySenderMe: { color: '#FFFFFF' }, chatQuotedReplySenderTeacher: { color: '#B07FA8' }, chatQuotedReplyText: { fontSize: 12, marginTop: 1 }, chatQuotedReplyTextMe: { color: 'rgba(255, 255, 255, 0.9)' }, chatQuotedReplyTextTeacher: { color: '#64748B' }, voicePlayBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }, voicePlayBtnMe: { backgroundColor: 'rgba(255, 255, 255, 0.25)' }, voicePlayBtnTeacher: { backgroundColor: '#faedf7' }, chatVoiceRecordingBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FEE2E2', borderRadius: 24, paddingHorizontal: 16, paddingVertical: 8, marginHorizontal: 12, marginVertical: 6 }, voiceRecordingDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#EF4444' }, voiceRecordingText: { fontSize: 13, fontWeight: '700', color: '#DC2626' }, voiceStopBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#EF4444', alignItems: 'center', justifyContent: 'center' }, voiceCancelBtn: { paddingHorizontal: 8, paddingVertical: 4 }, voiceCancelText: { fontSize: 12, color: '#64748B', fontWeight: '600' }, chatPendingMediaBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, marginHorizontal: 12, marginBottom: 6 }, chatPendingMediaIconCircle: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#faedf7', alignItems: 'center', justifyContent: 'center' }, chatPendingMediaName: { fontSize: 12, fontWeight: '700', color: '#0F172A' }, chatPendingMediaSub: { fontSize: 10, color: '#64748B' }, chatPendingMediaCloseBtn: { padding: 4 }, chatImageAttachment: { width: 200, height: 130, borderRadius: 12 }, chatDocAttachmentCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 8, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.05)' }, chatDocName: { fontSize: 12, fontWeight: '700' }, chatMsgActionsWrapper: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 6 }, chatMsgActionBtn: { width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOpacity: .04, shadowRadius: 1, elevation: 1 }, msgRosterCard: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 14, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F1F5F9', marginBottom: 8, gap: 12 }, msgRosterCardActive: { backgroundColor: '#faedf7', borderColor: '#B07FA8', borderLeftWidth: 4, borderLeftColor: '#B07FA8' }, msgAvatarCircle: { width: 42, height: 42, borderRadius: 21, justifyContent: 'center', alignItems: 'center' }, msgAvatarText: { fontSize: 15, fontWeight: '800' }, msgUnreadBadgePill: { backgroundColor: '#EF4444', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, minWidth: 20, alignItems: 'center', justifyContent: 'center' }, msgUnreadBadgeText: { fontSize: 10, fontWeight: '900', color: '#FFFFFF' }, dateSeparatorContainer: { alignItems: 'center', marginVertical: 12 }, dateSeparatorPill: { backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingVertical: 4, borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOpacity: .03, shadowRadius: 2, elevation: 1 }, dateSeparatorText: { fontSize: 11, fontWeight: '700', color: '#64748B' }, screenHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }, screenTitleText: { fontSize: 18, fontWeight: '800', color: '#0F172A' }, allModulesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 }, allModuleGridCard: { width: '48%', backgroundColor: '#FFFFFF', borderRadius: 14, padding: 12, borderWidth: 1, borderColor: '#E2E8F0' }, allModuleIconBox: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' }, allModuleNameText: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, allModuleDescText: { fontSize: 10, color: '#64748B', marginTop: 3, lineHeight: 14 }, moduleHeroHeaderCard: { backgroundColor: '#b07fa8', borderRadius: 12, paddingVertical: 16, paddingHorizontal: 18, marginBottom: 16 }, headerCardTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }, headerCardTitleWrapper: { flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 160 }, headerCardIcon: { marginRight: 8 }, moduleHeroTitle: { fontSize: 18, fontWeight: '700', color: '#FFFFFF', flexShrink: 1 }, moduleHeroSub: { fontSize: 13, color: 'rgba(255, 255, 255, 0.85)', marginTop: 9, lineHeight: 18 }, headerCardBadge: { backgroundColor: 'rgba(255, 255, 255, 0.18)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.4)', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 }, headerCardBadgeText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' }, headerCardPrimaryBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }, headerCardPrimaryBtnText: { fontSize: 12, fontWeight: '700', color: '#B07FA8' }, searchFilterBoxContainer: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }, searchInputWrapper: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, height: 44 }, searchTextInput: { flex: 1, fontSize: 13, color: '#0F172A', paddingVertical: 0 }, modulesGridContainer: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 }, moduleGridCard: { width: '48%', backgroundColor: '#FFFFFF', borderRadius: 14, padding: 12, borderWidth: 1, borderColor: '#E2E8F0' }, moduleCardTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }, moduleIconBoxCircle: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center' }, moduleGridTitleText: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, emptyModuleCardContainer: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 24, alignItems: 'center', borderWidth: 1, borderColor: '#E2E8F0', marginVertical: 12 }, paginationWrapper: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingVertical: 8 }, paginationInfoText: { fontSize: 12, color: '#64748B' }, paginationBoldText: { fontWeight: '700', color: '#0F172A' }, paginationControlsRightRow: { flexDirection: 'row', alignItems: 'center', gap: 6 }, arrowIconButton: { width: 28, height: 28, borderRadius: 6, justifyContent: 'center', alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' }, arrowIconButtonDisabled: { backgroundColor: '#F1F5F9', borderColor: '#E2E8F0' }, paginationEllipsisText: { fontSize: 12, color: '#94A3B8', marginHorizontal: 2 }, pageSquarePill: { width: 28, height: 28, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', justifyContent: 'center', alignItems: 'center' }, pageSquarePillActive: { backgroundColor: '#B07FA8', borderColor: '#B07FA8' }, pageSquareText: { fontSize: 12, fontWeight: '700', color: '#334155' }, pageSquareTextActive: { color: '#FFFFFF', fontWeight: '800' }, subModuleNavHeader: { height: 46, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, borderBottomWidth: 1, borderBottomColor: '#F1F5F9', gap: 10 }, subModuleBackBtn: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#FAEDF7', borderWidth: 1, borderColor: '#E5C9E0', justifyContent: 'center', alignItems: 'center' }, subModuleNavTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, modalOverlayDark: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.65)', justifyContent: 'center', alignItems: 'center', padding: 16 }, modalCardContainer: { backgroundColor: '#FFFFFF', borderRadius: 24, width: '100%', maxWidth: 440, padding: 22, shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: .25, shadowRadius: 20, elevation: 10 }, toastBannerBox: { position: 'absolute', top: 60, left: 20, right: 20, backgroundColor: '#0F172A', borderRadius: 12, paddingHorizontal: 16, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8, zIndex: 9999, elevation: 10, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: .2, shadowRadius: 8 }, toastBannerText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' }, inputLabelText: { fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 6 }, formTextInput: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, color: '#0F172A', marginBottom: 10 }, primaryActionBtn: { backgroundColor: '#B07FA8', borderRadius: 12, paddingVertical: 11, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, shadowColor: '#B07FA8', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .2, shadowRadius: 4, elevation: 3 }, primaryActionBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' }, myChildrenHeaderSection: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 18 }, myChildrenTitleText: { fontSize: 22, fontWeight: '900', color: '#0F172A', letterSpacing: -.5 }, childCountPillBadge: { backgroundColor: '#FAEDF7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: '#E5C9E0' }, childCountPillText: { fontSize: 11, fontWeight: '800', color: '#B07FA8' }, myChildrenSubtitleText: { fontSize: 12, color: '#64748B', marginTop: 4, lineHeight: 18 }, linkAddChildMainBtn: { backgroundColor: '#B07FA8', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 6, shadowColor: '#B07FA8', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .25, shadowRadius: 4, elevation: 3 }, linkAddChildMainBtnText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' }, myChildrenKpiGrid: { gap: 10, marginBottom: 24 }, myChildrenKpiRowTop: { flexDirection: 'row', gap: 10 }, myChildrenKpiCardHalf: { flex: 1, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 14, borderWidth: 1, borderColor: '#E2E8F0', flexDirection: 'row', alignItems: 'center', gap: 10, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 3, elevation: 1 }, myChildrenKpiIconBox: { width: 42, height: 42, borderRadius: 12, justifyContent: 'center', alignItems: 'center' }, myChildrenKpiLabel: { fontSize: 10, fontWeight: '800', color: '#94A3B8', letterSpacing: .5 }, myChildrenKpiValue: { fontSize: 20, fontWeight: '900', color: '#0F172A', marginTop: 2 }, myChildrenKpiViewingCard: { width: '100%', backgroundColor: '#B07FA8', borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12, shadowColor: '#B07FA8', shadowOffset: { width: 0, height: 3 }, shadowOpacity: .25, shadowRadius: 6, elevation: 3 }, myChildrenViewingIconCircle: { width: 42, height: 42, borderRadius: 12, backgroundColor: 'rgba(255, 255, 255, 0.2)', justifyContent: 'center', alignItems: 'center' }, myChildrenViewingLabel: { fontSize: 10, fontWeight: '800', color: 'rgba(255, 255, 255, 0.85)', letterSpacing: .5 }, myChildrenViewingValue: { fontSize: 15, fontWeight: '900', color: '#FFFFFF', marginTop: 2 }, myChildrenSectionTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, myChildrenSectionSub: { fontSize: 12, color: '#64748B', marginTop: 2 }, myChildrenEmptyCard: { backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', padding: 24, alignItems: 'center' }, enrolledStudentCardBox: { backgroundColor: '#FFFFFF', borderRadius: 22, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .05, shadowRadius: 5, elevation: 2 }, enrolledStudentCardBoxActive: { borderColor: '#B07FA8', borderWidth: 1.5 }, enrolledStudentActiveBar: { height: 4, width: '100%', backgroundColor: '#B07FA8' }, enrolledStudentAvatarBox: { width: 48, height: 48, borderRadius: 14, backgroundColor: '#B07FA8', justifyContent: 'center', alignItems: 'center' }, enrolledStudentAvatarText: { fontSize: 18, fontWeight: '900', color: '#FFFFFF' }, enrolledStudentNameText: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, enrolledStudentClassText: { fontSize: 12, fontWeight: '700', color: '#B07FA8' }, calTodayButton: { backgroundColor: '#FDF4FF', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 8 }, calTodayButtonDark: { backgroundColor: '#241624' }, calTodayButtonText: { fontSize: 12, fontWeight: '800', color: '#B07FA8' }, calGridTable: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 14, overflow: 'hidden' }, calGridTableDark: { borderColor: '#1E293B' }, calWeekHeaderRow: { flexDirection: 'row', backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }, calWeekHeaderRowDark: { backgroundColor: '#1E293B', borderBottomColor: '#334155' }, calCellHeader: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRightWidth: 1, borderRightColor: '#E2E8F0' }, calCellHeaderDark: { borderRightColor: '#334155' }, calDayLabelText: { fontSize: 10, fontWeight: '800', color: '#475569' }, calWeekRow: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }, calWeekRowDark: { borderBottomColor: '#1E293B' }, calDayCell: { flex: 1, minHeight: 74, paddingHorizontal: 2, paddingVertical: 3, borderRightWidth: 1, borderRightColor: '#E2E8F0', backgroundColor: '#FFFFFF', justifyContent: 'flex-start' }, calDayCellDark: { backgroundColor: '#0F172A', borderRightColor: '#1E293B' }, calCellTopRow: { width: '100%', alignItems: 'flex-end', paddingRight: 3, marginBottom: 2 }, calCellDayNumber: { fontSize: 11, fontWeight: '700', color: '#334155' }, calCellEventsList: { width: '100%', gap: 2 }, calEventPill: { borderRadius: 4, paddingHorizontal: 3, paddingVertical: 1.5, width: '100%', alignItems: 'center', justifyContent: 'center', minHeight: 14 }, calEventPillText: { fontSize: 7.5, fontWeight: '800', color: '#FFFFFF', textAlign: 'center' }, calMultiDayStart: { borderTopRightRadius: 0, borderBottomRightRadius: 0, marginRight: -3 }, calMultiDayMiddle: { borderRadius: 0, marginHorizontal: -3 }, calMultiDayEnd: { borderTopLeftRadius: 0, borderBottomLeftRadius: 0, marginLeft: -3 }, calMoreEventsIndicator: { fontSize: 7, fontWeight: '800', color: '#64748B', textAlign: 'center', marginTop: 1 }, sundayHolidayPill: { backgroundColor: '#EF4444', borderRadius: 4, paddingHorizontal: 3, paddingVertical: 1.5, width: '100%', alignItems: 'center' }, sundayHolidayPillText: { fontSize: 7.5, fontWeight: '800', color: '#FFFFFF' }, calSelectedSection: { marginTop: 18, paddingTop: 16, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, calSelectedSectionDark: { borderTopColor: '#1E293B' }, calSelectedHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }, calSelectedTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A' }, calSelectedBadge: { backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12 }, calSelectedBadgeText: { fontSize: 11, fontWeight: '700', color: '#475569' }, calNoEventsBox: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, backgroundColor: '#F8FAFC', borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', marginTop: 6 }, calNoEventsText: { fontSize: 12, fontWeight: '600', color: '#64748B' }, calDetailCard: { backgroundColor: '#FFFFFF', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 3, elevation: 1 }, calDetailCardDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, calDetailTypeTag: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1 }, calDetailTypeDot: { width: 6, height: 6, borderRadius: 3 }, calDetailTypeText: { fontSize: 10, fontWeight: '800', letterSpacing: .4 }, calDetailDateRange: { fontSize: 11, fontWeight: '600', color: '#64748B' }, calDetailTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A' }, calDetailDesc: { fontSize: 12, color: '#64748B', marginTop: 4, lineHeight: 16 }, canteenMealCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', padding: 20, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1 }, canteenMealIconBox: { width: 52, height: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginBottom: 14 }, canteenMealTitle: { fontSize: 20, fontWeight: '800', color: '#0F172A', marginBottom: 4 }, canteenMealDesc: { fontSize: 13, color: '#64748B', lineHeight: 18, marginBottom: 16 }, canteenRequestedBadge: { width: '100%', paddingVertical: 12, backgroundColor: '#F0FDF4', borderWidth: 1, borderColor: '#BBF7D0', borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }, canteenRequestedBadgeText: { fontSize: 14, fontWeight: '800', color: '#15803D' }, canteenRequestBtn: { width: '100%', paddingVertical: 13, backgroundColor: '#0F172A', borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, canteenRequestBtnText: { fontSize: 14, fontWeight: '800', color: '#FFFFFF' }, canteenHistoryCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1, marginBottom: 20 }, canteenTableHeaderRow: { flexDirection: 'row', backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingVertical: 12, paddingHorizontal: 16 }, canteenTableHeaderText: { fontSize: 11, fontWeight: '800', color: '#64748B', letterSpacing: .5 }, canteenTableRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 16, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, canteenCellDateText: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, canteenCellMealText: { fontSize: 13, fontWeight: '600', color: '#475569' }, canteenStatusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1 }, canteenStatusBadgeText: { fontSize: 11, fontWeight: '800' }, canteenActiveStudentPill: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#FAEDF7', borderWidth: 1, borderColor: '#E5C9E0', marginTop: 8 }, canteenActiveStudentPillText: { fontSize: 12, color: '#8C5E85' }, webHomeworkEmptyCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 48, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1 }, webHomeworkEmptyTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A', marginTop: 14 }, webHomeworkEmptySubtitle: { fontSize: 13, color: '#64748B', marginTop: 4, textAlign: 'center' }, reportCardAwardIconBox: { width: 46, height: 46, borderRadius: 14, backgroundColor: '#FAEDF7', borderWidth: 1, borderColor: '#E5C9E0', alignItems: 'center', justifyContent: 'center' }, reportCardEmptyBox: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 48, paddingHorizontal: 24, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1 }, reportCardEmptyTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A', marginTop: 14 }, reportCardEmptySub: { fontSize: 13, color: '#64748B', marginTop: 6, textAlign: 'center', lineHeight: 18, maxWidth: 280 }, feeStatCard: { backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1, position: 'relative' }, feeStatAccentLine: { position: 'absolute', top: 0, left: 0, width: 4, height: '100%' }, feeStatContent: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14, paddingLeft: 18 }, feeStatIconBox: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' }, feeStatLabel: { fontSize: 9, fontWeight: '800', color: '#94A3B8', letterSpacing: .5 }, feeStatValue: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 2 }, invoiceLogContainerCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1, marginBottom: 20 }, invoiceLogHeaderBar: { backgroundColor: '#FAFAFA', borderBottomWidth: 1, borderBottomColor: '#F1F5F9', paddingHorizontal: 18, paddingVertical: 14 }, invoiceLogHeaderTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, invoiceLogEmptyBox: { paddingVertical: 48, alignItems: 'center', justifyContent: 'center' }, invoiceLogEmptyText: { fontSize: 13, fontWeight: '500', color: '#94A3B8', marginTop: 10 }, feesDuesBanner: { backgroundColor: '#FFFBEB', borderColor: '#FEF3C7', borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 16 }, feesDuesBannerDark: { backgroundColor: '#1E1B13', borderColor: '#78350F' }, feesDuesBannerOverdue: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }, feesDuesBannerOverdueDark: { backgroundColor: '#2A1215', borderColor: '#991B1B' }, feesDuesIconBox: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, feesDuesBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12 }, feesDuesBadgeText: { fontSize: 10, fontWeight: '900', letterSpacing: .5, textTransform: 'uppercase' }, feesDuesTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A', marginTop: 2 }, feesDuesSubtitle: { fontSize: 12, color: '#64748B', marginTop: 2, lineHeight: 17 }, feeInvoiceRowCard: { backgroundColor: '#FFFFFF', borderRadius: 18, borderWidth: 1, borderColor: '#E2E8F0', padding: 14, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .02, shadowRadius: 3, elevation: 1 }, feeInvoiceRowCardOverdue: { borderColor: '#FECACA', backgroundColor: '#FFFDFD' }, feeInvoiceRowCardOverdueDark: { borderColor: '#7F1D1D', backgroundColor: '#1C1517' }, feeInvoiceTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, feeInvoiceSubtitle: { fontSize: 12, color: '#64748B', marginTop: 2 }, feePaidBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0' }, feePaidBadgeText: { fontSize: 11, fontWeight: '800', color: '#059669' }, feeOverdueBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }, feeOverdueBadgeText: { fontSize: 11, fontWeight: '800', color: '#DC2626' }, feePendingBadge: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12, backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#FDE68A' }, feePendingBadgeText: { fontSize: 11, fontWeight: '800', color: '#D97706' }, feeColLabel: { fontSize: 9, fontWeight: '800', color: '#94A3B8', letterSpacing: .5, textTransform: 'uppercase' }, feeDueDateValue: { fontSize: 13, fontWeight: '600', color: '#334155' }, feeOverdueTagPill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 8, backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FECACA' }, feeOverdueTagPillText: { fontSize: 9, fontWeight: '900', color: '#DC2626', textTransform: 'uppercase' }, feeAmountValue: { fontSize: 16, fontWeight: '900', color: '#0F172A', marginTop: 2 }, feeCancelledText: { fontSize: 12, fontStyle: 'italic', color: '#94A3B8' }, feeReceiptText: { fontSize: 11, color: '#64748B' }, feeDownloadInvoiceBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#059669', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, shadowColor: '#059669', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .2, shadowRadius: 2, elevation: 2 }, feeDownloadInvoiceBtnText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' }, feeOverdueOfficeText: { fontSize: 11, fontWeight: '700', color: '#DC2626' }, feePendingOfficeText: { fontSize: 11, fontWeight: '600', color: '#B45309' }, feeDownloadLedgerBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, paddingHorizontal: 11, paddingVertical: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 2, elevation: 1 }, feeDownloadLedgerBtnDark: { backgroundColor: '#1E293B', borderColor: '#475569' }, feeDownloadLedgerBtnText: { fontSize: 12, fontWeight: '700', color: '#1E293B' }, feeFiltersBar: { marginTop: 12, gap: 8 }, feeStatusPillsRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }, feeFilterPillBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' }, feeFilterPillBtnDark: { backgroundColor: '#0F172A', borderColor: '#334155' }, feeFilterPillBtnActive: { backgroundColor: '#B07FA8', borderColor: '#B07FA8' }, feeFilterPillText: { fontSize: 12, fontWeight: '700', color: '#475569' }, feeFilterPillTextActive: { color: '#FFFFFF', fontWeight: '800' }, feeCategoryDropdownTrigger: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, alignSelf: 'flex-start', minWidth: 155, maxWidth: '100%' }, feeCategoryDropdownTriggerDark: { backgroundColor: '#0F172A', borderColor: '#334155' }, feeCategoryDropdownTriggerText: { fontSize: 12, fontWeight: '700', color: '#334155', flexShrink: 1 }, feeBalanceValue: { fontSize: 15, fontWeight: '900', color: '#0F172A', marginTop: 2 }, feeResetFiltersBtn: { marginTop: 12, backgroundColor: '#B07FA8', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 }, feeResetFiltersBtnText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' }, headerLeftBrand: { flexDirection: 'row', alignItems: 'center', flex: 1, gap: 10 }, headerBackBtn: { width: 32, height: 32, borderRadius: 8, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center', marginRight: 4 }, headerBackBtnDark: { backgroundColor: '#1E293B' }, teacherAvatarBadge: { width: 38, height: 38, borderRadius: 19, overflow: 'hidden', justifyContent: 'center', alignItems: 'center', backgroundColor: '#10B981', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .12, shadowRadius: 2.5, elevation: 2.5 }, teacherAvatarBadgeDark: { borderColor: '#334155', borderWidth: 1 }, teacherAvatarImg: { width: 38, height: 38, borderRadius: 19 }, teacherAvatarGreenCircle: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#10B981', justifyContent: 'center', alignItems: 'center' }, teacherAvatarInitialsText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', letterSpacing: .5 }, teacherBadgePill: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#FAEDF7', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 }, teacherBadgePillDark: { backgroundColor: 'rgba(176, 127, 168, 0.2)' }, teacherBadgeText: { fontSize: 10, fontWeight: '800', color: '#B07FA8' }, headerNotifCircleBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center', position: 'relative' }, headerNotifCircleBtnDark: { backgroundColor: '#1E293B', borderWidth: 1, borderColor: '#334155' }, headerNotifBadge: { position: 'absolute', top: -2, right: -2, backgroundColor: '#EF4444', borderRadius: 9, minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 3, borderWidth: 1.5, borderColor: '#FFFFFF' }, headerNotifBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' }, notifBackdrop: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.45)', justifyContent: 'flex-start', paddingTop: 60, paddingHorizontal: 16 }, notifModalCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 18, elevation: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: .15, shadowRadius: 12, borderWidth: 1, borderColor: '#E2E8F0' }, notifModalCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, notifModalHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, notifBellIconBox: { width: 36, height: 36, borderRadius: 10, backgroundColor: '#FAEDF7', alignItems: 'center', justifyContent: 'center' }, notifModalTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, notifModalSubtitle: { fontSize: 11, color: '#64748B', fontWeight: '600' }, notifMarkAllBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: '#F1F5F9' }, notifMarkAllText: { fontSize: 11, fontWeight: '700', color: '#B07FA8' }, notifCloseCircleBtn: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' }, notifEmptyBox: { alignItems: 'center', paddingVertical: 36, gap: 8 }, notifEmptyTitle: { fontSize: 15, fontWeight: '700', color: '#1E293B' }, notifEmptySubtitle: { fontSize: 12, color: '#94A3B8', textAlign: 'center' }, notifItemRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F8FAFC' }, notifItemRowUnread: { backgroundColor: '#FAEDF7', marginHorizontal: -8, paddingHorizontal: 8, borderRadius: 10 }, notifItemRowDark: { borderBottomColor: '#1E293B' }, notifDot: { width: 8, height: 8, borderRadius: 4, marginTop: 5 }, notifDotUnread: { backgroundColor: '#B07FA8' }, notifDotRead: { backgroundColor: '#CBD5E1' }, notifModalItemTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, notifItemDate: { fontSize: 10, color: '#94A3B8', fontWeight: '600' }, notifItemMessage: { fontSize: 12, color: '#64748B', marginTop: 2, lineHeight: 16 }, notifFooterBtn: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#F1F5F9', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }, notifFooterBtnText: { fontSize: 12, fontWeight: '700', color: '#B07FA8' }, settingsContainer: { gap: 14, paddingBottom: 20 }, settingsHeaderCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .04, shadowRadius: 6, elevation: 2, marginBottom: 2 }, settingsHeaderIconRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 }, settingsHeaderIconBadge: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#FAEDF7', alignItems: 'center', justifyContent: 'center' }, settingsHeaderTitle: { fontSize: 17, fontWeight: '800', color: '#0F172A' }, settingsHeaderSubtitle: { fontSize: 12, color: '#64748B', marginTop: 2 }, settingsSegmentedBar: { flexDirection: 'row', backgroundColor: '#F1F5F9', borderRadius: 12, padding: 3, gap: 4 }, settingsSegmentedBarDark: { backgroundColor: '#1E293B' }, settingsSegmentBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 8, borderRadius: 9, gap: 6 }, settingsSegmentBtnActive: { backgroundColor: '#FFFFFF', shadowColor: '#000000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .08, shadowRadius: 2, elevation: 2 }, settingsSegmentBtnActiveDark: { backgroundColor: '#0F172A' }, settingsSegmentBtnText: { fontSize: 12, fontWeight: '700', color: '#64748B' }, settingsSegmentBtnTextActive: { color: '#B07FA8', fontWeight: '800' }, settingsBadgeCounter: { backgroundColor: '#EF4444', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 10, marginLeft: 2 }, settingsBadgeCounterText: { fontSize: 10, fontWeight: '800', color: '#FFFFFF' }, settingsCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .04, shadowRadius: 6, elevation: 2 }, settingsCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, settingsCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 }, settingsCardIconBadge: { width: 38, height: 38, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, settingsCardTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, settingsCardSub: { fontSize: 12, color: '#64748B', marginTop: 2 }, settingsSectionSubHeader: { fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 10 }, themeCardsRow: { flexDirection: 'row', gap: 12, marginBottom: 16 }, themeOptionCard: { flex: 1, backgroundColor: '#F8FAFC', borderRadius: 16, borderWidth: 2, borderColor: '#E2E8F0', padding: 14, alignItems: 'center', justifyContent: 'center' }, themeOptionCardActive: { borderColor: '#B07FA8', backgroundColor: '#FAEDF7' }, themeOptionCardActiveDark: { borderColor: '#D8B4D2', backgroundColor: '#241624' }, themeOptionIconCircle: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 8 }, themeOptionTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 2 }, themeOptionSub: { fontSize: 11, color: '#64748B', textAlign: 'center', marginBottom: 10, lineHeight: 14 }, themeSelectRadio: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center' }, themeSelectRadioActive: { borderColor: '#B07FA8' }, themeSelectRadioActiveDark: { borderColor: '#D8B4D2' }, themeSelectRadioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#B07FA8' }, themeSwitchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, themeSwitchLabel: { fontSize: 13, fontWeight: '800', color: '#0F172A' }, themeSwitchSub: { fontSize: 11, color: '#64748B', marginTop: 2 }, themePreviewBox: { borderRadius: 14, padding: 14, borderWidth: 1 }, themePreviewBoxLight: { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0' }, themePreviewBoxDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, previewBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: '#FAEDF7' }, settingsInfoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, settingsInfoLabel: { fontSize: 12, fontWeight: '600', color: '#64748B' }, settingsInfoValue: { fontSize: 12, fontWeight: '700', color: '#0F172A' }, webPageHeaderBox: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, webPageHeaderTitle: { fontSize: 19, fontWeight: '800', color: '#0F172A', letterSpacing: -.3 }, webPageHeaderSubtitle: { fontSize: 12, color: '#64748B', marginTop: 4, fontWeight: '500', lineHeight: 17 }, webSelectDropdownTrigger: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 }, webSelectDropdownTriggerText: { fontSize: 12, fontWeight: '700', color: '#334155' }, attKpiRow: { flexDirection: 'row', alignItems: 'stretch', width: '100%', gap: 8, marginBottom: 14 }, attKpiTile: { flex: 1, flexBasis: 0, minWidth: 0, borderRadius: 14, borderWidth: 1, paddingVertical: 12, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' }, attKpiTileVal: { fontSize: 18, fontWeight: '900', marginBottom: 2, textAlign: 'center' }, attKpiTileLabel: { fontSize: 9, fontWeight: '800', letterSpacing: .2, color: '#64748B', textTransform: 'uppercase', textAlign: 'center' }, webAttendanceCardSection: { backgroundColor: '#FFFFFF', borderRadius: 18, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', marginBottom: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, webEmptyStateCard: { paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center' }, webEmptyStateTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginTop: 12 }, webEmptyStateSub: { fontSize: 13, color: '#64748B', marginTop: 4, textAlign: 'center' }, webAttRecordRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 14, paddingHorizontal: 14, backgroundColor: '#FFFFFF' }, webAttRecordRowBorder: { borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, webAttCalendarIconBox: { width: 38, height: 38, borderRadius: 11, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' }, webAttRecordDateText: { fontSize: 14, fontWeight: '800', color: '#0F172A' }, webAttSessionBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0' }, webAttSessionBadgeText: { fontSize: 10, fontWeight: '700', color: '#475569' }, webAttRemarkText: { fontSize: 12, color: '#64748B', marginTop: 4 }, webAttStatusPill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, borderWidth: 1 }, webAttStatusPillPresent: { backgroundColor: '#F0FDF4', borderColor: '#BBF7D0' }, webAttStatusPillAbsent: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }, webAttStatusPillLate: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }, webAttStatusPillText: { fontSize: 11, fontWeight: '800' }, libraryHeaderCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, libraryHeaderIconBox: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' }, libraryHeaderTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A', letterSpacing: -.2 }, libraryHeaderSubtitle: { fontSize: 12, color: '#64748B', marginTop: 2, lineHeight: 16 }, libraryRefreshBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0' }, libraryRefreshBtnText: { fontSize: 12, fontWeight: '700', color: '#475569' }, libraryKpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14 }, libraryKpiCard: { width: '48.2%', flexGrow: 1, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 12, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 3, elevation: 2 }, libraryKpiIconBox: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' }, libraryKpiLabel: { fontSize: 10, fontWeight: '800', color: '#64748B', letterSpacing: .4, textTransform: 'uppercase' }, libraryKpiValue: { fontSize: 18, fontWeight: '900', color: '#0F172A', marginTop: 2 }, librarySearchBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 12, height: 44, gap: 8, marginBottom: 12 }, librarySearchInput: { flex: 1, fontSize: 13, color: '#0F172A', paddingVertical: 0 }, libraryFilterTabsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingBottom: 14 }, libraryFilterTabBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, borderWidth: 1 }, libraryFilterTabBtnActive: { backgroundColor: '#9D6E97', borderColor: '#9D6E97' }, libraryFilterTabBtnInactive: { backgroundColor: '#FFFFFF', borderColor: '#E2E8F0' }, libraryFilterTabBtnText: { fontSize: 12, fontWeight: '700', color: '#64748B' }, libraryFilterTabBtnTextActive: { color: '#FFFFFF', fontWeight: '800' }, libraryBookCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, libraryBookTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' }, libraryBookAuthor: { fontSize: 12, fontWeight: '500', color: '#64748B', marginTop: 2 }, libraryStatusBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, borderWidth: 1 }, libraryStatusBadgeText: { fontSize: 11, fontWeight: '800' }, libraryCategoryTag: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }, libraryCategoryTagText: { fontSize: 11, fontWeight: '700', color: '#475569' }, libraryIsbnText: { fontSize: 11, color: '#64748B', fontWeight: '600' }, libraryDetailsSubCard: { marginTop: 12, borderRadius: 12, borderWidth: 1, padding: 12 }, libraryDetailsGridRow: { flexDirection: 'row', gap: 12 }, libraryDetailLabel: { fontSize: 10, fontWeight: '800', color: '#94A3B8', letterSpacing: .4, textTransform: 'uppercase' }, libraryDetailVal: { fontSize: 12, fontWeight: '700', color: '#334155' }, libraryReturnDateRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0' }, libraryReturnDateVal: { fontSize: 12, fontWeight: '800' }, libraryEmptyCard: { backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 44, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center' }, libraryEmptyIconBox: { width: 60, height: 60, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginBottom: 14 }, libraryEmptyTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A', textAlign: 'center' }, libraryEmptySubtitle: { fontSize: 13, color: '#64748B', textAlign: 'center', marginTop: 6, lineHeight: 19 }, transportMainCard: { backgroundColor: '#FFFFFF', borderRadius: 22, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .05, shadowRadius: 6, elevation: 2 }, transportCardHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', padding: 16, borderBottomWidth: 1, borderBottomColor: '#F1F5F9', gap: 12 }, transportBusLabel: { fontSize: 10, fontWeight: '800', color: '#94A3B8', letterSpacing: .6, textTransform: 'uppercase' }, transportBusNumber: { fontSize: 20, fontWeight: '900', color: '#0F172A', marginTop: 2, letterSpacing: .4 }, transportBusModel: { fontSize: 12, fontWeight: '600', color: '#64748B', marginTop: 2 }, transportActiveBadge: { backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#BBF7D0', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }, transportActiveBadgeText: { fontSize: 11, fontWeight: '800', color: '#15803D' }, transportTilesGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10, padding: 16 }, transportTile: { width: '48.2%', flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#F8FAFC', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', padding: 12 }, transportTileIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, transportTileLabel: { fontSize: 9, fontWeight: '800', color: '#94A3B8', letterSpacing: .5, textTransform: 'uppercase' }, transportTileValue: { fontSize: 13, fontWeight: '700', color: '#0F172A', marginTop: 2 }, transportCallBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: '#B07FA8', paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, alignSelf: 'flex-start', shadowColor: '#B07FA8', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .25, shadowRadius: 4, elevation: 2 }, transportCallBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' }, transportFeeSection: { padding: 16, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, transportFeeTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, transportFeeTableCard: { backgroundColor: '#F8FAFC', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden' }, transportFeeTableHeader: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 10, backgroundColor: '#F1F5F9', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }, transportFeeHeaderCell: { fontSize: 10, fontWeight: '800', color: '#94A3B8', letterSpacing: .5, textTransform: 'uppercase' }, transportFeeTableRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 12 }, transportFeeDateText: { fontSize: 12, fontWeight: '600', color: '#475569' }, transportFeeNameText: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, transportFeeYearText: { fontSize: 11, color: '#94A3B8', marginTop: 2 }, transportFeeAmountText: { fontSize: 13, fontWeight: '800', color: '#0F172A', textAlign: 'right' }, childDropdownItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8, gap: 10 }, childDropdownItemActive: { backgroundColor: '#FAEDF7' }, childDropdownAvatar: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#faedf7', justifyContent: 'center', alignItems: 'center' }, childDropdownAvatarText: { fontSize: 12, fontWeight: '800', color: '#B07FA8' }, childDropdownName: { fontSize: 14, fontWeight: '700', color: '#0F172A', flex: 1 }, childDropdownDivider: { height: 1, backgroundColor: '#E5C9E0', marginVertical: 6 }, linkAnotherChildBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 8, gap: 6 }, linkAnotherChildBtnText: { fontSize: 13, fontWeight: '800', color: '#B07FA8' }, darkHeroBannerCard: { backgroundColor: '#1E293B', borderRadius: 18, padding: 18, flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 16 }, darkHeroAvatarCircle: { width: 54, height: 54, borderRadius: 27, backgroundColor: '#faedf7', justifyContent: 'center', alignItems: 'center' }, darkHeroAvatarText: { fontSize: 20, fontWeight: '800', color: '#1E293B' }, darkHeroStudentName: { fontSize: 18, fontWeight: '800', color: '#FFFFFF' }, darkHeroSubRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' }, darkHeroClassText: { fontSize: 12, fontWeight: '600', color: '#94A3B8' }, darkHeroBullet: { fontSize: 12, color: '#64748B' }, darkHeroIdText: { fontSize: 12, fontWeight: '600', color: '#94A3B8' }, overviewSectionCard: { backgroundColor: '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', padding: 16, marginBottom: 16 }, overviewSectionHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }, overviewSectionTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, attendanceDonutWrapper: { alignItems: 'center', justifyContent: 'center', paddingVertical: 8 }, attendanceDonutRing: { width: 88, height: 88, borderRadius: 44, borderWidth: 6, borderColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center', backgroundColor: '#FFFFFF' }, attendanceDonutText: { fontSize: 22, fontWeight: '900', color: '#0F172A' }, attSummaryTripleRow: { flexDirection: 'row', gap: 8, marginTop: 14 }, attSummaryBox: { flex: 1, flexBasis: 0, minWidth: 0, borderWidth: 1, borderRadius: 12, paddingVertical: 8, alignItems: 'center' }, attSummaryBoxNumber: { fontSize: 18, fontWeight: '800' }, attSummaryBoxLabel: { fontSize: 10, fontWeight: '800', marginTop: 2, letterSpacing: .5 }, attSummaryStatusBanner: { backgroundColor: '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 10, marginTop: 12, alignItems: 'center' }, attSummaryStatusBannerText: { fontSize: 11, fontWeight: '700', color: '#64748B', letterSpacing: .5 }, assessmentsEmptyContainer: { alignItems: 'center', justifyContent: 'center', paddingVertical: 20 }, assessmentsEmptyIconCircle: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#F8FAFC', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: '#E2E8F0' }, assessmentsEmptyTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A', marginTop: 10 }, assessmentsEmptySub: { fontSize: 12, color: '#64748B', textAlign: 'center', marginTop: 4, paddingHorizontal: 16, lineHeight: 17 }, assessmentRowItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, assessmentRowTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, assessmentRowDate: { fontSize: 11, color: '#64748B', marginTop: 2 }, assessmentGradePill: { backgroundColor: '#FAEDF7', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }, assessmentGradePillText: { fontSize: 12, fontWeight: '800', color: '#B07FA8' }, homeworkCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, subjectTagBox: { backgroundColor: '#faedf7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }, subjectTagText: { fontSize: 10, fontWeight: '800', color: '#B07FA8' }, homeworkTitleText: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, hwStatusPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }, hwStatusPillText: { fontSize: 11, fontWeight: '700' }, homeworkDescText: { fontSize: 12, color: '#475569', marginTop: 6, lineHeight: 18 }, homeworkMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9' }, hwDateLabel: { fontSize: 11, color: '#64748B' }, hwActionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#B07FA8', borderRadius: 10, paddingVertical: 8, marginTop: 12 }, hwActionBtnUndo: { backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }, hwActionBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' }, unlinkStudentBtnBox: { width: 32, height: 32, borderRadius: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', justifyContent: 'center', alignItems: 'center' }, webNoticeTabsRow: { flexDirection: 'row', gap: 16, borderBottomWidth: 1, borderBottomColor: '#E2E8F0', marginBottom: 16 }, webNoticeTabBtn: { paddingBottom: 10, paddingHorizontal: 4 }, webNoticeTabBtnActive: { borderBottomWidth: 2.5, borderBottomColor: '#B07FA8' }, webNoticeTabBtnText: { fontSize: 14, fontWeight: '700', color: '#64748B' }, webNoticeTabBtnTextActive: { color: '#B07FA8', fontWeight: '800' }, noticeEmptyCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 48, paddingHorizontal: 20, alignItems: 'center', justifyContent: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1 }, noticeItemCard: { backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', padding: 18, marginBottom: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .03, shadowRadius: 4, elevation: 1 }, noticeImageWrapper: { marginTop: 10, borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' }, noticeCardImage: { width: '100%', height: 200, backgroundColor: '#F1F5F9' }, noticeImageNameRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: '#F8FAFC', borderTopWidth: 1, borderTopColor: '#E2E8F0' }, noticeImageNameText: { flex: 1, fontSize: 11, fontWeight: '600', color: '#475569' }, calendarContainerCard: { backgroundColor: '#FFFFFF', borderRadius: 24, borderWidth: 1, borderColor: '#E2E8F0', padding: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .03, shadowRadius: 6, elevation: 1, marginBottom: 20 }, calendarContainerCardDark: { backgroundColor: '#0F172A', borderColor: '#1E293B' }, calMainHeaderTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' }, calendarToolbarRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 14 }, calNavArrowBtn: { width: 32, height: 32, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F8FAFC' }, calNavArrowBtnDark: { backgroundColor: '#1E293B', borderColor: '#334155' }, calMonthYearText: { fontSize: 15, fontWeight: '800', color: '#0F172A', minWidth: 110, textAlign: 'center' }, calLegendChipText: { fontSize: 10, fontWeight: '800', color: '#64748B', letterSpacing: .5 }, cardContainer: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, percentageBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }, percentageBadgeText: { fontSize: 11, fontWeight: '800' }, floatingNavWrapper: { position: 'absolute', bottom: 16, left: 16, right: 16 }, floatingNavPillContainer: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 30, paddingVertical: 6, paddingHorizontal: 8, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: .12, shadowRadius: 12, elevation: 8, borderWidth: 1, borderColor: '#E2E8F0' }, floatingTabItemBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, borderRadius: 20 }, floatingTabItemBtnActive: { backgroundColor: '#faedf7' }, floatingTabLabelText: { fontSize: 9, fontWeight: '600', color: '#64748B', marginTop: 2 }, floatingTabLabelTextActive: { color: '#B07FA8', fontWeight: '800' }, calendarPickerTriggerBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10 }, filterChipBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0' }, filterChipBtnActive: { backgroundColor: '#faedf7', borderColor: '#B07FA8' }, filterChipText: { fontSize: 11, fontWeight: '600', color: '#64748B' }, filterChipTextActive: { color: '#B07FA8', fontWeight: '800' }, linkModalHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }, linkModalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' }, linkErrorBannerBox: { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 16 }, linkErrorBannerText: { color: '#DC2626', fontSize: 12.5, fontWeight: '500', lineHeight: 18 }, linkFieldLabel: { fontSize: 13, fontWeight: '700', color: '#334155', marginBottom: 6 }, linkDobInputRow: { height: 44, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF' }, linkDobCalendarIconBtn: { padding: 4 }, linkModalButtonsRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 22 }, linkCancelBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' }, linkCancelBtnText: { fontSize: 13, fontWeight: '700', color: '#334155' }, linkSubmitBtn: { paddingVertical: 10, paddingHorizontal: 20, borderRadius: 10, backgroundColor: '#B07FA8' }, linkSubmitBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' }, activeChildBadgePill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#BBF7D0', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }, activeChildGreenDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: '#16A34A' }, activeChildBadgeText: { fontSize: 11, fontWeight: '800', color: '#15803D' }, makeActiveChildBtn: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }, makeActiveChildBtnText: { fontSize: 11, fontWeight: '700', color: '#64748B' }, admissionNumberBadgePill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }, admissionNumberBadgeText: { fontSize: 11, fontWeight: '800' }, enrolledStudentDivider: { height: 1, backgroundColor: '#F1F5F9', marginVertical: 12 }, enrolledStudentMetaTable: { gap: 8 }, enrolledStudentMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 3 }, enrolledStudentMetaLabel: { fontSize: 12, fontWeight: '600', color: '#64748B' }, enrolledStudentMetaVal: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, enrolledStudentFooterRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 14, backgroundColor: '#F8FAFC', borderTopWidth: 1, borderTopColor: '#F1F5F9' }, enrolledOverviewBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#B07FA8', paddingVertical: 10, borderRadius: 12 }, enrolledOverviewBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' }, enrolledReportCardBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 10, borderRadius: 12 }, enrolledReportCardBtnText: { fontSize: 13, fontWeight: '700', color: '#0F172A' }, setAsActiveFullBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: '#B07FA8', paddingVertical: 10, borderRadius: 12 }, setAsActiveFullBtnText: { fontSize: 13, fontWeight: '800', color: '#B07FA8' }, addSiblingTextBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 10, alignSelf: 'flex-start', marginTop: 8 }, addSiblingTextBtnLabel: { fontSize: 12, fontWeight: '800' }, otherSiblingsEmptyBox: { backgroundColor: '#F8FAFC', borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', padding: 20, alignItems: 'center' }, otherSiblingsEmptyText: { fontSize: 12, color: '#64748B', textAlign: 'center', lineHeight: 18 }, siblingRecordCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, siblingAvatarBox: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#FAEDF7', alignItems: 'center', justifyContent: 'center' }, siblingAvatarText: { fontSize: 15, fontWeight: '800', color: '#B07FA8' }, siblingRelBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }, siblingRelBadgeText: { fontSize: 11, fontWeight: '700', color: '#475569' }, siblingActionIconBtn: { padding: 6 }, siblingMetaContainer: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#F1F5F9', gap: 6 }, siblingVerifyLinkBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 12 }, siblingVerifyLinkBtnText: { fontSize: 12, fontWeight: '800', color: '#B07FA8' }, perfCardsCol: { gap: 12, marginBottom: 16 }, perfStatusCard: { backgroundColor: '#B07FA8', borderRadius: 20, padding: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', shadowColor: '#B07FA8', shadowOffset: { width: 0, height: 3 }, shadowOpacity: .25, shadowRadius: 6, elevation: 3 }, perfStatusLabel: { fontSize: 14, fontWeight: '800', color: '#FFFFFF' }, perfStatusBadge: { backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999 }, perfStatusBadgeText: { fontSize: 11, fontWeight: '900', letterSpacing: .5 }, perfMetricCard: { backgroundColor: '#FFFFFF', borderRadius: 18, borderWidth: 1, borderColor: '#E2E8F0', flexDirection: 'row', alignItems: 'center', gap: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, perfAwardIconBox: { backgroundColor: '#DCFCE7', alignItems: 'center', justifyContent: 'center' }, perfMetricLabel: { fontSize: 11, fontWeight: '700', color: '#64748B', textTransform: 'uppercase' }, perfMetricVal: { fontSize: 24, fontWeight: '900', color: '#0F172A' }, webContentContainerCard: { backgroundColor: '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#E2E8F0', overflow: 'hidden', marginBottom: 16 }, webContentHeaderBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderBottomColor: '#E2E8F0' }, webContentHeaderTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' }, assessmentListItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' }, ptmCardBox: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .04, shadowRadius: 4, elevation: 2 }, ptmAvatarCircle: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, ptmStatusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }, ptmStatusBadgeText: { fontSize: 11, fontWeight: '800' }, ptmDetailsSubCard: { flexDirection: 'row', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#E2E8F0' }, ptmUpcomingPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }, ptmUpcomingPillText: { fontSize: 11, fontWeight: '800', color: '#B07FA8' }, ptmCancelActionBtnText: { fontSize: 12, fontWeight: '800', color: '#EF4444' }, ptmEmptyCard: { backgroundColor: '#FFFFFF', borderRadius: 18, borderWidth: 1, borderColor: '#E2E8F0', padding: 28, alignItems: 'center', justifyContent: 'center' }, attDropdownOptionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 12, paddingHorizontal: 14, borderRadius: 10, marginBottom: 4 }, attDropdownOptionRowSelected: { backgroundColor: '#FAEDF7' }, attDropdownOptionText: { fontSize: 14, fontWeight: '600', color: '#334155' }, attDropdownOptionTextSelected: { fontWeight: '800', color: '#B07FA8' }, addOrLinkTabsWrapper: { flexDirection: 'row', backgroundColor: '#F1F5F9', borderRadius: 12, padding: 4, marginBottom: 8 }, addOrLinkTabBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 9, borderRadius: 9 }, addOrLinkTabBtnActive: { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: .08, shadowRadius: 2, elevation: 2 }, addOrLinkTabBtnText: { fontSize: 12, fontWeight: '700', color: '#64748B' }, linkNoticeBannerBox: { backgroundColor: '#FAEDF7', borderWidth: 1, borderColor: '#EEC9DB', borderRadius: 12, padding: 12, marginBottom: 12 }, linkNoticeBannerText: { fontSize: 12, color: '#8C5E85', lineHeight: 18 }, modalFieldLabel: { fontSize: 11, fontWeight: '800', color: '#64748B', letterSpacing: .5, marginBottom: 6 }, modalDobInputBox: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingRight: 10 }, modalActionButtonsRow: { flexDirection: 'row', gap: 10, marginTop: 18 }, modalCancelBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' }, modalCancelBtnText: { fontSize: 13, fontWeight: '700', color: '#475569' }, modalVerifyLinkBtn: { flex: 1.4, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, backgroundColor: '#B07FA8' }, modalVerifyLinkBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' }, modalFieldTextInput: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A', backgroundColor: '#FFFFFF' }, modalAddSiblingBtn: { flex: 1.3, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, backgroundColor: '#B07FA8' }, modalAddSiblingBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' }, unlinkModalCircleIconBox: { width: 56, height: 56, borderRadius: 28, backgroundColor: '#FEE2E2', alignItems: 'center', justifyContent: 'center', marginBottom: 14 }, unlinkModalTitleText: { fontSize: 18, fontWeight: '800', color: '#0F172A', marginBottom: 6 }, unlinkModalMessageText: { fontSize: 13, color: '#64748B', textAlign: 'center', lineHeight: 19 }, unlinkModalCancelBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, backgroundColor: '#F1F5F9' }, unlinkModalCancelBtnText: { fontSize: 13, fontWeight: '700', color: '#475569' }, unlinkModalConfirmBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, borderRadius: 12, backgroundColor: '#DC2626' }, unlinkModalConfirmBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' } }; const lightStyles = StyleSheet.create(baseStyles);
+const darkStyles = StyleSheet.create((function (e: any) { const t: any = {}, r = new Set(['container', 'tabScrollContent', 'tabScrollContentWithFloatingNav', 'topHeaderBar']); for (const [a, n] of Object.entries<any>(e)) { if (n && 'object' == typeof n && !Array.isArray(n)) { var l = { ...n }, s = l.backgroundColor ? String(l.backgroundColor).toLowerCase() : ''; s && ('#ffffff' === s || '#fff' === s ? l.backgroundColor = r.has(a) ? '#0B0F19' : '#0F172A' : '#f8fafc' === s || '#fafafa' === s || '#f9fafb' === s ? l.backgroundColor = r.has(a) ? '#0B0F19' : '#1E293B' : '#f1f5f9' === s || '#f3f4f6' === s || '#e2e8f0' === s ? l.backgroundColor = '#1E293B' : '#faedf7' === s || '#fdf2f8' === s || '#f5eff4' === s || '#fdf4ff' === s || '#FAEDF7' === s || '#FAEDF7' === s || '#f5eff4' === s ? l.backgroundColor = 'rgba(176, 127, 168, 0.2)' : '#fef3c7' === s || '#fffbeb' === s || '#fefce8' === s ? l.backgroundColor = 'rgba(245, 158, 11, 0.18)' : '#dcfce7' === s || '#ecfdf5' === s || '#f0fdf4' === s ? l.backgroundColor = 'rgba(16, 185, 129, 0.18)' : '#fee2e2' !== s && '#fef2f2' !== s && '#fff1f2' !== s || (l.backgroundColor = 'rgba(239, 68, 68, 0.18)')); var d = (e: any) => { var t = String(e).toLowerCase(); return '#e2e8f0' === t || '#cbd5e1' === t ? '#334155' : '#f1f5f9' === t || '#f8fafc' === t ? '#1E293B' : '#eec9db' === t || '#e5c9e0' === t || '#b07fa8' === t ? 'rgba(176, 127, 168, 0.45)' : '#fecaca' === t || '#fca5a5' === t || '#fecdd3' === t ? 'rgba(248, 113, 113, 0.35)' : '#bbf7d0' === t || '#a7f3d0' === t ? 'rgba(52, 211, 153, 0.35)' : '#fde68a' === t ? 'rgba(251, 191, 36, 0.35)' : '#E5C9E0' === t || '#E5C9E0' === t ? 'rgba(176, 127, 168, 0.4)' : e }; if (l.borderColor && (l.borderColor = d(l.borderColor)), l.borderTopColor && (l.borderTopColor = d(l.borderTopColor)), l.borderBottomColor && (l.borderBottomColor = d(l.borderBottomColor)), l.borderLeftColor && (l.borderLeftColor = d(l.borderLeftColor)), l.borderRightColor && (l.borderRightColor = d(l.borderRightColor)), l.color) { var h = String(l.color).toLowerCase(); '#0f172a' === h || '#1e293b' === h || '#111827' === h || '#000000' === h || '#000' === h ? l.color = '#F8FAFC' : '#334155' === h ? l.color = '#E2E8F0' : '#475569' === h ? l.color = '#CBD5E1' : '#64748b' === h ? l.color = '#94A3B8' : '#15803d' === h || '#166534' === h || '#059669' === h ? l.color = '#4ADE80' : '#78350f' === h || '#92400e' === h || '#b45309' === h ? l.color = '#FBBF24' : '#7f1d1d' === h || '#991b1b' === h || '#b91c1c' === h || '#dc2626' === h ? l.color = '#F87171' : '#8c5e85' !== h && '#8C5E85' !== h && '#8C5E85' !== h || (l.color = '#D8B4D2') } t[a] = l } else t[a] = n } return t.container = { ...t.container, backgroundColor: '#0B0F19' }, t.topHeaderBar = { ...t.topHeaderBar, backgroundColor: '#0B0F19', borderBottomColor: '#1E293B' }, t.modalCardContainer = { ...t.modalCardContainer, backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }, t.settingsInfoRow = { ...t.settingsInfoRow, borderBottomColor: '#1E293B' }, t.webPageHeaderBox = { ...t.webPageHeaderBox, backgroundColor: '#0F172A', borderColor: '#1E293B' }, t.perfStatusCard = { ...t.perfStatusCard, backgroundColor: '#7e5176' }, t.perfStatusBadge = { ...t.perfStatusBadge, backgroundColor: '#0F172A' }, t.libraryFilterTabBtnActive = { ...t.libraryFilterTabBtnActive, backgroundColor: '#B07FA8', borderColor: '#B07FA8' }, t.libraryFilterTabBtnTextActive = { ...t.libraryFilterTabBtnTextActive, color: '#FFFFFF' }, t.feeFilterPillBtnActive = { ...t.feeFilterPillBtnActive, backgroundColor: '#B07FA8', borderColor: '#B07FA8' }, t.feeFilterPillTextActive = { ...t.feeFilterPillTextActive, color: '#FFFFFF' }, t.feeResetFiltersBtn = { ...t.feeResetFiltersBtn, backgroundColor: '#B07FA8' }, t.feeCategoryDropdownTriggerDark = { ...t.feeCategoryDropdownTriggerDark, borderColor: '#334155' }, t.attDropdownOptionRowSelected = { ...t.attDropdownOptionRowSelected, backgroundColor: 'rgba(176, 127, 168, 0.2)' }, t.attDropdownOptionTextSelected = { ...t.attDropdownOptionTextSelected, color: '#D8B4D2' }, t.pageSquarePill = { ...t.pageSquarePill, backgroundColor: '#1E293B', borderColor: '#334155' }, t.pageSquareText = { ...t.pageSquareText, color: '#FFFFFF' }, t.pageSquarePillActive = { ...t.pageSquarePillActive, backgroundColor: '#B07FA8', borderColor: '#B07FA8' }, t.pageSquareTextActive = { ...t.pageSquareTextActive, color: '#FFFFFF' }, t.arrowIconButton = { ...t.arrowIconButton, backgroundColor: '#1E293B', borderColor: '#334155' }, t.arrowIconButtonDisabled = { ...t.arrowIconButtonDisabled, backgroundColor: '#0F172A', borderColor: '#1E293B' }, t.paginationEllipsisText = { ...t.paginationEllipsisText, color: '#CBD5E1' }, t.chatBubbleMe = { ...t.chatBubbleMe, backgroundColor: '#9D6E97' }, t.chatBubbleTeacher = { ...t.chatBubbleTeacher, backgroundColor: '#1E293B', borderColor: '#334155' }, t })(baseStyles));
 
 export default StudentPortal;

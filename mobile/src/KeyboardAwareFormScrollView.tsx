@@ -1,11 +1,16 @@
-import React, { useState, useEffect, forwardRef } from 'react';
+import React, { useState, useEffect, useCallback, forwardRef } from 'react';
 import {
   ScrollView,
   ScrollViewProps,
+  View,
+  ViewProps,
+  KeyboardAvoidingView,
   Keyboard,
   Platform,
   StyleSheet,
   ViewStyle,
+  Dimensions,
+  LayoutChangeEvent,
 } from 'react-native';
 
 export interface KeyboardAwareFormScrollViewProps extends ScrollViewProps {
@@ -92,6 +97,93 @@ export const useKeyboardHeight = () => {
   }, []);
 
   return keyboardHeight;
+};
+
+/**
+ * Hook returning keyboard visibility, overlap height, and outer layout callback
+ * for Android/iOS views that manually offset bottom toolbars or chat inputs.
+ */
+export const useAndroidKeyboardOverlap = (enabled = true) => {
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [overlap, setOverlap] = useState(0);
+  const [outerHeight, setOuterHeight] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) {
+      setIsKeyboardVisible(false);
+      setOverlap(0);
+      return;
+    }
+
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const kbHeight = e?.endCoordinates?.height || 0;
+      setIsKeyboardVisible(true);
+      if (Platform.OS === 'android') {
+        const winHeight = Dimensions.get('window').height;
+        const calculated = outerHeight > 0 && outerHeight >= winHeight - 40 ? kbHeight : Math.max(0, kbHeight - 24);
+        setOverlap(calculated);
+      } else {
+        setOverlap(kbHeight);
+      }
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setIsKeyboardVisible(false);
+      setOverlap(0);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [enabled, outerHeight]);
+
+  const onOuterLayout = useCallback((event: LayoutChangeEvent) => {
+    const h = event?.nativeEvent?.layout?.height || 0;
+    if (h > 0) setOuterHeight(h);
+  }, []);
+
+  return { isKeyboardVisible, overlap, onOuterLayout };
+};
+
+export interface KeyboardSafeViewProps extends ViewProps {
+  excludeSafeBottom?: boolean;
+  children?: React.ReactNode;
+}
+
+/**
+ * Modal / screen wrapper that keeps content clear of the soft keyboard on both iOS and Android.
+ */
+export const KeyboardSafeView: React.FC<KeyboardSafeViewProps> = ({
+  children,
+  style,
+  excludeSafeBottom = true,
+  ...props
+}) => {
+  const keyboardHeight = useKeyboardHeight();
+
+  if (Platform.OS === 'ios') {
+    return (
+      <KeyboardAvoidingView behavior="padding" style={style} {...props}>
+        {children}
+      </KeyboardAvoidingView>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        style,
+        keyboardHeight > 0 ? { paddingBottom: excludeSafeBottom ? Math.max(0, keyboardHeight - 16) : keyboardHeight } : null,
+      ]}
+      {...props}
+    >
+      {children}
+    </View>
+  );
 };
 
 export default KeyboardAwareFormScrollView;
