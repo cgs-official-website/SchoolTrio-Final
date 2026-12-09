@@ -354,6 +354,35 @@ export default function Grades() {
     });
   }, [layoutCols, totalCfg, componentGrades, absentMap, exemptMap, students, activeAssessment?.totalMarks]);
 
+  
+  useEffect(() => {
+    if (loadingGrades || layoutCols || textMode || activeComponents.length === 0) return;
+    setGrades((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      students.forEach((s) => {
+        if (absentMap[s.id] || exemptMap[s.id]) return;
+        const comps = componentGrades[s.id];
+        if (!comps || Object.keys(comps).length === 0) return; 
+        let sum = 0;
+        let has = false;
+        activeComponents.forEach((c) => {
+          const v = comps[c.key];
+          if (v !== '' && v !== undefined && v !== null && !isNaN(Number(v))) {
+            sum += Number(v);
+            has = true;
+          }
+        });
+        const value = has ? Math.round(sum * 100) / 100 : '';
+        if (next[s.id] !== value) {
+          next[s.id] = value;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+  }, [loadingGrades, layoutCols, textMode, activeComponents, componentGrades, absentMap, exemptMap, students]);
+
   // Handle auto-selecting the first assessment when data is ready
   useEffect(() => {
     if (!activeAssessment && assessments.length > 0 && students.length > 0) {
