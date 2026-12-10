@@ -41,7 +41,6 @@ import {
   getInvoiceConcession,
   getInvoiceBalance,
 } from './utils/feeInvoicePdf';
-import MarqueeText from './MarqueeText';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
 import { resolveColumns, resolveTotalConfig } from './utils/columnRoles';
 import { useGlobalNotifications, sendTestGlobalNotification, NotificationNavTarget } from './GlobalNotificationManager';
@@ -55,6 +54,220 @@ import {
 
 const isUuidSP = (v: any): boolean =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+// ---------------------------------------------------------------------------
+// Shared helpers (added for bug fixes)
+// ---------------------------------------------------------------------------
+
+// Device-local YYYY-MM-DD. new Date().toISOString() returns the UTC date, which is still
+// "yesterday" in India between 00:00 and 05:30 IST - requests were being filed for the wrong day.
+const localDateStr = (d: Date = new Date()): string => {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+};
+
+// First 10 chars of an ISO date / datetime (YYYY-MM-DD).
+const ymd = (v: any): string => String(v || '').slice(0, 10);
+
+// Tolerant list extractor: accepts [..], {data:[..]}, {data:{items:[..]}}, {items:[..]}, etc.
+const extractRows = (res: any, depth: number = 0): any[] => {
+  if (Array.isArray(res)) return res;
+  if (!res || typeof res !== 'object' || depth > 3) return [];
+  const keys = ['data', 'items', 'rows', 'results', 'records', 'list'];
+  for (const k of keys) {
+    const v = res[k];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      const inner = extractRows(v, depth + 1);
+      if (inner.length > 0) return inner;
+    }
+  }
+  return [];
+};
+
+// A homework item counts as done when this student's submission is Completed / Submitted.
+const isHomeworkDone = (hw: any, studentId?: string): boolean => {
+  const raw = (studentId && hw?.submissions?.[studentId]?.status) ?? hw?.studentStatus ?? hw?.myStatus ?? '';
+  const s = String(raw).toLowerCase();
+  return s === 'completed' || s === 'submitted';
+};
+
+// ----- Minimal dependency-free PDF writer (used for the report card download) -----
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const asciiToBase64 = (str: string): string => {
+  let out = '';
+  for (let i = 0; i < str.length; i += 3) {
+    const a = str.charCodeAt(i);
+    const hasB = i + 1 < str.length;
+    const hasC = i + 2 < str.length;
+    const b = hasB ? str.charCodeAt(i + 1) : 0;
+    const c = hasC ? str.charCodeAt(i + 2) : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63];
+    out += hasB ? B64_CHARS[(n >> 6) & 63] : '=';
+    out += hasC ? B64_CHARS[n & 63] : '=';
+  }
+  return out;
+};
+
+// Standard PDF fonts only cover Latin-1, so anything else is replaced with '?'.
+const pdfSafe = (s: any): string =>
+  String(s ?? '')
+    .replace(/\u20B9/g, 'Rs.')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7E]/g, '?')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+
+interface ReportCardPdfInput {
+  schoolName: string;
+  examName: string;
+  infoLines: string[];
+  totalText: string;
+  resultText: string;
+  rows: Array<{ subject: string; marks: string; grade: string }>;
+  remarks?: string;
+  signatures: string[];
+}
+
+const buildReportCardPdfBase64 = (p: ReportCardPdfInput): string => {
+  const W = 595;
+  const H = 842;
+  const M = 40;
+  const pages: string[] = [];
+  let ops: string[] = [];
+  let y = M;
+
+  const text = (x: number, yTop: number, size: number, s: string, bold: boolean = false) => {
+    ops.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x.toFixed(1)} ${(H - yTop).toFixed(1)} Td (${pdfSafe(s)}) Tj ET`);
+  };
+  const centered = (yTop: number, size: number, s: string, bold: boolean = false) => {
+    const approxW = String(s).length * size * (bold ? 0.56 : 0.5);
+    text(Math.max(M, (W - approxW) / 2), yTop, size, s, bold);
+  };
+  const hline = (yTop: number, width: number = 0.6) => {
+    ops.push(`${width} w ${M} ${(H - yTop).toFixed(1)} m ${W - M} ${(H - yTop).toFixed(1)} l S`);
+  };
+  const fillRect = (x: number, yTop: number, w: number, h: number, g: number) => {
+    ops.push(`${g} g ${x} ${(H - yTop - h).toFixed(1)} ${w} ${h} re f 0 g`);
+  };
+  const newPage = () => {
+    pages.push(ops.join('\n'));
+    ops = [];
+    y = M;
+  };
+
+  // Header
+  centered(y + 16, 18, p.schoolName || 'School', true);
+  y += 34;
+  centered(y, 12, 'REPORT CARD', true);
+  y += 16;
+  centered(y, 11, p.examName || 'Term Report Card');
+  y += 12;
+  hline(y);
+  y += 18;
+
+  // Student info
+  p.infoLines.filter(Boolean).forEach(line => {
+    text(M, y, 10, line);
+    y += 15;
+  });
+  y += 6;
+
+  // Summary
+  fillRect(M, y - 12, W - 2 * M, 26, 0.94);
+  text(M + 10, y + 5, 11, p.totalText, true);
+  text(W / 2 + 10, y + 5, 11, p.resultText, true);
+  y += 36;
+
+  // Table
+  const COL_MARKS = 340;
+  const COL_GRADE = 480;
+  const drawTableHeader = () => {
+    fillRect(M, y - 13, W - 2 * M, 20, 0.88);
+    text(M + 8, y, 10, 'SUBJECT', true);
+    text(COL_MARKS, y, 10, 'MARKS', true);
+    text(COL_GRADE, y, 10, 'GRADE', true);
+    y += 20;
+  };
+  drawTableHeader();
+  p.rows.forEach(r => {
+    if (y > H - 130) {
+      newPage();
+      drawTableHeader();
+    }
+    text(M + 8, y, 10, String(r.subject).slice(0, 48));
+    text(COL_MARKS, y, 10, String(r.marks));
+    text(COL_GRADE, y, 10, String(r.grade));
+    hline(y + 6, 0.3);
+    y += 20;
+  });
+  y += 10;
+
+  // Remarks (simple word wrap)
+  if (p.remarks) {
+    if (y > H - 170) newPage();
+    text(M, y, 10, 'REMARKS', true);
+    y += 14;
+    const words = String(p.remarks).split(/\s+/).filter(Boolean);
+    let line = '';
+    const flush = () => {
+      if (line) {
+        text(M, y, 10, line);
+        y += 14;
+        line = '';
+      }
+    };
+    words.forEach(w => {
+      if ((line + ' ' + w).trim().length > 95) flush();
+      line = (line + ' ' + w).trim();
+    });
+    flush();
+  }
+
+  // Signatures at the bottom of the last page
+  const sigs = p.signatures.length > 0 ? p.signatures : ['Class Teacher', 'Principal', 'Parent'];
+  const sigY = H - 70;
+  const slot = (W - 2 * M) / sigs.length;
+  sigs.forEach((s, i) => {
+    const x0 = M + i * slot + slot * 0.12;
+    const x1 = M + (i + 1) * slot - slot * 0.12;
+    ops.push(`0.6 w ${x0.toFixed(1)} ${H - sigY} m ${x1.toFixed(1)} ${H - sigY} l S`);
+    const approxW = String(s).length * 8 * 0.5;
+    text(Math.max(x0, (x0 + x1) / 2 - approxW / 2), sigY + 12, 8, String(s).toUpperCase());
+  });
+  pages.push(ops.join('\n'));
+
+  // Assemble PDF
+  const objs: string[] = [];
+  const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[2] = `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`;
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  pages.forEach((content, i) => {
+    const pageNum = 5 + i * 2;
+    objs[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageNum + 1} 0 R >>`;
+    objs[pageNum + 1] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+  });
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (let i = 1; i < objs.length; i++) {
+    offsets[i] = pdf.length;
+    pdf += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objs.length}\n0000000000 65535 f \n`;
+  for (let i = 1; i < objs.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  return asciiToBase64(pdf);
+};
+
 const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
 const isWithinEditWindow = (createdAt: any): boolean => {
   if (!createdAt) return false;
@@ -625,6 +838,60 @@ interface StudentPortalProps {
   showToast?: (msg: string) => void;
 }
 
+
+// ---- Timetable Period Template helpers (period times + breaks, same as website "Period Template") ----
+const normalizePeriodTemplate = (raw: any): any[] => {
+  if (!Array.isArray(raw)) return [];
+  const out = raw
+    .map((x: any, i: number) => {
+      if (!x || typeof x !== 'object') return null;
+      const start = x.startTime ?? x.start ?? x.from ?? x.fromTime ?? '';
+      const end = x.endTime ?? x.end ?? x.to ?? x.toTime ?? '';
+      const name = x.name ?? x.label ?? x.title ?? x.period ?? x.periodName ?? '';
+      const kind = String(x.type ?? x.kind ?? '').toLowerCase();
+      const isBreak = Boolean(x.isBreak || x.break || kind === 'break' || kind === 'lunch' || /break|lunch|recess/i.test(String(name)));
+      if (!start && !end) return null;
+      return { name: String(name || (isBreak ? 'Break' : `Period ${i + 1}`)), start: String(start), end: String(end), isBreak };
+    })
+    .filter(Boolean);
+  return out as any[];
+};
+const findPeriodTemplate = (obj: any, depth = 0): any[] => {
+  if (!obj || typeof obj !== 'object' || depth > 3) return [];
+  for (const k of Object.keys(obj)) {
+    if (k === 'schedule') continue;
+    if (/template|periods|periodConfig|periodSlots|timeSlots|slots/i.test(k)) {
+      const v = obj[k];
+      const n = normalizePeriodTemplate(Array.isArray(v) ? v : v?.periods || v?.slots);
+      if (n.length) return n;
+    }
+  }
+  for (const k of Object.keys(obj)) {
+    if (k === 'schedule') continue;
+    const n = findPeriodTemplate(obj[k], depth + 1);
+    if (n.length) return n;
+  }
+  return [];
+};
+
+// Reads one student's result for an assessment: handles Absent / Exempt / marks (so Absent never shows as 0%)
+const getStudentGradeInfo = (item: any, studentId: any) => {
+  const out: { absent: boolean; exempt: boolean; score: any } = { absent: false, exempt: false, score: undefined };
+  if (!item || !studentId) return out;
+  if (item.absent?.[studentId] || item.absentMap?.[studentId]) out.absent = true;
+  if (item.exempt?.[studentId] || item.exemptMap?.[studentId]) out.exempt = true;
+  let raw: any = item.grades?.[studentId] ?? item.marks?.[studentId];
+  if (raw === undefined && item.grades === undefined && item.marks === undefined) raw = item.grade;
+  if (raw !== null && typeof raw === 'object') {
+    if (raw.isAbsent) out.absent = true;
+    if (raw.isExempt) out.exempt = true;
+    raw = raw.marksObtained ?? raw.marks ?? raw.score;
+  }
+  if (typeof raw === 'string' && /^\s*(ab|abs|absent)\s*$/i.test(raw)) out.absent = true;
+  if (!out.absent && !out.exempt && raw !== undefined && raw !== null && raw !== '') out.score = raw;
+  return out;
+};
+
 // =========================================================================
 // MAIN STUDENT / PARENT PORTAL COMPONENT
 // =========================================================================
@@ -790,6 +1057,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [activeAllModule, setActiveAllModule] = useState<AllModuleType | null>(null);
   const [selectedTimetableDay, setSelectedTimetableDay] = useState<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday'>('Monday');
   const [dynamicTimetables, setDynamicTimetables] = useState<Record<string, any>>({});
+  // Period Template (period names + start/end times + breaks) configured by admin on the website
+  const [timetableTemplates, setTimetableTemplates] = useState<Record<string, any[]>>({});
   const [transportRoutesList, setTransportRoutesList] = useState<any[]>([]);
 
   // All Modules Tab State (Matching Admin Standard)
@@ -906,7 +1175,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [leavesList, setLeavesList] = useState<any[]>([]);
   const [showApplyLeaveModal, setShowApplyLeaveModal] = useState<boolean>(false);
   const [showLeaveTypeDropdown, setShowLeaveTypeDropdown] = useState<boolean>(false);
-  const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string } | null>(null);
+  const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string; url?: string; uri?: string } | null>(null);
   const [leaveForm, setLeaveForm] = useState({
     leaveType: 'Sick Leave',
     customType: '',
@@ -966,7 +1235,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Canteen State
   const [canteenRequests, setCanteenRequests] = useState<any[]>([]);
-  const [canteenDate, setCanteenDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [canteenDate, setCanteenDate] = useState<string>(localDateStr());
   const [isRequestingMeal, setIsRequestingMeal] = useState<boolean>(false);
 
   // Assessments / Performance State
@@ -1765,46 +2034,87 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Hook 4: Fetch Homework for Student's Class (connected to backend)
   useEffect(() => {
-    if (!activeStudent) return;
-    const clsQ = activeStudent.classId ? `&classId=${activeStudent.classId}` : '';
-    apiFetch(`/api/v1/homework?limit=100${clsQ}`)
-      .then((res: any) => {
-        const rows = toArr(res);
-        const list = rows.filter((d: any) => {
-          if (!d.classId) return true;
-          if (activeStudent.classId && d.classId === activeStudent.classId) {
-            if (d.sectionId && activeStudent.sectionId && d.sectionId !== activeStudent.sectionId) return false;
-            return true;
-          }
-          if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
-            return true;
-          }
-          return false;
-        });
-        list.sort((a: any, b: any) => {
-          const dB = String(b.assignedDate || b.dueDate || b.createdAt || '');
-          const dA = String(a.assignedDate || a.dueDate || a.createdAt || '');
-          return dB.localeCompare(dA);
-        });
-        setHomeworkList(list);
-      })
-      .catch((err: any) => console.warn('Homework fetch error:', err));
+    if (!activeStudent?.id) return;
+    let cancelled = false;
+    const sid = String(activeStudent.id);
+    const cid = String(activeStudent.classId || activeStudent.class?.id || '');
+    const secId = String(activeStudent.sectionId || activeStudent.section?.id || '');
+    const clsQ = cid ? `&classId=${encodeURIComponent(cid)}` : '';
+    const same = (a: any, b: any) => String(a) === String(b);
+    const idList = (v: any): any[] => (Array.isArray(v) ? v : []);
+
+    const belongsToStudent = (d: any): boolean => {
+      const dCls = d.classId ?? d.class?.id;
+      const dClsList = idList(d.classIds);
+      // Homework not tied to any class is visible to everyone
+      if (!dCls && dClsList.length === 0) return true;
+      const classMatches = !!cid && ((dCls && same(dCls, cid)) || dClsList.some((x: any) => same(x, cid)));
+      if (classMatches) {
+        const dSec = d.sectionId ?? d.section?.id;
+        const dSecList = idList(d.sectionIds);
+        if (secId && (dSec || dSecList.length > 0)) {
+          const secMatches = (dSec && same(dSec, secId)) || dSecList.some((x: any) => same(x, secId));
+          if (!secMatches) return false;
+        }
+        return true;
+      }
+      if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
+        return true;
+      }
+      return false;
+    };
+
+    const load = async () => {
+      let list: any[] = [];
+      try {
+        const res: any = await apiFetch(`/api/v1/homework?limit=100${clsQ}`);
+        list = extractRows(res).filter(belongsToStudent);
+      } catch (err: any) {
+        console.warn('Homework fetch error:', err);
+      }
+      if (list.length === 0) {
+        // Fallback: student-scoped endpoint (sibling of /students/:id/homework/:hwId/status)
+        try {
+          const res2: any = await apiFetch(`/api/v1/students/${sid}/homework`);
+          const rows2 = extractRows(res2);
+          if (rows2.length > 0) list = rows2;
+        } catch (err: any) {
+          console.warn('Homework (student endpoint) fetch error:', err?.message || err);
+        }
+      }
+      list = [...list].sort((a: any, b: any) => {
+        const dB = String(b.assignedDate || b.dueDate || b.createdAt || '');
+        const dA = String(a.assignedDate || a.dueDate || a.createdAt || '');
+        return dB.localeCompare(dA);
+      });
+      if (!cancelled) setHomeworkList(list);
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, [activeStudent, refreshTick]);
 
   // Hook 5: Fetch Leaves for Student (connected to backend)
-  useEffect(() => {
-    let unsub = () => { };
-    if (!activeStudent?.id) return;
-    apiFetch(`/api/v1/students/${activeStudent.id}/leaves`)
-      .then((res: any) => {
-        const rows = res?.data || (Array.isArray(res) ? res : []);
-        rows.sort((a: any, b: any) => (b.submittedAt || b.createdAt > a.submittedAt || a.createdAt ? 1 : -1));
-        setLeavesList(rows);
-      })
-      .catch((err: any) => console.warn('StudentPortal leaves fetch err:', err));
+  const fetchLeaves = useCallback(async () => {
+    const sid = activeStudent?.id;
+    if (!sid) return;
+    try {
+      const res: any = await apiFetch(`/api/v1/students/${sid}/leaves`);
+      const rows = [...extractRows(res)];
+      rows.sort(
+        (a: any, b: any) =>
+          new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime(),
+      );
+      setLeavesList(rows);
+    } catch (err: any) {
+      console.warn('StudentPortal leaves fetch err:', err);
+    }
+  }, [activeStudent?.id]);
 
-    return () => unsub();
-  }, [activeStudent?.id, refreshTick]);
+  useEffect(() => {
+    fetchLeaves();
+  }, [fetchLeaves, refreshTick]);
 
   // Hook 6: Fetch Notices (connected to backend)
   // apiFetch() auto-refreshes the 15-minute access token; failures are surfaced (not silent).
@@ -1873,18 +2183,50 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       setPtmList([]);
       return;
     }
-    apiFetch(`/api/v1/ptm/student/${activeStudent.id}`)
-      .then((res: any) => {
-        const rows = res?.data || (Array.isArray(res) ? res : []);
-        rows.sort((a: any, b: any) => (b.date > a.date ? 1 : -1));
-        setPtmList(rows);
-      })
-      .catch((err: any) => {
-        console.warn('StudentPortal PTM fetch err:', err);
-        setPtmList([]);
+    let cancelled = false;
+    const sid = activeStudent.id;
+    const cid = activeStudent?.classId || activeStudent?.class?.id;
+    const secId = activeStudent?.sectionId || activeStudent?.section?.id;
+    const toRows = (res: any): any[] => {
+      const d = res?.data ?? res;
+      if (Array.isArray(d)) return d;
+      if (Array.isArray(d?.items)) return d.items;
+      if (Array.isArray(d?.meetings)) return d.meetings;
+      return [];
+    };
+    // Meetings scheduled by the teacher may not come back from the student endpoint alone,
+    // so also read the general PTM list and keep only the ones that belong to this student / class.
+    const belongsToStudent = (m: any) => {
+      if (!m) return false;
+      const mStu = m.studentId || m.student?.id;
+      if (mStu) return mStu === sid;
+      if (Array.isArray(m.studentIds) && m.studentIds.length > 0) return m.studentIds.includes(sid);
+      const mCls = m.classId || m.class?.id;
+      const mSec = m.sectionId || m.section?.id;
+      if (mCls && cid && mCls !== cid) return false;
+      if (mSec && secId && mSec !== secId) return false;
+      return Boolean(mCls || mSec);
+    };
+    Promise.all([
+      apiFetch(`/api/v1/ptm/student/${sid}`).then(toRows).catch(() => [] as any[]),
+      apiFetch(`/api/v1/ptm?limit=100&studentId=${sid}`).then(toRows).catch(() => [] as any[]),
+      apiFetch('/api/v1/ptm?limit=100').then(toRows).catch(() => [] as any[]),
+    ]).then(([a, b, c]) => {
+      if (cancelled) return;
+      const byId = new Map<string, any>();
+      [...a, ...b.filter(belongsToStudent), ...c.filter(belongsToStudent)].forEach((m: any, i: number) => {
+        const key = String(m?.id || `${m?.date}_${m?.time}_${i}`);
+        if (!byId.has(key)) byId.set(key, m);
       });
+      const rows = Array.from(byId.values());
+      rows.sort((x: any, y: any) => (String(y.date || '') > String(x.date || '') ? 1 : -1));
+      setPtmList(rows);
+    });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [activeStudent?.id, refreshTick]);
 
   // Hook for Library Issued Books (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx)
@@ -1951,8 +2293,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const studentId = activeStudent?.id;
     try {
       const res: any = await apiFetch(`/api/v1/canteen/requests?limit=100${studentId ? `&studentId=${studentId}` : ''}`);
-      const rows = res?.data || (Array.isArray(res) ? res : []);
-      const list = studentId ? rows.filter((d: any) => d.studentId === studentId) : rows;
+      const rows = extractRows(res);
+      // Backend may return studentId or a nested student object; the query is already filtered by studentId.
+      const list = studentId
+        ? rows.filter((d: any) => {
+          const sid = d.studentId ?? d.student?.id;
+          return sid === undefined || sid === null || String(sid) === String(studentId);
+        })
+        : [...rows];
       list.sort((a: any, b: any) => new Date(b.createdAt || b.date || 0).getTime() - new Date(a.createdAt || a.date || 0).getTime());
       setCanteenRequests(list);
     } catch (err: any) {
@@ -1984,7 +2332,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             if (studentId && a.id) {
               try {
                 const gRes: any = await apiFetch(`/api/v1/assessments/${a.id}/grades/${studentId}`);
-                const gData = gRes?.data;
+                const gData = gRes?.data ?? gRes;
+                if (gData && (gData.isAbsent || gData.isExempt)) {
+                  return {
+                    ...a,
+                    absent: { ...(a.absent || {}), [studentId]: Boolean(gData.isAbsent) },
+                    exempt: { ...(a.exempt || {}), [studentId]: Boolean(gData.isExempt) },
+                  };
+                }
                 if (gData && gData.marksObtained !== undefined && gData.marksObtained !== null && gData.marksObtained !== '') {
                   return {
                     ...a,
@@ -2022,6 +2377,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [selectedReportCard, setSelectedReportCard] = useState<any | null>(null);
   const [selectedReportExamId, setSelectedReportExamId] = useState<string>('');
   const [defaultReportTemplate, setDefaultReportTemplate] = useState<any | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
 
   useEffect(() => {
     apiFetch('/api/v1/report-card-templates/report_card')
@@ -2052,7 +2408,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     apiFetch(`/api/v1/report-cards/student/${activeStudent.id}?limit=50${examParam}`)
       .then((res: any) => {
         if (cancelled) return;
-        const rawList = res?.data || (Array.isArray(res) ? res : []);
+        const rawList = extractRows(res);
         const adapted = rawList.map((dto: any) => {
           const studentFull = dto.student ? `${dto.student.firstName || ''} ${dto.student.lastName || ''}`.trim() : '';
           return {
@@ -2343,14 +2699,36 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       .then((res: any) => {
         const rows = res?.data || (Array.isArray(res) ? res : []);
         const map: Record<string, any> = {};
+        const tplMap: Record<string, any[]> = {};
+        const globalTpl = findPeriodTemplate(res?.data && !Array.isArray(res.data) ? res.data : {});
+        if (globalTpl.length) tplMap['__global'] = globalTpl;
         rows.forEach((d: any) => {
           map[d.id] = d.schedule || d;
           if (d.classId) map[d.classId] = d.schedule || d;
           if (d.className) map[d.className] = d.schedule || d;
+          const tpl = findPeriodTemplate(d);
+          if (tpl.length) {
+            tplMap[d.id] = tpl;
+            if (d.classId) tplMap[d.classId] = tpl;
+            if (d.className) tplMap[d.className] = tpl;
+            if (!tplMap['__global']) tplMap['__global'] = tpl;
+          }
         });
         setDynamicTimetables(prev => ({ ...prev, ...map }));
+        if (Object.keys(tplMap).length) setTimetableTemplates(prev => ({ ...prev, ...tplMap }));
       })
       .catch((err: any) => console.warn('StudentPortal timetables fetch err:', err));
+
+    ['/api/v1/timetables/period-template', '/api/v1/timetables/template'].forEach((u) => {
+      apiFetch(u)
+        .then((res: any) => {
+          const d = res?.data ?? res;
+          const tpl = normalizePeriodTemplate(Array.isArray(d) ? d : d?.periods || d?.template || d?.slots);
+          const found = tpl.length ? tpl : findPeriodTemplate(d);
+          if (found.length) setTimetableTemplates(prev => (prev['__global'] ? prev : { ...prev, __global: found }));
+        })
+        .catch(() => { });
+    });
 
     const cid = activeStudent?.classId || activeStudent?.class?.id;
     if (cid) {
@@ -2362,6 +2740,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               [cid]: res.data.schedule
             }));
           }
+          const tpl = findPeriodTemplate(res?.data ?? res);
+          if (tpl.length) setTimetableTemplates(prev => ({ ...prev, [cid]: tpl }));
         })
         .catch(() => { });
     }
@@ -2370,6 +2750,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, [schoolId, activeStudent?.classId, activeStudent?.class?.id, refreshTick]);
 
   // Hook 14: Fetch Student Transport (Web Source of Truth: src/pages/Parent/ParentTransport.jsx & Screenshot)
+  // keep showToast in a ref: it is a prop (new identity on re-render) and must not retrigger the fetch effect
+  const showToastRef = useRef(showToast);
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
   const fetchMyTransport = useCallback(async (isManualRefresh = false) => {
     const targetStudentId = activeStudent?.id || activeStudent?.studentId;
     if (isManualRefresh) {
@@ -2382,15 +2767,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       const endpoint = targetStudentId
         ? `/api/v1/transport/my-transport?studentId=${targetStudentId}`
         : `/api/v1/transport/my-transport`;
-      const res: any = await apiFetch(endpoint);
-      const rows = Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res)
-          ? res
-          : [];
+      // never stay on "Loading..." forever: give up after 20s and show the error / retry state
+      const res: any = await Promise.race([
+        apiFetch(endpoint),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Transport request timed out. Please try again.')), 20000)),
+      ]);
+      const payload = res?.data ?? res;
+      const rows = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.items)
+          ? payload.items
+          : payload && typeof payload === 'object' && Object.keys(payload).length > 0
+            ? [payload]
+            : [];
       setTransportItems(rows);
       if (isManualRefresh) {
-        showToast('Transport details updated');
+        showToastRef.current?.('Transport details updated');
       }
     } catch (err: any) {
       console.warn('StudentPortal transport fetch err:', err);
@@ -2401,7 +2793,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       setTransportLoading(false);
       setTransportRefreshing(false);
     }
-  }, [activeStudent?.id, activeStudent?.studentId, showToast]);
+  }, [activeStudent?.id, activeStudent?.studentId]);
 
   useEffect(() => {
     fetchMyTransport();
@@ -2577,20 +2969,34 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return 0;
   };
 
-  // Shared helper to save & open generated Fee PDF files on Android
+  // Shared helper to save generated PDFs (invoice / ledger / report card) to the device Downloads folder.
+  // It only saves: no share sheet and no auto-opened viewer. The user can tap "Open" afterwards.
   const saveAndOpenPdfFile = async (fileName: string, base64: string, label: string) => {
-    if (Platform.OS === 'android' && ZunaFilePicker) {
-      if (typeof ZunaFilePicker.downloadFile === 'function') {
-        await ZunaFilePicker.downloadFile(fileName, 'application/pdf', base64);
-      } else if (typeof ZunaFilePicker.saveAndOpenFile === 'function') {
-        await ZunaFilePicker.saveAndOpenFile(fileName, 'application/pdf', base64);
-      }
-      showToast(`${label} downloaded: ${fileName}`);
-      if (typeof ZunaFilePicker.openFile === 'function') {
-        ZunaFilePicker.openFile(fileName, 'application/pdf').catch(() => { });
-      }
-    } else {
-      showToast(`${label} generated successfully`);
+    if (Platform.OS !== 'android' || !ZunaFilePicker) {
+      showToast(`Saving ${label} to the device is not supported here yet`);
+      return;
+    }
+    const saver =
+      typeof ZunaFilePicker.downloadFile === 'function'
+        ? ZunaFilePicker.downloadFile
+        : typeof ZunaFilePicker.saveAndOpenFile === 'function'
+          ? ZunaFilePicker.saveAndOpenFile
+          : null;
+    if (!saver) {
+      throw new Error('Download is not available in this app build.');
+    }
+    await saver.call(ZunaFilePicker, fileName, 'application/pdf', base64);
+    showToast(`${label} saved to Downloads: ${fileName}`);
+    if (typeof ZunaFilePicker.openFile === 'function') {
+      Alert.alert(`${label} downloaded`, `Saved as ${fileName}`, [
+        { text: 'Done', style: 'cancel' },
+        {
+          text: 'Open',
+          onPress: () => {
+            Promise.resolve(ZunaFilePicker.openFile(fileName, 'application/pdf')).catch(() => { });
+          },
+        },
+      ]);
     }
   };
 
@@ -2654,29 +3060,123 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
+  // Report card: resolve subject rows + signatures (shared by the details modal and the PDF download)
+  const getReportCardView = (rc: any) => {
+    let totalKey: string | null = null;
+    const rawTpl = rc?.reportTemplate || defaultReportTemplate || {};
+    const layout = rawTpl?.tableLayout || null;
+    try {
+      const cols = Array.isArray(layout?.columns) ? resolveColumns(layout.columns) : [];
+      const cfg = cols.length > 0 ? resolveTotalConfig(cols, layout?.totalConfig) : null;
+      const totalCol = cols.find((c: any) => c.type === 'total');
+      totalKey = totalCol
+        ? totalCol.key
+        : (cfg && cfg.method === 'tick' && cfg.sources.length === 1 ? cfg.sources[0] : null);
+    } catch (e) {
+      console.warn('Report card template resolve failed, using plain marks:', e);
+      totalKey = null;
+    }
+    const sigs: string[] = Array.isArray(layout?.signatures) && layout.signatures.length > 0
+      ? layout.signatures
+      : (Array.isArray(rawTpl?.footer?.signatures) && rawTpl.footer.signatures.length > 0
+        ? rawTpl.footer.signatures
+        : ['Class Teacher', 'Principal', 'Parent']);
+
+    const rawRows: any[] = Array.isArray(rc?.marksBreakdown) && rc.marksBreakdown.length > 0
+      ? rc.marksBreakdown
+      : Object.entries(rc?.marks || {}).map(([sub, val]: [string, any]) => {
+        if (val && typeof val === 'object') {
+          return { subjectName: val.subjectName || sub, ...val };
+        }
+        return { subjectName: sub, obtained: val };
+      });
+
+    const subjectRows = rawRows.map((row: any, idx: number) => {
+      const marks =
+        row.isAbsent ? 'AB'
+          : row.isExempt ? 'EX'
+            : (totalKey && row[totalKey] !== undefined ? row[totalKey] : (row.marksObtained ?? row.obtained ?? row.total ?? row.score ?? '-'));
+      return {
+        key: String(row.subjectId || row.subjectName || idx),
+        subject: String(row.subjectName || row.subject || row.name || `Subject ${idx + 1}`),
+        marks: marks as any,
+        max: row.maxMarks ?? row.totalMarks ?? row.outOf ?? '',
+        grade: String(row.grade || row.overallGrade || '-'),
+      };
+    });
+    return { sigs, subjectRows };
+  };
+
+  const handleDownloadReportCard = async (rc: any) => {
+    if (!rc || downloadingReportId) return;
+    try {
+      setDownloadingReportId(String(rc.id));
+      showToast('Generating report card PDF...');
+      const { sigs, subjectRows } = getReportCardView(rc);
+      const base64 = buildReportCardPdfBase64({
+        schoolName,
+        examName: rc.examName || 'Term Report Card',
+        infoLines: [
+          `Student: ${rc.studentName || activeStudent?.name || '-'}`,
+          `Class: ${rc.className || activeStudent?.gradeClass || '-'}${rc.admissionNumber ? `    Admission No: ${rc.admissionNumber}` : ''}`,
+          rc.publishedAt ? `Published: ${ymd(rc.publishedAt)}` : '',
+        ],
+        totalText: `Total: ${rc.totalObtained ?? '-'} / ${rc.totalMax ?? '-'}`,
+        resultText: `Result: ${rc.percentage ?? '-'}%${rc.overallGrade ? ` (${rc.overallGrade})` : ''}`,
+        rows: subjectRows.map((r: any) => ({
+          subject: r.subject,
+          marks: r.max !== '' && r.marks !== 'AB' && r.marks !== 'EX' ? `${r.marks}/${r.max}` : String(r.marks),
+          grade: r.grade,
+        })),
+        remarks: rc.remarks || '',
+        signatures: sigs,
+      });
+      const safe = (v: any) => String(v || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const fileName = `ReportCard_${safe(rc.studentName) || 'Student'}_${safe(rc.examName) || 'Term'}.pdf`;
+      await saveAndOpenPdfFile(fileName, base64, 'Report card');
+    } catch (err: any) {
+      console.error('Error downloading report card:', err);
+      showToast(err?.message || 'Failed to download report card');
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
+
   // =========================================================================
   // USER ACTIONS WITH REAL FIRESTORE PERSISTENCE
   // =========================================================================
 
   // Action: Pick Supporting Document for Leave
   const handlePickLeaveDoc = async () => {
-    if (Platform.OS === 'android' && ZunaFilePicker) {
+    if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.pickFile === 'function') {
       try {
         const res = await ZunaFilePicker.pickFile({ type: 'all' });
         if (res && res.name) {
-          setLeaveSelectedFile({ name: res.name, size: res.size || '1.2 MB' });
-          Alert.alert('File Attached', `Selected: ${res.name}`);
+          const sizeNum = Number(res.size);
+          const sizeLabel = res.size && !Number.isNaN(sizeNum) && sizeNum > 0
+            ? (sizeNum >= 1048576 ? `${(sizeNum / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeNum / 1024))} KB`)
+            : String(res.size || '');
+          setLeaveSelectedFile({
+            name: String(res.name),
+            size: sizeLabel,
+            url: res.url || undefined,
+            uri: res.uri || res.path || undefined,
+          });
           return;
         }
       } catch (err) { }
+      return;
     }
-    // Fallback simulated document selection for preview
-    setLeaveSelectedFile({ name: 'medical_certificate.pdf', size: '245 KB' });
-    Alert.alert('File Attached', 'Selected: medical_certificate.pdf (245 KB)');
+    Alert.alert('Attachment unavailable', 'File selection is not available on this device.');
   };
 
   // Action: Apply For Leave
   const handleApplyLeaveSubmit = async () => {
+    if (isSubmittingLeave) return;
+    if (!activeStudent?.id) {
+      Alert.alert('No Student Linked', 'Please link a student to your account first.');
+      return;
+    }
     if (!leaveForm.startDate || !leaveForm.endDate || !leaveForm.reason.trim()) {
       Alert.alert('Required Fields', 'Please select a Start Date, End Date, and provide a Reason.');
       return;
@@ -2703,51 +3203,65 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return;
     }
 
+    // Only a real, uploaded file URL can be sent. We no longer fabricate a fake storage URL.
+    const realDocUrl = leaveSelectedFile?.url && /^https?:\/\//i.test(leaveSelectedFile.url) ? leaveSelectedFile.url : '';
+    if (leaveSelectedFile && !realDocUrl) {
+      const proceed = await new Promise<boolean>(resolve => {
+        Alert.alert(
+          'Attachment not uploaded',
+          'The selected file cannot be uploaded from this app version, so the request will be sent without it. Continue?',
+          [
+            { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+            { text: 'Send without file', onPress: () => resolve(true) },
+          ],
+          { cancelable: true, onDismiss: () => resolve(false) },
+        );
+      });
+      if (!proceed) return;
+    }
+
     setIsSubmittingLeave(true);
     try {
-      if (activeStudent) {
-        const finalLeaveType =
-          leaveForm.leaveType === 'Others'
-            ? leaveForm.customType.trim() || 'Others'
-            : leaveForm.leaveType;
+      const finalLeaveType =
+        leaveForm.leaveType === 'Others'
+          ? leaveForm.customType.trim() || 'Others'
+          : leaveForm.leaveType;
 
-        const docUrl = (leaveSelectedFile as any)?.url && /^https?:\/\//i.test((leaveSelectedFile as any).url)
-          ? (leaveSelectedFile as any).url
-          : (leaveSelectedFile?.name ? `https://school-trio.storage/leaves/${encodeURIComponent(leaveSelectedFile.name)}` : '');
+      const leaveData: any = {
+        leaveType: finalLeaveType,
+        startDate: startIso,
+        endDate: endIso,
+        reason: leaveForm.reason.trim(),
+        ...(realDocUrl && leaveSelectedFile ? {
+          supportingDoc: {
+            name: String(leaveSelectedFile.name || 'document').slice(0, 255),
+            size: String(leaveSelectedFile.size || '').slice(0, 50),
+            url: realDocUrl,
+          },
+        } : {}),
+      };
 
-        const leaveData: any = {
-          leaveType: finalLeaveType,
-          startDate: startIso,
-          endDate: endIso,
-          reason: leaveForm.reason.trim(),
-          ...(leaveSelectedFile ? {
-            supportingDoc: {
-              name: String(leaveSelectedFile.name || 'document.pdf').slice(0, 255),
-              size: String(leaveSelectedFile.size || '245 KB').slice(0, 50),
-              url: docUrl,
-            },
-          } : {}),
-        };
-
-        // connected to backend - Student leave request
-        await apiFetch(`/api/v1/students/${activeStudent.id}/leaves`, {
-          method: 'POST',
-          body: JSON.stringify(leaveData),
-        });
-        Alert.alert('Success', 'Leave request submitted successfully!');
-        setShowApplyLeaveModal(false);
-        setLeaveSelectedFile(null);
-        setLeaveForm({
-          leaveType: 'Sick Leave',
-          customType: '',
-          startDate: '',
-          endDate: '',
-          reason: '',
-        });
-      }
+      // connected to backend - Student leave request
+      await apiFetch(`/api/v1/students/${activeStudent.id}/leaves`, {
+        method: 'POST',
+        body: JSON.stringify(leaveData),
+      });
+      setShowApplyLeaveModal(false);
+      setLeaveSelectedFile(null);
+      setLeaveForm({
+        leaveType: 'Sick Leave',
+        customType: '',
+        startDate: '',
+        endDate: '',
+        reason: '',
+      });
+      await fetchLeaves();
+      Alert.alert('Success', 'Leave request submitted successfully!');
     } catch (e: any) {
-      const msg = e?.details?.[0]?.message || e?.message || 'Could not save leave request.';
-      Alert.alert('Submission Error', msg);
+      const detailMsg = Array.isArray(e?.details)
+        ? e.details.map((d: any) => d?.message).filter(Boolean).join('\n')
+        : '';
+      Alert.alert('Submission Error', detailMsg || e?.message || 'Could not save leave request.');
     } finally {
       setIsSubmittingLeave(false);
     }
@@ -2759,24 +3273,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       Alert.alert('No Student Linked', 'Please link a student to your account first.');
       return;
     }
+    if (isRequestingMeal) return;
+    const todayStr = localDateStr();
+    const alreadyRequested = canteenRequests.some(
+      r =>
+        ymd(r.date || r.requestDate) === todayStr &&
+        String(r.mealType || '').toLowerCase() === mealType.toLowerCase() &&
+        String(r.status || '').toLowerCase() !== 'cancelled',
+    );
+    if (alreadyRequested) {
+      showToast(`${mealType} is already requested for today`);
+      return;
+    }
+
     setIsRequestingMeal(true);
-    const todayStr = new Date().toISOString().split('T')[0];
-    const newReq = {
-      id: 'req_' + Date.now(),
-      studentId: activeStudent.id,
-      studentName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
-      mealType,
-      date: todayStr,
-      timestamp: new Date().toISOString(),
-      status: 'Pending',
-    };
-
-    // Optimistically prepend to request history table
-    setCanteenRequests(prev => [newReq, ...prev.filter(p => !(p.date === todayStr && p.mealType === mealType))]);
-
-    // Authoritative backend request
     try {
-      await apiFetch('/api/v1/canteen/requests', {
+      const res: any = await apiFetch('/api/v1/canteen/requests', {
         method: 'POST',
         body: JSON.stringify({
           studentId: activeStudent.id,
@@ -2784,12 +3296,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           date: todayStr,
         }),
       });
-      if (showToast) showToast(`${mealType} requested for today!`);
+      showToast(`${mealType} requested for today!`);
       await fetchCanteenRequests();
+      // Only ever show what the server actually created (no fake local rows).
+      const created = res?.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : res;
+      if (created && created.id) {
+        setCanteenRequests(prev =>
+          prev.some(p => p.id === created.id)
+            ? prev
+            : [{ status: 'Pending', studentId: activeStudent.id, mealType, date: todayStr, ...created }, ...prev],
+        );
+      }
     } catch (e: any) {
       console.warn('Failed to persist meal request in backend:', e);
-      Alert.alert('Request Failed', e?.message || 'Failed to request meal.');
-      await fetchCanteenRequests();
+      const detailMsg = Array.isArray(e?.details)
+        ? e.details.map((d: any) => d?.message).filter(Boolean).join('\n')
+        : '';
+      Alert.alert('Request Failed', detailMsg || e?.message || 'Failed to request meal.');
     } finally {
       setIsRequestingMeal(false);
     }
@@ -2838,18 +3361,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // Action: Mark Homework Completed (connected to backend)
   const handleToggleHomeworkStatus = async (hw: any) => {
     if (!activeStudent) return;
+    const sid = String(activeStudent.id);
+    const wasCompleted = isHomeworkDone(hw, sid);
+    // Backend enum is exactly: 'Not Started' | 'In Progress' | 'Completed' | 'Submitted'
+    const backendStatus = wasCompleted ? 'Not Started' : 'Completed';
+    const applyLocal = (status: string) =>
+      setHomeworkList(prev =>
+        prev.map(h =>
+          h.id === hw.id
+            ? { ...h, submissions: { ...(h.submissions || {}), [sid]: { ...(h.submissions?.[sid] || {}), status } } }
+            : h,
+        ),
+      );
+    applyLocal(wasCompleted ? 'pending' : 'completed');
     try {
-      const isCompleted = hw.submissions?.[activeStudent.id]?.status === 'completed';
-      const newStatus = isCompleted ? 'pending' : 'completed';
-      // Backend enum is exactly: 'Not Started' | 'In Progress' | 'Completed' | 'Submitted'
-      const backendStatus = newStatus === 'completed' ? 'Completed' : 'Not Started';
-      await apiFetch(`/api/v1/students/${activeStudent.id}/homework/${hw.id}/status`, {
+      await apiFetch(`/api/v1/students/${sid}/homework/${hw.id}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: backendStatus }),
-      }).catch(() => { });
-      showToast(newStatus === 'completed' ? 'Homework marked as completed!' : 'Homework status reset to pending.');
+      });
+      showToast(wasCompleted ? 'Homework status reset to pending.' : 'Homework marked as completed!');
     } catch (e: any) {
-      Alert.alert('Update Error', 'Could not update homework status.');
+      applyLocal(wasCompleted ? 'completed' : 'pending');
+      Alert.alert('Update Error', e?.message || 'Could not update homework status.');
     }
   };
 
@@ -3170,14 +3703,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         const nextMessages = chatMessages.map((m: any) =>
           m.id === targetMsgId
             ? {
-                ...m,
-                text: null,
-                mediaUrl: null,
-                mediaType: null,
-                deleted: true,
-                isDeletedForEveryone: true,
-                deletedAt: data?.deletedAt || new Date().toISOString(),
-              }
+              ...m,
+              text: null,
+              mediaUrl: null,
+              mediaType: null,
+              deleted: true,
+              isDeletedForEveryone: true,
+              deletedAt: data?.deletedAt || new Date().toISOString(),
+            }
             : m
         );
         setChatMessages(nextMessages);
@@ -3202,10 +3735,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           prev.map(c =>
             c.roomId === roomId
               ? {
-                  ...c,
-                  lastMessage: getPreviewFromMessage(latestMsg),
-                  lastMessageTime: latestMsg?.createdAt || null,
-                }
+                ...c,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null,
+              }
               : c
           )
         );
@@ -3260,11 +3793,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       const nextMessages = chatMessages.map((m: any) =>
         m.id === editingMessage.id
           ? {
-              ...m,
-              ...updated,
-              text: updated?.text || trimmedText,
-              editedAt: updated?.editedAt || new Date().toISOString(),
-            }
+            ...m,
+            ...updated,
+            text: updated?.text || trimmedText,
+            editedAt: updated?.editedAt || new Date().toISOString(),
+          }
           : m
       );
       setChatMessages(nextMessages);
@@ -3489,13 +4022,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   <Text style={styles.teacherBadgeText}>{isParentAccount ? 'Parent' : 'Student'}</Text>
                 </View>
                 <Text style={styles.dotSeparator}>•</Text>
-                <MarqueeText
-                  speed={16}
-                  gap={28}
-                  containerStyle={{ flex: 1 }}
-                  style={[styles.headerBrandSub, isDarkMode && { color: '#94A3B8' }]}>
-                  {schoolName ? `${schoolName} • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}` : `CGS • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}`}
-                </MarqueeText>
+                <Text
+                  style={[styles.headerBrandSub, isDarkMode && { color: '#94A3B8' }, { flex: 1 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {propSchoolName || ''}
+                </Text>
               </View>
             </View>
           </View>
@@ -3723,86 +4255,6 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </TouchableOpacity>
           </View>
         )}
-      </View>
-
-      {/* 2. AI WORK ASSISTANT CARD (Matches Web Parent Dashboard) */}
-      <View style={[styles.aiAssistantCard, isDarkMode && styles.aiAssistantCardDark]}>
-        {/* Header row with badges and AI engine info */}
-        <View style={styles.aiAssistantTopRow}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 1 }}>
-            <View style={[styles.aiBadgePill, isDarkMode && styles.aiBadgePillDark]}>
-              <IconComp name="flash-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
-              <Text style={[styles.aiBadgeText, isDarkMode && styles.aiBadgeTextDark]}>AI WORK ASSISTANT</Text>
-            </View>
-            <View style={[styles.aiStaffBadgePill, isDarkMode && styles.aiStaffBadgePillDark]}>
-              <Text style={[styles.aiStaffBadgeText, isDarkMode && styles.aiStaffBadgeTextDark]}>Parent</Text>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <IconComp name="hardware-chip-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              <Text style={[styles.aiModelTagText, isDarkMode && styles.aiModelTagTextDark]}>Gemini 3.5 AI</Text>
-            </View>
-            <TouchableOpacity
-              style={[styles.aiRefreshBtn, isDarkMode && styles.aiRefreshBtnDark]}
-              onPress={() => {
-                onPullRefresh();
-                showToast('Refreshing AI insights...');
-              }}
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <IconComp name="refresh-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              <Text style={[styles.aiRefreshBtnText, isDarkMode && styles.aiRefreshBtnTextDark]}>Refresh</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Greeting & Focus Title */}
-        <Text style={[styles.aiGreetingTitle, isDarkMode && styles.textWhite]}>
-          Welcome back, {parentDisplayName}
-        </Text>
-        <Text style={[styles.aiFocusSubtitle, isDarkMode && styles.textMutedDark]}>Daily Work Hub</Text>
-
-        {/* Insight Cards (2 Focus Points matching Web) */}
-        <View style={styles.aiFocusCardsRow}>
-          {/* Focus 1: Assigned modules & tools */}
-          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
-            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
-              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-            </View>
-            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
-              Access all your assigned modules and tools directly from your dashboard.
-            </Text>
-          </View>
-
-          {/* Focus 2: School updates & departmental notices */}
-          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
-            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
-              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-            </View>
-            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
-              Review recent school updates and departmental notices.
-            </Text>
-          </View>
-        </View>
-
-        {/* Suggested Next Steps */}
-        <View style={styles.aiSuggestedStepsRow}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-            <IconComp name="bulb-outline" size={14} color="#FBBF24" />
-            <Text style={[styles.aiSuggestedLabel, isDarkMode && styles.textMutedDark]}>Suggested Next Steps:</Text>
-          </View>
-          <TouchableOpacity
-            style={styles.aiActionPrimaryBtn}
-            onPress={() => {
-              setActiveAllModule('Noticeboard');
-              showToast('Viewing Noticeboard');
-            }}
-            activeOpacity={0.8}>
-            <Text style={styles.aiActionPrimaryBtnText}>View Notices →</Text>
-          </TouchableOpacity>
-        </View>
       </View>
 
       {/* 3. Dark Hero Student Banner Card (Matches Web - Image 1) */}
@@ -4092,7 +4544,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         ) : (
           <View style={{ gap: 8, marginTop: 4 }}>
             {assessmentsList.slice(0, 5).map((item, idx) => {
-              const myGrade = item.grades?.[activeStudent?.id] ?? item.marks ?? item.grade;
+              const gInfo = getStudentGradeInfo(item, activeStudent?.id);
+              const myGrade = gInfo.score;
               const maxMarks = Number(item.totalMarks || 100);
               const percentage = myGrade !== undefined ? Math.round((Number(myGrade) / maxMarks) * 100) : null;
               return (
@@ -4105,7 +4558,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       {item.date || item.subject || 'Published'}
                     </Text>
                   </View>
-                  {myGrade !== undefined && percentage !== null ? (
+                  {gInfo.absent ? (
+                    <View
+                      style={[
+                        styles.assessmentGradePill,
+                        { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2', borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.3)' : '#FECACA' },
+                      ]}>
+                      <Text style={[styles.assessmentGradePillText, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>Absent</Text>
+                    </View>
+                  ) : myGrade !== undefined && percentage !== null ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <View style={{ alignItems: 'flex-end' }}>
                         <Text style={[styles.assessmentMarksText, isDarkMode && styles.textWhite]}>
@@ -4384,7 +4845,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         !homeworkSearch ||
         hw.title?.toLowerCase().includes(homeworkSearch.toLowerCase()) ||
         hw.subject?.toLowerCase().includes(homeworkSearch.toLowerCase());
-      const isDone = hw.submissions?.[activeStudent?.id]?.status === 'completed';
+      const isDone = isHomeworkDone(hw, activeStudent?.id);
       if (homeworkFilter === 'pending') return matchSearch && !isDone;
       if (homeworkFilter === 'completed') return matchSearch && isDone;
       return matchSearch;
@@ -4412,7 +4873,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </View>
           ) : (
             filtered.map(hw => {
-              const isDone = hw.submissions?.[activeStudent?.id]?.status === 'completed';
+              const isDone = isHomeworkDone(hw, activeStudent?.id);
               return (
                 <View key={hw.id} style={styles.homeworkCard}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -4930,91 +5391,91 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                 </View>
                               ) : (
                                 <>
-                              {/* Quoted Reply Snippet */}
-                              {msg.replyTo && (
-                                <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
-                                  <View style={[styles.chatQuotedReplyBar, isMe ? styles.chatQuotedReplyBarMe : styles.chatQuotedReplyBarTeacher]} />
-                                  <View style={{ flex: 1 }}>
-                                    <Text style={[styles.chatQuotedReplySender, isMe ? styles.chatQuotedReplySenderMe : styles.chatQuotedReplySenderTeacher]}>
-                                      {msg.replyTo.sender || 'Reply'}
-                                    </Text>
-                                    <Text style={[styles.chatQuotedReplyText, isMe ? styles.chatQuotedReplyTextMe : styles.chatQuotedReplyTextTeacher]} numberOfLines={1}>
-                                      {msg.replyTo.text}
-                                    </Text>
-                                  </View>
-                                </View>
-                              )}
-
-                              {/* Media Attachment: Image */}
-                              {msg.mediaType === 'image' && msg.mediaUrl && (
-                                <TouchableOpacity
-                                  style={{ marginBottom: 6 }}
-                                  activeOpacity={0.9}
-                                  onPress={() => setPreviewMediaModal({ url: msg.mediaUrl, type: 'image', title: msg.mediaName || 'Photo' })}>
-                                  <FitMediaImage uri={msg.mediaUrl} maxWidth={214} maxHeight={250} />
-                                </TouchableOpacity>
-                              )}
-
-                              {/* Media Attachment: Audio / Voice Note */}
-                              {msg.mediaType === 'audio' && (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2, width: 214, maxWidth: '100%', overflow: 'hidden' }}>
-                                  <TouchableOpacity
-                                    style={[styles.voicePlayBtn, isMe ? styles.voicePlayBtnMe : styles.voicePlayBtnTeacher]}
-                                    onPress={() => togglePlayVoice(msg.id || String(idx), msg.mediaUrl, msg.seconds || 4, msg.localUri)}
-                                    activeOpacity={0.8}>
-                                    <IconComp
-                                      name={playingAudioId === (msg.id || String(idx)) ? 'pause' : 'play'}
-                                      size={16}
-                                      color={isMe ? '#FFFFFF' : '#B07FA8'}
-                                      style={playingAudioId === (msg.id || String(idx)) ? undefined : { marginLeft: 2 }}
-                                    />
-                                  </TouchableOpacity>
-                                  <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 22 }}>
-                                      {[8, 14, 18, 12, 16, 20, 10, 15, 21, 13, 17, 11, 16, 9].map((h, i) => (
-                                        <View
-                                          key={i}
-                                          style={{
-                                            width: 3,
-                                            height: playingAudioId === (msg.id || String(idx)) ? Math.max(6, Math.round(h * (i % 2 === 0 ? 1.15 : 0.75))) : h,
-                                            borderRadius: 2,
-                                            backgroundColor: isMe
-                                              ? (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#FFFFFF' : 'rgba(255,255,255,0.72)')
-                                              : (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#B07FA8' : (isDarkMode ? '#CBD5E1' : '#B07FA8')),
-                                          }}
-                                        />
-                                      ))}
+                                  {/* Quoted Reply Snippet */}
+                                  {msg.replyTo && (
+                                    <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
+                                      <View style={[styles.chatQuotedReplyBar, isMe ? styles.chatQuotedReplyBarMe : styles.chatQuotedReplyBarTeacher]} />
+                                      <View style={{ flex: 1 }}>
+                                        <Text style={[styles.chatQuotedReplySender, isMe ? styles.chatQuotedReplySenderMe : styles.chatQuotedReplySenderTeacher]}>
+                                          {msg.replyTo.sender || 'Reply'}
+                                        </Text>
+                                        <Text style={[styles.chatQuotedReplyText, isMe ? styles.chatQuotedReplyTextMe : styles.chatQuotedReplyTextTeacher]} numberOfLines={1}>
+                                          {msg.replyTo.text}
+                                        </Text>
+                                      </View>
                                     </View>
-                                    <Text style={{ fontSize: 10, fontWeight: '600', color: isMe ? 'rgba(255,255,255,0.88)' : (isDarkMode ? '#94A3B8' : '#64748B'), marginTop: 3 }}>
-                                      {playingAudioId === (msg.id || String(idx))
-                                        ? 'Playing...'
-                                        : (audioDurationsMap[msg.id || String(idx)] || msg.mediaDuration || 'Voice note')}
-                                    </Text>
-                                  </View>
-                                </View>
-                              )}
+                                  )}
 
-                              {/* Media Attachment: Document */}
-                              {msg.mediaType === 'document' && msg.mediaUrl && (
-                                <TouchableOpacity
-                                  style={styles.chatDocAttachmentCard}
-                                  onPress={() => handleOpenDocument(msg.mediaUrl, msg.mediaName || 'Document')}>
-                                  <IconComp name="document-text-outline" size={20} color={isMe ? '#FFFFFF' : '#B07FA8'} />
-                                  <View style={{ flex: 1 }}>
-                                    <Text style={[styles.chatDocName, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
-                                      {msg.mediaName || 'Document'}
-                                    </Text>
-                                    <Text style={{ fontSize: 10, color: isMe ? 'rgba(255,255,255,0.7)' : (isDarkMode ? '#94A3B8' : '#64748B') }}>Tap to view / download</Text>
-                                  </View>
-                                </TouchableOpacity>
-                              )}
+                                  {/* Media Attachment: Image */}
+                                  {msg.mediaType === 'image' && msg.mediaUrl && (
+                                    <TouchableOpacity
+                                      style={{ marginBottom: 6 }}
+                                      activeOpacity={0.9}
+                                      onPress={() => setPreviewMediaModal({ url: msg.mediaUrl, type: 'image', title: msg.mediaName || 'Photo' })}>
+                                      <FitMediaImage uri={msg.mediaUrl} maxWidth={214} maxHeight={250} />
+                                    </TouchableOpacity>
+                                  )}
 
-                              {/* Text message */}
-                              {msg.text ? (
-                                <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
-                                  {msg.text}
-                                </Text>
-                              ) : null}
+                                  {/* Media Attachment: Audio / Voice Note */}
+                                  {msg.mediaType === 'audio' && (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2, width: 214, maxWidth: '100%', overflow: 'hidden' }}>
+                                      <TouchableOpacity
+                                        style={[styles.voicePlayBtn, isMe ? styles.voicePlayBtnMe : styles.voicePlayBtnTeacher]}
+                                        onPress={() => togglePlayVoice(msg.id || String(idx), msg.mediaUrl, msg.seconds || 4, msg.localUri)}
+                                        activeOpacity={0.8}>
+                                        <IconComp
+                                          name={playingAudioId === (msg.id || String(idx)) ? 'pause' : 'play'}
+                                          size={16}
+                                          color={isMe ? '#FFFFFF' : '#B07FA8'}
+                                          style={playingAudioId === (msg.id || String(idx)) ? undefined : { marginLeft: 2 }}
+                                        />
+                                      </TouchableOpacity>
+                                      <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 22 }}>
+                                          {[8, 14, 18, 12, 16, 20, 10, 15, 21, 13, 17, 11, 16, 9].map((h, i) => (
+                                            <View
+                                              key={i}
+                                              style={{
+                                                width: 3,
+                                                height: playingAudioId === (msg.id || String(idx)) ? Math.max(6, Math.round(h * (i % 2 === 0 ? 1.15 : 0.75))) : h,
+                                                borderRadius: 2,
+                                                backgroundColor: isMe
+                                                  ? (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#FFFFFF' : 'rgba(255,255,255,0.72)')
+                                                  : (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#B07FA8' : (isDarkMode ? '#CBD5E1' : '#B07FA8')),
+                                              }}
+                                            />
+                                          ))}
+                                        </View>
+                                        <Text style={{ fontSize: 10, fontWeight: '600', color: isMe ? 'rgba(255,255,255,0.88)' : (isDarkMode ? '#94A3B8' : '#64748B'), marginTop: 3 }}>
+                                          {playingAudioId === (msg.id || String(idx))
+                                            ? 'Playing...'
+                                            : (audioDurationsMap[msg.id || String(idx)] || msg.mediaDuration || 'Voice note')}
+                                        </Text>
+                                      </View>
+                                    </View>
+                                  )}
+
+                                  {/* Media Attachment: Document */}
+                                  {msg.mediaType === 'document' && msg.mediaUrl && (
+                                    <TouchableOpacity
+                                      style={styles.chatDocAttachmentCard}
+                                      onPress={() => handleOpenDocument(msg.mediaUrl, msg.mediaName || 'Document')}>
+                                      <IconComp name="document-text-outline" size={20} color={isMe ? '#FFFFFF' : '#B07FA8'} />
+                                      <View style={{ flex: 1 }}>
+                                        <Text style={[styles.chatDocName, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
+                                          {msg.mediaName || 'Document'}
+                                        </Text>
+                                        <Text style={{ fontSize: 10, color: isMe ? 'rgba(255,255,255,0.7)' : (isDarkMode ? '#94A3B8' : '#64748B') }}>Tap to view / download</Text>
+                                      </View>
+                                    </TouchableOpacity>
+                                  )}
+
+                                  {/* Text message */}
+                                  {msg.text ? (
+                                    <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
+                                      {msg.text}
+                                    </Text>
+                                  ) : null}
                                 </>
                               )}
 
@@ -6370,8 +6831,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     let totalMax = 0;
     const recentAssessments: any[] = [];
     assessmentsList.forEach((assessment: any) => {
-      const grade = assessment.grades?.[activeStudent?.id] ?? assessment.marks?.[activeStudent?.id] ?? assessment.grade;
-      if (grade !== undefined && grade !== null && grade !== '') {
+      const gInfo = getStudentGradeInfo(assessment, activeStudent?.id);
+      const grade = gInfo.score;
+      if (gInfo.absent) {
+        // Absent: show "Absent" (not 0%) and keep it out of the average
+        recentAssessments.push({ ...assessment, absent: true, score: null, totalMarks: Number(assessment.totalMarks || 100), perc: null });
+      } else if (grade !== undefined && grade !== null && grade !== '') {
         const scoreNum = Number(grade);
         const maxNum = Number(assessment.totalMarks || 100);
         totalObtained += scoreNum;
@@ -6544,17 +7009,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         {asm.date ? new Date(asm.date).toLocaleDateString('en-GB') : 'Term 1'}
                       </Text>
                     </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[{ fontSize: 15, fontWeight: '900', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
-                        {asm.score}{' '}
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
-                          / {asm.totalMarks}
+                    {asm.absent ? (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: isDarkMode ? '#F87171' : '#DC2626' }}>Absent</Text>
+                      </View>
+                    ) : (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={[{ fontSize: 15, fontWeight: '900', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                          {asm.score}{' '}
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
+                            / {asm.totalMarks}
+                          </Text>
                         </Text>
-                      </Text>
-                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
-                        {asm.perc}%
-                      </Text>
-                    </View>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
+                          {asm.perc}%
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 ))}
               </View>
@@ -6569,9 +7040,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 3 — PTM MEETINGS (Web Source of Truth: src/pages/Parent/PTM.jsx & Screenshot 2)
   // =========================================================================
   const renderPtmModule = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const upcomingMeetings = ptmList.filter((m: any) => !m.date || m.date >= todayStr);
-    const pastMeetings = ptmList.filter((m: any) => m.date && m.date < todayStr);
+    const _now = new Date();
+    const todayStr = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
+    const meetingDay = (m: any) => (m?.date ? String(m.date).split('T')[0] : '');
+    const upcomingMeetings = ptmList.filter((m: any) => !m.date || meetingDay(m) >= todayStr);
+    const pastMeetings = ptmList.filter((m: any) => m.date && meetingDay(m) < todayStr);
 
     const formatTime12hr = (time24: any): string => {
       if (!time24) return '10:00 AM';
@@ -7470,77 +7943,77 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           displayedNotices.map((notice: any) => {
             const classSecLabel = formatNoticeClassSectionLabel(notice);
             return (
-            <View key={notice.id} style={styles.noticeItemCard}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
-                  {notice.title}
-                </Text>
-                {notice.priority === 'high' && (
-                  <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#F87171' : '#DC2626' }}>HIGH</Text>
-                  </View>
-                )}
-              </View>
-              {classSecLabel ? (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 8,
-                      backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
-                      borderWidth: 1,
-                      borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.35)' : '#E5C9E0',
-                    }}>
-                    <IconComp name="school-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
-                      {classSecLabel}
-                    </Text>
-                  </View>
+              <View key={notice.id} style={styles.noticeItemCard}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
+                    {notice.title}
+                  </Text>
+                  {notice.priority === 'high' && (
+                    <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#F87171' : '#DC2626' }}>HIGH</Text>
+                    </View>
+                  )}
                 </View>
-              ) : null}
-              <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
-                {notice.content || notice.message}
-              </Text>
+                {classSecLabel ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 8,
+                        backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.35)' : '#E5C9E0',
+                      }}>
+                      <IconComp name="school-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                        {classSecLabel}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
+                  {notice.content || notice.message}
+                </Text>
 
-              {/* Notice Images / Picture Attachments */}
-              {getNoticeImages(notice).map((img, imgIdx) => {
-                const isCuban = (img.name && img.name.toLowerCase().includes('mark-cuban')) || img.url.toLowerCase().includes('mark-cuban');
-                const targetUri = (studentNoticeImageErrors[img.url] && isCuban) ? MARK_CUBAN_SIGNATURE_DATA_URI : img.url;
+                {/* Notice Images / Picture Attachments */}
+                {getNoticeImages(notice).map((img, imgIdx) => {
+                  const isCuban = (img.name && img.name.toLowerCase().includes('mark-cuban')) || img.url.toLowerCase().includes('mark-cuban');
+                  const targetUri = (studentNoticeImageErrors[img.url] && isCuban) ? MARK_CUBAN_SIGNATURE_DATA_URI : img.url;
 
-                return (
-                  <TouchableOpacity
-                    key={imgIdx}
-                    style={styles.noticeImageWrapper}
-                    activeOpacity={0.9}
-                    onPress={() => setPreviewMediaModal({ url: targetUri, type: 'image', title: img.name || 'Notice Photo' })}>
-                    <Image
-                      source={{ uri: targetUri }}
-                      style={styles.noticeCardImage}
-                      resizeMode="contain"
-                      onError={() => {
-                        setStudentNoticeImageErrors(prev => ({ ...prev, [img.url]: true }));
-                      }}
-                    />
-                    {img.name ? (
-                      <View style={styles.noticeImageNameRow}>
-                        <IconComp name="image-outline" size={13} color="#64748B" />
-                        <Text style={styles.noticeImageNameText} numberOfLines={1}>{img.name}</Text>
-                      </View>
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-              <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 12 }}>
-                {notice.authorName ? `Posted by ${notice.authorName} · ` : ''}
-                {notice.createdAt && !isNaN(new Date(notice.createdAt).getTime())
-                  ? new Date(notice.createdAt).toLocaleDateString('en-GB')
-                  : 'Recent'}
-              </Text>
-            </View>
+                  return (
+                    <TouchableOpacity
+                      key={imgIdx}
+                      style={styles.noticeImageWrapper}
+                      activeOpacity={0.9}
+                      onPress={() => setPreviewMediaModal({ url: targetUri, type: 'image', title: img.name || 'Notice Photo' })}>
+                      <Image
+                        source={{ uri: targetUri }}
+                        style={styles.noticeCardImage}
+                        resizeMode="contain"
+                        onError={() => {
+                          setStudentNoticeImageErrors(prev => ({ ...prev, [img.url]: true }));
+                        }}
+                      />
+                      {img.name ? (
+                        <View style={styles.noticeImageNameRow}>
+                          <IconComp name="image-outline" size={13} color="#64748B" />
+                          <Text style={styles.noticeImageNameText} numberOfLines={1}>{img.name}</Text>
+                        </View>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+                <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 12 }}>
+                  {notice.authorName ? `Posted by ${notice.authorName} · ` : ''}
+                  {notice.createdAt && !isNaN(new Date(notice.createdAt).getTime())
+                    ? new Date(notice.createdAt).toLocaleDateString('en-GB')
+                    : 'Recent'}
+                </Text>
+              </View>
             );
           })
         )}
@@ -7841,9 +8314,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 6 — CANTEEN (Web Source of Truth: src/pages/Parent/Canteen.jsx & Screenshot)
   // =========================================================================
   const renderCanteenModule = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const requestedBreakfast = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Breakfast');
-    const requestedLunch = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Lunch');
+    const todayStr = localDateStr();
+    const hasMealRequest = (meal: string) =>
+      canteenRequests.some(
+        r =>
+          ymd(r.date || r.requestDate) === todayStr &&
+          String(r.mealType || '').toLowerCase() === meal.toLowerCase() &&
+          String(r.status || '').toLowerCase() !== 'cancelled',
+      );
+    const requestedBreakfast = hasMealRequest('Breakfast');
+    const requestedLunch = hasMealRequest('Lunch');
 
     const resolvedStudentName =
       activeStudent?.name ||
@@ -7988,7 +8468,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 return (
                   <View key={req.id} style={[styles.canteenTableRow, isDarkMode && { borderBottomColor: '#334155' }]}>
                     <Text style={[styles.canteenCellDateText, isDarkMode && styles.textWhite, { flex: 1.2 }]}>
-                      {req.date}
+                      {ymd(req.date || req.requestDate)}
                     </Text>
                     <Text style={[styles.canteenCellMealText, isDarkMode && { color: '#CBD5E1' }, { flex: 1.2 }]}>
                       {req.mealType}
@@ -8132,6 +8612,31 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   }}>
                   <IconComp name="document-text-outline" size={16} color="#FFFFFF" />
                   <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>View Details</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => handleDownloadReportCard(rc)}
+                  disabled={downloadingReportId === String(rc.id)}
+                  activeOpacity={0.8}
+                  style={{
+                    marginTop: 10,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    borderWidth: 1.5,
+                    borderColor: '#B07FA8',
+                    backgroundColor: isDarkMode ? 'rgba(176,127,168,0.12)' : '#FFFFFF',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexDirection: 'row',
+                    gap: 6,
+                    opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
+                  }}>
+                  {downloadingReportId === String(rc.id) ? (
+                    <ActivityIndicator size="small" color="#B07FA8" />
+                  ) : (
+                    <IconComp name="download-outline" size={16} color="#B07FA8" />
+                  )}
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#B07FA8' }}>Download PDF</Text>
                 </TouchableOpacity>
               </View>
             ))}
@@ -8771,6 +9276,34 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const studentDisplayName = activeStudent?.name || activeStudent?.firstName || 'Student';
     const childClassLabel = activeStudent?.gradeClass || activeStudent?.className || '';
 
+    // Rows to display: follow the admin "Period Template" (period times + breaks + empty periods) like the website.
+    // If no template is available, fall back to the assigned periods only.
+    const periodTemplate: any[] = timetableTemplates[classId] || timetableTemplates[gradeClass] || timetableTemplates['__global'] || [];
+    const timetableRows: any[] = (() => {
+      if (periodTemplate.length === 0) {
+        return currentSchedule.map((s: any) => ({ kind: 'period', label: s.period, time: s.time, slot: s }));
+      }
+      const used = new Set<number>();
+      const numOf = (v: any) => (String(v || '').match(/\d+/) || [])[0];
+      const norm = (v: any) => String(v || '').toLowerCase().replace(/\s+/g, '');
+      let pIdx = 0;
+      const rows: any[] = [];
+      periodTemplate.forEach((t: any) => {
+        const time = [t.start ? formatTimeStr(t.start) : '', t.end ? formatTimeStr(t.end) : ''].filter(Boolean).join(' - ');
+        if (t.isBreak) {
+          rows.push({ kind: 'break', label: t.name || 'Break', time });
+          return;
+        }
+        let at = currentSchedule.findIndex((s: any, i: number) => !used.has(i) && norm(s.period) === norm(t.name));
+        if (at < 0 && numOf(t.name)) at = currentSchedule.findIndex((s: any, i: number) => !used.has(i) && numOf(s.period) === numOf(t.name));
+        if (at < 0 && currentSchedule[pIdx] && !used.has(pIdx) && !numOf(currentSchedule[pIdx].period)) at = pIdx;
+        if (at >= 0) used.add(at);
+        rows.push({ kind: 'period', label: t.name, time, slot: at >= 0 ? currentSchedule[at] : null });
+        pIdx++;
+      });
+      return rows;
+    })();
+
     return (
       <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         {/* Header Title (Matches Web ParentTimetable.jsx) */}
@@ -8830,40 +9363,73 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </View>
             ) : (
               <View style={{ gap: 10, marginTop: 10 }}>
-                {currentSchedule.map((p, idx) => (
-                  <View
-                    key={idx}
-                    style={{
-                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                      borderRadius: 16,
-                      padding: 14,
-                      borderWidth: 1,
-                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 12,
-                    }}>
-                    <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC', borderRadius: 12, padding: 10, alignItems: 'center', minWidth: 64 }}>
-                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>{p.period}</Text>
-                      <IconComp name="time-outline" size={16} color="#B07FA8" style={{ marginTop: 4 }} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <IconComp name="book-outline" size={14} color="#B07FA8" />
-                        <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FFFFFF' : '#0F172A' }}>{p.subject}</Text>
+                {timetableRows.map((row: any, idx: number) => {
+                  if (row.kind === 'break') {
+                    return (
+                      <View
+                        key={`brk_${idx}`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 8,
+                          paddingVertical: 10,
+                          borderRadius: 12,
+                          backgroundColor: isDarkMode ? 'rgba(217, 119, 6, 0.15)' : '#FFFBEB',
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? 'rgba(245, 158, 11, 0.35)' : '#FDE68A',
+                        }}>
+                        <IconComp name="cafe-outline" size={14} color={isDarkMode ? '#FBBF24' : '#B45309'} />
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#FBBF24' : '#B45309' }}>
+                          {row.label}{row.time ? ` · ${row.time}` : ''}
+                        </Text>
                       </View>
-                      {Boolean(p.teacher) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
-                          <IconComp name="person-outline" size={12} color="#64748B" />
-                          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
-                            {p.teacher}{p.room ? ` • ${p.room}` : ''}
-                          </Text>
-                        </View>
-                      )}
-                      <Text style={{ fontSize: 11, color: '#B07FA8', fontWeight: '700', marginTop: 4 }}>{p.time}</Text>
+                    );
+                  }
+                  const p = row.slot;
+                  return (
+                    <View
+                      key={idx}
+                      style={{
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                        borderRadius: 16,
+                        padding: 14,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderStyle: p ? 'solid' : 'dashed',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 12,
+                        opacity: p ? 1 : 0.75,
+                      }}>
+                      <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC', borderRadius: 12, padding: 10, alignItems: 'center', minWidth: 64 }}>
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>{row.label}</Text>
+                        <IconComp name="time-outline" size={16} color="#B07FA8" style={{ marginTop: 4 }} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        {p ? (
+                          <>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                              <IconComp name="book-outline" size={14} color="#B07FA8" />
+                              <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FFFFFF' : '#0F172A' }}>{p.subject}</Text>
+                            </View>
+                            {Boolean(p.teacher) && (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                                <IconComp name="person-outline" size={12} color="#64748B" />
+                                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+                                  {p.teacher}{p.room ? ` • ${p.room}` : ''}
+                                </Text>
+                              </View>
+                            )}
+                          </>
+                        ) : (
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>Free Period</Text>
+                        )}
+                        <Text style={{ fontSize: 11, color: '#B07FA8', fontWeight: '700', marginTop: 4 }}>{row.time}</Text>
+                      </View>
                     </View>
-                  </View>
-                ))}
+                  );
+                })}
               </View>
             )}
           </View>
@@ -11126,28 +11692,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               {(() => {
                 const rc = selectedReportCard;
                 if (!rc) return null;
-                const rawTpl = rc.reportTemplate || defaultReportTemplate || {};
-                const layout = rawTpl?.tableLayout || null;
-                const cols = Array.isArray(layout?.columns) ? resolveColumns(layout.columns) : [];
-                const cfg = cols.length > 0 ? resolveTotalConfig(cols, layout?.totalConfig) : null;
-                const totalCol = cols.find((c: any) => c.type === 'total');
-                const totalKey = totalCol
-                  ? totalCol.key
-                  : (cfg && cfg.method === 'tick' && cfg.sources.length === 1 ? cfg.sources[0] : null);
-                const sigs: string[] = Array.isArray(layout?.signatures) && layout.signatures.length > 0
-                  ? layout.signatures
-                  : (Array.isArray(rawTpl?.footer?.signatures) && rawTpl.footer.signatures.length > 0
-                    ? rawTpl.footer.signatures
-                    : ['Class Teacher', 'Principal', 'Parent']);
-
-                const subjectRows: any[] = Array.isArray(rc.marksBreakdown) && rc.marksBreakdown.length > 0
-                  ? rc.marksBreakdown
-                  : Object.entries(rc.marks || {}).map(([sub, val]: [string, any]) => {
-                      if (val && typeof val === 'object') {
-                        return { subjectName: val.subjectName || sub, ...val };
-                      }
-                      return { subjectName: sub, obtained: val };
-                    });
+                const { sigs, subjectRows } = getReportCardView(rc);
 
                 return (
                   <>
@@ -11189,15 +11734,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                             <Text style={{ flex: 0.7, fontSize: 11, fontWeight: '800', color: '#64748B', textAlign: 'right' }}>GRADE</Text>
                           </View>
                           {subjectRows.map((row: any, rIdx: number) => {
-                            const marksVal =
-                              row.isAbsent ? 'AB'
-                                : row.isExempt ? 'EX'
-                                : (totalKey && row[totalKey] !== undefined ? row[totalKey] : (row.marksObtained ?? row.obtained ?? row.total ?? row.score ?? '-'));
-                            const maxVal = row.maxMarks ?? row.totalMarks ?? row.outOf ?? '';
-                            const gradeVal = row.grade || row.overallGrade || '-';
+                            const marksVal = row.marks;
+                            const maxVal = row.max;
+                            const gradeVal = row.grade;
                             return (
                               <View
-                                key={row.subjectId || row.subjectName || rIdx}
+                                key={row.key || rIdx}
                                 style={{
                                   flexDirection: 'row',
                                   alignItems: 'center',
@@ -11207,7 +11749,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                   borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9',
                                 }}>
                                 <Text style={{ flex: 1.8, fontSize: 13, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#1E293B' }} numberOfLines={1}>
-                                  {row.subjectName || row.subject || row.name || `Subject ${rIdx + 1}`}
+                                  {row.subject}
                                 </Text>
                                 <Text style={{ flex: 1, fontSize: 13, fontWeight: '700', color: marksVal === 'AB' ? '#DC2626' : (isDarkMode ? '#F8FAFC' : '#0F172A'), textAlign: 'center' }}>
                                   {maxVal && marksVal !== 'AB' && marksVal !== 'EX' ? `${marksVal}/${maxVal}` : String(marksVal)}
@@ -11241,9 +11783,32 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     </ScrollView>
 
                     <TouchableOpacity
-                      onPress={() => setSelectedReportCard(null)}
+                      onPress={() => handleDownloadReportCard(rc)}
+                      disabled={downloadingReportId === String(rc.id)}
+                      activeOpacity={0.8}
                       style={{
                         marginTop: 14,
+                        paddingVertical: 11,
+                        borderRadius: 12,
+                        backgroundColor: '#B07FA8',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexDirection: 'row',
+                        gap: 6,
+                        opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
+                      }}>
+                      {downloadingReportId === String(rc.id) ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <IconComp name="download-outline" size={16} color="#FFFFFF" />
+                      )}
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>Download PDF</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => setSelectedReportCard(null)}
+                      style={{
+                        marginTop: 10,
                         paddingVertical: 11,
                         borderRadius: 12,
                         backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
