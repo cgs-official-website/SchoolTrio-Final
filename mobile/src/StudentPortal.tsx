@@ -43,6 +43,7 @@ import {
 } from './utils/feeInvoicePdf';
 import MarqueeText from './MarqueeText';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
+import { resolveColumns, resolveTotalConfig } from './utils/columnRoles';
 import { useGlobalNotifications, sendTestGlobalNotification, NotificationNavTarget } from './GlobalNotificationManager';
 import {
   ProfileAvatar,
@@ -54,11 +55,34 @@ import {
 
 const isUuidSP = (v: any): boolean =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-const mapChatMessageRow = (m: any) => ({
-  ...m,
-  sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
-  time: m?.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-});
+const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+const isWithinEditWindow = (createdAt: any): boolean => {
+  if (!createdAt) return false;
+  const ageMs = Date.now() - new Date(createdAt).getTime();
+  return !Number.isNaN(ageMs) && ageMs <= MESSAGE_EDIT_WINDOW_MS;
+};
+const getPreviewFromMessage = (msg: any): string | null => {
+  if (!msg) return null;
+  if (msg.deleted || msg.isDeletedForEveryone) return 'This message was deleted';
+  if (msg.text) return msg.text;
+  if (msg.mediaType) return `[${msg.mediaType}]`;
+  return '[Attachment]';
+};
+const mapChatMessageRow = (m: any) => {
+  const isDeleted = Boolean(m?.deleted || m?.isDeletedForEveryone);
+  return {
+    ...m,
+    senderId: m?.senderId || null,
+    sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
+    text: isDeleted ? null : (m?.text ?? m?.content ?? null),
+    mediaUrl: isDeleted ? null : (m?.mediaUrl || null),
+    mediaType: isDeleted ? null : (m?.mediaType || null),
+    editedAt: m?.editedAt || null,
+    deleted: isDeleted,
+    isDeletedForEveryone: Boolean(m?.isDeletedForEveryone || m?.deleted),
+    time: m?.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+  };
+};
 
 const { ZunaFilePicker } = NativeModules;
 
@@ -818,6 +842,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     mediaType?: string;
   } | null>(null);
   const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type: string; title?: string } | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{ id: string | number; text: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
+  const [deleteModal, setDeleteModal] = useState<{ isOpen: boolean; msg: any | null; isMe: boolean }>({
+    isOpen: false,
+    msg: null,
+    isMe: false,
+  });
+  const [deletingMessage, setDeletingMessage] = useState<boolean>(false);
+
+  const isActualParentSender = (msg: any): boolean => {
+    const isMe = msg?.sender === 'Parent' || msg?.senderRole === 'parent' || msg?.sender === 'parent';
+    return msg?.senderId ? msg.senderId === currentUserId : isMe;
+  };
+  const canEditParentMessage = (msg: any): boolean => {
+    if (!msg) return false;
+    if (msg.deleted || msg.isDeletedForEveryone) return false;
+    if (!isActualParentSender(msg)) return false;
+    if (msg.mediaUrl || msg.mediaType) return false;
+    if (!String(msg.text || '').trim()) return false;
+    if (!msg.id || String(msg.id).startsWith('msg_')) return false;
+    return isWithinEditWindow(msg.createdAt);
+  };
 
   const [chats, setChats] = useState<any[]>([]);
   const [activeChat, setActiveChat] = useState<any | null>(null);
@@ -1970,18 +2016,85 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   }, [activeStudent?.id, activeStudent?.classId, activeStudent?.class?.id, refreshTick, activeAllModule]);
 
-  // Hook 10b: Fetch Published Report Cards (connected to backend)
+  // Hook 10b: Fetch Published Report Cards (connected to backend matching web Parent/Grades.jsx)
   const [reportCards, setReportCards] = useState<any[]>([]);
+  const [availableReportExams, setAvailableReportExams] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedReportCard, setSelectedReportCard] = useState<any | null>(null);
+  const [selectedReportExamId, setSelectedReportExamId] = useState<string>('');
+  const [defaultReportTemplate, setDefaultReportTemplate] = useState<any | null>(null);
+
   useEffect(() => {
-    if (!activeStudent?.id) return;
-    apiFetch(`/api/v1/report-cards/student/${activeStudent.id}`)
+    apiFetch('/api/v1/report-card-templates/report_card')
       .then((res: any) => {
-        const list = res?.data || (Array.isArray(res) ? res : []);
-        list.sort((a: any, b: any) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
-        setReportCards(list);
+        const cfg = res?.data?.config || res?.data;
+        if (cfg) setDefaultReportTemplate(cfg);
       })
-      .catch((err: any) => console.warn('Report cards fetch error:', err));
-  }, [activeStudent?.id, refreshTick, activeAllModule]);
+      .catch(() => { });
+  }, []);
+
+  useEffect(() => {
+    setAvailableReportExams([]);
+  }, [activeStudent?.id]);
+
+  useEffect(() => {
+    setSelectedReportCard(null);
+    setSelectedReportExamId('');
+  }, [activeStudent?.id, activeAllModule]);
+
+  useEffect(() => {
+    if (!activeStudent?.id) {
+      setReportCards([]);
+      setAvailableReportExams([]);
+      return;
+    }
+    let cancelled = false;
+    const examParam = selectedReportExamId ? `&examId=${encodeURIComponent(selectedReportExamId)}` : '';
+    apiFetch(`/api/v1/report-cards/student/${activeStudent.id}?limit=50${examParam}`)
+      .then((res: any) => {
+        if (cancelled) return;
+        const rawList = res?.data || (Array.isArray(res) ? res : []);
+        const adapted = rawList.map((dto: any) => {
+          const studentFull = dto.student ? `${dto.student.firstName || ''} ${dto.student.lastName || ''}`.trim() : '';
+          return {
+            ...dto,
+            id: dto.id,
+            studentName: studentFull || dto.marksData?.studentName || dto.studentName || activeStudent?.name || '',
+            className: dto.className || dto.marksData?.className || dto.student?.className || activeStudent?.gradeClass || '',
+            examId: dto.examId || dto.examination?.id || dto.marksData?.examId || '',
+            examName: dto.title || dto.examName || dto.examination?.name || dto.marksData?.examName || 'Term Report Card',
+            marks: dto.marksData?.marks || dto.marks || {},
+            marksBreakdown: dto.marksData?.marksBreakdown || dto.marksBreakdown || [],
+            totalObtained: dto.grades?.totalObtained ?? dto.marksData?.totalObtained ?? dto.totalObtained ?? 0,
+            totalMax: dto.grades?.totalMax ?? dto.grades?.totalMaxMarks ?? dto.marksData?.totalMax ?? dto.totalMax ?? 0,
+            percentage: dto.grades?.percentage ?? dto.marksData?.percentage ?? dto.percentage ?? 0,
+            overallGrade: dto.grades?.overallGrade || dto.marksData?.overallGrade || dto.overallGrade || null,
+            publishedAt: dto.publishedAt || null,
+            publishedBy: dto.marksData?.publishedBy || dto.publishedBy || '',
+            reportTemplate: dto.templateConfigSnapshot || dto.marksData?.reportTemplate || dto.reportTemplate || null,
+            attendanceSummary: dto.attendanceSummary || null,
+            admissionNumber: dto.student?.admissionNumber || dto.marksData?.admissionNumber || dto.admissionNumber || activeStudent?.admissionNo || '',
+            remarks: String(dto.remarks || dto.teacherRemarks || dto.classTeacherRemarks || dto.marksData?.remarks || dto.marksData?.teacherRemarks || '').trim(),
+          };
+        });
+        adapted.sort((a: any, b: any) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
+        setReportCards(adapted);
+        if (!selectedReportExamId) {
+          const examsMap = new Map<string, string>();
+          adapted.forEach((r: any) => {
+            if (r.examId && r.examName) {
+              examsMap.set(String(r.examId), String(r.examName));
+            }
+          });
+          setAvailableReportExams(Array.from(examsMap.entries()).map(([id, name]) => ({ id, name })));
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) console.warn('Report cards fetch error:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStudent?.id, selectedReportExamId, refreshTick, activeAllModule]);
 
   // Hook 11: Messages / Chats (Full Web Parity with src/pages/Parent/Chat.jsx)
   const fetchConversations = useCallback(async (targetStudentId: string) => {
@@ -2095,6 +2208,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, []);
 
   const loadRoomMessages = useCallback(async (roomId: string) => {
+    setEditingMessage(null);
+    setDeleteModal({ isOpen: false, msg: null, isMe: false });
+    setActiveActionMsgId(null);
     if (!roomId) {
       setChatMessages([]);
       return;
@@ -3015,23 +3131,158 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setActiveActionMsgId(null);
   };
 
-  const handleDeleteMessage = (msgId: string | number) => {
-    Alert.alert(
-      'Delete Message',
-      'Are you sure you want to remove this message from view?',
-      [
-        { text: 'Cancel', style: 'cancel' },
+  const handleDeleteMessage = (msgOrId: any) => {
+    const msgObj =
+      msgOrId && typeof msgOrId === 'object'
+        ? msgOrId
+        : chatMessages.find((m: any, idx: number) => (m.id || idx) === msgOrId) || { id: msgOrId };
+    setDeleteModal({
+      isOpen: true,
+      msg: msgObj,
+      isMe: isActualParentSender(msgObj),
+    });
+  };
+
+  const handleDeleteAction = async (type: 'for_everyone' | 'for_me') => {
+    const targetMsg = deleteModal.msg;
+    const targetMsgId = targetMsg?.id;
+    const roomId = activeConversation?.roomId;
+    if (!targetMsg || deletingMessage) return;
+
+    if (!roomId || !targetMsgId || String(targetMsgId).startsWith('msg_')) {
+      setChatMessages(prev => prev.filter((m: any, idx: number) => (m.id || idx) !== targetMsgId));
+      setDeleteModal({ isOpen: false, msg: null, isMe: false });
+      setActiveActionMsgId(null);
+      showToast('Message removed');
+      return;
+    }
+
+    const scope = type === 'for_everyone' ? 'everyone' : 'me';
+    setDeletingMessage(true);
+    try {
+      const res: any = await apiFetch(
+        `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(String(targetMsgId))}?scope=${scope}`,
+        { method: 'DELETE' }
+      );
+      const data = res?.data || res;
+
+      if (scope === 'everyone') {
+        const nextMessages = chatMessages.map((m: any) =>
+          m.id === targetMsgId
+            ? {
+                ...m,
+                text: null,
+                mediaUrl: null,
+                mediaType: null,
+                deleted: true,
+                isDeletedForEveryone: true,
+                deletedAt: data?.deletedAt || new Date().toISOString(),
+              }
+            : m
+        );
+        setChatMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1];
+        if (latestMsg?.id === targetMsgId) {
+          setConversations(prev =>
+            prev.map(c => (c.roomId === roomId ? { ...c, lastMessage: 'This message was deleted' } : c))
+          );
+        }
+        showToast('Message deleted for everyone');
+      } else {
+        const nextMessages = chatMessages.filter((m: any) => m.id !== targetMsgId);
+        setChatMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1] || null;
+        setConversations(prev =>
+          prev.map(c =>
+            c.roomId === roomId
+              ? {
+                  ...c,
+                  lastMessage: getPreviewFromMessage(latestMsg),
+                  lastMessageTime: latestMsg?.createdAt || null,
+                }
+              : c
+          )
+        );
+        showToast('Message removed from your view');
+      }
+
+      setDeleteModal({ isOpen: false, msg: null, isMe: false });
+      setActiveActionMsgId(null);
+    } catch (err: any) {
+      console.warn('Delete message error:', err);
+      Alert.alert('Delete Failed', err?.message || 'Failed to delete message.');
+    } finally {
+      setDeletingMessage(false);
+    }
+  };
+
+  const handleStartEditMessage = (msg: any) => {
+    if (!canEditParentMessage(msg)) return;
+    setEditingMessage({ id: msg.id, text: msg.text || '' });
+    setActiveActionMsgId(null);
+  };
+
+  const handleCancelEditMessage = () => {
+    if (savingEdit) return;
+    setEditingMessage(null);
+  };
+
+  const handleSaveEditMessage = async () => {
+    const roomId = activeConversation?.roomId;
+    if (!editingMessage || !roomId || savingEdit) return;
+    const trimmedText = String(editingMessage.text || '').trim();
+    if (!trimmedText) {
+      Alert.alert('Required', 'Message text cannot be empty.');
+      return;
+    }
+    const existing = chatMessages.find((m: any) => m.id === editingMessage.id);
+    if (existing && trimmedText === String(existing.text || '').trim()) {
+      setEditingMessage(null);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const res: any = await apiFetch(
+        `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(String(editingMessage.id))}`,
         {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            setChatMessages(prev => prev.filter((m: any, idx: number) => (m.id || idx) !== msgId));
-            setActiveActionMsgId(null);
-            showToast('Message removed from view');
-          },
-        },
-      ]
-    );
+          method: 'PATCH',
+          body: JSON.stringify({ text: trimmedText }),
+        }
+      );
+      const updated = res?.data || res;
+      const nextMessages = chatMessages.map((m: any) =>
+        m.id === editingMessage.id
+          ? {
+              ...m,
+              ...updated,
+              text: updated?.text || trimmedText,
+              editedAt: updated?.editedAt || new Date().toISOString(),
+            }
+          : m
+      );
+      setChatMessages(nextMessages);
+      const latestMsg = nextMessages[nextMessages.length - 1];
+      if (latestMsg?.id === editingMessage.id) {
+        setConversations(prev =>
+          prev.map(c => (c.roomId === roomId ? { ...c, lastMessage: updated?.text || trimmedText } : c))
+        );
+      }
+      setEditingMessage(null);
+      setActiveActionMsgId(null);
+      showToast('Message updated');
+    } catch (err: any) {
+      console.warn('Edit message error:', err);
+      Alert.alert('Edit Failed', err?.message || 'Failed to edit message.');
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const handleOpenDocument = async (url: string, fileName?: string) => {
@@ -3083,6 +3334,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const localId = `msg_${Date.now()}`;
     const optimisticMsg: any = {
       id: localId,
+      senderId: currentUserId || null,
       sender: 'Parent',
       senderRole: 'parent',
       senderName: activeStudent?.parentName || 'Parent',
@@ -3144,8 +3396,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }
 
       // Update last message in conversations
-      const snippet = text || (mediaType === 'audio' ? 'Voice message' : mediaType === 'image' ? 'Photo' : 'Document');
-      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, lastMessage: snippet, lastMessageTime: now.toISOString() } : c));
+      const snippet = text || (mediaType ? `[${mediaType}]` : '[Attachment]');
+      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, lastMessage: snippet, lastMessageTime: serverMsg?.createdAt || now.toISOString() } : c));
     } catch (e: any) {
       console.warn('Send message error:', e);
       setChatMessages(prev => prev.filter(m => m.id !== localId));
@@ -4555,6 +4807,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     let lastDateStr: string | null = null;
                     return chatMessages.map((msg: any, idx: number) => {
                       const isMe = msg.sender === 'Parent' || msg.senderRole === 'parent' || msg.sender === 'parent';
+                      const isDeleted = Boolean(msg.deleted || msg.isDeletedForEveryone);
+                      const isEditingThis = Boolean(editingMessage && editingMessage.id === (msg.id || idx));
+                      const canEditThis = !isDeleted && canEditParentMessage(msg);
                       const msgDate = msg.createdAt ? new Date(msg.createdAt).toDateString() : '';
                       const showSeparator = msgDate && msgDate !== lastDateStr;
                       if (showSeparator) {
@@ -4577,23 +4832,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                               isMe ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' },
                             ]}>
                             {/* Action buttons (Me) */}
-                            {isMe && activeActionMsgId === (msg.id || idx) && (
+                            {isMe && !isDeleted && activeActionMsgId === (msg.id || idx) && (
                               <View style={styles.chatMsgActionsWrapper}>
-                                <TouchableOpacity
-                                  style={styles.chatMsgActionBtn}
-                                  onPress={() => handleCopyMessage(msg.text || '')}
-                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
-                                </TouchableOpacity>
+                                {msg.text ? (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleCopyMessage(msg.text || '')}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                  </TouchableOpacity>
+                                ) : null}
                                 <TouchableOpacity
                                   style={styles.chatMsgActionBtn}
                                   onPress={() => handleReplyMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="arrow-undo-outline" size={13} color="#B07FA8" />
                                 </TouchableOpacity>
+                                {canEditThis && (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleStartEditMessage(msg)}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="create-outline" size={13} color="#B07FA8" />
+                                  </TouchableOpacity>
+                                )}
                                 <TouchableOpacity
                                   style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
-                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  onPress={() => handleDeleteMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="trash-outline" size={13} color="#EF4444" />
                                 </TouchableOpacity>
@@ -4602,11 +4867,69 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
                             <TouchableOpacity
                               activeOpacity={0.9}
-                              onPress={() => setActiveActionMsgId(prev => (prev === (msg.id || idx) ? null : (msg.id || idx)))}
+                              onPress={() => {
+                                if (!isEditingThis) {
+                                  setActiveActionMsgId(prev => (prev === (msg.id || idx) ? null : (msg.id || idx)));
+                                }
+                              }}
                               style={[
                                 styles.chatBubble,
                                 isMe ? styles.chatBubbleMe : styles.chatBubbleTeacher,
                               ]}>
+                              {isDeleted ? (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, opacity: 0.78 }}>
+                                  <IconComp name="ban-outline" size={14} color={isMe ? '#FFFFFF' : '#64748B'} />
+                                  <Text style={[styles.chatBubbleText, { fontStyle: 'italic' }, isMe && { color: '#FFFFFF' }]}>
+                                    This message was deleted
+                                  </Text>
+                                </View>
+                              ) : isEditingThis ? (
+                                <View style={{ minWidth: 200, gap: 8 }}>
+                                  <RNTextInput
+                                    style={{
+                                      borderRadius: 10,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 7,
+                                      fontSize: 13,
+                                      backgroundColor: 'rgba(255,255,255,0.94)',
+                                      color: '#0F172A',
+                                      minHeight: 38,
+                                    }}
+                                    multiline
+                                    autoFocus
+                                    value={editingMessage?.text || ''}
+                                    onChangeText={txt => setEditingMessage(prev => (prev ? { ...prev, text: txt } : prev))}
+                                  />
+                                  <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                                    <TouchableOpacity
+                                      onPress={handleCancelEditMessage}
+                                      disabled={savingEdit}
+                                      style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: 'rgba(15, 23, 42, 0.22)',
+                                      }}>
+                                      <Text style={{ fontSize: 11, fontWeight: '600', color: '#FFFFFF' }}>Cancel</Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                      onPress={() => { void handleSaveEditMessage(); }}
+                                      disabled={savingEdit || !String(editingMessage?.text || '').trim()}
+                                      style={{
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: '#FFFFFF',
+                                        opacity: savingEdit || !String(editingMessage?.text || '').trim() ? 0.6 : 1,
+                                      }}>
+                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#8C5E85' }}>
+                                        {savingEdit ? 'Saving...' : 'Save'}
+                                      </Text>
+                                    </TouchableOpacity>
+                                  </View>
+                                </View>
+                              ) : (
+                                <>
                               {/* Quoted Reply Snippet */}
                               {msg.replyTo && (
                                 <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
@@ -4692,10 +5015,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                   {msg.text}
                                 </Text>
                               ) : null}
+                                </>
+                              )}
 
-                              {/* Message Footer: Time + Seen Ticks */}
+                              {/* Message Footer: Edited + Time + Seen Ticks */}
                               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: isMe ? 'flex-end' : 'flex-start', marginTop: 4 }}>
                                 <Text style={[styles.chatBubbleTime, isMe ? styles.chatBubbleTimeMe : styles.chatBubbleTimeTeacher]}>
+                                  {msg.editedAt && !isDeleted ? 'edited · ' : ''}
                                   {msg.time || (msg.createdAt ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
                                 </Text>
                                 {isMe && (
@@ -4705,14 +5031,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                             </TouchableOpacity>
 
                             {/* Action buttons (Teacher / Non-Me) */}
-                            {!isMe && activeActionMsgId === (msg.id || idx) && (
+                            {!isMe && !isDeleted && activeActionMsgId === (msg.id || idx) && (
                               <View style={styles.chatMsgActionsWrapper}>
-                                <TouchableOpacity
-                                  style={styles.chatMsgActionBtn}
-                                  onPress={() => handleCopyMessage(msg.text || '')}
-                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
-                                </TouchableOpacity>
+                                {msg.text ? (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleCopyMessage(msg.text || '')}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                  </TouchableOpacity>
+                                ) : null}
                                 <TouchableOpacity
                                   style={styles.chatMsgActionBtn}
                                   onPress={() => handleReplyMessage(msg)}
@@ -4721,7 +5049,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                   style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
-                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  onPress={() => handleDeleteMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="trash-outline" size={13} color="#EF4444" />
                                 </TouchableOpacity>
@@ -7044,10 +7372,45 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return images;
     };
 
-    // Use the notice TYPE (global / class). The old audience-based filter showed class notices under Global too.
+    // Format class/section label matching web NoticeMeta.jsx (Dec 8 parity)
+    const formatNoticeClassSectionLabel = (notice: any): string => {
+      if (!notice?.classId && !notice?.className && !notice?.class?.name) return '';
+      const rawClass = String(notice.className || notice.class?.name || '').trim();
+      const rawSection = String(notice.sectionName || notice.section?.name || '').trim();
+      const cleanSection = rawSection.replace(/^(section|sec)\s+/i, '').trim();
+      if (rawClass && cleanSection) {
+        const cleanClassLower = rawClass.toLowerCase();
+        const secLower = cleanSection.toLowerCase();
+        if (
+          cleanClassLower.endsWith(`- ${secLower}`) ||
+          cleanClassLower.endsWith(`-${secLower}`) ||
+          cleanClassLower.endsWith(`section ${secLower}`)
+        ) {
+          return rawClass;
+        }
+        return `${rawClass} - ${cleanSection}`;
+      }
+      return rawClass || String(notice.classId || '');
+    };
+
+    // Filter notices strictly for active child's class, section & specific_parents target on both Global and Class tabs (ParentNoticeboard.jsx parity)
+    const activeStudentIds = [activeStudent?.id, activeStudent?.studentId].filter(Boolean).map(String);
+    const activeSectionId = activeStudent?.sectionId || activeStudent?.section?.id || null;
+    const isTargetedParentNoticeVisible = (n: any): boolean => {
+      if (n.audience !== 'specific_parents') return true;
+      const targets = Array.isArray(n.targetStudentIds)
+        ? n.targetStudentIds
+        : (Array.isArray(n.attachments?.targetStudentIds) ? n.attachments.targetStudentIds : []);
+      if (targets.length === 0 || activeStudentIds.length === 0) return false;
+      return targets.some((tid: any) => activeStudentIds.includes(String(tid)));
+    };
     const displayedNotices = noticesList.filter((n: any) => {
+      if (!isTargetedParentNoticeVisible(n)) return false;
       if (noticeTab === 'class') {
-        return n.type === 'class' && (!activeStudent?.classId || n.classId === activeStudent.classId);
+        if (n.type !== 'class') return false;
+        if (activeStudent?.classId && n.classId && n.classId !== activeStudent.classId) return false;
+        if (activeSectionId && n.sectionId && n.sectionId !== activeSectionId) return false;
+        return true;
       }
       return n.type !== 'class';
     });
@@ -7104,7 +7467,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </Text>
           </View>
         ) : (
-          displayedNotices.map((notice: any) => (
+          displayedNotices.map((notice: any) => {
+            const classSecLabel = formatNoticeClassSectionLabel(notice);
+            return (
             <View key={notice.id} style={styles.noticeItemCard}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
@@ -7116,8 +7481,29 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   </View>
                 )}
               </View>
+              {classSecLabel ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 8,
+                      backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.35)' : '#E5C9E0',
+                    }}>
+                    <IconComp name="school-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                      {classSecLabel}
+                    </Text>
+                  </View>
+                </View>
+              ) : null}
               <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
-                {notice.message || notice.content}
+                {notice.content || notice.message}
               </Text>
 
               {/* Notice Images / Picture Attachments */}
@@ -7155,7 +7541,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   : 'Recent'}
               </Text>
             </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
     );
@@ -7646,55 +8033,113 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   // RENDER: MODULE 7 — REPORT CARD (Screenshot 3)
   // =========================================================================
-  const renderReportCardModule = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-      {/* Header matching Screenshot 3 */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-        <View style={styles.reportCardAwardIconBox}>
-          <IconComp name="ribbon-outline" size={24} color="#B07FA8" />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.webPageHeaderTitle}>Academic Report Cards</Text>
-          <Text style={styles.webPageHeaderSubtitle}>
-            View and download your child's published academic progress records
-          </Text>
-        </View>
-      </View>
+  const renderReportCardModule = () => {
+    const distinctExams = availableReportExams;
 
-      {/* Empty State Card matching Screenshot 3 */}
-      {reportCards.length === 0 ? (
-        <View style={styles.reportCardEmptyBox}>
-          <IconComp name="document-text-outline" size={56} color="#CBD5E1" />
-          <Text style={styles.reportCardEmptyTitle}>No Report Cards Published</Text>
-          <Text style={styles.reportCardEmptySub}>
-            Official term-end report cards will appear here once finalized and published by the school administration.
-          </Text>
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Header matching Screenshot 3 */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+          <View style={styles.reportCardAwardIconBox}>
+            <IconComp name="ribbon-outline" size={24} color="#B07FA8" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.webPageHeaderTitle}>Academic Report Cards</Text>
+            <Text style={styles.webPageHeaderSubtitle}>
+              View and download your child's published academic progress records
+            </Text>
+          </View>
         </View>
-      ) : (
-        <View style={{ gap: 14 }}>
-          {reportCards.map((rc: any) => (
-            <View key={rc.id} style={styles.cardContainer}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                    {rc.title || 'Term Report Card'}
+
+        {distinctExams.length > 0 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }} contentContainerStyle={{ gap: 8 }}>
+            {[{ id: '', name: 'All Published Exams' }, ...distinctExams].map((ex: any) => {
+              const active = selectedReportExamId === ex.id;
+              return (
+                <TouchableOpacity
+                  key={ex.id || 'all'}
+                  onPress={() => setSelectedReportExamId(ex.id)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 999,
+                    backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                    borderWidth: 1,
+                    borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                  }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#E2E8F0' : '#475569') }}>
+                    {ex.name}
                   </Text>
-                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-                    Academic Year {rc.academicYear || '2025-26'}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        {/* Empty State Card matching Screenshot 3 */}
+        {reportCards.length === 0 ? (
+          <View style={styles.reportCardEmptyBox}>
+            <IconComp name="document-text-outline" size={56} color="#CBD5E1" />
+            <Text style={styles.reportCardEmptyTitle}>No Report Cards Published</Text>
+            <Text style={styles.reportCardEmptySub}>
+              Official term-end report cards will appear here once finalized and published by the school administration.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ gap: 14 }}>
+            {reportCards.map((rc: any) => (
+              <View key={rc.id} style={styles.cardContainer}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <View style={{ backgroundColor: isDarkMode ? 'rgba(176,127,168,0.18)' : '#FAEDF7', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                      {rc.className || activeStudent?.gradeClass || 'Class'}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#94A3B8' }}>
+                    {rc.publishedAt ? new Date(rc.publishedAt).toLocaleDateString('en-GB') : 'Published'}
                   </Text>
                 </View>
-                <View style={[styles.percentageBadge, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }]}>
-                  <Text style={[styles.percentageBadgeText, { color: isDarkMode ? '#4ADE80' : '#15803D' }]}>
-                    {rc.percentage ? `${rc.percentage}%` : 'Published'}
-                  </Text>
+
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                      {rc.examName || rc.title || 'Term Report Card'}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                      {rc.publishedBy ? `Published by: ${rc.publishedBy}` : `Academic Year ${rc.academicYear || dynamicAcademicYear}`}
+                    </Text>
+                  </View>
+                  <View style={[styles.percentageBadge, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }]}>
+                    <Text style={[styles.percentageBadgeText, { color: isDarkMode ? '#4ADE80' : '#15803D' }]}>
+                      {rc.percentage !== null && rc.percentage !== undefined ? `${rc.percentage}%` : 'Published'}
+                      {rc.overallGrade ? ` (${rc.overallGrade})` : ''}
+                    </Text>
+                  </View>
                 </View>
+
+                <TouchableOpacity
+                  onPress={() => setSelectedReportCard(rc)}
+                  activeOpacity={0.8}
+                  style={{
+                    marginTop: 14,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    backgroundColor: '#B07FA8',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexDirection: 'row',
+                    gap: 6,
+                  }}>
+                  <IconComp name="document-text-outline" size={16} color="#FFFFFF" />
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>View Details</Text>
+                </TouchableOpacity>
               </View>
-            </View>
-          ))}
-        </View>
-      )}
-    </ScrollView>
-  );
+            ))}
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
 
   // =========================================================================
   // RENDER: MODULE 8 — FEES & PAYMENTS (100% Web Parity with Fees.jsx)
@@ -10590,6 +11035,228 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           onClose={() => setPreviewMediaModal(null)}
           showToast={showToast}
         />
+
+        {/* Chat Message Delete Scope Modal (Web Parent/Chat.jsx Parity) */}
+        <Modal
+          visible={deleteModal.isOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+            <View
+              style={[styles.modalCardContainer, { maxWidth: 340, padding: 20, borderRadius: 22 }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 }]}
+              onStartShouldSetResponder={() => true}>
+              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 6 }}>
+                Delete Message
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginBottom: 16, lineHeight: 19 }}>
+                Are you sure you want to delete this message?
+              </Text>
+              <View style={{ gap: 10 }}>
+                {deleteModal.isMe && !(deleteModal.msg?.deleted || deleteModal.msg?.isDeletedForEveryone) && (
+                  <TouchableOpacity
+                    disabled={deletingMessage}
+                    onPress={() => { void handleDeleteAction('for_everyone'); }}
+                    style={{
+                      paddingVertical: 12,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                      backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.2)' : '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.45)' : '#FECACA',
+                      alignItems: 'center',
+                      opacity: deletingMessage ? 0.6 : 1,
+                    }}>
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FCA5A5' : '#DC2626' }}>
+                      Delete for Everyone
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  disabled={deletingMessage}
+                  onPress={() => { void handleDeleteAction('for_me'); }}
+                  style={{
+                    paddingVertical: 12,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    alignItems: 'center',
+                    opacity: deletingMessage ? 0.6 : 1,
+                  }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
+                    Delete for Me
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={deletingMessage}
+                  onPress={() => setDeleteModal({ isOpen: false, msg: null, isMe: false })}
+                  style={{
+                    paddingVertical: 11,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    alignItems: 'center',
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Report Card Details Modal (Web ReportCardView.jsx / columnRoles Parity) */}
+        <Modal
+          visible={Boolean(selectedReportCard)}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedReportCard(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 460, maxHeight: '88%', padding: 18, borderRadius: 22 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 },
+              ]}>
+              {(() => {
+                const rc = selectedReportCard;
+                if (!rc) return null;
+                const rawTpl = rc.reportTemplate || defaultReportTemplate || {};
+                const layout = rawTpl?.tableLayout || null;
+                const cols = Array.isArray(layout?.columns) ? resolveColumns(layout.columns) : [];
+                const cfg = cols.length > 0 ? resolveTotalConfig(cols, layout?.totalConfig) : null;
+                const totalCol = cols.find((c: any) => c.type === 'total');
+                const totalKey = totalCol
+                  ? totalCol.key
+                  : (cfg && cfg.method === 'tick' && cfg.sources.length === 1 ? cfg.sources[0] : null);
+                const sigs: string[] = Array.isArray(layout?.signatures) && layout.signatures.length > 0
+                  ? layout.signatures
+                  : (Array.isArray(rawTpl?.footer?.signatures) && rawTpl.footer.signatures.length > 0
+                    ? rawTpl.footer.signatures
+                    : ['Class Teacher', 'Principal', 'Parent']);
+
+                const subjectRows: any[] = Array.isArray(rc.marksBreakdown) && rc.marksBreakdown.length > 0
+                  ? rc.marksBreakdown
+                  : Object.entries(rc.marks || {}).map(([sub, val]: [string, any]) => {
+                      if (val && typeof val === 'object') {
+                        return { subjectName: val.subjectName || sub, ...val };
+                      }
+                      return { subjectName: sub, obtained: val };
+                    });
+
+                return (
+                  <>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                      <View style={{ flex: 1, paddingRight: 10 }}>
+                        <Text style={{ fontSize: 17, fontWeight: '900', color: isDarkMode ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                          {rc.examName || 'Progress Report'}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                          {rc.studentName} • {rc.className} {rc.admissionNumber ? `(${rc.admissionNumber})` : ''}
+                        </Text>
+                      </View>
+                      <TouchableOpacity onPress={() => setSelectedReportCard(null)} style={{ padding: 4 }}>
+                        <IconComp name="close" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                      </TouchableOpacity>
+                    </View>
+
+                    <ScrollView showsVerticalScrollIndicator={false}>
+                      <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+                        <View style={{ flex: 1, padding: 12, borderRadius: 12, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#64748B' }}>TOTAL SCORE</Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginTop: 2 }}>
+                            {rc.totalObtained ?? '-'} / {rc.totalMax ?? '-'}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1, padding: 12, borderRadius: 12, backgroundColor: isDarkMode ? 'rgba(16,185,129,0.14)' : '#F0FDF4', borderWidth: 1, borderColor: isDarkMode ? 'rgba(16,185,129,0.35)' : '#BBF7D0' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#15803D' }}>RESULT</Text>
+                          <Text style={{ fontSize: 16, fontWeight: '900', color: '#15803D', marginTop: 2 }}>
+                            {rc.percentage ?? '-'}% {rc.overallGrade ? `(${rc.overallGrade})` : ''}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {subjectRows.length > 0 ? (
+                        <View style={{ borderRadius: 14, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', overflow: 'hidden', marginBottom: 14 }}>
+                          <View style={{ flexDirection: 'row', backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', paddingVertical: 10, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                            <Text style={{ flex: 1.8, fontSize: 11, fontWeight: '800', color: '#64748B' }}>SUBJECT</Text>
+                            <Text style={{ flex: 1, fontSize: 11, fontWeight: '800', color: '#64748B', textAlign: 'center' }}>MARKS</Text>
+                            <Text style={{ flex: 0.7, fontSize: 11, fontWeight: '800', color: '#64748B', textAlign: 'right' }}>GRADE</Text>
+                          </View>
+                          {subjectRows.map((row: any, rIdx: number) => {
+                            const marksVal =
+                              row.isAbsent ? 'AB'
+                                : row.isExempt ? 'EX'
+                                : (totalKey && row[totalKey] !== undefined ? row[totalKey] : (row.marksObtained ?? row.obtained ?? row.total ?? row.score ?? '-'));
+                            const maxVal = row.maxMarks ?? row.totalMarks ?? row.outOf ?? '';
+                            const gradeVal = row.grade || row.overallGrade || '-';
+                            return (
+                              <View
+                                key={row.subjectId || row.subjectName || rIdx}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 12,
+                                  borderBottomWidth: rIdx === subjectRows.length - 1 ? 0 : 1,
+                                  borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                                }}>
+                                <Text style={{ flex: 1.8, fontSize: 13, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#1E293B' }} numberOfLines={1}>
+                                  {row.subjectName || row.subject || row.name || `Subject ${rIdx + 1}`}
+                                </Text>
+                                <Text style={{ flex: 1, fontSize: 13, fontWeight: '700', color: marksVal === 'AB' ? '#DC2626' : (isDarkMode ? '#F8FAFC' : '#0F172A'), textAlign: 'center' }}>
+                                  {maxVal && marksVal !== 'AB' && marksVal !== 'EX' ? `${marksVal}/${maxVal}` : String(marksVal)}
+                                </Text>
+                                <Text style={{ flex: 0.7, fontSize: 12, fontWeight: '800', color: '#B07FA8', textAlign: 'right' }}>
+                                  {gradeVal}
+                                </Text>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+
+                      {rc.remarks ? (
+                        <View style={{ padding: 12, borderRadius: 12, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', marginBottom: 14 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#64748B', marginBottom: 4 }}>REMARKS</Text>
+                          <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#334155', lineHeight: 18 }}>{rc.remarks}</Text>
+                        </View>
+                      ) : null}
+
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingTop: 12, borderTopWidth: 1, borderTopColor: isDarkMode ? '#1E293B' : '#F1F5F9' }}>
+                        {sigs.map((sig: string, i: number) => (
+                          <View key={i} style={{ alignItems: 'center', flex: 1 }}>
+                            <View style={{ width: '75%', height: 1, backgroundColor: isDarkMode ? '#475569' : '#94A3B8', marginBottom: 4, marginTop: 14 }} />
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: '#64748B', textTransform: 'uppercase', textAlign: 'center' }} numberOfLines={1}>
+                              {sig}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    </ScrollView>
+
+                    <TouchableOpacity
+                      onPress={() => setSelectedReportCard(null)}
+                      style={{
+                        marginTop: 14,
+                        paddingVertical: 11,
+                        borderRadius: 12,
+                        backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                        alignItems: 'center',
+                      }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#334155' }}>Close</Text>
+                    </TouchableOpacity>
+                  </>
+                );
+              })()}
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </StudentThemeContext.Provider>
   );

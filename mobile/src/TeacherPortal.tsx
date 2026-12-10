@@ -1,5 +1,8 @@
 // @ts-nocheck
 /* eslint-disable */
+// ============================================================================
+// IMPORTS & MODULE DEPENDENCIES
+// ============================================================================
 import React, { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -48,6 +51,9 @@ import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
 import MarqueeText from './MarqueeText';
 import { computeColumns, findLayoutRow, resolveColumns, resolveTotalConfig } from './utils/columnRoles';
 
+// ============================================================================
+// GRADES & EXAMS - DATE / LOCK HELPERS & COMPONENT PROPS
+// ============================================================================
 // ---- Grades helpers (website parity) ----
 const todayLocal = () => {
   const d = new Date();
@@ -81,6 +87,9 @@ function _objectWithoutProperties(source: any, excluded: string[]) {
   return target;
 }
 
+// ============================================================================
+// TEACHER PORTAL COMPONENT ENTRYPOINT
+// ============================================================================
 export default function TeacherPortal({
   currentUser: currentUser,
   userEmail: userEmail,
@@ -91,6 +100,9 @@ export default function TeacherPortal({
   schoolBrandLogo: schoolBrandLogo,
   showToast: showToast,
 }: TeacherPortalProps) {
+  // ==========================================================================
+  // NAVIGATION, PORTAL SCOPE & CLASS ROSTER STATE
+  // ==========================================================================
   const [H, U] = useState('Dashboard');
   const [q, K] = useState(null);
   const [Q, Z] = useState(false);
@@ -121,6 +133,10 @@ export default function TeacherPortal({
   const [ze, Re] = useState([]);
   const [We, He] = useState('');
   const [Ue, _e] = useState('');
+
+  // ==========================================================================
+  // ATTENDANCE - STATE
+  // ==========================================================================
   var Ge = useState(1);
   var qe = Array.from(Ge);
   const [Ye, Qe] = (qe[0], qe[1], useState(A()));
@@ -157,6 +173,10 @@ export default function TeacherPortal({
   const [Zt, Xt] = useState([]);
   const [rr, or] = useState({});
   const [lr, nr] = useState('09:30');
+
+  // ==========================================================================
+  // TIMETABLE - STATE
+  // ==========================================================================
   const [cr, hr] = useState(false);
   const [pr, mr] = useState(false);
   const [fr, br] = useState('');
@@ -175,6 +195,10 @@ export default function TeacherPortal({
     room: true,
     teacher: true,
   });
+
+  // ==========================================================================
+  // HOMEWORK MANAGEMENT - STATE
+  // ==========================================================================
   const [oo, ao] = useState([]);
   const [no, so] = useState('');
   const [uo, xo] = useState('');
@@ -229,6 +253,10 @@ export default function TeacherPortal({
   });
   const [ai, ii] = useState(false);
   const [si, di] = useState(false);
+
+  // ==========================================================================
+  // NOTICE BOARD, NOTIFICATIONS & SETTINGS - STATE
+  // ==========================================================================
   const [ui, xi] = useState('Global');
   const [gi, yi] = useState([]);
   const [Ti, wi] = useState([]);
@@ -333,6 +361,10 @@ export default function TeacherPortal({
       }).length,
     [gi, Ti, vl]
   );
+
+  // ==========================================================================
+  // ACADEMIC CALENDAR & LESSON PLANS - STATE
+  // ==========================================================================
   const [Ol, Wl] = useState(new Date());
   const [$l, Ul] = useState(A());
   const [ql, Kl] = useState([]);
@@ -364,6 +396,10 @@ export default function TeacherPortal({
     date: true,
     status: true,
   });
+
+  // ==========================================================================
+  // GRADES & EXAMS - STATE & ASSESSMENT HELPERS
+  // ==========================================================================
   const [Yn, Qn] = useState([]);
   const [es, ts] = useState([]);
   const [as, is] = useState(null);
@@ -503,6 +539,10 @@ export default function TeacherPortal({
     examId: '',
     subjectId: '',
   });
+
+  // ==========================================================================
+  // LEAVE MANAGEMENT - STATE & ATTACHMENT PICKER
+  // ==========================================================================
   const [ad, id] = useState([]);
   const [sd, dd] = useState([]);
   const [ud, xd] = useState('');
@@ -553,6 +593,10 @@ export default function TeacherPortal({
       return e.apply(this, arguments);
     };
   })();
+
+  // ==========================================================================
+  // PROFILE SETUP - STATE & AVATAR HANDLERS
+  // ==========================================================================
   const [$d, Ud] = useState({
     firstName: '',
     lastName: '',
@@ -755,6 +799,10 @@ export default function TeacherPortal({
   const [Ic, kc] = useState(false);
   const [Pc, Vc] = useState(false);
   const [Rc, Nc] = useState(false);
+
+  // ==========================================================================
+  // RESOURCE SHARING - STATE
+  // ==========================================================================
   const [Hc, Lc] = useState([]);
   const [_c, Gc] = useState('all');
   const [Jc, Yc] = useState('');
@@ -771,6 +819,10 @@ export default function TeacherPortal({
     url: '',
     description: '',
   });
+
+  // ==========================================================================
+  // PTM SCHEDULER & MULTI-SECTION SCOPING - STATE & HELPERS
+  // ==========================================================================
   const [mh, gh] = useState(false);
   const [bh, Th] = useState(false);
   const [jh, Ch] = useState(false);
@@ -934,6 +986,10 @@ export default function TeacherPortal({
       <Text style={{ fontSize: 12, fontWeight: '700', color: active ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#CBD5E1' : '#475569') }}>{label}</Text>
     </TouchableOpacity>
   );
+
+  // ==========================================================================
+  // PTM BOOKING FORM & MESSAGES / CHAT - STATE & PERMISSION HELPERS
+  // ==========================================================================
   const [Eh, zh] = useState(false);
   const [Oh, Wh] = useState(false);
   const [$h, Uh] = useState({
@@ -1107,6 +1163,10 @@ export default function TeacherPortal({
                       : ml(true);
       },
     });
+
+  // ==========================================================================
+  // PAYROLL, PERFORMANCE, CALENDAR & NOTICEBOARD - EXTRA STATE
+  // ==========================================================================
   const [sp, dp] = useState([]);
   const [up, xp] = useState(null);
   const [, gp] = useState(false);
@@ -1468,6 +1528,9 @@ export default function TeacherPortal({
       year: 'numeric',
     });
   };
+  // ==========================================================================
+  // DASHBOARD & PORTAL INITIALIZATION (API FETCH & PULL-TO-REFRESH)
+  // ==========================================================================
   var Em = (function () {
     var e = async () => {
       try {
@@ -1901,6 +1964,9 @@ export default function TeacherPortal({
       })(),
       []
     ),
+    // ==========================================================================
+    // DASHBOARD & CLASS ROSTER COMPUTED STATS
+    // ==========================================================================
     Nm = useMemo(() => {
       if (0 === ze.length) return [];
       if (w(de)) {
@@ -2020,6 +2086,9 @@ export default function TeacherPortal({
           : null,
       [layoutRow, reportTemplate]
     ),
+    // ==========================================================================
+    // GRADES & EXAMS - REPORT TEMPLATES, SCOPE & MARK SYNC EFFECTS
+    // ==========================================================================
     totalCfg = useMemo(
       () => (layoutCols ? resolveTotalConfig(layoutCols, reportTemplate?.tableLayout?.totalConfig) : null),
       [layoutCols, reportTemplate]
@@ -2454,6 +2523,10 @@ export default function TeacherPortal({
         return next;
       });
     }, [layoutCols, Gm, us, gs, Ts, Xm]),
+
+    // ==========================================================================
+    // ATTENDANCE - SETTINGS, SESSION FETCH, MARKING, SAVE & EXCEL EXPORT
+    // ==========================================================================
     useEffect(() => {
       apiFetch('/api/v1/attendance/settings')
         .then((e) => {
@@ -2830,6 +2903,9 @@ export default function TeacherPortal({
         }),
       [Nm, Tt]
     ),
+    // ==========================================================================
+    // HOMEWORK MANAGEMENT - FILTER, CRUD, ROSTER TRACKING & EXCEL EVALUATION
+    // ==========================================================================
     sg = useMemo(
       () =>
         oo.filter((e) => {
@@ -3555,6 +3631,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
+    // ==========================================================================
+    // NOTICE BOARD - MEDIA PARSER, PUBLISH, UPDATE & DELETE HANDLERS
+    // ==========================================================================
     Fg = (e) => {
       if (!e) return '';
       try {
@@ -3844,6 +3923,9 @@ export default function TeacherPortal({
         },
       ]);
     },
+    // ==========================================================================
+    // LESSON PLANS - SAVE & DELETE HANDLERS
+    // ==========================================================================
     Ag = (function () {
       var e = async () => {
         if (Fn.topic.trim()) {
@@ -3950,6 +4032,9 @@ export default function TeacherPortal({
         },
       ]);
     },
+    // ==========================================================================
+    // GRADES & EXAMS - CREATE ASSESSMENT, SUBMIT GRADES & REPORT CARD PDF
+    // ==========================================================================
     kg = (function () {
       var e = async () => {
         if (ed.title.trim()) {
@@ -4218,6 +4303,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })();
+  // ==========================================================================
+  // LEAVE MANAGEMENT - FETCH, EDIT, DELETE, APPROVE/REJECT & SUBMIT HANDLERS
+  // ==========================================================================
   useEffect(() => {
     if ('Leave Requests' === q) {
       var e = (function () {
@@ -4434,6 +4522,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })();
+  // ==========================================================================
+  // PROFILE SETUP - FETCH, SAVE PROFILE & CHANGE PASSWORD HANDLERS
+  // ==========================================================================
   useEffect(() => {
     if ('Profile' === q) {
       var e = (function () {
@@ -4721,6 +4812,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
+    // ==========================================================================
+    // RESOURCE SHARING - UPLOAD & DELETE HANDLERS
+    // ==========================================================================
     Rg = (function () {
       var e = async () => {
         if (hh.title.trim()) {
@@ -4835,6 +4929,9 @@ export default function TeacherPortal({
         },
       ]);
     },
+    // ==========================================================================
+    // PTM SCHEDULER - CREATE, STATUS UPDATE, DELETE & STUDENT FETCH
+    // ==========================================================================
     Og = (function () {
       var e = async () => {
         if ($h.studentId) {
@@ -5032,6 +5129,9 @@ export default function TeacherPortal({
       cancelled = true;
     };
   }, [Eh, ptmBookUnit?.classId, ptmBookUnit?.sectionId]);
+  // ==========================================================================
+  // MESSAGES / CHAT - ROOMS, CHANNELS, EDIT/DELETE, VOICE & MEDIA HANDLERS
+  // ==========================================================================
   var Lg = useCallback(async () => {
     Lx(true);
     try {
@@ -5699,6 +5799,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })();
+  // ==========================================================================
+  // PAYROLL - SALARY FETCH & PAYSLIP PDF EXPORT
+  // ==========================================================================
   useEffect(() => {
     if ('Payroll' === q) {
       var e = (function () {
@@ -5758,6 +5861,9 @@ export default function TeacherPortal({
       return e.apply(this, arguments);
     };
   })(),
+    // ==========================================================================
+    // MESSAGES / CHAT - ROSTER EXCEL EXPORT
+    // ==========================================================================
     ry = (function () {
       var e = async () => {
         try {
@@ -5791,6 +5897,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
+    // ==========================================================================
+    // TIMETABLE - SCHEDULE MERGE & EXCEL EXPORT
+    // ==========================================================================
     oy = useMemo(() => {
       if ('class' !== Br) return Nr;
       if (ttUnits.length < 2) return Vr;
@@ -5873,6 +5982,9 @@ export default function TeacherPortal({
             return e.apply(this, arguments);
           };
         })()),
+    // ==========================================================================
+    // LESSON PLANS & RESOURCE SHARING - FILTERS, PICKERS & EXPORT
+    // ==========================================================================
     iy = useMemo(() => {
       var e = A();
       return Ql.filter((t) => {
@@ -5990,6 +6102,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })(),
+    // ==========================================================================
+    // PERFORMANCE TRACKING - STUDENT ANALYTICS, STATUS UPDATE & EXCEL EXPORT
+    // ==========================================================================
     dy = (e, t, r) => {
       var o = 0,
         a = 0,
@@ -6441,6 +6556,9 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })();
+  // ==========================================================================
+  // RENDER: ROOT LAYOUT, TOP HEADER, NOTIFICATIONS MODAL & MAIN CONTENT
+  // ==========================================================================
   return (
     <SafeAreaView
       style={[
@@ -6456,6 +6574,9 @@ export default function TeacherPortal({
         backgroundColor={fl ? '#0B0F19' : '#FFFFFF'}
         translucent={false}
       />
+      {/* ==================================================================
+          TOP HEADER BAR
+          ================================================================== */}
       <View style={Tl.topHeaderBar}>
         <View style={Tl.headerLeftBrand}>
           {'Dashboard' !== H && 'All Modules' !== H && (
@@ -6540,6 +6661,9 @@ export default function TeacherPortal({
           </TouchableOpacity>
         </View>
       </View>
+      {/* ==================================================================
+          NOTIFICATIONS DRAWER MODAL
+          ================================================================== */}
       <Modal visible={pl} transparent animationType="fade" onRequestClose={() => ml(false)}>
         <TouchableOpacity style={Tl.notifBackdrop} activeOpacity={1} onPress={() => ml(false)}>
           <View
@@ -6687,6 +6811,9 @@ export default function TeacherPortal({
             },
           ]}
         >
+          {/* ==================================================================
+              DASHBOARD - MAIN TAB
+              ================================================================== */}
           {'Dashboard' === H && (
             <ScrollView
               refreshControl={
@@ -6726,115 +6853,6 @@ export default function TeacherPortal({
                   </View>
                 </TouchableOpacity>
               )}
-              <View style={Tl.aiAssistantCard}>
-                <View style={Tl.aiAssistantTopRow}>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <View style={Tl.aiBadgePill}>
-                      <O name="sparkles" size={11} color="#D8B4D2" />
-                      <Text style={Tl.aiBadgeText}>AI WORK ASSISTANT</Text>
-                    </View>
-                    <View style={Tl.aiStaffBadgePill}>
-                      <Text style={Tl.aiStaffBadgeText}>Staffs</Text>
-                    </View>
-                  </View>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
-                      }}
-                    >
-                      <O name="hardware-chip-outline" size={12} color="#94A3B8" />
-                      <Text style={Tl.aiModelTagText}>Gemini 3.5 AI</Text>
-                    </View>
-                    <TouchableOpacity
-                      style={Tl.aiRefreshBtn}
-                      onPress={() => {
-                        zm(), showToast('Refreshing AI insights...');
-                      }}
-                      activeOpacity={0.7}
-                      hitSlop={{
-                        top: 8,
-                        bottom: 8,
-                        left: 8,
-                        right: 8,
-                      }}
-                    >
-                      <O name="refresh-outline" size={12} color="#94A3B8" />
-                      <Text style={Tl.aiRefreshBtnText}>Refresh</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-                <Text style={Tl.aiGreetingTitle}>
-                  {'Welcome, '}
-                  {$d.fullName || currentUser?.name || userEmail.split('@')[0] || 'Teacher'}
-                </Text>
-                <Text style={Tl.aiFocusSubtitle}>Today's Academic & Classroom Focus</Text>
-                <View style={Tl.aiFocusCardsRow}>
-                  <View style={Tl.aiFocusCard}>
-                    <View style={Tl.aiFocusCheckCircle}>
-                      <O name="checkmark" size={12} color="#D8B4D2" />
-                    </View>
-                    <Text style={Tl.aiFocusCardText}>
-                      You have 1 class unit(s) assigned under your coordination.
-                    </Text>
-                  </View>
-                  <View style={Tl.aiFocusCard}>
-                    <View
-                      style={[
-                        Tl.aiFocusCheckCircle,
-                        {
-                          backgroundColor: fl ? 'rgba(16, 185, 129, 0.2)' : '#DCFCE7',
-                        },
-                      ]}
-                    >
-                      <O name="checkmark" size={12} color={fl ? '#34D399' : '#16A34A'} />
-                    </View>
-                    <Text style={Tl.aiFocusCardText}>
-                      Check today's schedule and ensure daily attendance is recorded.
-                    </Text>
-                  </View>
-                </View>
-                <View style={Tl.aiSuggestedStepsRow}>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                    }}
-                  >
-                    <O name="bulb-outline" size={14} color="#FBBF24" />
-                    <Text style={Tl.aiSuggestedLabel}>Suggested Next Steps:</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={Tl.aiActionPrimaryBtn}
-                    onPress={() => U('Attendance')}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={Tl.aiActionPrimaryBtnText}>Mark Attendance →</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={Tl.aiActionSecondaryBtn}
-                    onPress={() => U('Timetable')}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={Tl.aiActionSecondaryBtnText}>My Timetable →</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
               {!inChargeReady ? (
                 <ActivityIndicator style={{ marginTop: 30 }} color="#B07FA8" />
               ) : Te.length === 0 ? (
@@ -6883,11 +6901,13 @@ export default function TeacherPortal({
                         const secTeachers: any[] = Array.isArray(unitObj?.rawSection?.classTeachers)
                           ? unitObj.rawSection.classTeachers
                           : [];
+                        // Only use the SELECTED section's own class teachers. The class-level
+                        // `classTeacher` belongs to another section (e.g. X-A) and must not leak into X-B.
                         const names = Array.from(
                           new Set(
                             [
-                              ...secTeachers.map((ct: any) => ct?.name || ct?.fullName || ct?.staffName).filter(Boolean),
-                              unitObj?.rawClass?.classTeacher?.name,
+                              ...secTeachers.map((ct: any) => ct?.name || ct?.fullName || ct?.staffName),
+                              ...(unitObj?.sectionId || secTeachers.length > 0 ? [] : [unitObj?.rawClass?.classTeacher?.name]),
                             ].filter(Boolean)
                           )
                         );
@@ -6908,15 +6928,6 @@ export default function TeacherPortal({
                           </View>
                         );
                       })()}
-                      {Boolean($d.subjectSpecialization || Me.length > 0 || currentUser?.subjectSpecialization) && (
-                        <View style={[Tl.heroTeacherBadge, { backgroundColor: 'rgba(16, 185, 129, 0.25)' }]}>
-                          <O name="book-outline" size={11} color="#FFFFFF" />
-                          <Text style={Tl.heroTeacherBadgeText}>
-                            {'Subject: '}
-                            {$d.subjectSpecialization || (Me.length > 0 ? Me.map((s) => s.name).filter(Boolean).join(', ') : '') || currentUser?.subjectSpecialization}
-                          </Text>
-                        </View>
-                      )}
                     </View>
                   </View>
                   <View
@@ -7105,7 +7116,7 @@ export default function TeacherPortal({
                         <O name="search-outline" size={16} color="#94A3B8" />
                         <TextInput
                           style={Tl.searchTextInput}
-                          placeholder="Search students, modules, or items..."
+                          placeholder="Search students..."
                           placeholderTextColor="#94A3B8"
                           value={We}
                           onChangeText={He}
@@ -7167,47 +7178,6 @@ export default function TeacherPortal({
                         <Text style={Tl.exportPrimaryBtnText}>Export</Text>
                       </TouchableOpacity>
                     </View>
-                    {'' !== We.trim() &&
-                      ((By = Am.filter((e) => e.name.toLowerCase().includes(We.toLowerCase()))),
-                        0 === By.length ? null : (
-                          <View style={Tl.matchingModulesBox}>
-                            <Text style={Tl.matchingModulesTitle}>Matching Modules ({By.length})</Text>
-                            {By.map((e) => (
-                              <TouchableOpacity
-                                key={e.id}
-                                style={Tl.matchingModuleItem}
-                                onPress={() => {
-                                  'Timetable' === e.name
-                                    ? U('Timetable')
-                                    : 'Attendance' === e.name
-                                      ? U('Attendance')
-                                      : 'Homework' === e.name
-                                        ? U('Homework')
-                                        : K(e.name);
-                                }}
-                              >
-                                <View
-                                  style={[
-                                    Tl.moduleIconBox,
-                                    {
-                                      backgroundColor: `${e.color}15`,
-                                    },
-                                  ]}
-                                >
-                                  <O name={e.icon} size={16} color={e.color} />
-                                </View>
-                                <View
-                                  style={{
-                                    flex: 1,
-                                  }}
-                                >
-                                  <Text style={Tl.moduleItemTitle}>{e.name}</Text>
-                                </View>
-                                <O name="chevron-forward-outline" size={14} color="#94A3B8" />
-                              </TouchableOpacity>
-                            ))}
-                          </View>
-                        ))}
                     <View
                       style={{
                         gap: 8,
@@ -7358,6 +7328,9 @@ export default function TeacherPortal({
               )}
             </ScrollView>
           )}
+          {/* ==================================================================
+              TIMETABLE - MAIN TAB
+              ================================================================== */}
           {'Timetable' === H && (
             <ScrollView
               refreshControl={
@@ -7619,6 +7592,9 @@ export default function TeacherPortal({
               </View>
             </ScrollView>
           )}
+          {/* ==================================================================
+              ATTENDANCE - MAIN TAB
+              ================================================================== */}
           {'Attendance' === H && (
             <View
               style={{
@@ -8408,6 +8384,9 @@ export default function TeacherPortal({
               )}
             </View>
           )}
+          {/* ==================================================================
+              HOMEWORK MANAGEMENT - MAIN TAB
+              ================================================================== */}
           {'Homework' === H && (
             <ScrollView
               refreshControl={
@@ -8699,6 +8678,9 @@ export default function TeacherPortal({
               )}
             </ScrollView>
           )}
+          {/* ==================================================================
+              ALL MODULES HUB - MAIN TAB & BOTTOM NAVIGATION
+              ================================================================== */}
           {'All Modules' === H && (
             <ScrollView
               refreshControl={
@@ -8830,6 +8812,9 @@ export default function TeacherPortal({
           </View>
         </View>
       )}
+      {/* ==================================================================
+          ALL MODULES - FULL-SCREEN MODULE MODAL CONTAINER
+          ================================================================== */}
       <Modal
         visible={!!q}
         transparent={false}
@@ -8909,6 +8894,9 @@ export default function TeacherPortal({
               ((Cy = 'Messages' === q && !(!ju && !Vx)),
                 (Sy = (
                   <>
+                    {/* ========================================================
+                        NOTICE BOARD - MODULE VIEW
+                        ======================================================== */}
                     {'Noticeboard' === q && (
                       <View>
                         <View style={Tl.noticeSectionHeaderRow}>
@@ -9190,6 +9178,9 @@ export default function TeacherPortal({
                         )}
                       </View>
                     )}
+                    {/* ========================================================
+                        ACADEMIC CALENDAR - MODULE VIEW
+                        ======================================================== */}
                     {('Academic Calendar' === q || 'Calendar' === q) && (
                       <View>
                         <View style={Tl.calCardContainer}>
@@ -9531,6 +9522,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        LESSON PLANS - MODULE VIEW
+                        ======================================================== */}
                     {'Lesson Plans' === q && (
                       <View>
                         <View style={Tl.lpHeaderContainer}>
@@ -9776,6 +9770,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        GRADES & EXAMS - MODULE VIEW
+                        ======================================================== */}
                     {'Grades & Exams' === q && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
@@ -10410,6 +10407,9 @@ export default function TeacherPortal({
                         )}
                       </View>
                     )}
+                    {/* ========================================================
+                        LEAVE MANAGEMENT - MODULE VIEW
+                        ======================================================== */}
                     {'Leave Requests' === q && (
                       <View>
                         <View
@@ -10994,8 +10994,8 @@ export default function TeacherPortal({
                                           </View>
                                         )}
                                       </View>
-                                );
-                              })}
+                                    );
+                                  })}
                                 </View>
                               )}
                             </View>
@@ -11003,6 +11003,9 @@ export default function TeacherPortal({
                         })()}
                       </View>
                     )}
+                    {/* ========================================================
+                        PROFILE SETUP - MODULE VIEW
+                        ======================================================== */}
                     {'Profile' === q && (
                       <View
                         style={{
@@ -12223,6 +12226,9 @@ export default function TeacherPortal({
                         </TouchableOpacity>
                       </View>
                     )}
+                    {/* ========================================================
+                        RESOURCE SHARING - MODULE VIEW
+                        ======================================================== */}
                     {'Resources' === q && (
                       <View>
                         <View style={Tl.resHeaderContainer}>
@@ -12489,6 +12495,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        PERFORMANCE TRACKING - MODULE VIEW
+                        ======================================================== */}
                     {'Performance' === q && inChargeReady && Te.length === 0 && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
@@ -12874,6 +12883,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        PTM SCHEDULER - MODULE VIEW
+                        ======================================================== */}
                     {'PTM Scheduler' === q && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
@@ -13145,6 +13157,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        STUDENT TRANSPORT DETAILS - MODULE VIEW
+                        ======================================================== */}
                     {'Transport' === q && inChargeReady && Te.length === 0 && (
                       <View>
                         <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
@@ -13495,6 +13510,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        MESSAGES / CHAT - MODULE VIEW
+                        ======================================================== */}
                     {'Messages' === q && (
                       <View
                         style={
@@ -14762,6 +14780,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        PAYROLL - MODULE VIEW
+                        ======================================================== */}
                     {'Payroll' === q && (
                       <View>
                         <View
@@ -14970,6 +14991,9 @@ export default function TeacherPortal({
                         </View>
                       </View>
                     )}
+                    {/* ========================================================
+                        SETTINGS & PREFERENCES - MODULE VIEW
+                        ======================================================== */}
                     {'Settings' === q && (
                       <View style={Tl.settingsContainer}>
                         <View style={[Tl.settingsHeaderCard, fl && Tl.settingsCardDark]}>
@@ -15767,6 +15791,9 @@ export default function TeacherPortal({
           </KeyboardSafeView>
         </SafeAreaView>
       </Modal>
+      {/* ==================================================================
+          MODALS - ACADEMIC CALENDAR & DATE PICKER
+          ================================================================== */}
       <Modal visible={showTeacherAddEventModal} transparent animationType="slide" onRequestClose={() => setShowTeacherAddEventModal(false)}>
         <KeyboardSafeView style={Tl.modalOverlayDark}>
           <View style={[Tl.broadcastModalCard, fl && { backgroundColor: '#1E293B' }]}>
@@ -16233,6 +16260,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - HOMEWORK MANAGEMENT (NEW, EDIT, TRACKING & UPLOAD)
+          ================================================================== */}
       <Modal visible={To} transparent animationType="fade">
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.hwModalCard}>
@@ -17687,6 +17717,9 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
+      {/* ==================================================================
+          MODALS - NOTICE BOARD (BROADCAST, SCHEDULE & AUDIENCE)
+          ================================================================== */}
       <Modal visible={Ci} transparent animationType="fade" onRequestClose={() => Si(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View
@@ -18305,6 +18338,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - TIMETABLE, CLASS SWITCHER & ATTENDANCE EXPORT
+          ================================================================== */}
       <Modal visible={_r} transparent animationType="fade" onRequestClose={() => Gr(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.exportModalOverlay}>
           <View style={Tl.exportModalBox}>
@@ -18970,6 +19006,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - LESSON PLANS (CREATE/EDIT, PICKERS & EXPORT)
+          ================================================================== */}
       <Modal visible={cn} transparent animationType="fade" onRequestClose={() => hn(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.lpModalBox}>
@@ -19918,6 +19957,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - PERFORMANCE TRACKING (EXPORT & STATUS PICKER)
+          ================================================================== */}
       <Modal visible={jp} transparent animationType="fade" onRequestClose={() => Cp(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.exportModalOverlay}>
           <View style={Tl.exportModalBox}>
@@ -20337,6 +20379,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - PTM SCHEDULER (DETAILS, BOOKING & TIME/TYPE PICKERS)
+          ================================================================== */}
       <Modal visible={Boolean(ptmDetail)} transparent animationType="fade" onRequestClose={() => setPtmDetail(null)}>
         <View style={Tl.exportModalOverlay}>
           <View style={Tl.exportModalBox}>
@@ -21271,6 +21316,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - RESOURCE SHARING (UPLOAD & PICKERS)
+          ================================================================== */}
       <Modal visible={Xc} transparent animationType="fade" onRequestClose={() => eh(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.resModalBox}>
@@ -21872,6 +21920,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - GRADES & EXAMS (NEW ASSESSMENT)
+          ================================================================== */}
       <Modal visible={Vs} transparent animationType="fade" onRequestClose={() => Es(false)}>
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.assessmentModalBox}>
@@ -22137,6 +22188,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - MESSAGES / CHAT (CHANNEL, AUDIENCE & DELETE SCOPE)
+          ================================================================== */}
       <Modal visible={_x} transparent animationType="fade">
         <KeyboardSafeView
           excludeSafeBottom={false}
@@ -22299,6 +22353,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - PAYROLL (PAYSLIP PREVIEW)
+          ================================================================== */}
       <Modal visible={!!up} transparent animationType="slide">
         <View style={Tl.modalOverlayDark}>
           <View style={Tl.payslipModalCard}>
@@ -22514,6 +22571,9 @@ export default function TeacherPortal({
           </View>
         </View>
       </Modal>
+      {/* ==================================================================
+          MODALS - LEAVE MANAGEMENT (REQUEST / EDIT & LEAVE TYPE)
+          ================================================================== */}
       <Modal visible={Td} transparent animationType="fade">
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.reqLeaveModalCard}>
@@ -22732,6 +22792,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - PROFILE PICKERS (GENDER, BLOOD GROUP, MARITAL, GOVT ID)
+          ================================================================== */}
       <Modal visible={ic} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => lc(false)}>
           <View style={Tl.dropdownMenuModal}>
@@ -22844,6 +22907,9 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
+      {/* ==================================================================
+          MODALS - MEDIA IMAGE LIGHTBOX PREVIEW
+          ================================================================== */}
       <MediaImagePreviewModal
         visible={!!op}
         url={op?.url}
@@ -22857,6 +22923,9 @@ export default function TeacherPortal({
   var By;
   var vy;
 }
+// ============================================================================
+// SHARED UTILITIES, EXPORT HELPERS (XLSX / PDF) & UI WRAPPERS
+// ============================================================================
 const y = ['style', 'onFocus', 'onBlur'];
 var f = NativeModules.ZunaFilePicker,
   b = StatusBar;
@@ -23364,6 +23433,9 @@ var w = (e) =>
       />
     );
   });
+// ============================================================================
+// STYLESHEET - LIGHT THEME BASE STYLES
+// ============================================================================
 var baseStyles = {
   mainContainer: {
     flex: 1,
@@ -23779,6 +23851,9 @@ var baseStyles = {
     fontWeight: '800',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - TOP HEADER, NOTIFICATIONS & DASHBOARD
+  // ==========================================================================
   topHeaderBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -24654,6 +24729,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#334155',
   },
+  // ==========================================================================
+  // STYLES - TIMETABLE VIEW
+  // ==========================================================================
   sectionHeaderTitle: {
     fontSize: 20,
     fontWeight: '800',
@@ -24755,6 +24833,9 @@ var baseStyles = {
     fontSize: 11,
     color: '#64748B',
   },
+  // ==========================================================================
+  // STYLES - ATTENDANCE MODULE
+  // ==========================================================================
   attendanceHeroBanner: {
     borderRadius: 18,
     padding: 18,
@@ -25690,6 +25771,9 @@ var baseStyles = {
     marginTop: 2,
     textAlign: 'center',
   },
+  // ==========================================================================
+  // STYLES - HOMEWORK MANAGEMENT MODULE
+  // ==========================================================================
   hwHeaderCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -26531,6 +26615,9 @@ var baseStyles = {
     marginTop: 2,
     lineHeight: 15,
   },
+  // ==========================================================================
+  // STYLES - ALL MODULES HUB, BOTTOM NAV & MODULE MODAL SHELL
+  // ==========================================================================
   allModulesHeaderCard: {
     backgroundColor: '#0F172A',
     borderRadius: 16,
@@ -26668,6 +26755,9 @@ var baseStyles = {
     color: '#0F172A',
     textAlign: 'center',
   },
+  // ==========================================================================
+  // STYLES - NOTICE BOARD MODULE
+  // ==========================================================================
   noticeSectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -27113,6 +27203,9 @@ var baseStyles = {
     fontSize: 11,
     color: '#94A3B8',
   },
+  // ==========================================================================
+  // STYLES - ACADEMIC CALENDAR MODULE
+  // ==========================================================================
   calCardContainer: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -27413,6 +27506,9 @@ var baseStyles = {
     color: '#64748B',
     marginTop: 2,
   },
+  // ==========================================================================
+  // STYLES - LESSON PLANS MODULE
+  // ==========================================================================
   lpHeaderContainer: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -27795,6 +27891,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - GRADES & EXAMS MODULE
+  // ==========================================================================
   gradesHeaderContainer: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
@@ -28416,6 +28515,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - LEAVE & RESOURCE CARDS (SHARED FORM / LIST ITEMS)
+  // ==========================================================================
   leaveCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
@@ -28827,6 +28929,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - PERFORMANCE TRACKING MODULE
+  // ==========================================================================
   perfHeaderContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -29094,6 +29199,9 @@ var baseStyles = {
     borderColor: '#E2E8F0',
     padding: 12,
   },
+  // ==========================================================================
+  // STYLES - PTM SCHEDULER MODULE
+  // ==========================================================================
   ptmHeaderContainer: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -29477,6 +29585,9 @@ var baseStyles = {
     fontWeight: '700',
     marginTop: 2,
   },
+  // ==========================================================================
+  // STYLES - TRANSPORT DETAILS MODULE
+  // ==========================================================================
   transHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -29742,6 +29853,9 @@ var baseStyles = {
     fontSize: 12,
     color: '#0F172A',
   },
+  // ==========================================================================
+  // STYLES - MESSAGES / CHAT MODULE
+  // ==========================================================================
   chatThreadContainer: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,
@@ -30513,6 +30627,9 @@ var baseStyles = {
   chatScrollView: {
     height: 280,
   },
+  // ==========================================================================
+  // STYLES - PAYROLL MODULE
+  // ==========================================================================
   salaryHeaderIconBadge: {
     width: 44,
     height: 44,
@@ -30808,6 +30925,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#475569',
   },
+  // ==========================================================================
+  // STYLES - LEAVE MANAGEMENT EXTENDED & REQUEST MODAL
+  // ==========================================================================
   requestLeaveTopBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -31100,6 +31220,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - PROFILE SETUP MODULE
+  // ==========================================================================
   profileSectionCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 20,
@@ -31241,6 +31364,9 @@ var baseStyles = {
     fontWeight: '700',
     color: '#FFFFFF',
   },
+  // ==========================================================================
+  // STYLES - DARK THEME COMMON OVERRIDES
+  // ==========================================================================
   mainContainerDark: {
     backgroundColor: '#0B0F19',
   },
@@ -31307,6 +31433,9 @@ var baseStyles = {
   textMuted: {
     color: '#94A3B8',
   },
+  // ==========================================================================
+  // STYLES - SETTINGS & PREFERENCES MODULE
+  // ==========================================================================
   settingsContainer: {
     gap: 14,
     paddingBottom: 20,
@@ -31690,6 +31819,9 @@ var baseStyles = {
     fontWeight: '800',
   },
 };
+// ============================================================================
+// STYLESHEET - COMPILED LIGHT & DARK THEME INSTANCES
+// ============================================================================
 var styles = StyleSheet.create(baseStyles),
   $ = StyleSheet.create(
     (function (e) {
