@@ -8,7 +8,6 @@ import {
   ActivityIndicator,
   Alert,
   Appearance,
-  AppState,
   BackHandler,
   DeviceEventEmitter,
   Dimensions,
@@ -50,6 +49,7 @@ import {
 import { sendTestGlobalNotification, useGlobalNotifications } from './GlobalNotificationManager';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
+import MarqueeText from './MarqueeText';
 import { computeColumns, findLayoutRow, resolveColumns, resolveTotalConfig } from './utils/columnRoles';
 
 // ============================================================================
@@ -416,6 +416,9 @@ export default function TeacherPortal({
   const [Ns, Os] = useState(false);
   const [Ls, $s] = useState(false);
   const [Gs, qs] = useState('');
+  const [fetchedSchoolName, setFetchedSchoolName] = useState('');
+  const [lpScopeSubjects, setLpScopeSubjects] = useState<any[]>([]);
+  const [noticeViewers, setNoticeViewers] = useState<{ open: boolean; list: any[]; title: string }>({ open: false, list: [], title: '' });
   const [classSubjectsMap, setClassSubjectsMap] = useState<Record<string, any[]>>({});
   const [gradeStudents, setGradeStudents] = useState<{ key: string; list: any[]; failed?: boolean } | null>(null);
   const [Ys, Qs] = useState(false);
@@ -806,7 +809,6 @@ export default function TeacherPortal({
   // ==========================================================================
   // RESOURCE SHARING - STATE
   // ==========================================================================
-  const [perfSyncTick, setPerfSyncTick] = useState(0);
   const [Hc, Lc] = useState([]);
   const [_c, Gc] = useState('all');
   const [Jc, Yc] = useState('');
@@ -2022,10 +2024,12 @@ export default function TeacherPortal({
             o = r?.transportRoute || r?.route || t.transportRoute || t.route,
             a = o?.vehicle || r?.vehicle || r?.bus || o?.bus || t.vehicle || t.bus,
             drv = a?.driver || o?.driver || r?.driver,
-            i = pick(txt(o), o?.routeName, r?.routeName, r?.busRoute, t.busRoute, t.transportDetails, a?.name, a?.busName, r?.busName),
+            i = pick(o?.name, txt(o), o?.routeName, r?.routeName, r?.busRoute, t.busRoute, t.transportDetails, a?.name, a?.busName, r?.busName),
             l = pick(a?.registrationNumber, a?.vehicleNumber, a?.vehicleNo, a?.regNo, a?.number, o?.vehicleNumber, o?.routeNumber, r?.vehicleNumber),
-            busName = pick(a?.name, a?.busName, a?.vehicleName, a?.title, o?.busName, r?.busName, t.busName),
+            busName = pick(a?.customData?.name, a?.customData?.busName, a?.customData?.vehicleName, a?.name, a?.busName, a?.vehicleName, a?.model, a?.title, o?.busName, r?.busName, t.busName),
             busStop = pick(
+              r?.pickupStop?.stopName,
+              r?.busStop?.stopName,
               txt(r?.stop), txt(r?.pickupStop), txt(r?.boardingStop), txt(r?.busStop), txt(r?.pickupPoint), txt(r?.dropStop),
               r?.stopName, r?.pickupStopName, r?.pickupPointName,
               txt(t.busStop), txt(t.stop), txt(t.pickupStop), t.stopName, t.pickupPoint,
@@ -2183,23 +2187,14 @@ export default function TeacherPortal({
         ts(toArr(e));
       })
       .catch(() => { });
-    const pickUnits = (res: any) => {
-      const u = res?.data?.units || (Array.isArray(res?.units) ? res.units : []);
-      return Array.isArray(u) ? u : [];
-    };
-    // the website's Homework page reads /homework/my-scope; a teacher without 'exams' permission would get an
-    // empty list from /assessments/my-scope, so fall back to it instead of showing every class / subject.
     apiFetch('/api/v1/assessments/my-scope')
-      .then((res) => pickUnits(res))
-      .catch(() => [] as any[])
-      .then(async (units: any[]) => {
-        if (units.length === 0) {
-          try {
-            units = pickUnits(await apiFetch('/api/v1/homework/my-scope'));
-          } catch { }
+      .then((res) => {
+        const units = res?.data?.units || (Array.isArray(res?.units) ? res.units : []);
+        if (Array.isArray(units) && units.length > 0) {
+          setScopeUnits(units);
         }
-        if (units.length > 0) setScopeUnits(units);
-      });
+      })
+      .catch(() => { });
   }, []);
   useEffect(() => {
     if (scopeUnits.length === 0) return;
@@ -2223,56 +2218,46 @@ export default function TeacherPortal({
             id: u.id,
             classId: u.classId,
             sectionId: u.sectionId || null,
-            name: u.label || u.displayName || u.name,
-            displayName: u.label || u.displayName || u.name,
+            name: u.label || `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`,
+            displayName: u.label || `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`,
             isClassTeacher: Boolean(u.isClassTeacher),
-            canEnterMarks: Boolean(u.canEnterMarks),
             teachingSubjectIds: Array.isArray(u.teachingSubjectIds) ? u.teachingSubjectIds : null,
           }))
         : Ae,
     [scopeUnits, Ae]
   );
-  // Class + section list for Resources / Homework. Always real class-section pairs (never a bare class),
-  // so the section sent to the server always belongs to the class that was picked.
-  const classSectionUnits: any[] = useMemo(() => {
-    if (scopeUnits.length > 0) return lpClassOptions;
-    return (myUnitsAll || [])
-      .filter((u: any) => u && u.classId)
-      .map((u: any) => ({
-        id: u.id,
-        classId: u.classId,
-        sectionId: u.sectionId || null,
-        name: u.label || u.displayName || u.name,
-        displayName: u.label || u.displayName || u.name,
-        isClassTeacher: unitIsIncharge(u),
-        canEnterMarks: true,
-        // subject teacher: only the subjects handled in this section (class teacher -> null = any subject)
-        teachingSubjectIds: unitIsIncharge(u)
-          ? null
-          : (() => {
-            const src = u.rawSection?.teachingSubjectIds || u.rawSection?.subjects || u.rawClass?.teachingSubjectIds || u.rawClass?.subjects;
-            if (!Array.isArray(src) || src.length === 0) return null;
-            const ids = src.map((x: any) => ('string' == typeof x ? x : x?.subjectId || x?.subject?.id || x?.id)).filter(Boolean);
-            return ids.length > 0 ? ids : null;
-          })(),
-      }));
-  }, [scopeUnits, lpClassOptions, myUnitsAll]);
-  // "VII - A (Class Teacher) (Subject Teacher)" - same wording as the website
-  const unitRoleLabel = (u: any) => {
-    if (!u) return '';
-    const base = u.displayName || u.name || 'Class';
-    return `${base}${u.isClassTeacher ? ' (Class Teacher)' : ''}${u.canEnterMarks ? ' (Subject Teacher)' : ''}`;
-  };
   // Subjects allowed for one class/section:
   //  - class teacher  -> every subject of that class
   //  - subject teacher -> only the subjects he/she handles in that class/section
   const unitSubjectsFor = (unit: any): any[] => {
     if (!unit) return Me;
-    // Class teacher (teachingSubjectIds === null) -> any subject.
-    // Subject teacher -> only the subjects handled in that class / section.
-    const ids: any[] | null = Array.isArray(unit.teachingSubjectIds) ? unit.teachingSubjectIds : null;
-    if (!ids) return Me;
-    return Me.filter((x: any) => ids.includes(x.id) || ids.includes(x.subjectId));
+    const collect = (...srcs: any[]) => {
+      const ids = new Set<string>();
+      srcs.forEach((arr: any) => {
+        if (Array.isArray(arr))
+          arr.forEach((x: any) => {
+            const id = 'string' == typeof x ? x : x?.subjectId || x?.subject?.id || x?.id;
+            if (id) ids.add(id);
+          });
+      });
+      return ids;
+    };
+    const mu: any = myUnitsAll.find(
+      (x: any) => x.classId === unit.classId && (x.sectionId || null) === (unit.sectionId || null)
+    );
+    const classLevel = collect(
+      ...['subjects', 'classSubjects', 'subjectIds', 'assignedSubjects'].flatMap((k) => [mu?.rawSection?.[k], mu?.rawClass?.[k]]),
+      classSubjectsMap[unit.classId]
+    );
+    const handled = collect(unit.teachingSubjectIds);
+    const pickIds = unit.isClassTeacher
+      ? classLevel.size > 0 ? classLevel : handled
+      : handled.size > 0 ? handled : classLevel;
+    if (pickIds.size > 0) {
+      const list = Me.filter((x: any) => pickIds.has(x.id) || pickIds.has(x.subjectId));
+      if (list.length > 0) return list;
+    }
+    return Me;
   };
   const loadClassSubjects = async (classId: string) => {
     if (!classId || !w(classId) || classSubjectsMap[classId]) return;
@@ -2286,14 +2271,14 @@ export default function TeacherPortal({
     }
   };
   const hwUnitFor = (classId: any, sectionId: any) =>
-    classSectionUnits.find((u: any) => (u.classId || u.id) === classId && (u.sectionId || null) === (sectionId || null)) ||
-    classSectionUnits.find((u: any) => (u.classId || u.id) === classId) ||
+    lpClassOptions.find((u: any) => (u.classId || u.id) === classId && (u.sectionId || null) === (sectionId || null)) ||
+    lpClassOptions.find((u: any) => (u.classId || u.id) === classId) ||
     null;
   const hwBlankForm = () => {
     const u: any =
-      classSectionUnits.find((x: any) => (x.classId || x.id) === de && (x.sectionId || null) === (xe || null)) ||
-      classSectionUnits.find((x: any) => (x.classId || x.id) === de) ||
-      classSectionUnits[0];
+      lpClassOptions.find((x: any) => (x.classId || x.id) === de && (x.sectionId || null) === (xe || null)) ||
+      lpClassOptions.find((x: any) => (x.classId || x.id) === de) ||
+      lpClassOptions[0];
     if (u) loadClassSubjects(u.classId || u.id);
     return {
       title: '',
@@ -2493,6 +2478,50 @@ export default function TeacherPortal({
   useEffect(() => {
     eg(selectedScopeUnit?.classId || Gs || de, selectedScopeUnit?.sectionId || null);
   }, [eg, selectedScopeUnit?.classId, selectedScopeUnit?.sectionId]);
+  // Transport assignments: reload each time the Transport module opens so newly assigned buses/stops show up
+  useEffect(() => {
+    if ('Transport' !== q) return;
+    let off = false;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/v1/transport/assignments');
+        if (!off) pu(toArr(res));
+      } catch (e) { }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [q]);
+  // Lesson plans: subjects this teacher is allowed to plan for (same source the website uses)
+  useEffect(() => {
+    apiFetch('/api/v1/lesson-plans/my-scope')
+      .then((res: any) => {
+        const d = res?.data?.data || res?.data || res;
+        if (Array.isArray(d?.subjects)) setLpScopeSubjects(d.subjects);
+      })
+      .catch(() => { });
+  }, []);
+  // School name for the header: load the real school name (same source the website uses)
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      try {
+        const res: any = await apiFetch('/api/v1/settings/school');
+        const d = res?.data?.data || res?.data || res;
+        const nm = d?.name || d?.schoolName || d?.school?.name || d?.tenant?.name;
+        if (!off && nm && String(nm).trim()) setFetchedSchoolName(String(nm).trim());
+      } catch (e) {
+        /* keep fallback name */
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [apiFetch]);
+  const headerSchoolName =
+    [fetchedSchoolName, currentUser?.schoolName, currentUser?.school?.name, currentUser?.tenant?.name, schoolName].find(
+      (n: any) => n && String(n).trim() && !/^school portal$/i.test(String(n).trim())
+    ) || '';
   // Load the student list of the class/section picked in Grades & Exams
   useEffect(() => {
     const cId = selectedScopeUnit?.classId || Gs || de;
@@ -3082,16 +3111,10 @@ export default function TeacherPortal({
               (e.description || '').toLowerCase().includes(t) ||
               (e.subjectName || e.subject?.name || '').toLowerCase().includes(t) ||
               (e.className || '').toLowerCase().includes(t),
-            hwUnit = uo ? classSectionUnits.find((u: any) => u.id === uo) : null,
-            o =
-              !uo ||
-              (hwUnit
-                ? e.classId === hwUnit.classId &&
-                (!e.sectionId || !hwUnit.sectionId || e.sectionId === hwUnit.sectionId)
-                : e.classId === uo);
+            o = !uo || e.classId === uo;
           return r && o;
         }),
-      [oo, no, uo, classSectionUnits]
+      [oo, no, uo]
     ),
     dg = useCallback(async (e = false) => {
       e || _o(true);
@@ -5011,26 +5034,15 @@ export default function TeacherPortal({
               return;
             }
           }
-          // Resolve the exact class + section pair the teacher picked (never mix a class with another class's section)
-          var e: any =
-            classSectionUnits.find(
-              (t: any) => t.classId === hh.classId && (t.sectionId || null) === (hh.sectionId || null)
-            ) ||
-            classSectionUnits.find((t: any) => t.id === hh.unitId) ||
-            null,
+          var e = Ae.find((t) => (hh.sectionId && t.sectionId === hh.sectionId) || t.id === hh.classId || t.displayName === hh.class) || Ae[0],
             r = Me.find((t) => t.id === hh.subjectId || t.name === hh.subject);
-          if (!e && classSectionUnits.length > 0) {
-            Alert.alert('Required', 'Please select a class / section.');
-            return;
-          }
-          if (!e) e = Ae.find((t) => t.id === hh.classId || t.displayName === hh.class) || Ae[0];
           if (e && w(e.classId || e.id)) {
             ah(true);
             try {
               const resolvedClassId = e.classId || e.id;
-              const resolvedSectionId = e.sectionId || undefined;
+              const resolvedSectionId = hh.sectionId || e.sectionId || (w(xe) ? xe : undefined);
               let finalFileUrl = hh.url.trim();
-              if (!finalFileUrl && nh?.uri) {
+              if (!finalFileUrl && nh?.uri && resType !== 'link') {
                 if (String(nh.uri).startsWith('http')) {
                   finalFileUrl = nh.uri;
                 } else {
@@ -5050,8 +5062,6 @@ export default function TeacherPortal({
                 subjectId: r?.id || null,
                 type: (hh.type || 'document').toLowerCase(),
                 fileUrl: finalFileUrl,
-                // 'teachers' (server default) hides the file from students / parents - teachers share with them
-                audience: 'teachers_students',
                 description: hh.description.trim() || null,
               },
                 a = await apiFetch('/api/v1/academic-resources', {
@@ -6330,7 +6340,7 @@ export default function TeacherPortal({
                   p = Number(t.totalMarks || t.maxMarks || 100);
                 if (Number.isFinite(x) && Number.isFinite(p) && !(p <= 0)) {
                   (o += x), (a += p);
-                  var m = (() => { for (const cd of [t.date, t.exam?.startDate, t.createdAt]) { if (cd) { const ts = new Date(cd).getTime(); if (Number.isFinite(ts)) return ts; } } return 0; })(),
+                  var m = t.date ? new Date(t.date).getTime() : 0,
                     g = -1 === l || m > l,
                     y = m === l && String(t.id).localeCompare(String(n || '')) > 0;
                   (g || y) && ((l = m), (n = t.id), (i = Math.round((x / p) * 100)));
@@ -6466,8 +6476,7 @@ export default function TeacherPortal({
     }
     if (('Performance' === q || 'All Modules' === H) && de) {
       var e = true;
-      // background re-syncs (tick > 0) are silent so the list does not flash a spinner
-      perfSyncTick === 0 && Ep(true);
+      Ep(true);
       const scopeSuffix = !isTeacherAdminRole ? '&classTeacherOnly=true' : '';
       var r = (function () {
         var r = async () => {
@@ -6480,22 +6489,8 @@ export default function TeacherPortal({
             var a = {},
               i = async (asm: any) => {
                 try {
-                  var listG: any[] = [];
-                  for (var gp = 1; gp <= 50; gp++) {
-                    var resG = await apiFetch(
-                      `/api/v1/assessments/${asm.id}/grades?page=${gp}&limit=100${xe && w(xe) ? `&sectionId=${xe}` : ''}${scopeSuffix}`
-                    ),
-                      pageItems = toArr(resG);
-                    listG = listG.concat(pageItems);
-                    var pg_ = resG?.pagination || resG?.meta?.pagination;
-                    var more_ =
-                      pg_ && typeof pg_.totalPages === 'number'
-                        ? gp < pg_.totalPages
-                        : pg_ && typeof pg_.hasNextPage === 'boolean'
-                          ? pg_.hasNextPage
-                          : pageItems.length === 100;
-                    if (!more_) break;
-                  }
+                  var resG = await apiFetch(`/api/v1/assessments/${asm.id}/grades?limit=200${scopeSuffix}`),
+                    listG = toArr(resG);
                   a[asm.id] = {};
                   listG.forEach((t: any) => {
                     t &&
@@ -6517,10 +6512,10 @@ export default function TeacherPortal({
                   });
                 } catch { }
               };
-            await Promise.all(o.map((n) => i(n)));
+            for (var n of o) await i(n);
             e && Qp(a);
             var s = await apiFetch(
-              `/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&includeRecords=true&limit=100${scopeSuffix}`
+              `/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100${scopeSuffix}`
             ),
               rawSess = toArr(s).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
             var d = [];
@@ -6561,20 +6556,7 @@ export default function TeacherPortal({
         }
       );
     }
-  }, [q, de, xe, Te.length, inChargeReady, isTeacherAdminRole, perfSyncTick]);
-  // Keep Performance in sync with changes made on the website (Grades & Exams, Attendance):
-  // re-fetch every 30s while the module is open and whenever the app returns to the foreground.
-  useEffect(() => {
-    if ('Performance' !== q) return;
-    const timer = setInterval(() => setPerfSyncTick((t) => t + 1), 30000);
-    const sub = AppState.addEventListener('change', (st) => {
-      if (st === 'active') setPerfSyncTick((t) => t + 1);
-    });
-    return () => {
-      clearInterval(timer);
-      sub.remove();
-    };
-  }, [q]);
+  }, [q, de, xe, Te.length, inChargeReady, isTeacherAdminRole]);
   var uy = [
     {
       key: 'admissionNo',
@@ -6815,13 +6797,14 @@ export default function TeacherPortal({
                 <Text style={Tl.teacherBadgeText}>Teacher</Text>
               </View>
               <Text style={Tl.dotSeparator}>•</Text>
-              <Text
-                style={[Tl.headerBrandSub, fl && Tl.headerBrandSubDark, { flex: 1 }]}
-                numberOfLines={1}
-                ellipsizeMode="tail"
-              >
-                {schoolName || currentUser?.schoolName || currentUser?.school?.name || currentUser?.tenant?.name || ''}
-              </Text>
+              {headerSchoolName ? (
+                <MarqueeText
+                  style={[Tl.headerBrandSub, fl && Tl.headerBrandSubDark]}
+                  containerStyle={{ flex: 1 }}
+                >
+                  {headerSchoolName}
+                </MarqueeText>
+              ) : null}
             </View>
           </View>
         </View>
@@ -8697,8 +8680,8 @@ export default function TeacherPortal({
                 >
                   <Text style={Tl.hwClassDropdownBtnText} numberOfLines={1}>
                     {uo
-                      ? unitRoleLabel(classSectionUnits.find((e: any) => e.id === uo)) ||
-                      Ae.find((e) => e.id === uo)?.displayName ||
+                      ? Ae.find((e) => e.id === uo)?.displayName ||
+                      Ae.find((e) => e.id === uo)?.name ||
                       'Filtered Class'
                       : 'All Classes'}
                   </Text>
@@ -8719,7 +8702,7 @@ export default function TeacherPortal({
                       All Classes
                     </Text>
                   </TouchableOpacity>
-                  {classSectionUnits.map((e: any) => (
+                  {Ae.map((e) => (
                     <TouchableOpacity
                       key={e.id}
                       style={[Tl.hwClassDropdownItem, uo === e.id && Tl.hwClassDropdownItemActive]}
@@ -8733,7 +8716,7 @@ export default function TeacherPortal({
                           uo === e.id && Tl.hwClassDropdownItemActiveText,
                         ]}
                       >
-                        {unitRoleLabel(e) || B(e)}
+                        {e.displayName || B(e)}
                       </Text>
                     </TouchableOpacity>
                   ))}
@@ -9208,6 +9191,102 @@ export default function TeacherPortal({
                               gap: 12,
                             }}
                           >
+                            <Modal
+                              visible={noticeViewers.open}
+                              transparent
+                              animationType="fade"
+                              onRequestClose={() => setNoticeViewers((v) => ({ ...v, open: false }))}
+                            >
+                              <TouchableOpacity
+                                style={Tl.modalOverlayDark}
+                                activeOpacity={1}
+                                onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))}
+                              >
+                                <TouchableOpacity
+                                  activeOpacity={1}
+                                  style={{
+                                    width: '100%',
+                                    maxWidth: 420,
+                                    maxHeight: '80%',
+                                    alignSelf: 'center',
+                                    backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                                    borderRadius: 20,
+                                    padding: 16,
+                                    overflow: 'hidden',
+                                  }}
+                                >
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                                      <O name="eye-outline" size={18} color="#B07FA8" />
+                                      <Text style={{ fontSize: 15, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flexShrink: 1 }} numberOfLines={1}>
+                                        {'Read Receipts ('}{noticeViewers.list.length}{')'}
+                                      </Text>
+                                    </View>
+                                    <TouchableOpacity onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                      <O name="close" size={22} color="#64748B" />
+                                    </TouchableOpacity>
+                                  </View>
+                                  {!!noticeViewers.title && (
+                                    <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 8 }} numberOfLines={1}>
+                                      {noticeViewers.title}
+                                    </Text>
+                                  )}
+                                  <ScrollView style={{ maxHeight: 420 }}>
+                                    {0 === noticeViewers.list.length ? (
+                                      <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
+                                        No one has viewed this notice yet.
+                                      </Text>
+                                    ) : (
+                                      noticeViewers.list.map((vw: any, vi: number) => {
+                                        const vName =
+                                          vw.studentName ||
+                                          (String(vw.role || '').toLowerCase() === 'parent' && String(vw.name || '').match(/\(([^)]+)\)$/)?.[1]?.trim()) ||
+                                          vw.name ||
+                                          vw.userName ||
+                                          'Staff Member';
+                                        const vUnit: any = noticeViewUnits.find(
+                                          (x: any) => x.classId === vw.classId && (!vw.sectionId || (x.sectionId || null) === vw.sectionId)
+                                        );
+                                        const vClass =
+                                          [vw.className, vw.sectionName].filter(Boolean).join(' - ') || vUnit?.label || '';
+                                        const vWhen = vw.viewedAt ? new Date(vw.viewedAt) : null;
+                                        return (
+                                          <View
+                                            key={vi}
+                                            style={{
+                                              flexDirection: 'row',
+                                              justifyContent: 'space-between',
+                                              alignItems: 'flex-start',
+                                              gap: 10,
+                                              paddingVertical: 10,
+                                              borderBottomWidth: 1,
+                                              borderBottomColor: fl ? '#1E293B' : '#F1F5F9',
+                                            }}
+                                          >
+                                            <View style={{ flex: 1 }}>
+                                              <Text style={{ fontSize: 14, fontWeight: '700', color: fl ? '#F8FAFC' : '#0F172A' }}>{vName}</Text>
+                                              <Text style={{ fontSize: 11, color: '#64748B', textTransform: 'capitalize' }}>
+                                                {vw.role || 'Member'}
+                                                {vClass ? ` - ${vClass}` : ''}
+                                              </Text>
+                                            </View>
+                                            {vWhen && !isNaN(vWhen.getTime()) && (
+                                              <View style={{ alignItems: 'flex-end' }}>
+                                                <Text style={{ fontSize: 10, color: '#94A3B8' }}>Viewed</Text>
+                                                <Text style={{ fontSize: 11, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
+                                                  {vWhen.toLocaleDateString()}{' '}
+                                                  {vWhen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                                </Text>
+                                              </View>
+                                            )}
+                                          </View>
+                                        );
+                                      })
+                                    )}
+                                  </ScrollView>
+                                </TouchableOpacity>
+                              </TouchableOpacity>
+                            </Modal>
                             {('Global' === ui ? gi : Ti.filter(noticeMatchesFilter)).map((e, r) => {
                               var o = 'high' === e.priority,
                                 a =
@@ -9268,12 +9347,27 @@ export default function TeacherPortal({
                                         })()}
                                       {'' !== n && <Text style={Tl.noticeCardDateText}>{n}</Text>}
                                     </View>
-                                    <View style={Tl.viewsBadgePill}>
-                                      <O name="eye-outline" size={13} color="#B07FA8" />
-                                      <Text style={Tl.viewsBadgeText}>
-                                        {a} {1 === a ? 'View' : 'Views'}
-                                      </Text>
-                                    </View>
+                                    {'Global' === ui ||
+                                      [e.authorId, e.author?.id, e.createdById, e.createdBy?.id, e.createdBy]
+                                        .filter(Boolean)
+                                        .some((x: any) => x === (currentUser?.id || userId)) ? (
+                                      <TouchableOpacity
+                                        style={Tl.viewsBadgePill}
+                                        activeOpacity={0.7}
+                                        onPress={() =>
+                                          setNoticeViewers({
+                                            open: true,
+                                            list: Array.isArray(e.viewedBy) ? e.viewedBy : [],
+                                            title: e.title || '',
+                                          })
+                                        }
+                                      >
+                                        <O name="eye-outline" size={13} color="#B07FA8" />
+                                        <Text style={Tl.viewsBadgeText}>
+                                          {a} {1 === a ? 'View' : 'Views'}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    ) : null}
                                   </View>
                                   <Text style={Tl.webNoticeTitle}>{e.title}</Text>
                                   <Text style={Tl.webNoticeContent}>{e.content || e.message}</Text>
@@ -13610,17 +13704,24 @@ export default function TeacherPortal({
                                         ]}
                                       >
                                         {a ? (
-                                          <View
-                                            style={{
-                                              flexDirection: 'row',
-                                              alignItems: 'center',
-                                              gap: 4,
-                                            }}
-                                          >
-                                            <O name="location-outline" size={14} color="#B07FA8" />
-                                            <Text style={Tl.transRouteNameText} numberOfLines={1}>
-                                              {a}
-                                            </Text>
+                                          <View>
+                                            <View
+                                              style={{
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                              }}
+                                            >
+                                              <O name="location-outline" size={14} color="#B07FA8" />
+                                              <Text style={[Tl.transRouteNameText, { flexShrink: 1 }]} numberOfLines={2}>
+                                                {a}
+                                              </Text>
+                                            </View>
+                                            {e.busStop ? (
+                                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2, marginLeft: 18 }} numberOfLines={2}>
+                                                {'Stop: '}{e.busStop}
+                                              </Text>
+                                            ) : null}
                                           </View>
                                         ) : (
                                           <Text style={Tl.transSelfTransportText}>
@@ -13637,8 +13738,15 @@ export default function TeacherPortal({
                                         ]}
                                       >
                                         {i ? (
-                                          <View style={Tl.transVehiclePill}>
-                                            <Text style={Tl.transVehiclePillText}>{i}</Text>
+                                          <View>
+                                            <View style={Tl.transVehiclePill}>
+                                              <Text style={Tl.transVehiclePillText}>{i}</Text>
+                                            </View>
+                                            {e.busName ? (
+                                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 3 }} numberOfLines={2}>
+                                                {e.busName}
+                                              </Text>
+                                            ) : null}
                                           </View>
                                         ) : (
                                           <Text style={Tl.transEmptyDashText}>—</Text>
@@ -16583,7 +16691,7 @@ export default function TeacherPortal({
                 </View>
                 {Va && (
                   <View style={Tl.hwInlinePickerMenu}>
-                    {classSectionUnits.filter((u: any) => u.canEnterMarks || u.isClassTeacher).map((e: any) => (
+                    {lpClassOptions.map((e) => (
                       <TouchableOpacity
                         key={e.id}
                         style={Tl.hwInlinePickerItem}
@@ -16956,7 +17064,7 @@ export default function TeacherPortal({
                 </View>
                 {ai && (
                   <View style={Tl.hwInlinePickerMenu}>
-                    {classSectionUnits.filter((u: any) => u.canEnterMarks || u.isClassTeacher).map((e: any) => (
+                    {lpClassOptions.map((e) => (
                       <TouchableOpacity
                         key={e.id}
                         style={Tl.hwInlinePickerItem}
@@ -19609,7 +19717,14 @@ export default function TeacherPortal({
                 const unitSubs = Array.isArray(lpUnit?.teachingSubjectIds)
                   ? Me.filter((s) => lpUnit.teachingSubjectIds.includes(s.id))
                   : [];
-                const listToRender = unitSubs.length > 0 ? unitSubs : filtered.length > 0 ? filtered : Me;
+                const listToRender =
+                  unitSubs.length > 0
+                    ? unitSubs
+                    : lpUnit && !Array.isArray(lpUnit.teachingSubjectIds) && lpScopeSubjects.length > 0
+                      ? lpScopeSubjects
+                      : filtered.length > 0
+                        ? filtered
+                        : Me;
                 return listToRender.map((e) => {
                   var t = Fn.subjectId === e.id || Fn.subject === e.name;
                   return (
@@ -21906,11 +22021,11 @@ export default function TeacherPortal({
                 maxHeight: 300,
               }}
             >
-              {classSectionUnits.map((e: any, idx: number) => {
-                var t = hh.classId === (e.classId || e.id) && (hh.sectionId || null) === (e.sectionId || null);
+              {Ae.map((e, idx) => {
+                var t = (hh.sectionId ? hh.sectionId === e.sectionId : hh.classId === (e.classId || e.id)) && hh.class === e.displayName;
                 return (
                   <TouchableOpacity
-                    key={e.id || `${e.classId}-${e.sectionId}-${idx}`}
+                    key={e.sectionId || `${e.id}-${idx}`}
                     style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
                     onPress={() => {
                       uh((t) => ({
@@ -21918,7 +22033,6 @@ export default function TeacherPortal({
                         class: e.displayName,
                         classId: e.classId || e.id,
                         sectionId: e.sectionId || '',
-                        unitId: e.id,
                         // subject list depends on class -> clear previously picked subject
                         subject: '',
                         subjectId: '',
@@ -21927,7 +22041,7 @@ export default function TeacherPortal({
                     }}
                   >
                     <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {unitRoleLabel(e)}
+                      {e.displayName}
                     </Text>
                     {t && <O name="checkmark" size={16} color="#B07FA8" />}
                   </TouchableOpacity>
@@ -32325,3 +32439,4 @@ var styles = StyleSheet.create(baseStyles),
       );
     })(baseStyles)
   );
+
