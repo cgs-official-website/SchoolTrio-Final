@@ -41,14 +41,18 @@ object ZunaNotificationHelper {
     private const val KEY_USER_ROLE = "user_role"
     private const val KEY_USER_NAME = "user_name"
     private const val KEY_STUDENT_ID = "student_id"
+    private const val KEY_STUDENT_CLASS_ID = "student_class_id"
+    private const val KEY_STUDENT_SECTION_ID = "student_section_id"
+    private const val KEY_STUDENT_IDS = "student_ids_json"
     private const val KEY_PUSH_ENABLED = "push_enabled"
     private const val KEY_NOTICES_ENABLED = "notices_enabled"
     private const val KEY_MESSAGES_ENABLED = "messages_enabled"
     private const val KEY_HOMEWORK_ENABLED = "homework_enabled"
     private const val KEY_LEAVES_ENABLED = "leaves_enabled"
+    private const val KEY_PAYROLL_ENABLED = "payroll_enabled"
 
     private const val ALARM_REQUEST_CODE = 51880
-    private const val MAX_SEEN_KEYS = 450
+    private const val MAX_SEEN_KEYS = 1200
 
     @Volatile
     private var cachedLargeIcon: Bitmap? = null
@@ -252,6 +256,8 @@ object ZunaNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setTicker(cleanTitle)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
@@ -279,12 +285,16 @@ object ZunaNotificationHelper {
         userId: String,
         role: String,
         studentId: String,
+        studentClassId: String = "",
+        studentSectionId: String = "",
+        studentIdsJson: String = "",
         userName: String,
         pushEnabled: Boolean,
         noticesEnabled: Boolean,
         messagesEnabled: Boolean,
         homeworkEnabled: Boolean,
-        leavesEnabled: Boolean
+        leavesEnabled: Boolean,
+        payrollEnabled: Boolean = true
     ) {
         prefs(context).edit()
             .putString(KEY_BASE_URL, baseUrl.trimEnd('/'))
@@ -292,16 +302,20 @@ object ZunaNotificationHelper {
             .putString(KEY_USER_ID, userId)
             .putString(KEY_USER_ROLE, role)
             .putString(KEY_STUDENT_ID, studentId)
+            .putString(KEY_STUDENT_CLASS_ID, studentClassId)
+            .putString(KEY_STUDENT_SECTION_ID, studentSectionId)
+            .putString(KEY_STUDENT_IDS, studentIdsJson)
             .putString(KEY_USER_NAME, userName)
             .putBoolean(KEY_PUSH_ENABLED, pushEnabled)
             .putBoolean(KEY_NOTICES_ENABLED, noticesEnabled)
             .putBoolean(KEY_MESSAGES_ENABLED, messagesEnabled)
             .putBoolean(KEY_HOMEWORK_ENABLED, homeworkEnabled)
             .putBoolean(KEY_LEAVES_ENABLED, leavesEnabled)
+            .putBoolean(KEY_PAYROLL_ENABLED, payrollEnabled)
             .apply()
 
         if (token.isNotBlank() && userId.isNotBlank() && pushEnabled) {
-            scheduleNextBackgroundPoll(context, 90_000L)
+            scheduleNextBackgroundPoll(context, 45_000L)
         } else {
             cancelBackgroundPoll(context)
         }
@@ -314,6 +328,9 @@ object ZunaNotificationHelper {
             .remove(KEY_USER_ID)
             .remove(KEY_USER_ROLE)
             .remove(KEY_STUDENT_ID)
+            .remove(KEY_STUDENT_CLASS_ID)
+            .remove(KEY_STUDENT_SECTION_ID)
+            .remove(KEY_STUDENT_IDS)
             .remove(KEY_USER_NAME)
             .apply()
         cancelBackgroundPoll(context)
@@ -327,16 +344,20 @@ object ZunaNotificationHelper {
             put("userId", p.getString(KEY_USER_ID, "") ?: "")
             put("role", p.getString(KEY_USER_ROLE, "") ?: "")
             put("studentId", p.getString(KEY_STUDENT_ID, "") ?: "")
+            put("studentClassId", p.getString(KEY_STUDENT_CLASS_ID, "") ?: "")
+            put("studentSectionId", p.getString(KEY_STUDENT_SECTION_ID, "") ?: "")
+            put("studentIdsJson", p.getString(KEY_STUDENT_IDS, "") ?: "")
             put("userName", p.getString(KEY_USER_NAME, "") ?: "")
             put("pushEnabled", p.getBoolean(KEY_PUSH_ENABLED, true))
             put("noticesEnabled", p.getBoolean(KEY_NOTICES_ENABLED, true))
             put("messagesEnabled", p.getBoolean(KEY_MESSAGES_ENABLED, true))
             put("homeworkEnabled", p.getBoolean(KEY_HOMEWORK_ENABLED, true))
             put("leavesEnabled", p.getBoolean(KEY_LEAVES_ENABLED, true))
+            put("payrollEnabled", p.getBoolean(KEY_PAYROLL_ENABLED, true))
         }
     }
 
-    fun scheduleNextBackgroundPoll(context: Context, delayMs: Long = 90_000L) {
+    fun scheduleNextBackgroundPoll(context: Context, delayMs: Long = 45_000L) {
         try {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val intent = Intent(context.applicationContext, ZunaBackgroundPollReceiver::class.java).apply {

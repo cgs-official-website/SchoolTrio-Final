@@ -6,7 +6,7 @@ import { apiFetch, BASE_URL, toArr } from './api';
 const { ZunaNotificationModule } = NativeModules;
 
 const TOKEN_KEY = '@zuna_auth_token';
-const POLL_INTERVAL_MS = 12000; // 12 seconds live foreground sync
+const POLL_INTERVAL_MS = 6000; // 6 seconds snappy live foreground sync
 const RECENT_BASELINE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const UNREAD_NOTIF_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -38,6 +38,9 @@ export interface GlobalNotificationConfig {
   userId: string;
   userName?: string;
   studentId?: string;
+  studentClassId?: string;
+  studentSectionId?: string;
+  studentIds?: string[];
   preferences?: GlobalNotificationPreferences;
   activeChatRoomId?: string | null;
   activeChannelId?: string | null;
@@ -87,6 +90,15 @@ function inferBackendNotificationMeta(
   if (t.includes('homework')) {
     return { title: 'From Teacher • Homework', senderLabel: 'Teacher → Class', route: 'Homework' };
   }
+  if (t.includes('resource')) {
+    return { title: 'From Teacher • Study Resource', senderLabel: 'Academic Resources', route: 'Resources' };
+  }
+  if (t.includes('report')) {
+    return { title: 'From Admin • Report Card Published', senderLabel: 'Examination Cell', route: 'Report Card' };
+  }
+  if (t.includes('grade') || t.includes('assess') || t.includes('performance')) {
+    return { title: 'From Teacher • Grade & Performance', senderLabel: 'Academics', route: 'Performance' };
+  }
   if (t.includes('attendance')) {
     return { title: 'From Teacher • Attendance', senderLabel: 'School Attendance', route: 'Attendance' };
   }
@@ -94,13 +106,13 @@ function inferBackendNotificationMeta(
     return { title: 'From School • Attendance Alert', senderLabel: 'Attendance Monitor', route: 'Attendance' };
   }
   if (t.includes('fee')) {
-    return { title: 'From Admin • Fee Reminder', senderLabel: 'Admin Accounts', route: 'Fees' };
+    return { title: 'From Admin • Fee Reminder', senderLabel: 'Admin Accounts', route: 'Fees & Payments' };
   }
   if (t.includes('ptm')) {
     return { title: 'From Teacher • PTM Meeting', senderLabel: 'Teacher PTM', route: 'PTM Meetings' };
   }
-  if (t.includes('payroll') || t.includes('salary')) {
-    return { title: 'From Admin • Payroll Update', senderLabel: 'Admin Payroll', route: 'Salary' };
+  if (t.includes('payroll') || t.includes('salary') || t.includes('payslip')) {
+    return { title: 'From Admin • Payslip Released', senderLabel: 'Admin Payroll', route: 'My Salary' };
   }
   if (t.includes('leave')) {
     if (t.includes('approved') || t.includes('rejected') || m.includes('approved') || m.includes('rejected')) {
@@ -137,6 +149,9 @@ export async function syncNativeNotificationSession(params: {
   role: PortalRole;
   userName?: string;
   studentId?: string;
+  studentClassId?: string;
+  studentSectionId?: string;
+  studentIds?: string[];
   preferences?: GlobalNotificationPreferences;
 }): Promise<void> {
   if (Platform.OS !== 'android' || !ZunaNotificationModule?.syncSession) return;
@@ -149,12 +164,16 @@ export async function syncNativeNotificationSession(params: {
       userId: params.userId || '',
       role: params.role,
       studentId: params.studentId || '',
+      studentClassId: params.studentClassId || '',
+      studentSectionId: params.studentSectionId || '',
+      studentIdsJson: Array.isArray(params.studentIds) ? JSON.stringify(params.studentIds) : '',
       userName: params.userName || '',
       pushEnabled: prefs.push !== false,
       noticesEnabled: prefs.notices !== false && prefs.inApp !== false,
       messagesEnabled: prefs.messages !== false,
       homeworkEnabled: prefs.homework !== false,
       leavesEnabled: prefs.leaves !== false,
+      payrollEnabled: prefs.payroll !== false,
     });
   } catch { }
 }
@@ -246,6 +265,15 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
     };
   }, [config.enabled]);
 
+  const studentIdsKey = Array.isArray(config.studentIds) ? config.studentIds.join(',') : '';
+  const prefPush = config.preferences?.push;
+  const prefInApp = config.preferences?.inApp;
+  const prefNotices = config.preferences?.notices;
+  const prefMessages = config.preferences?.messages;
+  const prefHomework = config.preferences?.homework;
+  const prefLeaves = config.preferences?.leaves;
+  const prefPayroll = config.preferences?.payroll;
+
   // Request permission + keep native background session synced
   useEffect(() => {
     if (Platform.OS !== 'android' || !config.enabled || !config.userId) return;
@@ -260,7 +288,18 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
       role: config.role,
       userName: config.userName,
       studentId: config.studentId,
-      preferences: config.preferences,
+      studentClassId: config.studentClassId,
+      studentSectionId: config.studentSectionId,
+      studentIds: studentIdsKey ? studentIdsKey.split(',') : undefined,
+      preferences: {
+        push: prefPush,
+        inApp: prefInApp,
+        notices: prefNotices,
+        messages: prefMessages,
+        homework: prefHomework,
+        leaves: prefLeaves,
+        payroll: prefPayroll,
+      },
     });
   }, [
     config.enabled,
@@ -268,12 +307,16 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
     config.role,
     config.userName,
     config.studentId,
-    config.preferences?.push,
-    config.preferences?.inApp,
-    config.preferences?.notices,
-    config.preferences?.messages,
-    config.preferences?.homework,
-    config.preferences?.leaves,
+    config.studentClassId,
+    config.studentSectionId,
+    studentIdsKey,
+    prefPush,
+    prefInApp,
+    prefNotices,
+    prefMessages,
+    prefHomework,
+    prefLeaves,
+    prefPayroll,
   ]);
 
   // Foreground + app-resume poller across all notification sources
@@ -383,10 +426,31 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               if (!n?.id) continue;
               if (n.authorId && String(n.authorId) === String(uid)) continue;
               const audience = String(n.audience || 'all').toLowerCase();
-              if (role === 'Teacher' && (audience === 'parents' || audience === 'specific_parents')) continue;
-              if (role === 'Student' && audience === 'teachers') continue;
-
               const isClassNotice = n.type === 'class';
+              if (role === 'Teacher' && (audience === 'parents' || audience === 'specific_parents')) continue;
+              if (role === 'Student') {
+                if (audience === 'teachers') continue;
+                if (audience === 'specific_parents') {
+                  const targets = Array.isArray(n.targetStudentIds)
+                    ? n.targetStudentIds
+                    : Array.isArray(n.attachments?.targetStudentIds)
+                      ? n.attachments.targetStudentIds
+                      : [];
+                  const allowedIds = new Set(
+                    [cfg.studentId, ...(Array.isArray(cfg.studentIds) ? cfg.studentIds : [])]
+                      .filter(Boolean)
+                      .map(String),
+                  );
+                  if (targets.length === 0 || allowedIds.size === 0 || !targets.some((tid: any) => allowedIds.has(String(tid)))) {
+                    continue;
+                  }
+                }
+                if (isClassNotice) {
+                  if (cfg.studentClassId && n.classId && String(n.classId) !== String(cfg.studentClassId)) continue;
+                  if (cfg.studentSectionId && n.sectionId && String(n.sectionId) !== String(cfg.studentSectionId)) continue;
+                }
+              }
+
               const senderRole = isClassNotice ? 'Teacher' : 'Admin';
               const authorName = String(n.authorName || '').trim();
               const showAuthor =
@@ -411,8 +475,8 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
           } catch { }
         }
 
-        // 3. Direct Messages (/api/v1/chats/rooms) for Teacher & Parent/Student
-        if (prefs.messages !== false && (role === 'Teacher' || role === 'Student')) {
+        // 3. Direct Messages (/api/v1/chats/rooms)
+        if (prefs.messages !== false) {
           try {
             const res: any = await apiFetch('/api/v1/chats/rooms?limit=40');
             const rooms = toArr(res);
@@ -421,7 +485,9 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               const unread =
                 role === 'Teacher'
                   ? Math.max(Number(room.unreadCountTeacher) || 0, Number(room.unreadCount_teacher) || 0)
-                  : Math.max(Number(room.unreadCountParent) || 0, Number(room.unreadCount_parent) || 0);
+                  : role === 'Student'
+                    ? Math.max(Number(room.unreadCountParent) || 0, Number(room.unreadCount_parent) || 0)
+                    : Math.max(Number(room.unreadCountAdmin) || 0, Number(room.unreadCount_admin) || 0, Number(room.unreadCount) || 0);
               if (unread <= 0) continue;
 
               // Do not fire banner while user has that exact chat open on screen
@@ -432,7 +498,9 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               const senderTitle =
                 role === 'Teacher'
                   ? `From Parent • ${room.parentName || 'Parent'}${room.studentName ? ` (${room.studentName})` : ''}`
-                  : `From Teacher • ${room.teacherName || 'Teacher'}`;
+                  : role === 'Student'
+                    ? `From Teacher • ${room.teacherName || 'Teacher'}`
+                    : `New Message • ${room.senderName || room.parentName || room.teacherName || 'School User'}`;
 
               await notifyOrSeed(
                 key,
@@ -440,7 +508,7 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 {
                   title: senderTitle,
                   body: formatChatMessagePreview(room.lastMessage, unread),
-                  senderLabel: role === 'Teacher' ? 'Parent Message' : 'Teacher Message',
+                  senderLabel: role === 'Teacher' ? 'Parent Message' : role === 'Student' ? 'Teacher Message' : 'Direct Message',
                   route: 'Messages',
                   module: 'Messages',
                   roomId: String(room.id),
@@ -451,7 +519,7 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
           } catch { }
         }
 
-        // 4. Broadcast Channels (/api/v1/chats/channels) for Teacher & Parent/Student
+        // 4. Broadcast Channels (/api/v1/chats/channels)
         if (prefs.messages !== false && (role === 'Teacher' || role === 'Student')) {
           try {
             const chRes: any = await apiFetch('/api/v1/chats/channels?limit=15');
@@ -482,11 +550,17 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
           } catch { }
         }
 
-        // 5. Role-specific alerts (Homework, Leaves, PTM, Tickets)
+        // 5. Role-specific alerts (Homework, Report Cards, Resources, Assessments, Fees, Payslips, Leaves, PTM, Tickets)
         if (role === 'Student') {
           if (prefs.homework !== false) {
             try {
-              const hwRes: any = await apiFetch('/api/v1/homework?limit=15');
+              const hwEndpoint = cfg.studentId
+                ? `/api/v1/students/${encodeURIComponent(cfg.studentId)}/homework?limit=15`
+                : '/api/v1/homework?limit=15';
+              let hwRes: any = await apiFetch(hwEndpoint).catch(() => null);
+              if (!hwRes && cfg.studentId) {
+                hwRes = await apiFetch('/api/v1/homework?limit=15').catch(() => null);
+              }
               const hws = toArr(hwRes);
               for (const hw of hws) {
                 if (!hw?.id) continue;
@@ -503,6 +577,122 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               }
             } catch { }
           }
+
+          if (cfg.studentId) {
+            // Report Cards Published
+            try {
+              const rcRes: any = await apiFetch(`/api/v1/report-cards/student/${encodeURIComponent(cfg.studentId)}?limit=15`);
+              const rcs = toArr(rcRes);
+              for (const rc of rcs) {
+                if (!rc?.id) continue;
+                const stamp = rc.publishedAt || rc.updatedAt || rc.createdAt || '';
+                const examName = rc.title || rc.examName || rc.examination?.name || 'Exam';
+                const grade = rc.grades?.overallGrade || rc.overallGrade || '';
+                await notifyOrSeed(`rc_${rc.id}_${stamp}`, stamp, {
+                  title: 'From Admin • Report Card Published',
+                  body: `${examName} report card is ready to view & download${grade ? ` — Grade ${grade}` : ''}.`,
+                  senderLabel: 'Report Card',
+                  route: 'Report Card',
+                  module: 'Report Card',
+                  refId: String(rc.id),
+                });
+              }
+            } catch { }
+
+            // Academic Resources Shared by Teacher
+            try {
+              const resRes: any = await apiFetch(`/api/v1/academic-resources/student/${encodeURIComponent(cfg.studentId)}?page=1&limit=15`);
+              const resources = toArr(resRes);
+              for (const r of resources) {
+                if (!r?.id) continue;
+                const subj = r.subjectName || r.subject || '';
+                const tName = r.teacherName || r.createdByName || '';
+                await notifyOrSeed(`res_${r.id}`, r.createdAt, {
+                  title: `From Teacher${tName ? ` (${tName})` : ''} • Study Resource`,
+                  body: `${subj ? `${subj}: ` : ''}${r.title || 'New study material shared'}`,
+                  senderLabel: 'Resources',
+                  route: 'Resources',
+                  module: 'Resources',
+                  refId: String(r.id),
+                });
+              }
+            } catch { }
+
+            // Fee Invoices & Payments
+            try {
+              const invRes: any = await apiFetch(`/api/v1/students/${encodeURIComponent(cfg.studentId)}/invoices?limit=15`);
+              const invs = toArr(invRes);
+              for (const inv of invs) {
+                if (!inv?.id) continue;
+                const status = String(inv.status || 'pending').toLowerCase();
+                if (status === 'cancelled') continue;
+                const fTitle = inv.title || inv.feeType || inv.category || 'Fee Invoice';
+                const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
+                await notifyOrSeed(`fee_inv_${inv.id}_${status}`, inv.updatedAt || inv.createdAt, {
+                  title: status === 'paid' ? 'From Admin • Fee Payment Confirmed' : `From Admin • Fee Invoice (${prettyStatus})`,
+                  body: `${fTitle}${inv.amount ? ` (Rs.${inv.amount})` : ''} — ${prettyStatus}`,
+                  senderLabel: 'Fees & Payments',
+                  route: 'Fees & Payments',
+                  module: 'Fees & Payments',
+                  refId: String(inv.id),
+                });
+              }
+            } catch { }
+
+            // Performance Trend Status Updates
+            try {
+              const chRes: any = await apiFetch('/api/v1/parents/me/children');
+              const kids = toArr(chRes);
+              const matchKid = kids.find((k: any) => String(k.id || k.studentId || '') === String(cfg.studentId));
+              const perfStatus = String(matchKid?.performanceStatus || matchKid?.customData?.performanceStatus || '').trim();
+              if (perfStatus) {
+                const key = `st_perf_${cfg.studentId}_${perfStatus.toLowerCase()}`;
+                const seenPerf = await ZunaNotificationModule.hasSeenKey(uid, key).catch(() => false);
+                if (!seenPerf) {
+                  if (!seeded) {
+                    seedKeys.push(key);
+                  } else {
+                    const prettyPerf = perfStatus.charAt(0).toUpperCase() + perfStatus.slice(1);
+                    const sName = matchKid?.firstName || matchKid?.name || 'Your child';
+                    await notifyOrSeed(
+                      key,
+                      new Date().toISOString(),
+                      {
+                        title: 'From Teacher • Performance Trend Updated',
+                        body: `${sName}'s performance trend status is now ${prettyPerf}.`,
+                        senderLabel: 'Performance',
+                        route: 'Performance',
+                        module: 'Performance',
+                        refId: String(cfg.studentId),
+                      },
+                      { alwaysNotifyIfUnseen: true },
+                    );
+                  }
+                }
+              }
+            } catch { }
+          }
+
+          // Assessments / Grades Updated
+          try {
+            const clsQ = cfg.studentClassId ? `&classId=${encodeURIComponent(cfg.studentClassId)}` : '';
+            const assRes: any = await apiFetch(`/api/v1/assessments?limit=15${clsQ}`);
+            const assesses = toArr(assRes);
+            for (const a of assesses) {
+              if (!a?.id) continue;
+              const status = String(a.status || '');
+              const aName = a.name || a.title || 'Assessment';
+              const subj = a.subject || a.subjectName || '';
+              await notifyOrSeed(`assess_${a.id}_${status}`, a.updatedAt || a.createdAt, {
+                title: 'From Teacher • Exam / Grade Update',
+                body: `${subj ? `${subj}: ` : ''}${aName}${status ? ` (${status})` : ''}`,
+                senderLabel: 'Performance',
+                route: 'Performance',
+                module: 'Performance',
+                refId: String(a.id),
+              });
+            }
+          } catch { }
 
           if (cfg.studentId && prefs.leaves !== false) {
             try {
@@ -542,44 +732,67 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               }
             } catch { }
           }
-        } else if (role === 'Teacher' && prefs.leaves !== false) {
-          try {
-            const clRes: any = await apiFetch('/api/v1/staff/me/class-leaves?limit=20');
-            const leaves = toArr(clRes);
-            for (const lv of leaves) {
-              if (!lv?.id) continue;
-              const status = String(lv.status || 'pending').toLowerCase();
-              if (status !== 'pending') continue;
-              const sName = lv.studentName || 'Student';
-              await notifyOrSeed(`t_st_leave_${lv.id}_${status}`, lv.createdAt, {
-                title: `From Parent • ${sName}`,
-                body: `${lv.leaveType || 'Leave'} Request: ${lv.reason || 'Awaiting your approval'}`,
-                senderLabel: 'Student Leave',
-                route: 'Leaves',
-                module: 'Leaves',
-                refId: String(lv.id),
-              });
-            }
-          } catch { }
+        } else if (role === 'Teacher') {
+          if (prefs.leaves !== false) {
+            try {
+              const clRes: any = await apiFetch('/api/v1/staff/me/class-leaves?limit=20');
+              const leaves = toArr(clRes);
+              for (const lv of leaves) {
+                if (!lv?.id) continue;
+                const status = String(lv.status || 'pending').toLowerCase();
+                if (status !== 'pending') continue;
+                const sName = lv.studentName || 'Student';
+                await notifyOrSeed(`t_st_leave_${lv.id}_${status}`, lv.createdAt, {
+                  title: `From Parent • ${sName}`,
+                  body: `${lv.leaveType || 'Leave'} Request: ${lv.reason || 'Awaiting your approval'}`,
+                  senderLabel: 'Student Leave',
+                  route: 'Leaves',
+                  module: 'Leaves',
+                  refId: String(lv.id),
+                });
+              }
+            } catch { }
 
-          try {
-            const myLvRes: any = await apiFetch('/api/v1/leaves/my-leaves');
-            const myLeaves = toArr(myLvRes);
-            for (const lv of myLeaves) {
-              if (!lv?.id) continue;
-              const status = String(lv.status || '').toLowerCase();
-              if (status === 'pending' || !status) continue;
-              const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
-              await notifyOrSeed(`t_mylv_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
-                title: `From Admin • Leave ${prettyStatus}`,
-                body: `Your ${lv.leaveType || 'Leave'} application was ${status}.`,
-                senderLabel: 'Leave Decision',
-                route: 'Leaves',
-                module: 'Leaves',
-                refId: String(lv.id),
-              });
-            }
-          } catch { }
+            try {
+              const myLvRes: any = await apiFetch('/api/v1/leaves/my-leaves');
+              const myLeaves = toArr(myLvRes);
+              for (const lv of myLeaves) {
+                if (!lv?.id) continue;
+                const status = String(lv.status || '').toLowerCase();
+                if (status === 'pending' || !status) continue;
+                const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
+                await notifyOrSeed(`t_mylv_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
+                  title: `From Admin • Leave ${prettyStatus}`,
+                  body: `Your ${lv.leaveType || 'Leave'} application was ${status}.`,
+                  senderLabel: 'Leave Decision',
+                  route: 'Leaves',
+                  module: 'Leaves',
+                  refId: String(lv.id),
+                });
+              }
+            } catch { }
+          }
+
+          if (prefs.payroll !== false) {
+            try {
+              const payRes: any = await apiFetch('/api/v1/hr-payroll/my-salary');
+              const slips = toArr(payRes);
+              for (const slip of slips) {
+                if (!slip?.id) continue;
+                const stamp = slip.updatedAt || slip.paidAt || slip.createdAt || '';
+                const netVal = slip.netPay !== undefined ? slip.netPay : slip.netSalary;
+                const netTxt = netVal ? ` (Net Rs.${Number(netVal).toLocaleString()})` : '';
+                await notifyOrSeed(`t_payslip_${slip.id}_${stamp}`, stamp, {
+                  title: 'From Admin • Payslip Released',
+                  body: `${slip.month || 'Salary'}${slip.year ? ` ${slip.year}` : ''} payslip is ready${netTxt}.`,
+                  senderLabel: 'My Salary',
+                  route: 'My Salary',
+                  module: 'My Salary',
+                  refId: String(slip.id),
+                });
+              }
+            } catch { }
+          }
         } else if (role === 'Admin') {
           if (prefs.leaves !== false) {
             try {
@@ -657,6 +870,9 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
           role,
           userName: cfg.userName,
           studentId: cfg.studentId,
+          studentClassId: cfg.studentClassId,
+          studentSectionId: cfg.studentSectionId,
+          studentIds: cfg.studentIds,
           preferences: cfg.preferences,
         });
       } finally {
@@ -678,5 +894,13 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
       clearInterval(interval);
       appStateSub.remove();
     };
-  }, [config.enabled, config.userId, config.role, config.studentId, config.refreshSignal]);
+  }, [
+    config.enabled,
+    config.userId,
+    config.role,
+    config.studentId,
+    config.studentClassId,
+    config.studentSectionId,
+    config.refreshSignal,
+  ]);
 }

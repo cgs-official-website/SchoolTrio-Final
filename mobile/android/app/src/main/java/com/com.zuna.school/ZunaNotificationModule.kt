@@ -163,12 +163,16 @@ class ZunaNotificationModule(private val reactContext: ReactApplicationContext) 
             val userId = if (params.hasKey("userId")) params.getString("userId") ?: "" else ""
             val role = if (params.hasKey("role")) params.getString("role") ?: "" else ""
             val studentId = if (params.hasKey("studentId")) params.getString("studentId") ?: "" else ""
+            val studentClassId = if (params.hasKey("studentClassId")) params.getString("studentClassId") ?: "" else ""
+            val studentSectionId = if (params.hasKey("studentSectionId")) params.getString("studentSectionId") ?: "" else ""
+            val studentIdsJson = if (params.hasKey("studentIdsJson")) params.getString("studentIdsJson") ?: "" else ""
             val userName = if (params.hasKey("userName")) params.getString("userName") ?: "" else ""
             val pushEnabled = !params.hasKey("pushEnabled") || params.getBoolean("pushEnabled")
             val noticesEnabled = !params.hasKey("noticesEnabled") || params.getBoolean("noticesEnabled")
             val messagesEnabled = !params.hasKey("messagesEnabled") || params.getBoolean("messagesEnabled")
             val homeworkEnabled = !params.hasKey("homeworkEnabled") || params.getBoolean("homeworkEnabled")
             val leavesEnabled = !params.hasKey("leavesEnabled") || params.getBoolean("leavesEnabled")
+            val payrollEnabled = !params.hasKey("payrollEnabled") || params.getBoolean("payrollEnabled")
 
             ZunaNotificationHelper.syncSession(
                 context = reactContext,
@@ -177,12 +181,16 @@ class ZunaNotificationModule(private val reactContext: ReactApplicationContext) 
                 userId = userId,
                 role = role,
                 studentId = studentId,
+                studentClassId = studentClassId,
+                studentSectionId = studentSectionId,
+                studentIdsJson = studentIdsJson,
                 userName = userName,
                 pushEnabled = pushEnabled,
                 noticesEnabled = noticesEnabled,
                 messagesEnabled = messagesEnabled,
                 homeworkEnabled = homeworkEnabled,
-                leavesEnabled = leavesEnabled
+                leavesEnabled = leavesEnabled,
+                payrollEnabled = payrollEnabled
             )
             promise.resolve(true)
         } catch (e: Exception) {
@@ -231,8 +239,11 @@ class ZunaNotificationModule(private val reactContext: ReactApplicationContext) 
         var activeReactContext: ReactApplicationContext? = null
 
         fun emitTargetOpened(target: ZunaNotifTarget) {
-            val ctx = activeReactContext ?: return
-            if (!ctx.hasActiveReactInstance()) return
+            val ctx = activeReactContext
+            if (ctx == null || !ctx.hasActiveReactInstance()) {
+                ZunaNotificationHelper.pendingTarget = target
+                return
+            }
             val map = Arguments.createMap().apply {
                 putString("route", target.route)
                 putString("module", target.module)

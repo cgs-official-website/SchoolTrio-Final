@@ -34,15 +34,15 @@ const AppStatusBar: React.ComponentType<any> = StatusBar as any;
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { KeyboardAwareFormScrollView, KeyboardSafeView, useAndroidKeyboardOverlap } from './KeyboardAwareFormScrollView';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { apiFetch, toArr, BASE_URL, MARK_CUBAN_SIGNATURE_DATA_URI } from './api';
+import { apiFetch, toArr, uploadFile, BASE_URL, MARK_CUBAN_SIGNATURE_DATA_URI } from './api';
 import {
   buildInvoicePdfString,
   buildLedgerPdfString,
   getInvoiceConcession,
   getInvoiceBalance,
 } from './utils/feeInvoicePdf';
-import MarqueeText from './MarqueeText';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
+import { resolveColumns, resolveTotalConfig } from './utils/columnRoles';
 import { useGlobalNotifications, sendTestGlobalNotification, NotificationNavTarget } from './GlobalNotificationManager';
 import {
   ProfileAvatar,
@@ -54,11 +54,847 @@ import {
 
 const isUuidSP = (v: any): boolean =>
   typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-const mapChatMessageRow = (m: any) => ({
-  ...m,
-  sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
-  time: m?.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-});
+// ---------------------------------------------------------------------------
+// Shared helpers (added for bug fixes)
+// ---------------------------------------------------------------------------
+
+// Device-local YYYY-MM-DD. new Date().toISOString() returns the UTC date, which is still
+// "yesterday" in India between 00:00 and 05:30 IST - requests were being filed for the wrong day.
+const localDateStr = (d: Date = new Date()): string => {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+};
+
+// First 10 chars of an ISO date / datetime (YYYY-MM-DD).
+const ymd = (v: any): string => String(v || '').slice(0, 10);
+
+// Tolerant list extractor: accepts [..], {data:[..]}, {data:{items:[..]}}, {items:[..]}, etc.
+const extractRows = (res: any, depth: number = 0): any[] => {
+  if (Array.isArray(res)) return res;
+  if (!res || typeof res !== 'object' || depth > 3) return [];
+  const keys = ['data', 'reportCards', 'items', 'rows', 'results', 'records', 'list'];
+  for (const k of keys) {
+    const v = res[k];
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === 'object') {
+      const inner = extractRows(v, depth + 1);
+      if (inner.length > 0) return inner;
+    }
+  }
+  return [];
+};
+
+const HOMEWORK_STATUS_OPTIONS = ['Not Started', 'In Progress', 'Completed', 'Submitted'] as const;
+
+const getHomeworkStatus = (hw: any, studentId?: string): string => {
+  const raw =
+    hw?.submission?.status ??
+    (studentId && hw?.submissions?.[studentId]?.status) ??
+    hw?.studentStatus ??
+    hw?.myStatus ??
+    'Not Started';
+  const matched = HOMEWORK_STATUS_OPTIONS.find(o => o.toLowerCase() === String(raw).toLowerCase());
+  return matched || (raw ? String(raw) : 'Not Started');
+};
+
+// A homework item counts as done when this student's submission is Completed / Submitted.
+const isHomeworkDone = (hw: any, studentId?: string): boolean => {
+  const s = getHomeworkStatus(hw, studentId).toLowerCase();
+  return s === 'completed' || s === 'submitted';
+};
+
+// ----- Minimal dependency-free PDF writer (used for the report card download) -----
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const asciiToBase64 = (str: string): string => {
+  let out = '';
+  for (let i = 0; i < str.length; i += 3) {
+    const a = str.charCodeAt(i);
+    const hasB = i + 1 < str.length;
+    const hasC = i + 2 < str.length;
+    const b = hasB ? str.charCodeAt(i + 1) : 0;
+    const c = hasC ? str.charCodeAt(i + 2) : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63];
+    out += hasB ? B64_CHARS[(n >> 6) & 63] : '=';
+    out += hasC ? B64_CHARS[n & 63] : '=';
+  }
+  return out;
+};
+
+// Standard PDF fonts only cover Latin-1, so anything else is replaced with '?'.
+const pdfSafe = (s: any): string =>
+  String(s ?? '')
+    .replace(/\u20B9/g, 'Rs.')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7E]/g, '?')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+
+// ----- Report Card Normalization & Unified Document Builder (Web ReportCardView.jsx + reportCardAdapter.js parity) -----
+const lcStr = (s: any): string => String(s || '').toLowerCase();
+const normAlphaNum = (s: any): string => lcStr(s).replace(/[^a-z0-9]/g, '');
+const isTotalReportColName = (l: string): boolean =>
+  l.startsWith('total') || l.includes('total/') || l.includes('/total') || l.includes('aggregate');
+const isHighestReportCol = (c: any): boolean =>
+  c?.type === 'highest' || /highest|top\s*(mark|score)/i.test(c?.label || c?.text || '');
+
+const labelForReportEntry = (m: any, examName: string): string => {
+  const title = String(m?.title || '');
+  const prefix = examName ? `${examName} - ` : '';
+  const isExamRow = Boolean(prefix && title.startsWith(prefix));
+  const rest = isExamRow ? title.slice(prefix.length) : title;
+  const subName = String(m?.subjectName || m?.subject?.name || (typeof m?.subject === 'string' ? m.subject : '') || '').trim();
+  if (subName) {
+    return !rest || isExamRow || lcStr(rest) === lcStr(subName) ? subName : `${subName} (${rest})`;
+  }
+  return String(rest || m?.name || 'Assessment');
+};
+
+const lookupComponentMark = (compMarks: any, col: any) => {
+  if (!compMarks || typeof compMarks !== 'object') return undefined;
+  const key = String(col?.key || '');
+  if (key && compMarks[key] !== undefined) return compMarks[key];
+  const label = String(col?.label || '');
+  const colText = String(col?.text || '');
+  const candidates = [key, label, colText, colText.split('/')[0], label.split('/')[0]]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  for (const [k, v] of Object.entries(compMarks)) {
+    const kl = lcStr(k);
+    const kn = normAlphaNum(k);
+    for (const c of candidates) {
+      if (kl === lcStr(c) || (kn && kn === normAlphaNum(c))) return v;
+    }
+  }
+  return undefined;
+};
+
+const normalizeReportTemplateConfig = (config: any) => {
+  const c = config && typeof config === 'object' ? config : {};
+  const rawTheme = String(c.themeColor || '#c99bc1').trim();
+  const themeColor = /^#[0-9a-f]{6}$/i.test(rawTheme) ? rawTheme : '#B07FA8';
+  return {
+    tableLayout: c.tableLayout || null,
+    themeColor,
+    rawHtmlTemplate: c.rawHtmlTemplate || null,
+    originalDocxName: c.originalDocxName || null,
+    assessmentComponents: Array.isArray(c.assessmentComponents) ? c.assessmentComponents : [],
+    subjects: Array.isArray(c.subjects) ? c.subjects : [],
+    sections: Array.isArray(c.sections) ? c.sections : [],
+    structureMetadata: c.structureMetadata || null,
+    header: {
+      schoolName: c.header?.schoolName || '',
+      logoUrl: c.header?.logoUrl || '',
+      showLogo: c.header?.showLogo ?? true,
+      showAddress: c.header?.showAddress ?? true,
+      showPhone: c.header?.showPhone ?? true,
+      showEmail: c.header?.showEmail ?? true,
+      title: c.header?.title || 'PROGRESS REPORT',
+      subtitle: c.header?.subtitle || 'Academic Performance Record',
+    },
+    studentFields: {
+      admissionNo: c.studentFields?.admissionNo ?? true,
+      dob: c.studentFields?.dob ?? true,
+      fatherName: c.studentFields?.fatherName ?? true,
+      motherName: c.studentFields?.motherName ?? true,
+      attendance: c.studentFields?.attendance ?? true,
+    },
+    grading: {
+      style: c.grading?.style || 'marks_and_grades',
+      columns: Array.isArray(c.grading?.columns) && c.grading.columns.length > 0 ? [...c.grading.columns] : null,
+      showTotal: c.grading?.showTotal ?? true,
+      showPercentage: c.grading?.showPercentage ?? true,
+      showRank: c.grading?.showRank ?? false,
+    },
+    footer: {
+      signatures:
+        Array.isArray(c.footer?.signatures) && c.footer.signatures.length > 0
+          ? [...c.footer.signatures]
+          : ['Class Teacher', 'Principal', 'Parent'],
+      gradingScaleText: c.footer?.gradingScaleText ?? '',
+      remarks: c.footer?.remarks ?? true,
+    },
+  };
+};
+
+const reportColValue = (entry: any, colName: string, template: any): any => {
+  const lower = lcStr(colName);
+  if (lower.includes('max')) return entry?.maxMarks ?? entry?.totalMarks ?? entry?.max ?? '-';
+  if (lower.includes('grade')) return entry?.grade && entry.grade !== '-' ? entry.grade : (entry?.overallGrade || '-');
+  if (entry?.isAbsent) return 'AB';
+  if (entry?.isExempt) return 'EX';
+  if (!isTotalReportColName(lower) && entry?.componentMarks && typeof entry.componentMarks === 'object') {
+    const comp = (template?.assessmentComponents || []).find((c: any) => {
+      const k = lcStr(c?.key);
+      const l = lcStr(c?.label);
+      if (k.includes('total') || k.includes('grade') || l.includes('total') || l.includes('grade')) return false;
+      return (l && lower.includes(l)) || (k && lower.includes(k));
+    });
+    if (comp && entry.componentMarks[comp.key] !== undefined) return entry.componentMarks[comp.key];
+    const clean = lower.split('/')[0].trim().replace(/[^a-z0-9]/g, '_');
+    if (clean) {
+      for (const [k, v] of Object.entries(entry.componentMarks)) {
+        const kl = lcStr(k);
+        if (kl === clean || kl.startsWith(clean)) return v;
+      }
+    }
+  }
+  return entry?.marksObtained ?? entry?.obtained ?? entry?.total ?? entry?.score ?? '-';
+};
+
+interface ReportTableCol {
+  key: string;
+  label: string;
+  align: 'left' | 'center';
+}
+
+interface ReportTableCell {
+  text: string;
+  align: 'left' | 'center' | 'right';
+  isAbsent?: boolean;
+  bold?: boolean;
+  accent?: boolean;
+  colSpan?: number;
+}
+
+type ReportTableRow =
+  | { kind: 'data'; cells: ReportTableCell[] }
+  | { kind: 'span'; label: string; value: string }
+  | { kind: 'heading'; label: string }
+  | { kind: 'summaryRow'; leadLabel: string; leadSpan: number; tailCells: ReportTableCell[] };
+
+interface ReportCardDocument {
+  themeColor: string;
+  logoUrl: string;
+  schoolTitle: string;
+  schoolAddress: string;
+  schoolPhone: string;
+  schoolEmail: string;
+  title: string;
+  subtitle: string;
+  examName: string;
+  studentFields: Array<{ label: string; value: string }>;
+  columns: ReportTableCol[];
+  rows: ReportTableRow[];
+  totalObtained: any;
+  totalMax: any;
+  percentage: any;
+  overallGrade: string;
+  showPercentage: boolean;
+  remarks: string;
+  showRemarks: boolean;
+  signatures: string[];
+  gradingScaleText: string;
+}
+
+const buildReportCardDocument = (
+  rc: any,
+  fallbackTemplate: any,
+  schoolProfile: { name?: string; address?: string; phone?: string; email?: string; logoUrl?: string }
+): ReportCardDocument => {
+  const t = normalizeReportTemplateConfig(rc?.reportTemplate || fallbackTemplate || null);
+  const themeColor = t.themeColor;
+  const rawLogo = String(t.header?.logoUrl || schoolProfile?.logoUrl || '').trim();
+  const logoUrl = rawLogo.startsWith('/') ? `${BASE_URL}${rawLogo}` : rawLogo;
+  const examName = String(rc?.examName || rc?.title || 'Term Report Card');
+
+  const attendanceSummary = rc?.attendanceSummary || null;
+  const attendanceText = attendanceSummary
+    ? `${attendanceSummary.present ?? 0} / ${attendanceSummary.totalSessions ?? 0}`
+    : '- / -';
+
+  const formatDobShort = (v: any): string => {
+    if (!v) return '-';
+    const s = String(v).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    return s;
+  };
+
+  const studentFields: Array<{ label: string; value: string }> = [
+    { label: 'Student Name', value: String(rc?.studentName || '-') },
+    { label: 'Class & Section', value: String(rc?.className || '-') },
+  ];
+  if (t.studentFields.admissionNo) {
+    studentFields.push({ label: 'Admission No', value: String(rc?.admissionNumber || '-') });
+  }
+  if (t.studentFields.dob) {
+    studentFields.push({ label: 'Date of Birth', value: formatDobShort(rc?.dateOfBirth) });
+  }
+  if (t.studentFields.fatherName) {
+    studentFields.push({ label: 'Parent Name', value: String(rc?.parentName || '-') });
+  }
+  if (t.studentFields.attendance) {
+    studentFields.push({ label: 'Attendance', value: attendanceText });
+  }
+
+  let entries: any[] = [];
+  if (Array.isArray(rc?.marksBreakdown) && rc.marksBreakdown.length > 0) {
+    entries = rc.marksBreakdown.map((m: any, idx: number) => ({
+      id: m?.id || m?.subjectId || String(idx),
+      ...(m && typeof m === 'object' ? m : { obtained: m }),
+      label: labelForReportEntry(m, examName),
+    }));
+  } else if (Array.isArray(rc?.marks)) {
+    entries = rc.marks.map((m: any, idx: number) => ({
+      id: m?.id || m?.subjectId || String(idx),
+      ...(m && typeof m === 'object' ? m : { obtained: m }),
+      label: labelForReportEntry(m, examName),
+    }));
+  } else if (rc?.marks && typeof rc.marks === 'object') {
+    entries = Object.entries(rc.marks).map(([id, m]: [string, any]) => ({
+      id,
+      ...(m && typeof m === 'object' ? m : { obtained: m }),
+      label: labelForReportEntry(m && typeof m === 'object' ? m : { subjectName: id, obtained: m }, examName),
+    }));
+  }
+
+  const totalObtained = rc?.totalObtained ?? 0;
+  const totalMax = rc?.totalMax ?? 0;
+  const percentage = rc?.percentage ?? 0;
+  const overallGrade = String(rc?.overallGrade || '-');
+
+  const layout = t.tableLayout;
+  let columns: ReportTableCol[] = [];
+  const rows: ReportTableRow[] = [];
+
+  if (layout && Array.isArray(layout.columns) && Array.isArray(layout.rows)) {
+    let cols: any[] = [];
+    let totalKey: string | null = null;
+    try {
+      cols = resolveColumns(layout.columns);
+      const cfg = cols.length > 0 ? resolveTotalConfig(cols, layout.totalConfig) : null;
+      const totalCol = cols.find((c: any) => c.type === 'total');
+      totalKey = totalCol
+        ? totalCol.key
+        : (cfg && cfg.method === 'tick' && cfg.sources.length === 1 ? cfg.sources[0] : null);
+    } catch {
+      cols = Array.isArray(layout.columns) ? layout.columns : [];
+      totalKey = null;
+    }
+
+    const isSummaryCol = (c: any) => c.type === 'total' || c.type === 'grade' || c.key === totalKey;
+    const firstSummary = cols.findIndex(isSummaryCol);
+    const lead = firstSummary < 0 ? cols.length + 1 : 1 + firstSummary;
+
+    const claimed = new Set(
+      layout.rows
+        .filter((r: any) => (r.type === 'subject' || r.type === 'text') && r.subjectId)
+        .map((r: any) => String(r.subjectId))
+    );
+
+    const entryFor = (r: any) => {
+      if (r.subjectId) {
+        const byId = entries.find((e: any) => String(e.subjectId || '') === String(r.subjectId));
+        if (byId) return byId;
+      }
+      if (r.label) {
+        const targetNorm = normAlphaNum(r.label);
+        if (targetNorm) {
+          return entries.find((e: any) => {
+            const subNorm = normAlphaNum(e.subjectName || e.label);
+            return subNorm && subNorm === targetNorm;
+          }) || null;
+        }
+      }
+      return null;
+    };
+
+    const matchedIds = new Set<any>();
+    let body: any[] = [];
+    const mappedEntries = layout.rows.map((r: any) => {
+      if (r.type === 'subject' || r.type === 'text') {
+        const entry = entryFor(r);
+        if (entry) matchedIds.add(entry.id);
+        return { ...r, entry };
+      }
+      return r;
+    });
+    const extras = entries
+      .filter((e: any) => (!e.subjectId || !claimed.has(String(e.subjectId))) && !matchedIds.has(e.id))
+      .map((e: any) => ({ type: 'subject', label: e.label, entry: e }));
+
+    let extrasDone = false;
+    mappedEntries.forEach((r: any) => {
+      if (r.type !== 'subject' && !extrasDone) {
+        body.push(...extras);
+        extrasDone = true;
+      }
+      if (r.type === 'subject' || r.type === 'text') {
+        if (r.entry) body.push(r);
+      } else {
+        body.push(r);
+      }
+    });
+    if (!extrasDone) body.push(...extras);
+
+    body = body.filter((r: any) => !(r.type === 'attendance' && t.studentFields.attendance === false));
+    body = body.filter(
+      (r: any, i: number) =>
+        r.type !== 'heading' || body.slice(i + 1).some((x: any) => x.type === 'text' || x.type === 'attendance')
+    );
+
+    columns = [
+      { key: '__subject__', label: String(layout.subjectHeader || 'SUBJECTS'), align: 'left' },
+      ...cols.map((c: any) => ({
+        key: String(c.key),
+        label: String(c.text || c.label || c.key || ''),
+        align: 'center' as const,
+      })),
+    ];
+
+    const markCell = (e: any, c: any): string => {
+      const compVal = lookupComponentMark(e?.componentMarks, c);
+      if (isHighestReportCol(c)) return compVal !== undefined ? String(compVal) : '';
+      if (c.type === 'mark') {
+        if (e?.isAbsent) return 'AB';
+        if (e?.isExempt) return 'EX';
+        return compVal !== undefined ? String(compVal) : '';
+      }
+      if (c.type === 'total') {
+        if (e?.isAbsent) return 'AB';
+        if (e?.isExempt) return 'EX';
+        if (typeof e?.obtained === 'number') return String(e.obtained);
+        if (compVal !== undefined) return String(compVal);
+        return e?.obtained !== undefined && e?.obtained !== '-' ? String(e.obtained) : '';
+      }
+      return e?.grade && e.grade !== '-' ? String(e.grade) : '';
+    };
+
+    body.forEach((r: any) => {
+      if (r.type === 'subject') {
+        const e = r.entry;
+        const subjectTitle = String(r.label || '').trim() || String(e?.subjectName || e?.label || '');
+        rows.push({
+          kind: 'data',
+          cells: [
+            { text: subjectTitle, align: 'left', bold: true },
+            ...cols.map((c: any) => {
+              const v = markCell(e, c);
+              return { text: v, align: 'center' as const, isAbsent: v === 'AB', bold: true };
+            }),
+          ],
+        });
+      } else if (r.type === 'text') {
+        const e = r.entry;
+        const v = e?.isAbsent ? 'AB' : e?.isExempt ? 'EX' : String(e?.remarks ?? '');
+        rows.push({ kind: 'span', label: String(r.label || ''), value: v });
+      } else if (r.type === 'attendance') {
+        rows.push({ kind: 'span', label: String(r.label || 'ATTENDANCE'), value: attendanceText });
+      } else if (r.type === 'heading') {
+        rows.push({ kind: 'heading', label: String(r.label || '') });
+      } else if (r.type === 'grandTotal') {
+        rows.push({
+          kind: 'summaryRow',
+          leadLabel: String(r.label || 'TOTAL'),
+          leadSpan: lead,
+          tailCells:
+            firstSummary >= 0
+              ? cols.slice(firstSummary).map((c: any) => ({
+                  text:
+                    c.key === totalKey
+                      ? String(totalObtained)
+                      : c.type === 'grade'
+                        ? overallGrade || '-'
+                        : '',
+                  align: 'center' as const,
+                  accent: true,
+                  bold: true,
+                }))
+              : [],
+        });
+      }
+    });
+  } else {
+    const style = t.grading.style || 'marks_and_grades';
+    const defCols: string[] =
+      Array.isArray(t.grading.columns) && t.grading.columns.length > 0
+        ? t.grading.columns
+        : [
+            'Subject',
+            'Max Marks',
+            ...(['marks', 'marks_and_grades'].includes(style) ? ['Marks Obtained'] : []),
+            ...(['grades', 'marks_and_grades'].includes(style) ? ['Grade'] : []),
+          ];
+
+    columns = defCols.map((c: string, i: number) => ({
+      key: `col_${i}`,
+      label: String(c),
+      align: i === 0 ? ('left' as const) : ('center' as const),
+    }));
+
+    entries.forEach((e: any) => {
+      rows.push({
+        kind: 'data',
+        cells: defCols.map((c: string, ci: number) => {
+          if (ci === 0) return { text: String(e.label || ''), align: 'left' as const, bold: true };
+          const v = String(reportColValue(e, c, t));
+          return { text: v, align: 'center' as const, isAbsent: v === 'AB', bold: true };
+        }),
+      });
+    });
+
+    if (entries.length > 0 && (t.grading.showTotal || t.grading.showPercentage)) {
+      const hasTotalCol = defCols.some((c, i) => i > 0 && isTotalReportColName(lcStr(c)));
+      rows.push({
+        kind: 'summaryRow',
+        leadLabel: 'TOTAL',
+        leadSpan: 1,
+        tailCells: defCols.slice(1).map((c: string) => {
+          const l = lcStr(c);
+          if (l.includes('grade')) {
+            return { text: overallGrade || '-', align: 'center' as const, accent: true, bold: true };
+          }
+          if (l.includes('max')) {
+            return { text: String(totalMax), align: 'center' as const, bold: true };
+          }
+          if (isTotalReportColName(l) || !hasTotalCol) {
+            return { text: String(totalObtained), align: 'center' as const, accent: true, bold: true };
+          }
+          let sum = 0;
+          let has = false;
+          entries.forEach((e: any) => {
+            const v = reportColValue(e, c, t);
+            if (v !== '-' && v !== '' && !isNaN(Number(v))) {
+              sum += Number(v);
+              has = true;
+            }
+          });
+          return { text: has ? String(sum) : '-', align: 'center' as const, accent: true, bold: true };
+        }),
+      });
+    }
+  }
+
+  const sigs: string[] =
+    Array.isArray(layout?.signatures) && layout.signatures.length > 0
+      ? layout.signatures.map((s: any) => String(s))
+      : t.footer.signatures;
+
+  return {
+    themeColor,
+    logoUrl,
+    schoolTitle: String(t.header.schoolName || schoolProfile?.name || 'YOUR SCHOOL NAME'),
+    schoolAddress: t.header.showAddress ? String(schoolProfile?.address || '') : '',
+    schoolPhone: t.header.showPhone ? String(schoolProfile?.phone || '') : '',
+    schoolEmail: t.header.showEmail ? String(schoolProfile?.email || '') : '',
+    title: String(t.header.title || 'PROGRESS REPORT'),
+    subtitle: String(t.header.subtitle || examName || 'Academic Record'),
+    examName,
+    studentFields,
+    columns,
+    rows,
+    totalObtained,
+    totalMax,
+    percentage,
+    overallGrade,
+    showPercentage: t.grading.showPercentage !== false,
+    remarks: String(rc?.remarks || '').trim(),
+    showRemarks: t.footer.remarks !== false,
+    signatures: sigs.length > 0 ? sigs : ['Class Teacher', 'Principal', 'Parent'],
+    gradingScaleText: String(t.footer.gradingScaleText || ''),
+  };
+};
+
+const hexToPdfRgb = (hex: string): [number, number, number] => {
+  const clean = String(hex || '').replace('#', '');
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return [0.69, 0.5, 0.66];
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  ];
+};
+
+const buildReportCardPdfBase64 = (doc: ReportCardDocument): string => {
+  const W = 595;
+  const H = 842;
+  const M = 36;
+  const TW = W - 2 * M;
+  const [tr, tg, tb] = hexToPdfRgb(doc.themeColor);
+  const pages: string[] = [];
+  let ops: string[] = [];
+  let y = M;
+
+  const text = (x: number, yTop: number, size: number, s: string, bold: boolean = false, rgb: [number, number, number] = [0.06, 0.09, 0.16]) => {
+    ops.push(
+      `${rgb[0].toFixed(3)} ${rgb[1].toFixed(3)} ${rgb[2].toFixed(3)} rg BT /${bold ? 'F2' : 'F1'} ${size} Tf ${x.toFixed(1)} ${(H - yTop).toFixed(1)} Td (${pdfSafe(s)}) Tj ET 0 0 0 rg`
+    );
+  };
+  const fitText = (s: any, maxW: number, fontSize: number): string => {
+    const str = String(s ?? '');
+    const maxChars = Math.max(3, Math.floor((maxW - 6) / (fontSize * 0.54)));
+    return str.length > maxChars ? str.slice(0, Math.max(1, maxChars - 1)) + '.' : str;
+  };
+  const centered = (yTop: number, size: number, s: string, bold: boolean = false, rgb?: [number, number, number]) => {
+    const approxW = String(s).length * size * (bold ? 0.56 : 0.5);
+    text(Math.max(M, (W - approxW) / 2), yTop, size, s, bold, rgb);
+  };
+  const line = (x0: number, y0: number, x1: number, y1: number, width: number = 0.6, rgb: [number, number, number] = [0.58, 0.64, 0.72]) => {
+    ops.push(`${width} w ${rgb[0].toFixed(3)} ${rgb[1].toFixed(3)} ${rgb[2].toFixed(3)} RG ${x0.toFixed(1)} ${(H - y0).toFixed(1)} m ${x1.toFixed(1)} ${(H - y1).toFixed(1)} l S 0 0 0 RG`);
+  };
+  const rectFill = (x: number, yTop: number, w: number, h: number, rgb: [number, number, number]) => {
+    ops.push(`${rgb[0].toFixed(3)} ${rgb[1].toFixed(3)} ${rgb[2].toFixed(3)} rg ${x.toFixed(1)} ${(H - yTop - h).toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)} re f 0 0 0 rg`);
+  };
+  const rectStroke = (x: number, yTop: number, w: number, h: number, width: number = 0.5, rgb: [number, number, number] = [0.58, 0.64, 0.72]) => {
+    ops.push(`${width} w ${rgb[0].toFixed(3)} ${rgb[1].toFixed(3)} ${rgb[2].toFixed(3)} RG ${x.toFixed(1)} ${(H - yTop - h).toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)} re S 0 0 0 RG`);
+  };
+  const newPage = () => {
+    pages.push(ops.join('\n'));
+    ops = [];
+    y = M;
+  };
+
+  // School Header
+  centered(y + 16, 18, doc.schoolTitle.toUpperCase(), true, [tr, tg, tb]);
+  y += 26;
+  if (doc.schoolAddress) {
+    centered(y + 10, 9.5, doc.schoolAddress, false, [0.28, 0.33, 0.41]);
+    y += 14;
+  }
+  const contactParts: string[] = [];
+  if (doc.schoolPhone) contactParts.push(`Contact Number: ${doc.schoolPhone}`);
+  if (doc.schoolEmail) contactParts.push(`Email: ${doc.schoolEmail}`);
+  if (contactParts.length > 0) {
+    centered(y + 10, 9, contactParts.join(' | '), false, [0.28, 0.33, 0.41]);
+    y += 14;
+  }
+  y += 4;
+  line(M, y, W - M, y, 2, [tr, tg, tb]);
+  y += 22;
+
+  // Report Title
+  centered(y, 14, doc.title.toUpperCase(), true, [0.06, 0.09, 0.16]);
+  const titleW = Math.min(TW - 40, Math.max(100, doc.title.length * 8.2));
+  line((W - titleW) / 2, y + 4, (W + titleW) / 2, y + 4, 1.4, [tr, tg, tb]);
+  y += 18;
+  centered(y, 10, doc.subtitle || doc.examName, false, [0.39, 0.45, 0.55]);
+  y += 18;
+
+  // Student Details 2-Column Card
+  const fieldRows = Math.ceil(doc.studentFields.length / 2);
+  const infoBoxH = Math.max(28, fieldRows * 20 + 12);
+  rectFill(M, y, TW, infoBoxH, [0.97, 0.98, 0.99]);
+  rectStroke(M, y, TW, infoBoxH, 0.6, [0.8, 0.84, 0.88]);
+  const colHalf = (TW - 24) / 2;
+  doc.studentFields.forEach((f, idx) => {
+    const colIdx = idx % 2;
+    const rowIdx = Math.floor(idx / 2);
+    const fx = M + 10 + colIdx * (colHalf + 8);
+    const fy = y + 16 + rowIdx * 20;
+    text(fx, fy, 8.5, `${f.label}:`, true, [0.28, 0.33, 0.41]);
+    const valStr = fitText(f.value || '-', colHalf - 86, 8.5);
+    const approxValW = valStr.length * 8.5 * 0.52;
+    text(Math.max(fx + 76, fx + colHalf - approxValW - 4), fy, 8.5, valStr, true, [0.06, 0.09, 0.16]);
+    line(fx, fy + 4, fx + colHalf - 4, fy + 4, 0.3, [0.89, 0.91, 0.94]);
+  });
+  y += infoBoxH + 14;
+
+  // Compute proportional column widths for marks table
+  const cols = doc.columns.length > 0 ? doc.columns : [{ key: 'sub', label: 'SUBJECT', align: 'left' as const }];
+  const nCols = cols.length;
+  const subW = nCols === 1 ? TW : nCols <= 4 ? 190 : nCols <= 7 ? 128 : 98;
+  const otherW = nCols > 1 ? (TW - subW) / (nCols - 1) : 0;
+  const colWidths = cols.map((_, i) => (i === 0 ? subW : otherW));
+  const cellFontSize = nCols <= 5 ? 8.5 : nCols <= 8 ? 7.5 : 6.8;
+  const headerFontSize = nCols <= 5 ? 8.5 : nCols <= 8 ? 7.2 : 6.5;
+
+  const drawTableHeader = () => {
+    const rowH = 22;
+    rectFill(M, y, TW, rowH, [tr, tg, tb]);
+    rectStroke(M, y, TW, rowH, 0.5, [0.58, 0.64, 0.72]);
+    let cx = M;
+    cols.forEach((c, idx) => {
+      const cw = colWidths[idx];
+      if (idx > 0) line(cx, y, cx, y + rowH, 0.4, [0.85, 0.9, 0.96]);
+      const label = fitText(c.label.toUpperCase(), cw, headerFontSize);
+      if (c.align === 'left') {
+        text(cx + 5, y + 14, headerFontSize, label, true, [1, 1, 1]);
+      } else {
+        const approx = label.length * headerFontSize * 0.54;
+        text(Math.max(cx + 2, cx + (cw - approx) / 2), y + 14, headerFontSize, label, true, [1, 1, 1]);
+      }
+      cx += cw;
+    });
+    y += rowH;
+  };
+
+  drawTableHeader();
+  if (doc.rows.length === 0) {
+    rectStroke(M, y, TW, 24, 0.4, [0.58, 0.64, 0.72]);
+    centered(y + 15, 9, 'No marks recorded for this examination yet.', false, [0.39, 0.45, 0.55]);
+    y += 24;
+  } else {
+    doc.rows.forEach((row, rIdx) => {
+      const rowH = 20;
+      if (y > H - 140) {
+        newPage();
+        drawTableHeader();
+      }
+      if (row.kind === 'heading') {
+        rectFill(M, y, TW, rowH, [0.95, 0.96, 0.98]);
+        rectStroke(M, y, TW, rowH, 0.4, [0.58, 0.64, 0.72]);
+        centered(y + 13.5, 8.5, row.label.toUpperCase(), true, [0.06, 0.09, 0.16]);
+      } else if (row.kind === 'span') {
+        rectStroke(M, y, TW, rowH, 0.4, [0.58, 0.64, 0.72]);
+        line(M + colWidths[0], y, M + colWidths[0], y + rowH, 0.4, [0.58, 0.64, 0.72]);
+        text(M + 5, y + 13.5, cellFontSize, fitText(row.label, colWidths[0], cellFontSize), false, [0.06, 0.09, 0.16]);
+        text(M + colWidths[0] + 6, y + 13.5, cellFontSize, fitText(row.value, TW - colWidths[0], cellFontSize), true, [0.06, 0.09, 0.16]);
+      } else if (row.kind === 'summaryRow') {
+        rectFill(M, y, TW, rowH, [0.95, 0.96, 0.98]);
+        rectStroke(M, y, TW, rowH, 0.4, [0.58, 0.64, 0.72]);
+        const leadW = colWidths.slice(0, row.leadSpan).reduce((a, b) => a + b, 0);
+        const leadTxt = fitText(row.leadLabel.toUpperCase(), leadW, cellFontSize);
+        const approxLeadW = leadTxt.length * cellFontSize * 0.55;
+        text(Math.max(M + 4, M + leadW - approxLeadW - 6), y + 13.5, cellFontSize, leadTxt, true, [0.06, 0.09, 0.16]);
+        let cx = M + leadW;
+        row.tailCells.forEach((cell, cIdx) => {
+          const cw = colWidths[row.leadSpan + cIdx] || otherW;
+          line(cx, y, cx, y + rowH, 0.4, [0.58, 0.64, 0.72]);
+          const val = fitText(cell.text, cw, cellFontSize);
+          const approx = val.length * cellFontSize * 0.54;
+          text(Math.max(cx + 2, cx + (cw - approx) / 2), y + 13.5, cellFontSize, val, true, cell.accent ? [tr, tg, tb] : [0.06, 0.09, 0.16]);
+          cx += cw;
+        });
+      } else {
+        if (rIdx % 2 === 1) rectFill(M, y, TW, rowH, [0.97, 0.98, 0.99]);
+        rectStroke(M, y, TW, rowH, 0.4, [0.58, 0.64, 0.72]);
+        let cx = M;
+        row.cells.forEach((cell, cIdx) => {
+          const cw = colWidths[cIdx] || otherW;
+          if (cIdx > 0) line(cx, y, cx, y + rowH, 0.4, [0.58, 0.64, 0.72]);
+          const val = fitText(cell.text, cw, cellFontSize);
+          const rgb: [number, number, number] = cell.isAbsent ? [0.86, 0.15, 0.15] : [0.06, 0.09, 0.16];
+          if (cell.align === 'left') {
+            text(cx + 5, y + 13.5, cellFontSize, val, Boolean(cell.bold), rgb);
+          } else {
+            const approx = val.length * cellFontSize * 0.54;
+            text(Math.max(cx + 2, cx + (cw - approx) / 2), y + 13.5, cellFontSize, val, Boolean(cell.bold), rgb);
+          }
+          cx += cw;
+        });
+      }
+      y += rowH;
+    });
+  }
+  y += 14;
+
+  // Bottom Summary Box
+  if (y > H - 150) newPage();
+  const sumH = 38;
+  rectFill(M, y, TW, sumH, [0.97, 0.98, 0.99]);
+  rectStroke(M, y, TW, sumH, 0.6, [0.8, 0.84, 0.88]);
+  text(M + 12, y + 13, 7.5, 'TOTAL MARKS:', true, [0.39, 0.45, 0.55]);
+  text(M + 12, y + 29, 12, `${doc.totalObtained} / ${doc.totalMax}`, true, [0.06, 0.09, 0.16]);
+  line(M + 135, y + 7, M + 135, y + sumH - 7, 0.5, [0.8, 0.84, 0.88]);
+  text(M + 150, y + 13, 7.5, 'GRADE:', true, [0.39, 0.45, 0.55]);
+  text(M + 150, y + 29, 12, doc.overallGrade || '-', true, [tr, tg, tb]);
+  if (doc.showPercentage) {
+    text(W - M - 88, y + 13, 7.5, 'PERCENTAGE:', true, [0.39, 0.45, 0.55]);
+    text(W - M - 80, y + 29, 14, `${doc.percentage}%`, true, [tr, tg, tb]);
+  }
+  y += sumH + 14;
+
+  // Remarks
+  if (doc.showRemarks && doc.remarks) {
+    if (y > H - 140) newPage();
+    text(M, y + 10, 9, "Class Teacher's Remarks:", true, [0.2, 0.25, 0.33]);
+    y += 16;
+    const words = doc.remarks.split(/\s+/).filter(Boolean);
+    let cur = '';
+    const flush = () => {
+      if (cur) {
+        text(M + 6, y + 8, 9, cur, false, [0.28, 0.33, 0.41]);
+        y += 13;
+        cur = '';
+      }
+    };
+    words.forEach(w => {
+      if ((cur + ' ' + w).trim().length > 92) flush();
+      cur = (cur + ' ' + w).trim();
+    });
+    flush();
+  }
+
+  // Signatures + Grading Scale near bottom
+  if (y > H - 95) newPage();
+  const sigY = H - (doc.gradingScaleText ? 82 : 60);
+  const sigs = doc.signatures.length > 0 ? doc.signatures : ['Class Teacher', 'Principal', 'Parent'];
+  const slot = TW / sigs.length;
+  sigs.forEach((s, i) => {
+    const x0 = M + i * slot + slot * 0.1;
+    const x1 = M + (i + 1) * slot - slot * 0.1;
+    line(x0, sigY, x1, sigY, 0.8, [0.06, 0.09, 0.16]);
+    const label = fitText(s.toUpperCase(), x1 - x0, 7.5);
+    const approxW = label.length * 7.5 * 0.54;
+    text(Math.max(x0, (x0 + x1) / 2 - approxW / 2), sigY + 12, 7.5, label, true, [0.28, 0.33, 0.41]);
+  });
+
+  if (doc.gradingScaleText) {
+    line(M, H - 50, W - M, H - 50, 0.4, [0.8, 0.84, 0.88]);
+    centered(H - 38, 7.5, 'GRADING SCALE', true, [0.39, 0.45, 0.55]);
+    centered(H - 26, 7.5, fitText(doc.gradingScaleText, TW, 7.5), false, [0.28, 0.33, 0.41]);
+  }
+
+  pages.push(ops.join('\n'));
+
+  const objs: string[] = [];
+  const kids = pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ');
+  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objs[2] = `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`;
+  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+  objs[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
+  pages.forEach((content, i) => {
+    const pageNum = 5 + i * 2;
+    objs[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${pageNum + 1} 0 R >>`;
+    objs[pageNum + 1] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+  });
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (let i = 1; i < objs.length; i++) {
+    offsets[i] = pdf.length;
+    pdf += `${i} 0 obj\n${objs[i]}\nendobj\n`;
+  }
+  const xrefPos = pdf.length;
+  pdf += `xref\n0 ${objs.length}\n0000000000 65535 f \n`;
+  for (let i = 1; i < objs.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+  return asciiToBase64(pdf);
+};
+
+const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+const isWithinEditWindow = (createdAt: any): boolean => {
+  if (!createdAt) return false;
+  const ageMs = Date.now() - new Date(createdAt).getTime();
+  return !Number.isNaN(ageMs) && ageMs <= MESSAGE_EDIT_WINDOW_MS;
+};
+const getPreviewFromMessage = (msg: any): string | null => {
+  if (!msg) return null;
+  if (msg.deleted || msg.isDeletedForEveryone) return 'This message was deleted';
+  if (msg.text) return msg.text;
+  if (msg.mediaType) return `[${msg.mediaType}]`;
+  return '[Attachment]';
+};
+const mapChatMessageRow = (m: any) => {
+  const isDeleted = Boolean(m?.deleted || m?.isDeletedForEveryone);
+  return {
+    ...m,
+    senderId: m?.senderId || null,
+    sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
+    text: isDeleted ? null : (m?.text ?? m?.content ?? null),
+    mediaUrl: isDeleted ? null : (m?.mediaUrl || null),
+    mediaType: isDeleted ? null : (m?.mediaType || null),
+    editedAt: m?.editedAt || null,
+    deleted: isDeleted,
+    isDeletedForEveryone: Boolean(m?.isDeletedForEveryone || m?.deleted),
+    time: m?.createdAt ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+  };
+};
 
 const { ZunaFilePicker } = NativeModules;
 
@@ -601,6 +1437,73 @@ interface StudentPortalProps {
   showToast?: (msg: string) => void;
 }
 
+
+// ---- Timetable Period Template helpers (period times + breaks, same as website "Period Template") ----
+const normalizePeriodTemplate = (raw: any): any[] => {
+  if (!Array.isArray(raw)) return [];
+  const out = raw
+    .map((x: any, i: number) => {
+      if (!x || typeof x !== 'object') return null;
+      const start = x.startTime ?? x.start ?? x.from ?? x.fromTime ?? '';
+      const end = x.endTime ?? x.end ?? x.to ?? x.toTime ?? '';
+      const name = x.name ?? x.label ?? x.title ?? x.period ?? x.periodName ?? '';
+      const slotType = String(x.slotType ?? x.type ?? x.kind ?? '').toUpperCase();
+      const isBreak = Boolean(
+        x.isBreak ||
+        x.break ||
+        slotType === 'BREAK' ||
+        slotType === 'LUNCH' ||
+        /break|lunch|recess/i.test(String(name))
+      );
+      if (!start && !end) return null;
+      return {
+        id: x.id ? String(x.id) : `slot_${i}`,
+        slotType: slotType || (isBreak ? 'BREAK' : 'PERIOD'),
+        name: String(name || (isBreak ? 'Break' : `Period ${i + 1}`)),
+        start: String(start),
+        end: String(end),
+        isBreak,
+      };
+    })
+    .filter(Boolean);
+  return out as any[];
+};
+const findPeriodTemplate = (obj: any, depth = 0): any[] => {
+  if (!obj || typeof obj !== 'object' || depth > 3) return [];
+  for (const k of Object.keys(obj)) {
+    if (k === 'schedule') continue;
+    if (/template|periods|periodConfig|periodSlots|timeSlots|slots/i.test(k)) {
+      const v = obj[k];
+      const n = normalizePeriodTemplate(Array.isArray(v) ? v : v?.periods || v?.slots);
+      if (n.length) return n;
+    }
+  }
+  for (const k of Object.keys(obj)) {
+    if (k === 'schedule') continue;
+    const n = findPeriodTemplate(obj[k], depth + 1);
+    if (n.length) return n;
+  }
+  return [];
+};
+
+// Reads one student's result for an assessment: handles Absent / Exempt / marks (so Absent never shows as 0%)
+const getStudentGradeInfo = (item: any, studentId: any) => {
+  const out: { absent: boolean; exempt: boolean; score: any } = { absent: false, exempt: false, score: undefined };
+  if (!item || !studentId) return out;
+  if (item.absent?.[studentId] || item.absentMap?.[studentId]) out.absent = true;
+  if (item.exempt?.[studentId] || item.exemptMap?.[studentId]) out.exempt = true;
+  let raw: any = item.grades?.[studentId] ?? item.marks?.[studentId];
+  if (raw === undefined && item.grades === undefined && item.marks === undefined) raw = item.grade;
+  if (raw !== null && typeof raw === 'object') {
+    if (raw.isAbsent) out.absent = true;
+    if (raw.isExempt) out.exempt = true;
+    raw = raw.marksObtained ?? raw.marks ?? raw.score;
+  }
+  if (typeof raw === 'string' && /^\s*(ab|abs|absent)\s*$/i.test(raw)) out.absent = true;
+  if (!out.absent && !out.exempt && raw !== undefined && raw !== null && raw !== '') out.score = raw;
+  return out;
+};
+
 // =========================================================================
 // MAIN STUDENT / PARENT PORTAL COMPONENT
 // =========================================================================
@@ -615,7 +1518,6 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   showToast: propShowToast,
 }) => {
   const schoolId = propSchoolId || 'school1';
-  const schoolName = propSchoolName || 'Academic Portal';
   const currentUserId = userId || '';
 
   // Theme & Settings State (Dark / Light Mode matching Teacher & Admin Portals)
@@ -710,6 +1612,21 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Two-Step Authentication & Verification State
   const [userProfile, setUserProfile] = useState<any>(null);
+  const [schoolMeta, setSchoolMeta] = useState<{
+    name?: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    logoUrl?: string;
+  }>({});
+  const resolvedSchoolName =
+    String(
+      schoolMeta.name ||
+        userProfile?.school?.name ||
+        (propSchoolName && !/^(school portal|academic portal)$/i.test(propSchoolName.trim()) ? propSchoolName : '') ||
+        propSchoolName ||
+        'School'
+    ).trim();
   const [customStudentAvatarUri, setCustomStudentAvatarUri] = useState<string | null>(null);
 
   const parentDisplayName =
@@ -764,9 +1681,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // Navigation State
   const [activeBottomTab, setActiveBottomTab] = useState<BottomTab>('Dashboard');
   const [activeAllModule, setActiveAllModule] = useState<AllModuleType | null>(null);
-  const [selectedTimetableDay, setSelectedTimetableDay] = useState<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday'>('Monday');
   const [dynamicTimetables, setDynamicTimetables] = useState<Record<string, any>>({});
-  const [transportRoutesList, setTransportRoutesList] = useState<any[]>([]);
+  const [timetableLoading, setTimetableLoading] = useState<boolean>(false);
+  // Period Template (period names + start/end times + breaks) configured by admin on the website
+  const [timetableTemplates, setTimetableTemplates] = useState<Record<string, any[]>>({});
+  const transportReqSeqRef = useRef<number>(0);
+  const transportHasItemsRef = useRef<boolean>(false);
 
   // All Modules Tab State (Matching Admin Standard)
   const [moduleSearchQuery, setModuleSearchQuery] = useState<string>('');
@@ -791,6 +1711,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [homeworkList, setHomeworkList] = useState<any[]>([]);
   const [homeworkFilter, setHomeworkFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [homeworkSearch, setHomeworkSearch] = useState<string>('');
+  const [homeworkLoading, setHomeworkLoading] = useState<boolean>(false);
+  const [updatingHwId, setUpdatingHwId] = useState<string | null>(null);
+  const [openHwDropdownId, setOpenHwDropdownId] = useState<string | null>(null);
 
   // Messages / Chat State (Web Parity with src/pages/Parent/Chat.jsx)
   const [conversations, setConversations] = useState<any[]>([]);
@@ -818,6 +1741,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     mediaType?: string;
   } | null>(null);
   const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type: string; title?: string } | null>(null);
+  const [editingMessage, setEditingMessage] = useState<{ id: string | number; text: string } | null>(null);
+  const [savingEdit, setSavingEdit] = useState<boolean>(false);
+  const [deleteModal, setDeleteModal] = useState<{ isOpen: boolean; msg: any | null; isMe: boolean }>({
+    isOpen: false,
+    msg: null,
+    isMe: false,
+  });
+  const [deletingMessage, setDeletingMessage] = useState<boolean>(false);
+
+  const isActualParentSender = (msg: any): boolean => {
+    const isMe = msg?.sender === 'Parent' || msg?.senderRole === 'parent' || msg?.sender === 'parent';
+    return msg?.senderId ? msg.senderId === currentUserId : isMe;
+  };
+  const canEditParentMessage = (msg: any): boolean => {
+    if (!msg) return false;
+    if (msg.deleted || msg.isDeletedForEveryone) return false;
+    if (!isActualParentSender(msg)) return false;
+    if (msg.mediaUrl || msg.mediaType) return false;
+    if (!String(msg.text || '').trim()) return false;
+    if (!msg.id || String(msg.id).startsWith('msg_')) return false;
+    return isWithinEditWindow(msg.createdAt);
+  };
 
   const [chats, setChats] = useState<any[]>([]);
   const [activeChat, setActiveChat] = useState<any | null>(null);
@@ -860,7 +1805,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [leavesList, setLeavesList] = useState<any[]>([]);
   const [showApplyLeaveModal, setShowApplyLeaveModal] = useState<boolean>(false);
   const [showLeaveTypeDropdown, setShowLeaveTypeDropdown] = useState<boolean>(false);
-  const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string } | null>(null);
+  const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string; url?: string; uri?: string } | null>(null);
   const [leaveForm, setLeaveForm] = useState({
     leaveType: 'Sick Leave',
     customType: '',
@@ -920,7 +1865,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Canteen State
   const [canteenRequests, setCanteenRequests] = useState<any[]>([]);
-  const [canteenDate, setCanteenDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [canteenDate, setCanteenDate] = useState<string>(localDateStr());
   const [isRequestingMeal, setIsRequestingMeal] = useState<boolean>(false);
 
   // Assessments / Performance State
@@ -1014,8 +1959,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     });
   }, [calendarSelectedDateStr, normalizedCalendarEvents]);
 
-  // Resources State (Sync with schools/${schoolId}/resources)
+  // Resources State (Sync with /api/v1/academic-resources/student/:studentId)
   const [studentResources, setStudentResources] = useState<any[]>([]);
+  const [studentResourcesLoading, setStudentResourcesLoading] = useState<boolean>(false);
+  const [studentResourcesError, setStudentResourcesError] = useState<string | null>(null);
   const [studentResourceSearch, setStudentResourceSearch] = useState<string>('');
   const [studentResourceType, setStudentResourceType] = useState<string>('All');
   const [studentResourceSubject, setStudentResourceSubject] = useState<string>('All');
@@ -1107,9 +2054,20 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const filteredModules = useMemo(() => {
     const q = (moduleSearchQuery || '').toLowerCase().trim();
     if (!q) return allModulesList;
-    return allModulesList.filter(
-      m => m.name.toLowerCase().includes(q) || m.desc.toLowerCase().includes(q)
+    const prefixStarts = allModulesList.filter(m => m.name.toLowerCase().startsWith(q));
+    const wordStarts = allModulesList.filter(
+      m =>
+        !m.name.toLowerCase().startsWith(q) &&
+        m.name
+          .toLowerCase()
+          .split(/[\s&/]+/)
+          .some(w => w.startsWith(q))
     );
+    const wordMatches = [...prefixStarts, ...wordStarts];
+    if (wordMatches.length > 0) return wordMatches;
+    const nameContains = allModulesList.filter(m => m.name.toLowerCase().includes(q));
+    if (nameContains.length > 0) return nameContains;
+    return allModulesList.filter(m => m.desc.toLowerCase().includes(q));
   }, [allModulesList, moduleSearchQuery]);
 
   const totalModulePages = Math.ceil(filteredModules.length / MODULE_PAGE_SIZE);
@@ -1150,6 +2108,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [showBloodGroupDropdown, setShowBloodGroupDropdown] = useState<boolean>(false);
   const siblingScrollRef = React.useRef<any>(null);
 
+  const [selectedReportCard, setSelectedReportCard] = useState<any | null>(null);
+
   // Android Hardware Back Button: step out of modals, modules, chat threads & non-home tabs instead of exiting app
   const backStateRef = useRef({
     showGenderDropdown: false,
@@ -1171,6 +2131,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     hasUnlinkingStudent: false,
     hasSelectedInvoiceToPay: false,
     hasPreviewMediaModal: false,
+    hasSelectedReportCard: false,
+    hasOpenHwDropdown: false,
     hasActiveAllModule: false,
     activeBottomTab: 'Dashboard' as BottomTab,
     hasActiveChatThread: false,
@@ -1195,6 +2157,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     hasUnlinkingStudent: !!unlinkingStudent,
     hasSelectedInvoiceToPay: !!selectedInvoiceToPay,
     hasPreviewMediaModal: !!previewMediaModal,
+    hasSelectedReportCard: !!selectedReportCard,
+    hasOpenHwDropdown: !!openHwDropdownId,
     hasActiveAllModule: !!activeAllModule,
     activeBottomTab,
     hasActiveChatThread: !!(activeConversation || activeChannel),
@@ -1204,6 +2168,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const onHardwareBack = () => {
       const s = backStateRef.current;
       if (s.hasPreviewMediaModal) { setPreviewMediaModal(null); return true; }
+      if (s.hasSelectedReportCard) { setSelectedReportCard(null); return true; }
+      if (s.hasOpenHwDropdown) { setOpenHwDropdownId(null); return true; }
       if (s.showGenderDropdown) { setShowGenderDropdown(false); return true; }
       if (s.showRelationshipDropdown) { setShowRelationshipDropdown(false); return true; }
       if (s.showBloodGroupDropdown) { setShowBloodGroupDropdown(false); return true; }
@@ -1257,21 +2223,52 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     userId: currentUserId,
     userName: parentDisplayName,
     studentId: activeStudent?.id || '',
+    studentClassId: String(activeStudent?.classId || activeStudent?.class?.id || ''),
+    studentSectionId: String(activeStudent?.sectionId || activeStudent?.section?.id || ''),
+    studentIds: children.map((c: any) => String(c?.id || c?.studentId || '')).filter(Boolean),
     preferences: notifPreferences,
     activeChatRoomId: activeBottomTab === 'Messages' && !activeAllModule ? (activeConversation?.roomId || null) : null,
     activeChannelId: activeBottomTab === 'Messages' && !activeAllModule ? (activeChannel?.id || null) : null,
     refreshSignal: refreshTick,
     onNavigateTarget: (target: NotificationNavTarget) => {
       const r = (target.route || target.module || '').toLowerCase();
+      setRefreshTick(n => n + 1);
       if (r.includes('message') || target.roomId) {
         setActiveAllModule(null);
         setActiveBottomTab('Messages');
+        if (target.roomId) {
+          setChatSubTab('dms');
+          setActiveChannel(null);
+          const matchRoom = conversations.find((c: any) => String(c?.roomId || c?.id || '') === String(target.roomId));
+          if (matchRoom) {
+            handleSelectConversation(matchRoom);
+          } else {
+            setActiveConversation({
+              id: target.roomId,
+              roomId: target.roomId,
+              teacherName: target.title || 'Teacher',
+            });
+          }
+        } else if (target.refId) {
+          const matchCh = channels.find((ch: any) => String(ch?.id || '') === String(target.refId));
+          if (matchCh) {
+            setChatSubTab('channels');
+            setActiveConversation(null);
+            setActiveChannel(matchCh);
+          }
+        }
       } else if (r.includes('homework')) {
         setActiveAllModule(null);
         setActiveBottomTab('Homework');
       } else if (r.includes('attendance')) {
         setActiveAllModule(null);
         setActiveBottomTab('Attendance');
+      } else if (r.includes('report')) {
+        setActiveAllModule('Report Card');
+      } else if (r.includes('resource')) {
+        setActiveAllModule('Resources');
+      } else if (r.includes('performance') || r.includes('grade') || r.includes('assess')) {
+        setActiveAllModule('Performance');
       } else if (r.includes('notice')) {
         setActiveAllModule('Noticeboard');
       } else if (r.includes('leave')) {
@@ -1579,6 +2576,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     };
   }, [currentUserId]);
 
+  // Hook 0a-2: School Settings & Branding (used for Report Card header parity)
+  useEffect(() => {
+    let alive = true;
+    apiFetch('/api/v1/settings/school')
+      .then((res: any) => {
+        if (!alive) return;
+        const d = res?.data || res || {};
+        if (d && typeof d === 'object') {
+          setSchoolMeta({
+            name: d.name || d.schoolName || '',
+            address: d.address || d.location || '',
+            phone: d.phone || d.contactPhone || '',
+            email: d.email || '',
+            logoUrl: d.branding?.logoUrl || d.logoUrl || '',
+          });
+        }
+      })
+      .catch(() => { });
+    return () => { alive = false; };
+  }, [schoolId, refreshTick]);
+
   // Hook 0b: Teachers List (connected to backend)
   useEffect(() => {
     apiFetch('/api/v1/staff?limit=100')
@@ -1624,10 +2642,40 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   useEffect(() => {
+    let alive = true;
     reloadMyChildren()
-      .catch((err: any) => console.warn('Could not load linked children:', err))
-      .finally(() => setLoadingInitial(false));
-  }, [schoolId]);
+      .catch(async (err: any) => {
+        // Student logins cannot access /parents/me/children; hydrate self-student profile if linked
+        const sid =
+          userProfile?.studentProfile?.id ||
+          userProfile?.linkedStudentId ||
+          userProfile?.studentId ||
+          (currentUser as any)?.studentProfile?.id ||
+          (currentUser as any)?.linkedStudentId ||
+          (currentUser as any)?.studentId ||
+          '';
+        if (sid && alive) {
+          try {
+            const sRes: any = await apiFetch(`/api/v1/students/${encodeURIComponent(String(sid))}`);
+            const s = sRes?.data || sRes;
+            if (s?.id && alive) {
+              const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
+              setChildren([{
+                ...s,
+                name: full || s.name || 'Student',
+                gradeClass: s.class?.name ? `${s.class.name}${s.section?.name ? ' - ' + s.section.name : ''}` : s.gradeClass || '',
+              }]);
+              return;
+            }
+          } catch { }
+        }
+        console.warn('Could not load linked children:', err);
+      })
+      .finally(() => {
+        if (alive) setLoadingInitial(false);
+      });
+    return () => { alive = false; };
+  }, [schoolId, refreshTick, userProfile?.linkedStudentId, userProfile?.studentId, userProfile?.studentProfile?.id]);
 
   // Siblings in other institutions: the backend has no endpoint for these yet, so they are kept on this device only.
   useEffect(() => {
@@ -1719,53 +2767,101 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Hook 4: Fetch Homework for Student's Class (connected to backend)
   useEffect(() => {
-    if (!activeStudent) return;
-    const clsQ = activeStudent.classId ? `&classId=${activeStudent.classId}` : '';
-    apiFetch(`/api/v1/homework?limit=100${clsQ}`)
-      .then((res: any) => {
-        const rows = toArr(res);
-        const list = rows.filter((d: any) => {
-          if (!d.classId) return true;
-          if (activeStudent.classId && d.classId === activeStudent.classId) {
-            if (d.sectionId && activeStudent.sectionId && d.sectionId !== activeStudent.sectionId) return false;
-            return true;
-          }
-          if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
-            return true;
-          }
-          return false;
+    if (!activeStudent?.id) return;
+    let cancelled = false;
+    const sid = String(activeStudent.id);
+    const cid = String(activeStudent.classId || activeStudent.class?.id || '');
+    const secId = String(activeStudent.sectionId || activeStudent.section?.id || '');
+    const clsQ = cid ? `&classId=${encodeURIComponent(cid)}` : '';
+    const same = (a: any, b: any) => String(a) === String(b);
+    const idList = (v: any): any[] => (Array.isArray(v) ? v : []);
+
+    const belongsToStudent = (d: any): boolean => {
+      const dCls = d.classId ?? d.class?.id;
+      const dClsList = idList(d.classIds);
+      // Homework not tied to any class is visible to everyone
+      if (!dCls && dClsList.length === 0) return true;
+      const classMatches = !!cid && ((dCls && same(dCls, cid)) || dClsList.some((x: any) => same(x, cid)));
+      if (classMatches) {
+        const dSec = d.sectionId ?? d.section?.id;
+        const dSecList = idList(d.sectionIds);
+        if (secId && (dSec || dSecList.length > 0)) {
+          const secMatches = (dSec && same(dSec, secId)) || dSecList.some((x: any) => same(x, secId));
+          if (!secMatches) return false;
+        }
+        return true;
+      }
+      if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
+        return true;
+      }
+      return false;
+    };
+
+    const load = async () => {
+      setHomeworkLoading(true);
+      let list: any[] = [];
+      let fetchedFromStudentEndpoint = false;
+      try {
+        // Authoritative Web Parent/Student endpoint: returns submission.status, grade, feedback, isOverdue, maxMarks, remarks
+        const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/homework?limit=50&sort=dueDate&order=asc`);
+        list = extractRows(res);
+        fetchedFromStudentEndpoint = true;
+      } catch (err: any) {
+        console.warn('Homework (student endpoint) fetch error:', err?.message || err);
+      }
+      if (!fetchedFromStudentEndpoint) {
+        try {
+          const res2: any = await apiFetch(`/api/v1/homework?limit=100${clsQ}`);
+          list = extractRows(res2).filter(belongsToStudent);
+        } catch (err: any) {
+          console.warn('Homework fallback fetch error:', err);
+        }
+      }
+      if (!fetchedFromStudentEndpoint) {
+        list = [...list].sort((a: any, b: any) => {
+          const dA = String(a.dueDate || a.assignedDate || a.createdAt || '');
+          const dB = String(b.dueDate || b.assignedDate || b.createdAt || '');
+          return dA.localeCompare(dB);
         });
-        list.sort((a: any, b: any) => {
-          const dB = String(b.assignedDate || b.dueDate || b.createdAt || '');
-          const dA = String(a.assignedDate || a.dueDate || a.createdAt || '');
-          return dB.localeCompare(dA);
-        });
+      }
+      if (!cancelled) {
         setHomeworkList(list);
-      })
-      .catch((err: any) => console.warn('Homework fetch error:', err));
-  }, [activeStudent, refreshTick]);
+        setHomeworkLoading(false);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStudent, refreshTick, activeBottomTab, activeAllModule]);
 
   // Hook 5: Fetch Leaves for Student (connected to backend)
-  useEffect(() => {
-    let unsub = () => { };
-    if (!activeStudent?.id) return;
-    apiFetch(`/api/v1/students/${activeStudent.id}/leaves`)
-      .then((res: any) => {
-        const rows = res?.data || (Array.isArray(res) ? res : []);
-        rows.sort((a: any, b: any) => (b.submittedAt || b.createdAt > a.submittedAt || a.createdAt ? 1 : -1));
-        setLeavesList(rows);
-      })
-      .catch((err: any) => console.warn('StudentPortal leaves fetch err:', err));
+  const fetchLeaves = useCallback(async () => {
+    const sid = activeStudent?.studentId || activeStudent?.id;
+    if (!sid) return;
+    try {
+      const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(String(sid))}/leaves`);
+      const rows = [...extractRows(res)];
+      rows.sort(
+        (a: any, b: any) =>
+          new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime(),
+      );
+      setLeavesList(rows);
+    } catch (err: any) {
+      console.warn('StudentPortal leaves fetch err:', err);
+    }
+  }, [activeStudent?.id, activeStudent?.studentId]);
 
-    return () => unsub();
-  }, [activeStudent?.id, refreshTick]);
+  useEffect(() => {
+    fetchLeaves();
+  }, [fetchLeaves, refreshTick, activeAllModule]);
 
   // Hook 6: Fetch Notices (connected to backend)
   // apiFetch() auto-refreshes the 15-minute access token; failures are surfaced (not silent).
   const [noticesError, setNoticesError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    (async () => {
+    const loadNotices = async () => {
       try {
         let page = 1;
         let totalPages = 1;
@@ -1803,9 +2899,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         console.warn('Backend StudentPortal notices error:', err);
         setNoticesError(err?.message || 'Could not load notices');
       }
-    })();
-    return () => { alive = false; };
-  }, [refreshTick]);
+    };
+    loadNotices();
+    const timer = activeAllModule === 'Noticeboard' ? setInterval(loadNotices, 10000) : null;
+    return () => {
+      alive = false;
+      if (timer) clearInterval(timer);
+    };
+  }, [refreshTick, activeAllModule, activeBottomTab, activeStudent?.id]);
 
   // Read receipt (web shows "N Views"): once per notice per session while the Noticeboard is open. Server is idempotent.
   const viewedNoticeIdsRef = useRef<Set<string>>(new Set());
@@ -1827,18 +2928,50 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       setPtmList([]);
       return;
     }
-    apiFetch(`/api/v1/ptm/student/${activeStudent.id}`)
-      .then((res: any) => {
-        const rows = res?.data || (Array.isArray(res) ? res : []);
-        rows.sort((a: any, b: any) => (b.date > a.date ? 1 : -1));
-        setPtmList(rows);
-      })
-      .catch((err: any) => {
-        console.warn('StudentPortal PTM fetch err:', err);
-        setPtmList([]);
+    let cancelled = false;
+    const sid = activeStudent.id;
+    const cid = activeStudent?.classId || activeStudent?.class?.id;
+    const secId = activeStudent?.sectionId || activeStudent?.section?.id;
+    const toRows = (res: any): any[] => {
+      const d = res?.data ?? res;
+      if (Array.isArray(d)) return d;
+      if (Array.isArray(d?.items)) return d.items;
+      if (Array.isArray(d?.meetings)) return d.meetings;
+      return [];
+    };
+    // Meetings scheduled by the teacher may not come back from the student endpoint alone,
+    // so also read the general PTM list and keep only the ones that belong to this student / class.
+    const belongsToStudent = (m: any) => {
+      if (!m) return false;
+      const mStu = m.studentId || m.student?.id;
+      if (mStu) return mStu === sid;
+      if (Array.isArray(m.studentIds) && m.studentIds.length > 0) return m.studentIds.includes(sid);
+      const mCls = m.classId || m.class?.id;
+      const mSec = m.sectionId || m.section?.id;
+      if (mCls && cid && mCls !== cid) return false;
+      if (mSec && secId && mSec !== secId) return false;
+      return Boolean(mCls || mSec);
+    };
+    Promise.all([
+      apiFetch(`/api/v1/ptm/student/${sid}`).then(toRows).catch(() => [] as any[]),
+      apiFetch(`/api/v1/ptm?limit=100&studentId=${sid}`).then(toRows).catch(() => [] as any[]),
+      apiFetch('/api/v1/ptm?limit=100').then(toRows).catch(() => [] as any[]),
+    ]).then(([a, b, c]) => {
+      if (cancelled) return;
+      const byId = new Map<string, any>();
+      [...a, ...b.filter(belongsToStudent), ...c.filter(belongsToStudent)].forEach((m: any, i: number) => {
+        const key = String(m?.id || `${m?.date}_${m?.time}_${i}`);
+        if (!byId.has(key)) byId.set(key, m);
       });
+      const rows = Array.from(byId.values());
+      rows.sort((x: any, y: any) => (String(y.date || '') > String(x.date || '') ? 1 : -1));
+      setPtmList(rows);
+    });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [activeStudent?.id, refreshTick]);
 
   // Hook for Library Issued Books (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx)
@@ -1905,8 +3038,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const studentId = activeStudent?.id;
     try {
       const res: any = await apiFetch(`/api/v1/canteen/requests?limit=100${studentId ? `&studentId=${studentId}` : ''}`);
-      const rows = res?.data || (Array.isArray(res) ? res : []);
-      const list = studentId ? rows.filter((d: any) => d.studentId === studentId) : rows;
+      const rows = extractRows(res);
+      // Backend may return studentId or a nested student object; the query is already filtered by studentId.
+      const list = studentId
+        ? rows.filter((d: any) => {
+          const sid = d.studentId ?? d.student?.id;
+          return sid === undefined || sid === null || String(sid) === String(studentId);
+        })
+        : [...rows];
       list.sort((a: any, b: any) => new Date(b.createdAt || b.date || 0).getTime() - new Date(a.createdAt || a.date || 0).getTime());
       setCanteenRequests(list);
     } catch (err: any) {
@@ -1938,7 +3077,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             if (studentId && a.id) {
               try {
                 const gRes: any = await apiFetch(`/api/v1/assessments/${a.id}/grades/${studentId}`);
-                const gData = gRes?.data;
+                const gData = gRes?.data ?? gRes;
+                if (gData && (gData.isAbsent || gData.isExempt)) {
+                  return {
+                    ...a,
+                    absent: { ...(a.absent || {}), [studentId]: Boolean(gData.isAbsent) },
+                    exempt: { ...(a.exempt || {}), [studentId]: Boolean(gData.isExempt) },
+                  };
+                }
                 if (gData && gData.marksObtained !== undefined && gData.marksObtained !== null && gData.marksObtained !== '') {
                   return {
                     ...a,
@@ -1958,43 +3104,189 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         console.warn('Assessments fetch error:', err);
         setAssessmentsList([]);
       });
-    if (activeStudent?.id && activeAllModule === 'Performance') {
-      apiFetch(`/api/v1/students/${activeStudent.id}`)
-        .then((sRes: any) => {
-          const updated = sRes?.data ?? sRes;
-          if (updated?.id) {
-            setChildren(prev => prev.map(c => (c.id === updated.id ? { ...c, ...updated } : c)));
-          }
+    if (activeStudent?.id && (activeAllModule === 'Performance' || activeBottomTab === 'Dashboard')) {
+      apiFetch('/api/v1/parents/me/children')
+        .then((res: any) => {
+          const rows: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+          const list = rows
+            .map((r: any) => {
+              const s = r?.student;
+              if (!s) return r;
+              const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
+              return {
+                ...s,
+                name: full || s.name || 'Student',
+                gradeClass: s.class?.name ? `${s.class.name}${s.section?.name ? ' - ' + s.section.name : ''}` : s.gradeClass || '',
+                relationship: r.relationship,
+                linkId: r.id,
+              };
+            })
+            .filter((c: any) => !!c && !!c.id);
+          if (list.length > 0) setChildren(list);
         })
-        .catch(() => { });
+        .catch(() => {
+          apiFetch(`/api/v1/students/${activeStudent.id}`)
+            .then((sRes: any) => {
+              const updated = sRes?.data ?? sRes;
+              if (updated?.id) {
+                setChildren(prev => prev.map(c => (c.id === updated.id ? { ...c, ...updated } : c)));
+              }
+            })
+            .catch(() => { });
+        });
     }
-  }, [activeStudent?.id, activeStudent?.classId, activeStudent?.class?.id, refreshTick, activeAllModule]);
+  }, [activeStudent?.id, activeStudent?.classId, activeStudent?.class?.id, refreshTick, activeAllModule, activeBottomTab]);
 
-  // Hook 10b: Fetch Published Report Cards (connected to backend)
+  // Hook 10b: Fetch Published Report Cards (connected to backend matching web Parent/Grades.jsx)
+  const reportStudentId =
+    activeStudent?.id ||
+    activeStudent?.studentId ||
+    userProfile?.studentProfile?.id ||
+    userProfile?.linkedStudentId ||
+    userProfile?.studentId ||
+    (currentUser as any)?.studentProfile?.id ||
+    (currentUser as any)?.linkedStudentId ||
+    (currentUser as any)?.studentId ||
+    '';
   const [reportCards, setReportCards] = useState<any[]>([]);
+  const [reportCardsLoading, setReportCardsLoading] = useState<boolean>(false);
+  const [reportCardsError, setReportCardsError] = useState<string | null>(null);
+  const [availableReportExams, setAvailableReportExams] = useState<Array<{ id: string; name: string }>>([]);
+  const [selectedReportExamId, setSelectedReportExamId] = useState<string>('');
+  const [defaultReportTemplate, setDefaultReportTemplate] = useState<any | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
+
   useEffect(() => {
-    if (!activeStudent?.id) return;
-    apiFetch(`/api/v1/report-cards/student/${activeStudent.id}`)
+    apiFetch('/api/v1/report-card-templates/report_card')
       .then((res: any) => {
-        const list = res?.data || (Array.isArray(res) ? res : []);
-        list.sort((a: any, b: any) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
-        setReportCards(list);
+        const cfg = res?.data?.config || res?.data;
+        if (cfg) setDefaultReportTemplate(cfg);
       })
-      .catch((err: any) => console.warn('Report cards fetch error:', err));
-  }, [activeStudent?.id, refreshTick, activeAllModule]);
+      .catch(() => { });
+  }, [refreshTick]);
+
+  useEffect(() => {
+    setAvailableReportExams([]);
+  }, [reportStudentId]);
+
+  useEffect(() => {
+    setSelectedReportCard(null);
+    setSelectedReportExamId('');
+  }, [reportStudentId, activeAllModule]);
+
+  useEffect(() => {
+    if (!reportStudentId) {
+      setReportCards([]);
+      setAvailableReportExams([]);
+      setReportCardsLoading(false);
+      setReportCardsError(null);
+      return;
+    }
+    let cancelled = false;
+    setReportCardsLoading(true);
+    setReportCardsError(null);
+    const examParam = selectedReportExamId ? `&examId=${encodeURIComponent(selectedReportExamId)}` : '';
+    apiFetch(`/api/v1/report-cards/student/${encodeURIComponent(String(reportStudentId))}?limit=50${examParam}`)
+      .then((res: any) => {
+        if (cancelled) return;
+        const rawList = Array.isArray(res?.data)
+          ? res.data
+          : Array.isArray(res?.data?.reportCards)
+            ? res.data.reportCards
+            : extractRows(res);
+        const adapted = rawList.map((dto: any) => {
+          const studentFull = dto.student ? `${dto.student.firstName || ''} ${dto.student.lastName || ''}`.trim() : '';
+          return {
+            ...dto,
+            id: dto.id,
+            studentName: studentFull || dto.marksData?.studentName || dto.studentName || activeStudent?.name || '',
+            className: dto.className || dto.marksData?.className || dto.student?.className || activeStudent?.gradeClass || '',
+            examId: dto.examId || dto.examination?.id || dto.marksData?.examId || '',
+            examName: dto.title || dto.examName || dto.examination?.name || dto.marksData?.examName || 'Term Report Card',
+            marks: dto.marksData?.marks || dto.marks || {},
+            marksBreakdown: dto.marksData?.marksBreakdown || dto.marksBreakdown || [],
+            totalObtained: dto.grades?.totalObtained ?? dto.marksData?.totalObtained ?? dto.totalObtained ?? 0,
+            totalMax: dto.grades?.totalMax ?? dto.grades?.totalMaxMarks ?? dto.marksData?.totalMax ?? dto.totalMax ?? 0,
+            percentage: dto.grades?.percentage ?? dto.marksData?.percentage ?? dto.percentage ?? 0,
+            overallGrade: dto.grades?.overallGrade || dto.marksData?.overallGrade || dto.overallGrade || null,
+            publishedAt: dto.publishedAt || null,
+            publishedBy: dto.marksData?.publishedBy || dto.publishedBy || '',
+            reportTemplate: dto.templateConfigSnapshot || dto.marksData?.reportTemplate || dto.reportTemplate || null,
+            attendanceSummary: dto.attendanceSummary || null,
+            admissionNumber:
+              dto.student?.admissionNumber ||
+              dto.marksData?.admissionNumber ||
+              dto.admissionNumber ||
+              activeStudent?.admissionNumber ||
+              activeStudent?.admissionNo ||
+              '',
+            dateOfBirth:
+              dto.dateOfBirth ||
+              dto.marksData?.dateOfBirth ||
+              dto.student?.dateOfBirth ||
+              dto.student?.dob ||
+              activeStudent?.dob ||
+              '',
+            parentName:
+              dto.parentName ||
+              dto.marksData?.parentName ||
+              dto.student?.parentName ||
+              activeStudent?.parentName ||
+              userProfile?.parentProfile?.name ||
+              userProfile?.name ||
+              '',
+            academicYear: dto.marksData?.academicYear || dto.academicYear || '',
+            remarks: String(dto.remarks || dto.teacherRemarks || dto.classTeacherRemarks || dto.marksData?.remarks || dto.marksData?.teacherRemarks || '').trim(),
+          };
+        });
+        adapted.sort((a: any, b: any) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime());
+        setReportCards(adapted);
+        if (!selectedReportExamId) {
+          const examsMap = new Map<string, string>();
+          adapted.forEach((r: any) => {
+            if (r.examId && r.examName) {
+              examsMap.set(String(r.examId), String(r.examName));
+            }
+          });
+          setAvailableReportExams(Array.from(examsMap.entries()).map(([id, name]) => ({ id, name })));
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) {
+          console.warn('Report cards fetch error:', err);
+          setReportCardsError(err?.message || 'Failed to load published report cards.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setReportCardsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reportStudentId, selectedReportExamId, refreshTick, activeAllModule]);
 
   // Hook 11: Messages / Chats (Full Web Parity with src/pages/Parent/Chat.jsx)
-  const fetchConversations = useCallback(async (targetStudentId: string) => {
+  const teachersListRef = useRef<any[]>([]);
+  teachersListRef.current = teachersList;
+  const conversationsCountRef = useRef<number>(0);
+  conversationsCountRef.current = conversations.length;
+  const channelsCountRef = useRef<number>(0);
+  channelsCountRef.current = channels.length;
+
+  const fetchConversations = useCallback(async (targetStudentId: string, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
     if (!targetStudentId) {
-      setConversations([]);
-      setActiveConversation(null);
-      setLoadingConversations(false);
+      if (!silent) {
+        setConversations([]);
+        setActiveConversation(null);
+        setLoadingConversations(false);
+      }
       return;
     }
 
-    setLoadingConversations(true);
+    if (!silent) setLoadingConversations(true);
     try {
-      const res: any = await apiFetch('/api/v1/chats/rooms');
+      const res: any = await apiFetch('/api/v1/chats/rooms?limit=100');
       const allRooms = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
       let studentRooms = allRooms.filter((r: any) => r.studentId === targetStudentId);
 
@@ -2032,7 +3324,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }));
 
       // Append any teacher from teachersList who doesn't have a room yet
-      teachersList.forEach((t: any) => {
+      teachersListRef.current.forEach((t: any) => {
         if (t.id && !formatted.some((c: any) => c.teacherId === t.id)) {
           formatted.push({
             id: `temp_${t.id}`,
@@ -2066,90 +3358,120 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       setChats(studentRooms);
 
       setActiveConversation((prev: any) => {
-        if (prev && formatted.some((c: any) => (c.roomId && c.roomId === prev.roomId) || (c.teacherId && c.teacherId === prev.teacherId))) {
-          return formatted.find((c: any) => (c.roomId && c.roomId === prev.roomId) || (c.teacherId && c.teacherId === prev.teacherId));
-        }
-        return null;
+        if (!prev) return null;
+        const match = formatted.find((c: any) => (c.roomId && c.roomId === prev.roomId) || (c.teacherId && c.teacherId === prev.teacherId));
+        if (!match) return null;
+        return match.roomId === prev.roomId && match.lastMessage === prev.lastMessage && match.unreadCount === prev.unreadCount
+          ? prev
+          : match;
       });
     } catch (err: any) {
-      console.warn('Error fetching conversations:', err);
-      setConversations([]);
-      setActiveConversation(null);
+      if (!silent) {
+        console.warn('Error fetching conversations:', err);
+        setConversations([]);
+        setActiveConversation(null);
+      }
     } finally {
-      setLoadingConversations(false);
+      if (!silent) setLoadingConversations(false);
     }
-  }, [activeStudent?.name, teachersList]);
+  }, [activeStudent?.name]);
 
-  const fetchChannels = useCallback(async () => {
-    setLoadingChannels(true);
+  const fetchChannels = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) setLoadingChannels(true);
     try {
-      const res: any = await apiFetch('/api/v1/chats/channels');
+      const res: any = await apiFetch('/api/v1/chats/channels?limit=50');
       const list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
       setChannels(list);
     } catch (err: any) {
-      console.warn('Error fetching channels:', err);
-      setChannels([]);
+      if (!silent) {
+        console.warn('Error fetching channels:', err);
+        setChannels([]);
+      }
     } finally {
-      setLoadingChannels(false);
+      if (!silent) setLoadingChannels(false);
     }
   }, []);
 
-  const loadRoomMessages = useCallback(async (roomId: string) => {
+  const loadRoomMessages = useCallback(async (roomId: string, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent) {
+      setEditingMessage(null);
+      setDeleteModal({ isOpen: false, msg: null, isMe: false });
+      setActiveActionMsgId(null);
+    }
     if (!roomId) {
-      setChatMessages([]);
+      if (!silent) setChatMessages([]);
       return;
     }
-    setLoadingMessages(true);
+    if (!silent) setLoadingMessages(true);
     try {
       const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages?limit=100`);
       const msgs = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      setChatMessages(msgs.map(mapChatMessageRow));
+      const mapped = msgs.map(mapChatMessageRow);
+      setChatMessages(prev => {
+        if (silent && prev.length === mapped.length && prev[prev.length - 1]?.id === mapped[mapped.length - 1]?.id && prev[prev.length - 1]?.text === mapped[mapped.length - 1]?.text) {
+          return prev;
+        }
+        return mapped;
+      });
 
       // Mark room read (backend uses PATCH /read)
       setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
-      try {
-        await apiFetch(`/api/v1/chats/rooms/${roomId}/read`, { method: 'PATCH' });
-      } catch (markErr) {
-        console.warn('Failed to mark chat as read:', markErr);
-      }
+      apiFetch(`/api/v1/chats/rooms/${roomId}/read`, { method: 'PATCH' }).catch(() => { });
     } catch (err: any) {
-      console.warn('Error loading chat messages:', err);
-      setChatMessages([]);
+      if (!silent) {
+        console.warn('Error loading chat messages:', err);
+        setChatMessages([]);
+      }
     } finally {
-      setLoadingMessages(false);
-      setTimeout(() => {
-        messagesScrollRef.current?.scrollToEnd({ animated: true });
-      }, 100);
+      if (!silent) {
+        setLoadingMessages(false);
+        setTimeout(() => {
+          messagesScrollRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+      }
     }
   }, []);
 
-  const loadChannelPosts = useCallback(async (channelId: string) => {
+  const loadChannelPosts = useCallback(async (channelId: string, opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
     if (!channelId) {
-      setChannelPosts([]);
+      if (!silent) setChannelPosts([]);
       return;
     }
-    setLoadingMessages(true);
+    if (!silent) setLoadingMessages(true);
     try {
       const res: any = await apiFetch(`/api/v1/chats/channels/${channelId}/posts?limit=100`);
       const posts = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      setChannelPosts(posts);
+      setChannelPosts(prev => {
+        if (silent && prev.length === posts.length && prev[prev.length - 1]?.id === posts[posts.length - 1]?.id) {
+          return prev;
+        }
+        return posts;
+      });
     } catch (err: any) {
-      console.warn('Error loading channel posts:', err);
-      setChannelPosts([]);
+      if (!silent) {
+        console.warn('Error loading channel posts:', err);
+        setChannelPosts([]);
+      }
     } finally {
-      setLoadingMessages(false);
-      setTimeout(() => {
-        messagesScrollRef.current?.scrollToEnd({ animated: true });
-      }, 100);
+      if (!silent) {
+        setLoadingMessages(false);
+        setTimeout(() => {
+          messagesScrollRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+      }
     }
   }, []);
 
-  // Sync Student Lifecycle
+  // Sync Student Lifecycle + refresh when Messages tab opens
   useEffect(() => {
-    if (!activeStudent?.id) return;
-    fetchConversations(activeStudent.id);
-    fetchChannels();
-  }, [activeStudent?.id, fetchConversations, fetchChannels, refreshTick]);
+    const sid = activeStudent?.studentId || activeStudent?.id;
+    if (!sid) return;
+    fetchConversations(sid, { silent: conversationsCountRef.current > 0 && activeBottomTab === 'Messages' });
+    fetchChannels({ silent: channelsCountRef.current > 0 && activeBottomTab === 'Messages' });
+  }, [activeStudent?.id, activeStudent?.studentId, fetchConversations, fetchChannels, refreshTick, activeBottomTab]);
 
   // Sync Active Chat selection
   useEffect(() => {
@@ -2168,6 +3490,29 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }
     }
   }, [chatSubTab, activeConversation?.roomId, activeChannel?.id, loadRoomMessages, loadChannelPosts]);
+
+  // Live polling for Messages tab (1:1 parity with Web Chat.jsx)
+  useEffect(() => {
+    if (activeBottomTab !== 'Messages' || activeAllModule) return;
+    const sid = activeStudent?.studentId || activeStudent?.id;
+    const msgTimer = setInterval(() => {
+      if (chatSubTab === 'dms' && activeConversation?.roomId) {
+        loadRoomMessages(activeConversation.roomId, { silent: true });
+      } else if (chatSubTab === 'channels' && activeChannel?.id) {
+        loadChannelPosts(activeChannel.id, { silent: true });
+      }
+    }, 3000);
+    const listTimer = sid
+      ? setInterval(() => {
+          fetchConversations(sid, { silent: true });
+          fetchChannels({ silent: true });
+        }, 6000)
+      : null;
+    return () => {
+      clearInterval(msgTimer);
+      if (listTimer) clearInterval(listTimer);
+    };
+  }, [activeBottomTab, activeAllModule, chatSubTab, activeConversation?.roomId, activeChannel?.id, activeStudent?.id, activeStudent?.studentId, loadRoomMessages, loadChannelPosts, fetchConversations, fetchChannels]);
 
   // Hook 12: Fetch Calendar Events (connected to backend)
   useEffect(() => {
@@ -2209,97 +3554,174 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return { total, present, absent, late, percentage };
   }, [attendanceCumulativeStat, attendanceRecords]);
 
-  // Hook 11: Fetch Digital Resources (connected to backend)
-  useEffect(() => {
-    apiFetch('/api/v1/academic-resources')
-      .then((res: any) => {
-        const list = res?.data || (Array.isArray(res) ? res : []);
-        list.sort((a: any, b: any) => (b.createdAt || b.date > a.createdAt || a.date ? 1 : -1));
-        setStudentResources(list);
-      })
-      .catch((err: any) => console.warn('StudentPortal resources fetch err:', err));
-  }, [schoolId, refreshTick]);
-
-  // Hook 13: Fetch Timetables (connected to backend)
-  useEffect(() => {
-    let unsub = () => { };
-    apiFetch('/api/v1/timetables')
-      .then((res: any) => {
-        const rows = res?.data || (Array.isArray(res) ? res : []);
-        const map: Record<string, any> = {};
-        rows.forEach((d: any) => {
-          map[d.id] = d.schedule || d;
-          if (d.classId) map[d.classId] = d.schedule || d;
-          if (d.className) map[d.className] = d.schedule || d;
-        });
-        setDynamicTimetables(prev => ({ ...prev, ...map }));
-      })
-      .catch((err: any) => console.warn('StudentPortal timetables fetch err:', err));
-
-    const cid = activeStudent?.classId || activeStudent?.class?.id;
-    if (cid) {
-      apiFetch(`/api/v1/timetables/classes/${cid}`)
-        .then((res: any) => {
-          if (res?.data?.schedule) {
-            setDynamicTimetables(prev => ({
-              ...prev,
-              [cid]: res.data.schedule
-            }));
-          }
-        })
-        .catch(() => { });
+  // Hook 11: Fetch Digital Resources (1:1 Web ParentResources.jsx via /student/:studentId)
+  const fetchStudentResourcesList = useCallback(async (targetId: string) => {
+    if (!targetId) {
+      setStudentResources([]);
+      setStudentResourcesLoading(false);
+      setStudentResourcesError(null);
+      return;
     }
+    setStudentResourcesLoading(true);
+    setStudentResourcesError(null);
+    try {
+      let all: any[] = [];
+      let page = 1;
+      let totalPages = 1;
+      do {
+        const res: any = await apiFetch(
+          `/api/v1/academic-resources/student/${encodeURIComponent(String(targetId))}?page=${page}&limit=100`
+        );
+        const rows = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
+        all = all.concat(rows);
+        totalPages = Number(res?.pagination?.totalPages || 1);
+        page += 1;
+      } while (page <= totalPages && page <= 20);
+      all.sort((a: any, b: any) => {
+        const ta = new Date(a?.createdAt || a?.date || 0).getTime() || 0;
+        const tb = new Date(b?.createdAt || b?.date || 0).getTime() || 0;
+        return tb - ta;
+      });
+      setStudentResources(all);
+    } catch (err: any) {
+      console.warn('StudentPortal resources fetch err:', err);
+      setStudentResourcesError(err?.message || 'Failed to load resources.');
+      setStudentResources([]);
+    } finally {
+      setStudentResourcesLoading(false);
+    }
+  }, []);
 
-    return () => unsub();
-  }, [schoolId, activeStudent?.classId, activeStudent?.class?.id, refreshTick]);
+  useEffect(() => {
+    if (!reportStudentId) {
+      setStudentResources([]);
+      setStudentResourcesLoading(false);
+      setStudentResourcesError(null);
+      return;
+    }
+    fetchStudentResourcesList(String(reportStudentId));
+  }, [reportStudentId, schoolId, refreshTick, activeAllModule, fetchStudentResourcesList]);
+
+  // Hook 13: Fetch Timetables & School Period Template (1:1 Web ParentTimetable.jsx with sectionId)
+  useEffect(() => {
+    let cancelled = false;
+    const cid = activeStudent?.classId || activeStudent?.class?.id || '';
+    const secId = activeStudent?.sectionId || activeStudent?.section?.id || '';
+    const ttKey = cid ? (secId ? `${cid}__${secId}` : String(cid)) : '';
+
+    const loadTimetable = async () => {
+      if (cid) setTimetableLoading(true);
+      try {
+        const classUrl = cid
+          ? `/api/v1/timetables/classes/${encodeURIComponent(String(cid))}${secId ? `?sectionId=${encodeURIComponent(String(secId))}` : ''}`
+          : null;
+        const [ttRes, tplRes]: any[] = await Promise.all([
+          classUrl ? apiFetch(classUrl).catch(() => null) : Promise.resolve(null),
+          apiFetch('/api/v1/timetables/template').catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (ttRes?.data?.schedule && ttKey) {
+          setDynamicTimetables(prev => ({ ...prev, [ttKey]: ttRes.data.schedule }));
+          // Only read explicit template object if backend included one; never treat ttRes.data.periods as the period template.
+          const rawExplicitTpl = ttRes.data?.template?.slots || ttRes.data?.template;
+          if (rawExplicitTpl) {
+            const explicitTpl = normalizePeriodTemplate(Array.isArray(rawExplicitTpl) ? rawExplicitTpl : rawExplicitTpl?.slots);
+            if (explicitTpl.length) {
+              setTimetableTemplates(prev => ({ ...prev, [ttKey]: explicitTpl }));
+            }
+          }
+        }
+
+        const tplData = tplRes?.data?.data ?? tplRes?.data ?? tplRes;
+        const normalizedTpl = normalizePeriodTemplate(
+          Array.isArray(tplData) ? tplData : tplData?.slots || tplData?.periods || tplData?.template
+        );
+        const foundTpl = normalizedTpl.length ? normalizedTpl : findPeriodTemplate(tplData);
+        if (foundTpl.length) {
+          setTimetableTemplates(prev => ({ ...prev, __global: foundTpl }));
+        }
+      } catch (err: any) {
+        if (!cancelled) console.warn('StudentPortal timetable load err:', err);
+      } finally {
+        if (!cancelled) setTimetableLoading(false);
+      }
+    };
+
+    loadTimetable();
+    return () => { cancelled = true; };
+  }, [schoolId, activeStudent?.classId, activeStudent?.class?.id, activeStudent?.sectionId, activeStudent?.section?.id, refreshTick, activeAllModule]);
 
   // Hook 14: Fetch Student Transport (Web Source of Truth: src/pages/Parent/ParentTransport.jsx & Screenshot)
+  // keep showToast in a ref: it is a prop (new identity on re-render) and must not retrigger the fetch effect
+  const showToastRef = useRef(showToast);
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
   const fetchMyTransport = useCallback(async (isManualRefresh = false) => {
-    const targetStudentId = activeStudent?.id || activeStudent?.studentId;
+    const reqSeq = ++transportReqSeqRef.current;
+    const rawTargetId = activeStudent?.id || activeStudent?.studentId || reportStudentId;
+    const validUuidTarget = isUuidSP(rawTargetId) ? String(rawTargetId) : '';
     if (isManualRefresh) {
       setTransportRefreshing(true);
-    } else {
+    } else if (!transportHasItemsRef.current) {
       setTransportLoading(true);
     }
     setTransportError(null);
     try {
-      const endpoint = targetStudentId
-        ? `/api/v1/transport/my-transport?studentId=${targetStudentId}`
-        : `/api/v1/transport/my-transport`;
-      const res: any = await apiFetch(endpoint);
-      const rows = Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res)
-          ? res
-          : [];
+      const fetchWithTimeout = (url: string) =>
+        Promise.race([
+          apiFetch(url),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Transport request timed out. Please try again.')), 20000)),
+        ]);
+
+      let res: any;
+      if (validUuidTarget) {
+        try {
+          res = await fetchWithTimeout(`/api/v1/transport/my-transport?studentId=${encodeURIComponent(validUuidTarget)}`);
+        } catch (scopedErr: any) {
+          // If scoped studentId was rejected (e.g. parent/student mismatch or stale ID), retry unscoped self-service endpoint
+          if (scopedErr?.status === 400 || scopedErr?.status === 403 || scopedErr?.status === 404) {
+            res = await fetchWithTimeout('/api/v1/transport/my-transport');
+          } else {
+            throw scopedErr;
+          }
+        }
+      } else {
+        res = await fetchWithTimeout('/api/v1/transport/my-transport');
+      }
+
+      if (reqSeq !== transportReqSeqRef.current) return;
+      const payload = res?.data ?? res;
+      const rows = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.items)
+          ? payload.items
+          : payload && typeof payload === 'object' && Object.keys(payload).length > 0
+            ? [payload]
+            : [];
+      transportHasItemsRef.current = rows.length > 0;
       setTransportItems(rows);
       if (isManualRefresh) {
-        showToast('Transport details updated');
+        showToastRef.current?.('Transport details updated');
       }
     } catch (err: any) {
+      if (reqSeq !== transportReqSeqRef.current) return;
       console.warn('StudentPortal transport fetch err:', err);
       const msg = err?.message || 'Failed to load transport details.';
       setTransportError(msg);
-      setTransportItems([]);
+      if (!transportHasItemsRef.current) setTransportItems([]);
     } finally {
-      setTransportLoading(false);
-      setTransportRefreshing(false);
+      if (reqSeq === transportReqSeqRef.current) {
+        setTransportLoading(false);
+        setTransportRefreshing(false);
+      }
     }
-  }, [activeStudent?.id, activeStudent?.studentId, showToast]);
+  }, [activeStudent?.id, activeStudent?.studentId, reportStudentId]);
 
   useEffect(() => {
     fetchMyTransport();
   }, [fetchMyTransport, refreshTick, activeAllModule]);
-
-  // Fetch Transport Routes (connected to backend)
-  useEffect(() => {
-    apiFetch('/api/v1/transport/routes')
-      .then((res: any) => {
-        const list = res?.data || (Array.isArray(res) ? res : []);
-        setTransportRoutesList(list);
-      })
-      .catch((err: any) => console.warn('StudentPortal transportRoutes fetch err:', err));
-  }, [schoolId, refreshTick]);
 
   const feeStats = useMemo(() => {
     const live = invoicesList.filter(i => String(i.status || '').toLowerCase() !== 'cancelled');
@@ -2461,21 +3883,49 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return 0;
   };
 
-  // Shared helper to save & open generated Fee PDF files on Android
+  // Shared helper to save generated PDFs (invoice / ledger / report card) to the device Downloads folder.
+  // It only saves: no share sheet and no auto-opened viewer. The user can tap "Open" afterwards.
   const saveAndOpenPdfFile = async (fileName: string, base64: string, label: string) => {
-    if (Platform.OS === 'android' && ZunaFilePicker) {
-      if (typeof ZunaFilePicker.downloadFile === 'function') {
-        await ZunaFilePicker.downloadFile(fileName, 'application/pdf', base64);
-      } else if (typeof ZunaFilePicker.saveAndOpenFile === 'function') {
-        await ZunaFilePicker.saveAndOpenFile(fileName, 'application/pdf', base64);
-      }
-      showToast(`${label} downloaded: ${fileName}`);
-      if (typeof ZunaFilePicker.openFile === 'function') {
-        ZunaFilePicker.openFile(fileName, 'application/pdf').catch(() => { });
-      }
-    } else {
-      showToast(`${label} generated successfully`);
+    if (Platform.OS !== 'android' || !ZunaFilePicker) {
+      showToast(`Saving ${label} to the device is not supported here yet`);
+      return;
     }
+    if (Number(Platform.Version) < 29 && PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE) {
+      try {
+        const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE);
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          Alert.alert('Permission Required', 'Storage permission is required to download PDFs to your Downloads folder.');
+          return;
+        }
+      } catch {
+        Alert.alert('Permission Required', 'Could not request storage permission for Downloads.');
+        return;
+      }
+    }
+
+    if (typeof ZunaFilePicker.downloadFile !== 'function') {
+      Alert.alert(
+        'Rebuild Required',
+        'Direct PDF download to Downloads requires reinstalling the latest Android app build.'
+      );
+      return;
+    }
+
+    await ZunaFilePicker.downloadFile(fileName, 'application/pdf', base64);
+    showToast(`${label} saved to Downloads: ${fileName}`);
+    Alert.alert(`${label} Downloaded`, `Saved directly to your phone's Downloads folder as ${fileName}.`, [
+      { text: 'Done', style: 'cancel' },
+      {
+        text: 'Open PDF',
+        onPress: () => {
+          if (typeof ZunaFilePicker.openFile === 'function') {
+            Promise.resolve(ZunaFilePicker.openFile(fileName, 'application/pdf')).catch(() => {
+              showToast('Saved to Downloads folder. Open it from your Files or PDF viewer app.');
+            });
+          }
+        },
+      },
+    ]);
   };
 
   const buildActiveStudentPdfMeta = () => ({
@@ -2492,7 +3942,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       showToast('Generating invoice PDF...');
 
       const { fileName, base64 } = buildInvoicePdfString({
-        schoolName: schoolName || 'School',
+        schoolName: resolvedSchoolName || 'School',
         student: buildActiveStudentPdfMeta(),
         invoice,
       });
@@ -2518,7 +3968,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       showToast('Generating fee ledger PDF...');
 
       const { fileName, base64 } = buildLedgerPdfString({
-        schoolName: schoolName || 'School',
+        schoolName: resolvedSchoolName || 'School',
         student: buildActiveStudentPdfMeta(),
         invoices: invoicesList,
         summary: {
@@ -2538,29 +3988,73 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
+  // Report card: unified Web-parity builder shared by the details modal and the PDF download
+  const getReportCardDoc = (rc: any): ReportCardDocument => {
+    const profileMeta = {
+      name: resolvedSchoolName || 'School',
+      address: schoolMeta.address || userProfile?.school?.address || '',
+      phone: schoolMeta.phone || userProfile?.school?.phone || '',
+      email: schoolMeta.email || userProfile?.school?.email || '',
+      logoUrl: schoolMeta.logoUrl || userProfile?.school?.logoUrl || schoolBrandLogo || '',
+    };
+    return buildReportCardDocument(rc, defaultReportTemplate, profileMeta);
+  };
+
+  const handleDownloadReportCard = async (rc: any) => {
+    if (!rc || downloadingReportId) return;
+    try {
+      setDownloadingReportId(String(rc.id));
+      showToast('Generating report card PDF...');
+      const doc = getReportCardDoc(rc);
+      const base64 = buildReportCardPdfBase64(doc);
+      const safe = (v: any) => String(v || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const fileName = `${safe(rc.studentName) || 'Student'}_${safe(rc.examName) || 'ReportCard'}_report_card.pdf`;
+      await saveAndOpenPdfFile(fileName, base64, 'Report card');
+    } catch (err: any) {
+      console.error('Error downloading report card:', err);
+      showToast(err?.message || 'Failed to download report card');
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
+
   // =========================================================================
   // USER ACTIONS WITH REAL FIRESTORE PERSISTENCE
   // =========================================================================
 
   // Action: Pick Supporting Document for Leave
   const handlePickLeaveDoc = async () => {
-    if (Platform.OS === 'android' && ZunaFilePicker) {
+    if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.pickFile === 'function') {
       try {
         const res = await ZunaFilePicker.pickFile({ type: 'all' });
         if (res && res.name) {
-          setLeaveSelectedFile({ name: res.name, size: res.size || '1.2 MB' });
-          Alert.alert('File Attached', `Selected: ${res.name}`);
+          const sizeNum = Number(res.size);
+          const sizeLabel = res.size && !Number.isNaN(sizeNum) && sizeNum > 0
+            ? (sizeNum >= 1048576 ? `${(sizeNum / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeNum / 1024))} KB`)
+            : String(res.size || '');
+          setLeaveSelectedFile({
+            name: String(res.name),
+            size: sizeLabel,
+            url: res.url || undefined,
+            uri: res.uri || res.path || undefined,
+            type: res.mimeType || res.type || undefined,
+          } as any);
           return;
         }
       } catch (err) { }
+      return;
     }
-    // Fallback simulated document selection for preview
-    setLeaveSelectedFile({ name: 'medical_certificate.pdf', size: '245 KB' });
-    Alert.alert('File Attached', 'Selected: medical_certificate.pdf (245 KB)');
+    Alert.alert('Attachment unavailable', 'File selection is not available on this device.');
   };
 
   // Action: Apply For Leave
   const handleApplyLeaveSubmit = async () => {
+    if (isSubmittingLeave) return;
+    const sid = String(activeStudent?.studentId || activeStudent?.id || '');
+    if (!sid) {
+      Alert.alert('No Student Linked', 'Please link a student to your account first.');
+      return;
+    }
     if (!leaveForm.startDate || !leaveForm.endDate || !leaveForm.reason.trim()) {
       Alert.alert('Required Fields', 'Please select a Start Date, End Date, and provide a Reason.');
       return;
@@ -2589,49 +4083,60 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
     setIsSubmittingLeave(true);
     try {
-      if (activeStudent) {
-        const finalLeaveType =
-          leaveForm.leaveType === 'Others'
-            ? leaveForm.customType.trim() || 'Others'
-            : leaveForm.leaveType;
-
-        const docUrl = (leaveSelectedFile as any)?.url && /^https?:\/\//i.test((leaveSelectedFile as any).url)
-          ? (leaveSelectedFile as any).url
-          : (leaveSelectedFile?.name ? `https://school-trio.storage/leaves/${encodeURIComponent(leaveSelectedFile.name)}` : '');
-
-        const leaveData: any = {
-          leaveType: finalLeaveType,
-          startDate: startIso,
-          endDate: endIso,
-          reason: leaveForm.reason.trim(),
-          ...(leaveSelectedFile ? {
-            supportingDoc: {
-              name: String(leaveSelectedFile.name || 'document.pdf').slice(0, 255),
-              size: String(leaveSelectedFile.size || '245 KB').slice(0, 50),
-              url: docUrl,
-            },
-          } : {}),
-        };
-
-        // connected to backend - Student leave request
-        await apiFetch(`/api/v1/students/${activeStudent.id}/leaves`, {
-          method: 'POST',
-          body: JSON.stringify(leaveData),
+      let realDocUrl = leaveSelectedFile?.url && /^https?:\/\//i.test(leaveSelectedFile.url) ? leaveSelectedFile.url : '';
+      if (!realDocUrl && leaveSelectedFile?.uri) {
+        const uploaded = await uploadFile({
+          uri: leaveSelectedFile.uri,
+          name: leaveSelectedFile.name || 'supporting-document',
+          type: (leaveSelectedFile as any).type,
         });
-        Alert.alert('Success', 'Leave request submitted successfully!');
-        setShowApplyLeaveModal(false);
-        setLeaveSelectedFile(null);
-        setLeaveForm({
-          leaveType: 'Sick Leave',
-          customType: '',
-          startDate: '',
-          endDate: '',
-          reason: '',
-        });
+        realDocUrl = uploaded?.url || '';
       }
+
+      const finalLeaveType =
+        leaveForm.leaveType === 'Others'
+          ? leaveForm.customType.trim() || 'Others'
+          : leaveForm.leaveType;
+
+      const leaveData: any = {
+        leaveType: finalLeaveType,
+        startDate: startIso,
+        endDate: endIso,
+        reason: leaveForm.reason.trim(),
+        ...(realDocUrl && leaveSelectedFile ? {
+          supportingDoc: {
+            name: String(leaveSelectedFile.name || 'document').slice(0, 255),
+            size: String(leaveSelectedFile.size || '').slice(0, 50),
+            url: realDocUrl,
+          },
+        } : {}),
+      };
+
+      // connected to backend - Student leave request
+      const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/leaves`, {
+        method: 'POST',
+        body: JSON.stringify(leaveData),
+      });
+      const created = res?.data || res;
+      if (created?.id) {
+        setLeavesList(prev => (prev.some(p => p.id === created.id) ? prev : [created, ...prev]));
+      }
+      setShowApplyLeaveModal(false);
+      setLeaveSelectedFile(null);
+      setLeaveForm({
+        leaveType: 'Sick Leave',
+        customType: '',
+        startDate: '',
+        endDate: '',
+        reason: '',
+      });
+      fetchLeaves().catch(() => { });
+      Alert.alert('Success', 'Leave request submitted successfully!');
     } catch (e: any) {
-      const msg = e?.details?.[0]?.message || e?.message || 'Could not save leave request.';
-      Alert.alert('Submission Error', msg);
+      const detailMsg = Array.isArray(e?.details)
+        ? e.details.map((d: any) => d?.message).filter(Boolean).join('\n')
+        : '';
+      Alert.alert('Submission Error', detailMsg || e?.message || 'Could not save leave request.');
     } finally {
       setIsSubmittingLeave(false);
     }
@@ -2643,24 +4148,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       Alert.alert('No Student Linked', 'Please link a student to your account first.');
       return;
     }
+    if (isRequestingMeal) return;
+    const todayStr = localDateStr();
+    const alreadyRequested = canteenRequests.some(
+      r =>
+        ymd(r.date || r.requestDate) === todayStr &&
+        String(r.mealType || '').toLowerCase() === mealType.toLowerCase() &&
+        String(r.status || '').toLowerCase() !== 'cancelled',
+    );
+    if (alreadyRequested) {
+      showToast(`${mealType} is already requested for today`);
+      return;
+    }
+
     setIsRequestingMeal(true);
-    const todayStr = new Date().toISOString().split('T')[0];
-    const newReq = {
-      id: 'req_' + Date.now(),
-      studentId: activeStudent.id,
-      studentName: `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || ''}`.trim(),
-      mealType,
-      date: todayStr,
-      timestamp: new Date().toISOString(),
-      status: 'Pending',
-    };
-
-    // Optimistically prepend to request history table
-    setCanteenRequests(prev => [newReq, ...prev.filter(p => !(p.date === todayStr && p.mealType === mealType))]);
-
-    // Authoritative backend request
     try {
-      await apiFetch('/api/v1/canteen/requests', {
+      const res: any = await apiFetch('/api/v1/canteen/requests', {
         method: 'POST',
         body: JSON.stringify({
           studentId: activeStudent.id,
@@ -2668,12 +4171,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           date: todayStr,
         }),
       });
-      if (showToast) showToast(`${mealType} requested for today!`);
+      showToast(`${mealType} requested for today!`);
       await fetchCanteenRequests();
+      // Only ever show what the server actually created (no fake local rows).
+      const created = res?.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : res;
+      if (created && created.id) {
+        setCanteenRequests(prev =>
+          prev.some(p => p.id === created.id)
+            ? prev
+            : [{ status: 'Pending', studentId: activeStudent.id, mealType, date: todayStr, ...created }, ...prev],
+        );
+      }
     } catch (e: any) {
       console.warn('Failed to persist meal request in backend:', e);
-      Alert.alert('Request Failed', e?.message || 'Failed to request meal.');
-      await fetchCanteenRequests();
+      const detailMsg = Array.isArray(e?.details)
+        ? e.details.map((d: any) => d?.message).filter(Boolean).join('\n')
+        : '';
+      Alert.alert('Request Failed', detailMsg || e?.message || 'Failed to request meal.');
     } finally {
       setIsRequestingMeal(false);
     }
@@ -2719,21 +4233,63 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
-  // Action: Mark Homework Completed (connected to backend)
-  const handleToggleHomeworkStatus = async (hw: any) => {
-    if (!activeStudent) return;
+  // Action: Update Homework Status via 4-state Web Dropdown ('Not Started' | 'In Progress' | 'Completed' | 'Submitted')
+  const handleUpdateHomeworkStatus = async (hw: any, newStatus: string) => {
+    const sid = String(activeStudent?.id || reportStudentId || '');
+    if (!sid || !hw?.id || updatingHwId) return;
+    const prevList = homeworkList;
+    setOpenHwDropdownId(null);
+
+    setHomeworkList(prev =>
+      prev.map(h =>
+        h.id === hw.id
+          ? {
+              ...h,
+              submission: {
+                ...(h.submission || {}),
+                status: newStatus,
+                submittedAt: newStatus === 'Submitted' ? new Date().toISOString() : h.submission?.submittedAt,
+              },
+              submissions: {
+                ...(h.submissions || {}),
+                [sid]: { ...(h.submissions?.[sid] || {}), status: newStatus },
+              },
+            }
+          : h,
+      ),
+    );
+
+    setUpdatingHwId(String(hw.id));
     try {
-      const isCompleted = hw.submissions?.[activeStudent.id]?.status === 'completed';
-      const newStatus = isCompleted ? 'pending' : 'completed';
-      // Backend enum is exactly: 'Not Started' | 'In Progress' | 'Completed' | 'Submitted'
-      const backendStatus = newStatus === 'completed' ? 'Completed' : 'Not Started';
-      await apiFetch(`/api/v1/students/${activeStudent.id}/homework/${hw.id}/status`, {
+      const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/homework/${encodeURIComponent(String(hw.id))}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status: backendStatus }),
-      }).catch(() => { });
-      showToast(newStatus === 'completed' ? 'Homework marked as completed!' : 'Homework status reset to pending.');
+        body: JSON.stringify({ status: newStatus }),
+      });
+      if (res?.data) {
+        setHomeworkList(prev =>
+          prev.map(h =>
+            h.id === hw.id
+              ? {
+                  ...h,
+                  submission: {
+                    ...(h.submission || {}),
+                    status: res.data.status || newStatus,
+                    submittedAt: res.data.submittedAt ?? h.submission?.submittedAt,
+                    grade: res.data.grade ?? h.submission?.grade,
+                    feedback: res.data.feedback ?? h.submission?.feedback,
+                    updatedAt: res.data.updatedAt,
+                  },
+                }
+              : h,
+          ),
+        );
+      }
+      showToast('Status updated!');
     } catch (e: any) {
-      Alert.alert('Update Error', 'Could not update homework status.');
+      setHomeworkList(prevList);
+      Alert.alert('Update Error', e?.message || 'Could not update homework status.');
+    } finally {
+      setUpdatingHwId(null);
     }
   };
 
@@ -2790,11 +4346,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (conv.roomId) {
       setActiveConversation(conv);
       setActiveChat(conv.rawRoom || { id: conv.roomId });
-      loadRoomMessages(conv.roomId);
     } else {
       // Auto-resolve room with this teacher
+      setLoadingMessages(true);
       try {
-        const body: any = { studentId: activeStudent?.id, teacherId: conv.teacherId };
+        const sid = activeStudent?.studentId || activeStudent?.id;
+        const body: any = { studentId: sid, ...(conv.teacherId ? { teacherId: conv.teacherId } : {}) };
         const resRoom: any = await apiFetch('/api/v1/chats/rooms/resolve', { method: 'POST', body: JSON.stringify(body) });
         const room = resRoom?.data || resRoom;
         if (room?.id) {
@@ -2807,10 +4364,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           setActiveConversation(updatedConv);
           setActiveChat(room);
           setConversations(prev => prev.map(c => c.teacherId === conv.teacherId ? updatedConv : c));
-          loadRoomMessages(room.id);
+        } else {
+          setLoadingMessages(false);
+          showToast('Could not open conversation with this teacher.');
         }
       } catch (err: any) {
-        showToast('Could not open conversation with this teacher.');
+        setLoadingMessages(false);
+        showToast(err?.message || 'Could not open conversation with this teacher.');
       }
     }
   };
@@ -3015,23 +4575,158 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setActiveActionMsgId(null);
   };
 
-  const handleDeleteMessage = (msgId: string | number) => {
-    Alert.alert(
-      'Delete Message',
-      'Are you sure you want to remove this message from view?',
-      [
-        { text: 'Cancel', style: 'cancel' },
+  const handleDeleteMessage = (msgOrId: any) => {
+    const msgObj =
+      msgOrId && typeof msgOrId === 'object'
+        ? msgOrId
+        : chatMessages.find((m: any, idx: number) => (m.id || idx) === msgOrId) || { id: msgOrId };
+    setDeleteModal({
+      isOpen: true,
+      msg: msgObj,
+      isMe: isActualParentSender(msgObj),
+    });
+  };
+
+  const handleDeleteAction = async (type: 'for_everyone' | 'for_me') => {
+    const targetMsg = deleteModal.msg;
+    const targetMsgId = targetMsg?.id;
+    const roomId = activeConversation?.roomId;
+    if (!targetMsg || deletingMessage) return;
+
+    if (!roomId || !targetMsgId || String(targetMsgId).startsWith('msg_')) {
+      setChatMessages(prev => prev.filter((m: any, idx: number) => (m.id || idx) !== targetMsgId));
+      setDeleteModal({ isOpen: false, msg: null, isMe: false });
+      setActiveActionMsgId(null);
+      showToast('Message removed');
+      return;
+    }
+
+    const scope = type === 'for_everyone' ? 'everyone' : 'me';
+    setDeletingMessage(true);
+    try {
+      const res: any = await apiFetch(
+        `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(String(targetMsgId))}?scope=${scope}`,
+        { method: 'DELETE' }
+      );
+      const data = res?.data || res;
+
+      if (scope === 'everyone') {
+        const nextMessages = chatMessages.map((m: any) =>
+          m.id === targetMsgId
+            ? {
+              ...m,
+              text: null,
+              mediaUrl: null,
+              mediaType: null,
+              deleted: true,
+              isDeletedForEveryone: true,
+              deletedAt: data?.deletedAt || new Date().toISOString(),
+            }
+            : m
+        );
+        setChatMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1];
+        if (latestMsg?.id === targetMsgId) {
+          setConversations(prev =>
+            prev.map(c => (c.roomId === roomId ? { ...c, lastMessage: 'This message was deleted' } : c))
+          );
+        }
+        showToast('Message deleted for everyone');
+      } else {
+        const nextMessages = chatMessages.filter((m: any) => m.id !== targetMsgId);
+        setChatMessages(nextMessages);
+        if (editingMessage?.id === targetMsgId) {
+          setEditingMessage(null);
+        }
+        const latestMsg = nextMessages[nextMessages.length - 1] || null;
+        setConversations(prev =>
+          prev.map(c =>
+            c.roomId === roomId
+              ? {
+                ...c,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null,
+              }
+              : c
+          )
+        );
+        showToast('Message removed from your view');
+      }
+
+      setDeleteModal({ isOpen: false, msg: null, isMe: false });
+      setActiveActionMsgId(null);
+    } catch (err: any) {
+      console.warn('Delete message error:', err);
+      Alert.alert('Delete Failed', err?.message || 'Failed to delete message.');
+    } finally {
+      setDeletingMessage(false);
+    }
+  };
+
+  const handleStartEditMessage = (msg: any) => {
+    if (!canEditParentMessage(msg)) return;
+    setEditingMessage({ id: msg.id, text: msg.text || '' });
+    setActiveActionMsgId(null);
+  };
+
+  const handleCancelEditMessage = () => {
+    if (savingEdit) return;
+    setEditingMessage(null);
+  };
+
+  const handleSaveEditMessage = async () => {
+    const roomId = activeConversation?.roomId;
+    if (!editingMessage || !roomId || savingEdit) return;
+    const trimmedText = String(editingMessage.text || '').trim();
+    if (!trimmedText) {
+      Alert.alert('Required', 'Message text cannot be empty.');
+      return;
+    }
+    const existing = chatMessages.find((m: any) => m.id === editingMessage.id);
+    if (existing && trimmedText === String(existing.text || '').trim()) {
+      setEditingMessage(null);
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const res: any = await apiFetch(
+        `/api/v1/chats/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(String(editingMessage.id))}`,
         {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            setChatMessages(prev => prev.filter((m: any, idx: number) => (m.id || idx) !== msgId));
-            setActiveActionMsgId(null);
-            showToast('Message removed from view');
-          },
-        },
-      ]
-    );
+          method: 'PATCH',
+          body: JSON.stringify({ text: trimmedText }),
+        }
+      );
+      const updated = res?.data || res;
+      const nextMessages = chatMessages.map((m: any) =>
+        m.id === editingMessage.id
+          ? {
+            ...m,
+            ...updated,
+            text: updated?.text || trimmedText,
+            editedAt: updated?.editedAt || new Date().toISOString(),
+          }
+          : m
+      );
+      setChatMessages(nextMessages);
+      const latestMsg = nextMessages[nextMessages.length - 1];
+      if (latestMsg?.id === editingMessage.id) {
+        setConversations(prev =>
+          prev.map(c => (c.roomId === roomId ? { ...c, lastMessage: updated?.text || trimmedText } : c))
+        );
+      }
+      setEditingMessage(null);
+      setActiveActionMsgId(null);
+      showToast('Message updated');
+    } catch (err: any) {
+      console.warn('Edit message error:', err);
+      Alert.alert('Edit Failed', err?.message || 'Failed to edit message.');
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const handleOpenDocument = async (url: string, fileName?: string) => {
@@ -3083,6 +4778,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const localId = `msg_${Date.now()}`;
     const optimisticMsg: any = {
       id: localId,
+      senderId: currentUserId || null,
       sender: 'Parent',
       senderRole: 'parent',
       senderName: activeStudent?.parentName || 'Parent',
@@ -3102,24 +4798,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     try {
       let roomId = activeConversation.roomId;
       if (!roomId) {
-        const body: any = { studentId: activeStudent?.id, teacherId: activeConversation.teacherId };
+        const sid = activeStudent?.studentId || activeStudent?.id;
+        const body: any = { studentId: sid, ...(activeConversation.teacherId ? { teacherId: activeConversation.teacherId } : {}) };
         const resRoom: any = await apiFetch('/api/v1/chats/rooms/resolve', { method: 'POST', body: JSON.stringify(body) });
-        roomId = (resRoom?.data || resRoom)?.id;
+        const resolved = resRoom?.data || resRoom;
+        roomId = resolved?.id;
         if (roomId) {
-          setActiveConversation((prev: any) => prev ? { ...prev, roomId } : prev);
+          setActiveConversation((prev: any) => prev ? { ...prev, id: roomId, roomId, rawRoom: resolved } : prev);
+          setConversations(prev => prev.map(c => (c.teacherId && c.teacherId === activeConversation.teacherId) ? { ...c, id: roomId, roomId, rawRoom: resolved } : c));
         }
       }
 
       if (!roomId) throw new Error('Chat room could not be resolved.');
 
+      let finalMediaUrl = mediaUrl || null;
+      if (finalMediaUrl && !/^https?:\/\//i.test(finalMediaUrl) && !/^data:/i.test(finalMediaUrl)) {
+        const uploaded = await uploadFile({
+          uri: localMediaUri || finalMediaUrl,
+          name: mediaName || (mediaType === 'audio' ? `voice_${Date.now()}.m4a` : `attachment_${Date.now()}`),
+        });
+        finalMediaUrl = uploaded?.url || finalMediaUrl;
+      }
+
       const payload: any = {
         text: text || null,
-        mediaUrl: mediaUrl || null,
+        mediaUrl: finalMediaUrl,
         mediaType: mediaType || null,
       };
-      if (currentReply) {
-        payload.replyTo = currentReply;
-      }
 
       const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages`, {
         method: 'POST',
@@ -3144,8 +4849,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }
 
       // Update last message in conversations
-      const snippet = text || (mediaType === 'audio' ? 'Voice message' : mediaType === 'image' ? 'Photo' : 'Document');
-      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, lastMessage: snippet, lastMessageTime: now.toISOString() } : c));
+      const snippet = text || (mediaType ? `[${mediaType}]` : '[Attachment]');
+      setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, lastMessage: snippet, lastMessageTime: serverMsg?.createdAt || now.toISOString() } : c));
     } catch (e: any) {
       console.warn('Send message error:', e);
       setChatMessages(prev => prev.filter(m => m.id !== localId));
@@ -3237,13 +4942,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   <Text style={styles.teacherBadgeText}>{isParentAccount ? 'Parent' : 'Student'}</Text>
                 </View>
                 <Text style={styles.dotSeparator}>•</Text>
-                <MarqueeText
-                  speed={16}
-                  gap={28}
-                  containerStyle={{ flex: 1 }}
-                  style={[styles.headerBrandSub, isDarkMode && { color: '#94A3B8' }]}>
-                  {schoolName ? `${schoolName} • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}` : `CGS • ${isParentAccount ? 'Parent Portal' : 'Student Portal'}`}
-                </MarqueeText>
+                <Text
+                  style={[styles.headerBrandSub, isDarkMode && { color: '#94A3B8' }, { flex: 1 }]}
+                  numberOfLines={1}
+                  ellipsizeMode="tail">
+                  {resolvedSchoolName}
+                </Text>
               </View>
             </View>
           </View>
@@ -3471,86 +5175,6 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </TouchableOpacity>
           </View>
         )}
-      </View>
-
-      {/* 2. AI WORK ASSISTANT CARD (Matches Web Parent Dashboard) */}
-      <View style={[styles.aiAssistantCard, isDarkMode && styles.aiAssistantCardDark]}>
-        {/* Header row with badges and AI engine info */}
-        <View style={styles.aiAssistantTopRow}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flexShrink: 1 }}>
-            <View style={[styles.aiBadgePill, isDarkMode && styles.aiBadgePillDark]}>
-              <IconComp name="flash-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
-              <Text style={[styles.aiBadgeText, isDarkMode && styles.aiBadgeTextDark]}>AI WORK ASSISTANT</Text>
-            </View>
-            <View style={[styles.aiStaffBadgePill, isDarkMode && styles.aiStaffBadgePillDark]}>
-              <Text style={[styles.aiStaffBadgeText, isDarkMode && styles.aiStaffBadgeTextDark]}>Parent</Text>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <IconComp name="hardware-chip-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              <Text style={[styles.aiModelTagText, isDarkMode && styles.aiModelTagTextDark]}>Gemini 3.5 AI</Text>
-            </View>
-            <TouchableOpacity
-              style={[styles.aiRefreshBtn, isDarkMode && styles.aiRefreshBtnDark]}
-              onPress={() => {
-                onPullRefresh();
-                showToast('Refreshing AI insights...');
-              }}
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <IconComp name="refresh-outline" size={12} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              <Text style={[styles.aiRefreshBtnText, isDarkMode && styles.aiRefreshBtnTextDark]}>Refresh</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Greeting & Focus Title */}
-        <Text style={[styles.aiGreetingTitle, isDarkMode && styles.textWhite]}>
-          Welcome back, {parentDisplayName}
-        </Text>
-        <Text style={[styles.aiFocusSubtitle, isDarkMode && styles.textMutedDark]}>Daily Work Hub</Text>
-
-        {/* Insight Cards (2 Focus Points matching Web) */}
-        <View style={styles.aiFocusCardsRow}>
-          {/* Focus 1: Assigned modules & tools */}
-          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
-            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
-              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-            </View>
-            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
-              Access all your assigned modules and tools directly from your dashboard.
-            </Text>
-          </View>
-
-          {/* Focus 2: School updates & departmental notices */}
-          <View style={[styles.aiFocusCard, isDarkMode && styles.aiFocusCardDark]}>
-            <View style={[styles.aiFocusCheckCircle, isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)' }]}>
-              <IconComp name="checkmark" size={12} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-            </View>
-            <Text style={[styles.aiFocusCardText, isDarkMode && styles.textMutedDark]}>
-              Review recent school updates and departmental notices.
-            </Text>
-          </View>
-        </View>
-
-        {/* Suggested Next Steps */}
-        <View style={styles.aiSuggestedStepsRow}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-            <IconComp name="bulb-outline" size={14} color="#FBBF24" />
-            <Text style={[styles.aiSuggestedLabel, isDarkMode && styles.textMutedDark]}>Suggested Next Steps:</Text>
-          </View>
-          <TouchableOpacity
-            style={styles.aiActionPrimaryBtn}
-            onPress={() => {
-              setActiveAllModule('Noticeboard');
-              showToast('Viewing Noticeboard');
-            }}
-            activeOpacity={0.8}>
-            <Text style={styles.aiActionPrimaryBtnText}>View Notices →</Text>
-          </TouchableOpacity>
-        </View>
       </View>
 
       {/* 3. Dark Hero Student Banner Card (Matches Web - Image 1) */}
@@ -3840,7 +5464,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         ) : (
           <View style={{ gap: 8, marginTop: 4 }}>
             {assessmentsList.slice(0, 5).map((item, idx) => {
-              const myGrade = item.grades?.[activeStudent?.id] ?? item.marks ?? item.grade;
+              const gInfo = getStudentGradeInfo(item, activeStudent?.id);
+              const myGrade = gInfo.score;
               const maxMarks = Number(item.totalMarks || 100);
               const percentage = myGrade !== undefined ? Math.round((Number(myGrade) / maxMarks) * 100) : null;
               return (
@@ -3853,7 +5478,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       {item.date || item.subject || 'Published'}
                     </Text>
                   </View>
-                  {myGrade !== undefined && percentage !== null ? (
+                  {gInfo.absent ? (
+                    <View
+                      style={[
+                        styles.assessmentGradePill,
+                        { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.15)' : '#FEF2F2', borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.3)' : '#FECACA' },
+                      ]}>
+                      <Text style={[styles.assessmentGradePillText, { color: isDarkMode ? '#F87171' : '#DC2626' }]}>Absent</Text>
+                    </View>
+                  ) : myGrade !== undefined && percentage !== null ? (
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <View style={{ alignItems: 'flex-end' }}>
                         <Text style={[styles.assessmentMarksText, isDarkMode && styles.textWhite]}>
@@ -4124,33 +5757,103 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
-  // RENDER: TAB 3 — HOMEWORK
+  // RENDER: TAB 3 — HOMEWORK (1:1 Web HomeworkOverview.jsx Parity with Status Dropdown)
   // =========================================================================
   const renderHomework = () => {
+    const sid = String(activeStudent?.id || reportStudentId || '');
     const filtered = homeworkList.filter(hw => {
+      const subText = String(hw.subjectName || hw.subjectCode || hw.subject || '').toLowerCase();
       const matchSearch =
         !homeworkSearch ||
-        hw.title?.toLowerCase().includes(homeworkSearch.toLowerCase()) ||
-        hw.subject?.toLowerCase().includes(homeworkSearch.toLowerCase());
-      const isDone = hw.submissions?.[activeStudent?.id]?.status === 'completed';
+        String(hw.title || '').toLowerCase().includes(homeworkSearch.toLowerCase()) ||
+        subText.includes(homeworkSearch.toLowerCase());
+      const isDone = isHomeworkDone(hw, sid);
       if (homeworkFilter === 'pending') return matchSearch && !isDone;
       if (homeworkFilter === 'completed') return matchSearch && isDone;
       return matchSearch;
     });
 
+    const todayStr = new Date().toISOString().split('T')[0];
+    const fmtGbDate = (v: any): string => {
+      if (!v) return '';
+      const d = new Date(v);
+      return Number.isNaN(d.getTime()) ? String(v).slice(0, 10) : d.toLocaleDateString('en-GB');
+    };
+    const childDisplayName =
+      activeStudent?.name ||
+      (activeStudent?.firstName ? `${activeStudent.firstName} ${activeStudent.lastName || ''}`.trim() : null) ||
+      'your child';
+
+    const getStatusBadgeStyle = (st: string) => {
+      if (st === 'In Progress') {
+        return {
+          bg: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FFFBEB',
+          border: isDarkMode ? 'rgba(251, 191, 36, 0.4)' : '#FDE68A',
+          text: isDarkMode ? '#FBBF24' : '#B45309',
+        };
+      }
+      if (st === 'Completed') {
+        return {
+          bg: isDarkMode ? 'rgba(59, 130, 246, 0.18)' : '#EFF6FF',
+          border: isDarkMode ? 'rgba(96, 165, 250, 0.4)' : '#BFDBFE',
+          text: isDarkMode ? '#60A5FA' : '#1D4ED8',
+        };
+      }
+      if (st === 'Submitted') {
+        return {
+          bg: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#ECFDF5',
+          border: isDarkMode ? 'rgba(52, 211, 153, 0.4)' : '#A7F3D0',
+          text: isDarkMode ? '#4ADE80' : '#15803D',
+        };
+      }
+      return {
+        bg: isDarkMode ? '#1E293B' : '#F1F5F9',
+        border: isDarkMode ? '#334155' : '#CBD5E1',
+        text: isDarkMode ? '#E2E8F0' : '#334155',
+      };
+    };
+
     return (
       <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-        {/* Web Title Header matching Screenshot 2 */}
+        {/* Header matching Web HomeworkOverview.jsx */}
         <View style={styles.webPageHeaderBox}>
-          <Text style={styles.webPageHeaderTitle}>Homework & Assignments</Text>
-          <Text style={styles.webPageHeaderSubtitle}>
-            Track upcoming tasks and recent evaluations.
-          </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.webPageHeaderTitle}>Homework & Assignments</Text>
+              <Text style={styles.webPageHeaderSubtitle}>
+                Track upcoming tasks and evaluations for {childDisplayName}.
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setRefreshTick(n => n + 1)}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 10,
+                backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                borderWidth: 1,
+                borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+              }}>
+              <IconComp name="refresh-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Homework List or Empty State matching Screenshot 2 */}
+        {/* Homework List or Loading/Empty State */}
         <View style={{ marginTop: 4 }}>
-          {filtered.length === 0 ? (
+          {homeworkLoading && homeworkList.length === 0 ? (
+            <View style={styles.webHomeworkEmptyCard}>
+              <ActivityIndicator size="large" color="#B07FA8" />
+              <Text style={{ fontSize: 13, color: '#64748B', marginTop: 12, fontWeight: '600' }}>
+                Loading assignments...
+              </Text>
+            </View>
+          ) : filtered.length === 0 ? (
             <View style={styles.webHomeworkEmptyCard}>
               <IconComp name="checkmark-circle" size={52} color="#10B981" />
               <Text style={styles.webHomeworkEmptyTitle}>All caught up!</Text>
@@ -4160,67 +5863,234 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </View>
           ) : (
             filtered.map(hw => {
-              const isDone = hw.submissions?.[activeStudent?.id]?.status === 'completed';
+              const currentStatus = getHomeworkStatus(hw, sid);
+              const statusPalette = getStatusBadgeStyle(currentStatus);
+              const isOverdue = Boolean(
+                hw.isOverdue ||
+                (hw.dueDate && String(hw.dueDate).slice(0, 10) < todayStr && currentStatus !== 'Completed' && currentStatus !== 'Submitted')
+              );
+              const subjectLabel = hw.subjectName || hw.subjectCode || hw.subject || 'General';
+              const attachments = Array.isArray(hw.attachments) ? hw.attachments : [];
+              const isDropdownOpen = openHwDropdownId === String(hw.id);
+              const isUpdating = updatingHwId === String(hw.id);
+
               return (
                 <View key={hw.id} style={styles.homeworkCard}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <View style={{ flex: 1, paddingRight: 10 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        <View style={styles.subjectTagBox}>
-                          <Text style={styles.subjectTagText}>{hw.subject || 'General'}</Text>
-                        </View>
-                        {hw.teacherName && (
-                          <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B' }}>by {hw.teacherName}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
+                    <View
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 12,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: isOverdue
+                          ? (isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2')
+                          : (isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7'),
+                      }}>
+                      <IconComp name="document-text-outline" size={20} color={isOverdue ? '#EF4444' : '#B07FA8'} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <Text style={styles.homeworkTitleText}>{hw.title}</Text>
+                        {Number(hw.maxMarks) > 0 && (
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 8,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                              backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                            }}>
+                            <IconComp name="ribbon-outline" size={11} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                            <Text style={{ fontSize: 10, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                              {hw.maxMarks} Marks
+                            </Text>
+                          </View>
                         )}
                       </View>
-                      <Text style={styles.homeworkTitleText}>{hw.title}</Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.hwStatusPill,
-                        isDone
-                          ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7', borderWidth: isDarkMode ? 1 : 0, borderColor: 'rgba(52, 211, 153, 0.35)' }
-                          : { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7', borderWidth: isDarkMode ? 1 : 0, borderColor: 'rgba(251, 191, 36, 0.35)' },
-                      ]}>
-                      <Text style={[styles.hwStatusPillText, isDone ? { color: isDarkMode ? '#4ADE80' : '#15803D' } : { color: isDarkMode ? '#FBBF24' : '#B45309' }]}>
-                        {isDone ? '✓ Completed' : '● Pending'}
-                      </Text>
+
+                      {!!hw.description && (
+                        <Text style={[styles.homeworkDescText, { marginTop: 4 }]}>
+                          {hw.description}
+                        </Text>
+                      )}
                     </View>
                   </View>
 
-                  {!!hw.description && (
-                    <Text style={styles.homeworkDescText} numberOfLines={3}>
-                      {hw.description}
-                    </Text>
+                  {!!hw.remarks && (
+                    <View
+                      style={{
+                        marginTop: 10,
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                        backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                      }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#B07FA8', marginBottom: 2 }}>
+                        Teacher's Remarks:
+                      </Text>
+                      <Text style={{ fontSize: 12, fontStyle: 'italic', color: isDarkMode ? '#CBD5E1' : '#334155' }}>
+                        "{hw.remarks}"
+                      </Text>
+                    </View>
                   )}
 
-                  <View style={styles.homeworkMetaRow}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <IconComp name="calendar-outline" size={13} color="#94A3B8" />
-                      <Text style={styles.hwDateLabel}>Assigned: {hw.assignedDate || 'Today'}</Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <IconComp name="time-outline" size={13} color={isDarkMode ? '#F87171' : '#DC2626'} />
-                      <Text style={[styles.hwDateLabel, { color: isDarkMode ? '#F87171' : '#DC2626', fontWeight: '700' }]}>
-                        Due: {hw.dueDate || 'No date'}
+                  {(hw.submission?.grade || hw.submission?.feedback) && (
+                    <View
+                      style={{
+                        marginTop: 10,
+                        padding: 10,
+                        borderRadius: 10,
+                        backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#F0FDF4',
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? 'rgba(52, 211, 153, 0.35)' : '#BBF7D0',
+                      }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: isDarkMode ? '#4ADE80' : '#15803D', marginBottom: 2 }}>
+                        Teacher Evaluation:
                       </Text>
+                      {!!hw.submission?.grade && (
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#4ADE80' : '#15803D' }}>
+                          Grade / Marks: {hw.submission.grade}
+                        </Text>
+                      )}
+                      {!!hw.submission?.feedback && (
+                        <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#334155', marginTop: 2 }}>
+                          {hw.submission.feedback}
+                        </Text>
+                      )}
                     </View>
+                  )}
+
+                  {/* Meta badges + Attachments */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                    <View style={styles.subjectTagBox}>
+                      <Text style={styles.subjectTagText}>{subjectLabel}</Text>
+                    </View>
+                    {!!hw.className && (
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>{hw.className}</Text>
+                      </View>
+                    )}
+                    {!!hw.assignedDate && (
+                      <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                          Assigned: {fmtGbDate(hw.assignedDate)}
+                        </Text>
+                      </View>
+                    )}
+                    {attachments.map((att: any, idx: number) => (
+                      <TouchableOpacity
+                        key={idx}
+                        onPress={() => att?.url && handleOpenDocument(att.url, att.name || 'Attachment')}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#E5C9E0',
+                        }}>
+                        <IconComp name="attach-outline" size={12} color="#B07FA8" />
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8' }}>{att?.name || 'Attachment'}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
 
-                  {/* Complete / Undo Complete Action */}
-                  <TouchableOpacity
-                    style={[styles.hwActionBtn, isDone && styles.hwActionBtnUndo]}
-                    onPress={() => handleToggleHomeworkStatus(hw)}
-                    activeOpacity={0.8}>
-                    <IconComp
-                      name={isDone ? 'refresh-outline' : 'checkmark-circle-outline'}
-                      size={15}
-                      color={isDone ? (isDarkMode ? '#E2E8F0' : '#475569') : '#FFFFFF'}
-                    />
-                    <Text style={[styles.hwActionBtnText, isDone && { color: isDarkMode ? '#E2E8F0' : '#475569' }]}>
-                      {isDone ? 'Reset to Pending' : 'Mark as Completed'}
-                    </Text>
-                  </TouchableOpacity>
+                  {/* Due Date & Status Dropdown Selector (matching Web Image 2) */}
+                  <View
+                    style={{
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTopWidth: 1,
+                      borderTopColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                    }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <IconComp name="time-outline" size={15} color={isOverdue ? '#EF4444' : (isDarkMode ? '#94A3B8' : '#475569')} />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: isOverdue ? '#EF4444' : (isDarkMode ? '#CBD5E1' : '#334155') }}>
+                          Due: {hw.dueDate ? fmtGbDate(hw.dueDate) : 'No date'}
+                        </Text>
+                      </View>
+
+                      <TouchableOpacity
+                        disabled={isUpdating}
+                        activeOpacity={0.8}
+                        onPress={() => setOpenHwDropdownId(isDropdownOpen ? null : String(hw.id))}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          minWidth: 146,
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          backgroundColor: statusPalette.bg,
+                          borderWidth: 1,
+                          borderColor: statusPalette.border,
+                          opacity: isUpdating ? 0.6 : 1,
+                        }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: statusPalette.text }}>
+                          {currentStatus}
+                        </Text>
+                        {isUpdating ? (
+                          <ActivityIndicator size="small" color={statusPalette.text} />
+                        ) : (
+                          <IconComp name={isDropdownOpen ? 'chevron-up' : 'chevron-down'} size={15} color={statusPalette.text} />
+                        )}
+                      </TouchableOpacity>
+                    </View>
+
+                    {isDropdownOpen && (
+                      <View
+                        style={{
+                          marginTop: 8,
+                          borderRadius: 12,
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? '#334155' : '#CBD5E1',
+                          backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                          overflow: 'hidden',
+                        }}>
+                        {HOMEWORK_STATUS_OPTIONS.map((option, optIdx) => {
+                          const isSelected = option === currentStatus;
+                          return (
+                            <TouchableOpacity
+                              key={option}
+                              activeOpacity={0.8}
+                              onPress={() => handleUpdateHomeworkStatus(hw, option)}
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                paddingHorizontal: 14,
+                                paddingVertical: 10,
+                                backgroundColor: isSelected ? '#B07FA8' : 'transparent',
+                                borderBottomWidth: optIdx === HOMEWORK_STATUS_OPTIONS.length - 1 ? 0 : 1,
+                                borderBottomColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                              }}>
+                              <Text
+                                style={{
+                                  fontSize: 13,
+                                  fontWeight: isSelected ? '800' : '600',
+                                  color: isSelected ? '#FFFFFF' : (isDarkMode ? '#E2E8F0' : '#1E293B'),
+                                }}>
+                                {option}
+                              </Text>
+                              {isSelected && <IconComp name="checkmark" size={16} color="#FFFFFF" />}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
                 </View>
               );
             })
@@ -4555,6 +6425,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     let lastDateStr: string | null = null;
                     return chatMessages.map((msg: any, idx: number) => {
                       const isMe = msg.sender === 'Parent' || msg.senderRole === 'parent' || msg.sender === 'parent';
+                      const isDeleted = Boolean(msg.deleted || msg.isDeletedForEveryone);
+                      const isEditingThis = Boolean(editingMessage && editingMessage.id === (msg.id || idx));
+                      const canEditThis = !isDeleted && canEditParentMessage(msg);
                       const msgDate = msg.createdAt ? new Date(msg.createdAt).toDateString() : '';
                       const showSeparator = msgDate && msgDate !== lastDateStr;
                       if (showSeparator) {
@@ -4577,23 +6450,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                               isMe ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' },
                             ]}>
                             {/* Action buttons (Me) */}
-                            {isMe && activeActionMsgId === (msg.id || idx) && (
+                            {isMe && !isDeleted && activeActionMsgId === (msg.id || idx) && (
                               <View style={styles.chatMsgActionsWrapper}>
-                                <TouchableOpacity
-                                  style={styles.chatMsgActionBtn}
-                                  onPress={() => handleCopyMessage(msg.text || '')}
-                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
-                                </TouchableOpacity>
+                                {msg.text ? (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleCopyMessage(msg.text || '')}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                  </TouchableOpacity>
+                                ) : null}
                                 <TouchableOpacity
                                   style={styles.chatMsgActionBtn}
                                   onPress={() => handleReplyMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="arrow-undo-outline" size={13} color="#B07FA8" />
                                 </TouchableOpacity>
+                                {canEditThis && (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleStartEditMessage(msg)}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="create-outline" size={13} color="#B07FA8" />
+                                  </TouchableOpacity>
+                                )}
                                 <TouchableOpacity
                                   style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
-                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  onPress={() => handleDeleteMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="trash-outline" size={13} color="#EF4444" />
                                 </TouchableOpacity>
@@ -4602,100 +6485,161 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
                             <TouchableOpacity
                               activeOpacity={0.9}
-                              onPress={() => setActiveActionMsgId(prev => (prev === (msg.id || idx) ? null : (msg.id || idx)))}
+                              onPress={() => {
+                                if (!isEditingThis) {
+                                  setActiveActionMsgId(prev => (prev === (msg.id || idx) ? null : (msg.id || idx)));
+                                }
+                              }}
                               style={[
                                 styles.chatBubble,
                                 isMe ? styles.chatBubbleMe : styles.chatBubbleTeacher,
                               ]}>
-                              {/* Quoted Reply Snippet */}
-                              {msg.replyTo && (
-                                <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
-                                  <View style={[styles.chatQuotedReplyBar, isMe ? styles.chatQuotedReplyBarMe : styles.chatQuotedReplyBarTeacher]} />
-                                  <View style={{ flex: 1 }}>
-                                    <Text style={[styles.chatQuotedReplySender, isMe ? styles.chatQuotedReplySenderMe : styles.chatQuotedReplySenderTeacher]}>
-                                      {msg.replyTo.sender || 'Reply'}
-                                    </Text>
-                                    <Text style={[styles.chatQuotedReplyText, isMe ? styles.chatQuotedReplyTextMe : styles.chatQuotedReplyTextTeacher]} numberOfLines={1}>
-                                      {msg.replyTo.text}
-                                    </Text>
+                              {isDeleted ? (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, opacity: 0.78 }}>
+                                  <IconComp name="ban-outline" size={14} color={isMe ? '#FFFFFF' : '#64748B'} />
+                                  <Text style={[styles.chatBubbleText, { fontStyle: 'italic' }, isMe && { color: '#FFFFFF' }]}>
+                                    This message was deleted
+                                  </Text>
+                                </View>
+                              ) : isEditingThis ? (
+                                <View style={{ minWidth: 200, gap: 8 }}>
+                                  <RNTextInput
+                                    style={{
+                                      borderRadius: 10,
+                                      paddingHorizontal: 10,
+                                      paddingVertical: 7,
+                                      fontSize: 13,
+                                      backgroundColor: 'rgba(255,255,255,0.94)',
+                                      color: '#0F172A',
+                                      minHeight: 38,
+                                    }}
+                                    multiline
+                                    autoFocus
+                                    value={editingMessage?.text || ''}
+                                    onChangeText={txt => setEditingMessage(prev => (prev ? { ...prev, text: txt } : prev))}
+                                  />
+                                  <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                                    <TouchableOpacity
+                                      onPress={handleCancelEditMessage}
+                                      disabled={savingEdit}
+                                      style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: 'rgba(15, 23, 42, 0.22)',
+                                      }}>
+                                      <Text style={{ fontSize: 11, fontWeight: '600', color: '#FFFFFF' }}>Cancel</Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                      onPress={() => { void handleSaveEditMessage(); }}
+                                      disabled={savingEdit || !String(editingMessage?.text || '').trim()}
+                                      style={{
+                                        paddingHorizontal: 12,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: '#FFFFFF',
+                                        opacity: savingEdit || !String(editingMessage?.text || '').trim() ? 0.6 : 1,
+                                      }}>
+                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#8C5E85' }}>
+                                        {savingEdit ? 'Saving...' : 'Save'}
+                                      </Text>
+                                    </TouchableOpacity>
                                   </View>
                                 </View>
-                              )}
-
-                              {/* Media Attachment: Image */}
-                              {msg.mediaType === 'image' && msg.mediaUrl && (
-                                <TouchableOpacity
-                                  style={{ marginBottom: 6 }}
-                                  activeOpacity={0.9}
-                                  onPress={() => setPreviewMediaModal({ url: msg.mediaUrl, type: 'image', title: msg.mediaName || 'Photo' })}>
-                                  <FitMediaImage uri={msg.mediaUrl} maxWidth={214} maxHeight={250} />
-                                </TouchableOpacity>
-                              )}
-
-                              {/* Media Attachment: Audio / Voice Note */}
-                              {msg.mediaType === 'audio' && (
-                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2, width: 214, maxWidth: '100%', overflow: 'hidden' }}>
-                                  <TouchableOpacity
-                                    style={[styles.voicePlayBtn, isMe ? styles.voicePlayBtnMe : styles.voicePlayBtnTeacher]}
-                                    onPress={() => togglePlayVoice(msg.id || String(idx), msg.mediaUrl, msg.seconds || 4, msg.localUri)}
-                                    activeOpacity={0.8}>
-                                    <IconComp
-                                      name={playingAudioId === (msg.id || String(idx)) ? 'pause' : 'play'}
-                                      size={16}
-                                      color={isMe ? '#FFFFFF' : '#B07FA8'}
-                                      style={playingAudioId === (msg.id || String(idx)) ? undefined : { marginLeft: 2 }}
-                                    />
-                                  </TouchableOpacity>
-                                  <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 22 }}>
-                                      {[8, 14, 18, 12, 16, 20, 10, 15, 21, 13, 17, 11, 16, 9].map((h, i) => (
-                                        <View
-                                          key={i}
-                                          style={{
-                                            width: 3,
-                                            height: playingAudioId === (msg.id || String(idx)) ? Math.max(6, Math.round(h * (i % 2 === 0 ? 1.15 : 0.75))) : h,
-                                            borderRadius: 2,
-                                            backgroundColor: isMe
-                                              ? (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#FFFFFF' : 'rgba(255,255,255,0.72)')
-                                              : (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#B07FA8' : (isDarkMode ? '#CBD5E1' : '#B07FA8')),
-                                          }}
-                                        />
-                                      ))}
+                              ) : (
+                                <>
+                                  {/* Quoted Reply Snippet */}
+                                  {msg.replyTo && (
+                                    <View style={[styles.chatQuotedReplyBox, isMe ? styles.chatQuotedReplyBoxMe : styles.chatQuotedReplyBoxTeacher]}>
+                                      <View style={[styles.chatQuotedReplyBar, isMe ? styles.chatQuotedReplyBarMe : styles.chatQuotedReplyBarTeacher]} />
+                                      <View style={{ flex: 1 }}>
+                                        <Text style={[styles.chatQuotedReplySender, isMe ? styles.chatQuotedReplySenderMe : styles.chatQuotedReplySenderTeacher]}>
+                                          {msg.replyTo.sender || 'Reply'}
+                                        </Text>
+                                        <Text style={[styles.chatQuotedReplyText, isMe ? styles.chatQuotedReplyTextMe : styles.chatQuotedReplyTextTeacher]} numberOfLines={1}>
+                                          {msg.replyTo.text}
+                                        </Text>
+                                      </View>
                                     </View>
-                                    <Text style={{ fontSize: 10, fontWeight: '600', color: isMe ? 'rgba(255,255,255,0.88)' : (isDarkMode ? '#94A3B8' : '#64748B'), marginTop: 3 }}>
-                                      {playingAudioId === (msg.id || String(idx))
-                                        ? 'Playing...'
-                                        : (audioDurationsMap[msg.id || String(idx)] || msg.mediaDuration || 'Voice note')}
+                                  )}
+
+                                  {/* Media Attachment: Image */}
+                                  {msg.mediaType === 'image' && msg.mediaUrl && (
+                                    <TouchableOpacity
+                                      style={{ marginBottom: 6 }}
+                                      activeOpacity={0.9}
+                                      onPress={() => setPreviewMediaModal({ url: msg.mediaUrl, type: 'image', title: msg.mediaName || 'Photo' })}>
+                                      <FitMediaImage uri={msg.mediaUrl} maxWidth={214} maxHeight={250} />
+                                    </TouchableOpacity>
+                                  )}
+
+                                  {/* Media Attachment: Audio / Voice Note */}
+                                  {msg.mediaType === 'audio' && (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2, width: 214, maxWidth: '100%', overflow: 'hidden' }}>
+                                      <TouchableOpacity
+                                        style={[styles.voicePlayBtn, isMe ? styles.voicePlayBtnMe : styles.voicePlayBtnTeacher]}
+                                        onPress={() => togglePlayVoice(msg.id || String(idx), msg.mediaUrl, msg.seconds || 4, msg.localUri)}
+                                        activeOpacity={0.8}>
+                                        <IconComp
+                                          name={playingAudioId === (msg.id || String(idx)) ? 'pause' : 'play'}
+                                          size={16}
+                                          color={isMe ? '#FFFFFF' : '#B07FA8'}
+                                          style={playingAudioId === (msg.id || String(idx)) ? undefined : { marginLeft: 2 }}
+                                        />
+                                      </TouchableOpacity>
+                                      <View style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', height: 22 }}>
+                                          {[8, 14, 18, 12, 16, 20, 10, 15, 21, 13, 17, 11, 16, 9].map((h, i) => (
+                                            <View
+                                              key={i}
+                                              style={{
+                                                width: 3,
+                                                height: playingAudioId === (msg.id || String(idx)) ? Math.max(6, Math.round(h * (i % 2 === 0 ? 1.15 : 0.75))) : h,
+                                                borderRadius: 2,
+                                                backgroundColor: isMe
+                                                  ? (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#FFFFFF' : 'rgba(255,255,255,0.72)')
+                                                  : (playingAudioId === (msg.id || String(idx)) && i < 8 ? '#B07FA8' : (isDarkMode ? '#CBD5E1' : '#B07FA8')),
+                                              }}
+                                            />
+                                          ))}
+                                        </View>
+                                        <Text style={{ fontSize: 10, fontWeight: '600', color: isMe ? 'rgba(255,255,255,0.88)' : (isDarkMode ? '#94A3B8' : '#64748B'), marginTop: 3 }}>
+                                          {playingAudioId === (msg.id || String(idx))
+                                            ? 'Playing...'
+                                            : (audioDurationsMap[msg.id || String(idx)] || msg.mediaDuration || 'Voice note')}
+                                        </Text>
+                                      </View>
+                                    </View>
+                                  )}
+
+                                  {/* Media Attachment: Document */}
+                                  {msg.mediaType === 'document' && msg.mediaUrl && (
+                                    <TouchableOpacity
+                                      style={styles.chatDocAttachmentCard}
+                                      onPress={() => handleOpenDocument(msg.mediaUrl, msg.mediaName || 'Document')}>
+                                      <IconComp name="document-text-outline" size={20} color={isMe ? '#FFFFFF' : '#B07FA8'} />
+                                      <View style={{ flex: 1 }}>
+                                        <Text style={[styles.chatDocName, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
+                                          {msg.mediaName || 'Document'}
+                                        </Text>
+                                        <Text style={{ fontSize: 10, color: isMe ? 'rgba(255,255,255,0.7)' : (isDarkMode ? '#94A3B8' : '#64748B') }}>Tap to view / download</Text>
+                                      </View>
+                                    </TouchableOpacity>
+                                  )}
+
+                                  {/* Text message */}
+                                  {msg.text ? (
+                                    <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
+                                      {msg.text}
                                     </Text>
-                                  </View>
-                                </View>
+                                  ) : null}
+                                </>
                               )}
 
-                              {/* Media Attachment: Document */}
-                              {msg.mediaType === 'document' && msg.mediaUrl && (
-                                <TouchableOpacity
-                                  style={styles.chatDocAttachmentCard}
-                                  onPress={() => handleOpenDocument(msg.mediaUrl, msg.mediaName || 'Document')}>
-                                  <IconComp name="document-text-outline" size={20} color={isMe ? '#FFFFFF' : '#B07FA8'} />
-                                  <View style={{ flex: 1 }}>
-                                    <Text style={[styles.chatDocName, isMe && { color: '#FFFFFF' }]} numberOfLines={1}>
-                                      {msg.mediaName || 'Document'}
-                                    </Text>
-                                    <Text style={{ fontSize: 10, color: isMe ? 'rgba(255,255,255,0.7)' : (isDarkMode ? '#94A3B8' : '#64748B') }}>Tap to view / download</Text>
-                                  </View>
-                                </TouchableOpacity>
-                              )}
-
-                              {/* Text message */}
-                              {msg.text ? (
-                                <Text style={[styles.chatBubbleText, isMe && { color: '#FFFFFF' }]}>
-                                  {msg.text}
-                                </Text>
-                              ) : null}
-
-                              {/* Message Footer: Time + Seen Ticks */}
+                              {/* Message Footer: Edited + Time + Seen Ticks */}
                               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: isMe ? 'flex-end' : 'flex-start', marginTop: 4 }}>
                                 <Text style={[styles.chatBubbleTime, isMe ? styles.chatBubbleTimeMe : styles.chatBubbleTimeTeacher]}>
+                                  {msg.editedAt && !isDeleted ? 'edited · ' : ''}
                                   {msg.time || (msg.createdAt ? new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '')}
                                 </Text>
                                 {isMe && (
@@ -4705,14 +6649,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                             </TouchableOpacity>
 
                             {/* Action buttons (Teacher / Non-Me) */}
-                            {!isMe && activeActionMsgId === (msg.id || idx) && (
+                            {!isMe && !isDeleted && activeActionMsgId === (msg.id || idx) && (
                               <View style={styles.chatMsgActionsWrapper}>
-                                <TouchableOpacity
-                                  style={styles.chatMsgActionBtn}
-                                  onPress={() => handleCopyMessage(msg.text || '')}
-                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                  <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
-                                </TouchableOpacity>
+                                {msg.text ? (
+                                  <TouchableOpacity
+                                    style={styles.chatMsgActionBtn}
+                                    onPress={() => handleCopyMessage(msg.text || '')}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                                    <IconComp name="copy-outline" size={13} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                                  </TouchableOpacity>
+                                ) : null}
                                 <TouchableOpacity
                                   style={styles.chatMsgActionBtn}
                                   onPress={() => handleReplyMessage(msg)}
@@ -4721,7 +6667,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                   style={[styles.chatMsgActionBtn, { borderColor: isDarkMode ? '#7F1D1D' : '#FEE2E2' }]}
-                                  onPress={() => handleDeleteMessage(msg.id || idx)}
+                                  onPress={() => handleDeleteMessage(msg)}
                                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                                   <IconComp name="trash-outline" size={13} color="#EF4444" />
                                 </TouchableOpacity>
@@ -4939,7 +6885,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       <ModuleHeaderCard
         icon="apps-outline"
         title="All Modules"
-        badgeText={`${allModulesList.length} Available`}
+        badgeText={moduleSearchQuery.trim() ? `${filteredModules.length} Found` : `${allModulesList.length} Available`}
         subtitle="Browse and access all specialized student & parent services."
       />
 
@@ -6042,8 +7988,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     let totalMax = 0;
     const recentAssessments: any[] = [];
     assessmentsList.forEach((assessment: any) => {
-      const grade = assessment.grades?.[activeStudent?.id] ?? assessment.marks?.[activeStudent?.id] ?? assessment.grade;
-      if (grade !== undefined && grade !== null && grade !== '') {
+      const gInfo = getStudentGradeInfo(assessment, activeStudent?.id);
+      const grade = gInfo.score;
+      if (gInfo.absent) {
+        // Absent: show "Absent" (not 0%) and keep it out of the average
+        recentAssessments.push({ ...assessment, absent: true, score: null, totalMarks: Number(assessment.totalMarks || 100), perc: null });
+      } else if (grade !== undefined && grade !== null && grade !== '') {
         const scoreNum = Number(grade);
         const maxNum = Number(assessment.totalMarks || 100);
         totalObtained += scoreNum;
@@ -6216,17 +8166,23 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         {asm.date ? new Date(asm.date).toLocaleDateString('en-GB') : 'Term 1'}
                       </Text>
                     </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[{ fontSize: 15, fontWeight: '900', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
-                        {asm.score}{' '}
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
-                          / {asm.totalMarks}
+                    {asm.absent ? (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: isDarkMode ? '#F87171' : '#DC2626' }}>Absent</Text>
+                      </View>
+                    ) : (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={[{ fontSize: 15, fontWeight: '900', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                          {asm.score}{' '}
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
+                            / {asm.totalMarks}
+                          </Text>
                         </Text>
-                      </Text>
-                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
-                        {asm.perc}%
-                      </Text>
-                    </View>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#B07FA8', marginTop: 2 }}>
+                          {asm.perc}%
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 ))}
               </View>
@@ -6241,9 +8197,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 3 — PTM MEETINGS (Web Source of Truth: src/pages/Parent/PTM.jsx & Screenshot 2)
   // =========================================================================
   const renderPtmModule = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const upcomingMeetings = ptmList.filter((m: any) => !m.date || m.date >= todayStr);
-    const pastMeetings = ptmList.filter((m: any) => m.date && m.date < todayStr);
+    const _now = new Date();
+    const todayStr = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
+    const meetingDay = (m: any) => (m?.date ? String(m.date).split('T')[0] : '');
+    const upcomingMeetings = ptmList.filter((m: any) => !m.date || meetingDay(m) >= todayStr);
+    const pastMeetings = ptmList.filter((m: any) => m.date && meetingDay(m) < todayStr);
 
     const formatTime12hr = (time24: any): string => {
       if (!time24) return '10:00 AM';
@@ -7044,10 +9002,45 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return images;
     };
 
-    // Use the notice TYPE (global / class). The old audience-based filter showed class notices under Global too.
+    // Format class/section label matching web NoticeMeta.jsx (Dec 8 parity)
+    const formatNoticeClassSectionLabel = (notice: any): string => {
+      if (!notice?.classId && !notice?.className && !notice?.class?.name) return '';
+      const rawClass = String(notice.className || notice.class?.name || '').trim();
+      const rawSection = String(notice.sectionName || notice.section?.name || '').trim();
+      const cleanSection = rawSection.replace(/^(section|sec)\s+/i, '').trim();
+      if (rawClass && cleanSection) {
+        const cleanClassLower = rawClass.toLowerCase();
+        const secLower = cleanSection.toLowerCase();
+        if (
+          cleanClassLower.endsWith(`- ${secLower}`) ||
+          cleanClassLower.endsWith(`-${secLower}`) ||
+          cleanClassLower.endsWith(`section ${secLower}`)
+        ) {
+          return rawClass;
+        }
+        return `${rawClass} - ${cleanSection}`;
+      }
+      return rawClass || String(notice.classId || '');
+    };
+
+    // Filter notices strictly for active child's class, section & specific_parents target on both Global and Class tabs (ParentNoticeboard.jsx parity)
+    const activeStudentIds = [activeStudent?.id, activeStudent?.studentId].filter(Boolean).map(String);
+    const activeSectionId = activeStudent?.sectionId || activeStudent?.section?.id || null;
+    const isTargetedParentNoticeVisible = (n: any): boolean => {
+      if (n.audience !== 'specific_parents') return true;
+      const targets = Array.isArray(n.targetStudentIds)
+        ? n.targetStudentIds
+        : (Array.isArray(n.attachments?.targetStudentIds) ? n.attachments.targetStudentIds : []);
+      if (targets.length === 0 || activeStudentIds.length === 0) return false;
+      return targets.some((tid: any) => activeStudentIds.includes(String(tid)));
+    };
     const displayedNotices = noticesList.filter((n: any) => {
+      if (!isTargetedParentNoticeVisible(n)) return false;
       if (noticeTab === 'class') {
-        return n.type === 'class' && (!activeStudent?.classId || n.classId === activeStudent.classId);
+        if (n.type !== 'class') return false;
+        if (activeStudent?.classId && n.classId && n.classId !== activeStudent.classId) return false;
+        if (activeSectionId && n.sectionId && n.sectionId !== activeSectionId) return false;
+        return true;
       }
       return n.type !== 'class';
     });
@@ -7066,22 +9059,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </View>
 
         {/* 2 Tabs matching Screenshot 3 */}
-        <View style={styles.webNoticeTabsRow}>
-          <TouchableOpacity
-            onPress={() => setNoticeTab('global')}
-            style={[styles.webNoticeTabBtn, noticeTab === 'global' && styles.webNoticeTabBtnActive]}>
-            <Text style={[styles.webNoticeTabBtnText, noticeTab === 'global' && styles.webNoticeTabBtnTextActive]}>
-              Global Notices
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setNoticeTab('class')}
-            style={[styles.webNoticeTabBtn, noticeTab === 'class' && styles.webNoticeTabBtnActive]}>
-            <Text style={[styles.webNoticeTabBtnText, noticeTab === 'class' && styles.webNoticeTabBtnTextActive]}>
-              Class Noticeboard
-            </Text>
-          </TouchableOpacity>
-        </View>
+        {(() => {
+          const visibleGlobalCount = noticesList.filter((n: any) => isTargetedParentNoticeVisible(n) && n.type !== 'class').length;
+          const visibleClassCount = noticesList.filter((n: any) => {
+            if (!isTargetedParentNoticeVisible(n) || n.type !== 'class') return false;
+            if (activeStudent?.classId && n.classId && n.classId !== activeStudent.classId) return false;
+            if (activeSectionId && n.sectionId && n.sectionId !== activeSectionId) return false;
+            return true;
+          }).length;
+          return (
+            <View style={styles.webNoticeTabsRow}>
+              <TouchableOpacity
+                onPress={() => setNoticeTab('global')}
+                style={[styles.webNoticeTabBtn, noticeTab === 'global' && styles.webNoticeTabBtnActive]}>
+                <Text style={[styles.webNoticeTabBtnText, noticeTab === 'global' && styles.webNoticeTabBtnTextActive]}>
+                  {visibleGlobalCount > 0 ? `Global Notices (${visibleGlobalCount})` : 'Global Notices'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setNoticeTab('class')}
+                style={[styles.webNoticeTabBtn, noticeTab === 'class' && styles.webNoticeTabBtnActive]}>
+                <Text style={[styles.webNoticeTabBtnText, noticeTab === 'class' && styles.webNoticeTabBtnTextActive]}>
+                  {visibleClassCount > 0 ? `Class Noticeboard (${visibleClassCount})` : 'Class Noticeboard'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })()}
 
         {noticesError ? (
           <TouchableOpacity
@@ -7104,58 +9108,82 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </Text>
           </View>
         ) : (
-          displayedNotices.map((notice: any) => (
-            <View key={notice.id} style={styles.noticeItemCard}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
-                  {notice.title}
-                </Text>
-                {notice.priority === 'high' && (
-                  <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
-                    <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#F87171' : '#DC2626' }}>HIGH</Text>
+          displayedNotices.map((notice: any) => {
+            const classSecLabel = formatNoticeClassSectionLabel(notice);
+            return (
+              <View key={notice.id} style={styles.noticeItemCard}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1, paddingRight: 8 }}>
+                    {notice.title}
+                  </Text>
+                  {notice.priority === 'high' && (
+                    <View style={{ backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.2)' : '#FEE2E2', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#F87171' : '#DC2626' }}>HIGH</Text>
+                    </View>
+                  )}
+                </View>
+                {classSecLabel ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        paddingHorizontal: 8,
+                        paddingVertical: 3,
+                        borderRadius: 8,
+                        backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAEDF7',
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.35)' : '#E5C9E0',
+                      }}>
+                      <IconComp name="school-outline" size={12} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                        {classSecLabel}
+                      </Text>
+                    </View>
                   </View>
-                )}
+                ) : null}
+                <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
+                  {notice.content || notice.message}
+                </Text>
+
+                {/* Notice Images / Picture Attachments */}
+                {getNoticeImages(notice).map((img, imgIdx) => {
+                  const isCuban = (img.name && img.name.toLowerCase().includes('mark-cuban')) || img.url.toLowerCase().includes('mark-cuban');
+                  const targetUri = (studentNoticeImageErrors[img.url] && isCuban) ? MARK_CUBAN_SIGNATURE_DATA_URI : img.url;
+
+                  return (
+                    <TouchableOpacity
+                      key={imgIdx}
+                      style={styles.noticeImageWrapper}
+                      activeOpacity={0.9}
+                      onPress={() => setPreviewMediaModal({ url: targetUri, type: 'image', title: img.name || 'Notice Photo' })}>
+                      <Image
+                        source={{ uri: targetUri }}
+                        style={styles.noticeCardImage}
+                        resizeMode="contain"
+                        onError={() => {
+                          setStudentNoticeImageErrors(prev => ({ ...prev, [img.url]: true }));
+                        }}
+                      />
+                      {img.name ? (
+                        <View style={styles.noticeImageNameRow}>
+                          <IconComp name="image-outline" size={13} color="#64748B" />
+                          <Text style={styles.noticeImageNameText} numberOfLines={1}>{img.name}</Text>
+                        </View>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+                <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 12 }}>
+                  {notice.authorName ? `Posted by ${notice.authorName} · ` : ''}
+                  {notice.createdAt && !isNaN(new Date(notice.createdAt).getTime())
+                    ? new Date(notice.createdAt).toLocaleDateString('en-GB')
+                    : 'Recent'}
+                </Text>
               </View>
-              <Text style={{ fontSize: 13, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 8, lineHeight: 19 }}>
-                {notice.message || notice.content}
-              </Text>
-
-              {/* Notice Images / Picture Attachments */}
-              {getNoticeImages(notice).map((img, imgIdx) => {
-                const isCuban = (img.name && img.name.toLowerCase().includes('mark-cuban')) || img.url.toLowerCase().includes('mark-cuban');
-                const targetUri = (studentNoticeImageErrors[img.url] && isCuban) ? MARK_CUBAN_SIGNATURE_DATA_URI : img.url;
-
-                return (
-                  <TouchableOpacity
-                    key={imgIdx}
-                    style={styles.noticeImageWrapper}
-                    activeOpacity={0.9}
-                    onPress={() => setPreviewMediaModal({ url: targetUri, type: 'image', title: img.name || 'Notice Photo' })}>
-                    <Image
-                      source={{ uri: targetUri }}
-                      style={styles.noticeCardImage}
-                      resizeMode="contain"
-                      onError={() => {
-                        setStudentNoticeImageErrors(prev => ({ ...prev, [img.url]: true }));
-                      }}
-                    />
-                    {img.name ? (
-                      <View style={styles.noticeImageNameRow}>
-                        <IconComp name="image-outline" size={13} color="#64748B" />
-                        <Text style={styles.noticeImageNameText} numberOfLines={1}>{img.name}</Text>
-                      </View>
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-              <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 12 }}>
-                {notice.authorName ? `Posted by ${notice.authorName} · ` : ''}
-                {notice.createdAt && !isNaN(new Date(notice.createdAt).getTime())
-                  ? new Date(notice.createdAt).toLocaleDateString('en-GB')
-                  : 'Recent'}
-              </Text>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
     );
@@ -7454,9 +9482,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 6 — CANTEEN (Web Source of Truth: src/pages/Parent/Canteen.jsx & Screenshot)
   // =========================================================================
   const renderCanteenModule = () => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const requestedBreakfast = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Breakfast');
-    const requestedLunch = canteenRequests.some(r => r.date === todayStr && r.mealType === 'Lunch');
+    const todayStr = localDateStr();
+    const hasMealRequest = (meal: string) =>
+      canteenRequests.some(
+        r =>
+          ymd(r.date || r.requestDate) === todayStr &&
+          String(r.mealType || '').toLowerCase() === meal.toLowerCase() &&
+          String(r.status || '').toLowerCase() !== 'cancelled',
+      );
+    const requestedBreakfast = hasMealRequest('Breakfast');
+    const requestedLunch = hasMealRequest('Lunch');
 
     const resolvedStudentName =
       activeStudent?.name ||
@@ -7601,7 +9636,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 return (
                   <View key={req.id} style={[styles.canteenTableRow, isDarkMode && { borderBottomColor: '#334155' }]}>
                     <Text style={[styles.canteenCellDateText, isDarkMode && styles.textWhite, { flex: 1.2 }]}>
-                      {req.date}
+                      {ymd(req.date || req.requestDate)}
                     </Text>
                     <Text style={[styles.canteenCellMealText, isDarkMode && { color: '#CBD5E1' }, { flex: 1.2 }]}>
                       {req.mealType}
@@ -7646,55 +9681,173 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   // RENDER: MODULE 7 — REPORT CARD (Screenshot 3)
   // =========================================================================
-  const renderReportCardModule = () => (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-      {/* Header matching Screenshot 3 */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 }}>
-        <View style={styles.reportCardAwardIconBox}>
-          <IconComp name="ribbon-outline" size={24} color="#B07FA8" />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.webPageHeaderTitle}>Academic Report Cards</Text>
-          <Text style={styles.webPageHeaderSubtitle}>
-            View and download your child's published academic progress records
-          </Text>
-        </View>
-      </View>
+  const renderReportCardModule = () => {
+    const distinctExams = availableReportExams;
 
-      {/* Empty State Card matching Screenshot 3 */}
-      {reportCards.length === 0 ? (
-        <View style={styles.reportCardEmptyBox}>
-          <IconComp name="document-text-outline" size={56} color="#CBD5E1" />
-          <Text style={styles.reportCardEmptyTitle}>No Report Cards Published</Text>
-          <Text style={styles.reportCardEmptySub}>
-            Official term-end report cards will appear here once finalized and published by the school administration.
-          </Text>
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Header matching Screenshot 3 */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+          <View style={styles.reportCardAwardIconBox}>
+            <IconComp name="ribbon-outline" size={24} color="#B07FA8" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.webPageHeaderTitle}>Academic Report Cards</Text>
+            <Text style={styles.webPageHeaderSubtitle}>
+              View and download your child's published academic progress records
+            </Text>
+          </View>
         </View>
-      ) : (
-        <View style={{ gap: 14 }}>
-          {reportCards.map((rc: any) => (
-            <View key={rc.id} style={styles.cardContainer}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                    {rc.title || 'Term Report Card'}
+
+        {distinctExams.length > 0 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }} contentContainerStyle={{ gap: 8 }}>
+            {[{ id: '', name: 'All Published Exams' }, ...distinctExams].map((ex: any) => {
+              const active = selectedReportExamId === ex.id;
+              return (
+                <TouchableOpacity
+                  key={ex.id || 'all'}
+                  onPress={() => setSelectedReportExamId(ex.id)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 999,
+                    backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                    borderWidth: 1,
+                    borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                  }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#E2E8F0' : '#475569') }}>
+                    {ex.name}
                   </Text>
-                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-                    Academic Year {rc.academicYear || '2025-26'}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        {reportCardsError ? (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => setRefreshTick(n => n + 1)}
+            style={{
+              backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2',
+              borderWidth: 1,
+              borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA',
+              borderRadius: 12,
+              padding: 12,
+              marginBottom: 14,
+            }}>
+            <Text style={{ fontSize: 12, color: isDarkMode ? '#FCA5A5' : '#B91C1C', fontWeight: '600' }}>
+              {reportCardsError} — tap to retry
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
+        {/* Loading / Empty / Cards matching Web Parent/Grades.jsx */}
+        {reportCardsLoading && reportCards.length === 0 ? (
+          <View style={styles.reportCardEmptyBox}>
+            <ActivityIndicator size="large" color="#B07FA8" />
+            <Text style={{ fontSize: 13, color: '#64748B', marginTop: 12, fontWeight: '600' }}>
+              Loading published report cards...
+            </Text>
+          </View>
+        ) : reportCards.length === 0 ? (
+          <View style={styles.reportCardEmptyBox}>
+            <IconComp name="document-text-outline" size={56} color="#CBD5E1" />
+            <Text style={styles.reportCardEmptyTitle}>No Report Cards Published</Text>
+            <Text style={styles.reportCardEmptySub}>
+              Official term-end report cards will appear here once finalized and published by the school administration.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ gap: 14 }}>
+            {reportCards.map((rc: any) => (
+              <View key={rc.id} style={styles.cardContainer}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <View
+                    style={{
+                      backgroundColor: isDarkMode ? 'rgba(176,127,168,0.18)' : '#FAEDF7',
+                      paddingHorizontal: 11,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? 'rgba(176,127,168,0.35)' : '#E5C9E0',
+                    }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                      {rc.className || activeStudent?.gradeClass || 'Class'}
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <IconComp name="calendar-outline" size={12} color="#94A3B8" />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#94A3B8' }}>
+                      {rc.publishedAt ? new Date(rc.publishedAt).toLocaleDateString('en-GB') : 'N/A'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                  {rc.examName || rc.title || 'Term Report Card'}
+                </Text>
+                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 3, fontWeight: '600' }}>
+                  {rc.publishedBy ? `Published by: ${rc.publishedBy}` : `Academic Year ${rc.academicYear || dynamicAcademicYear}`}
+                </Text>
+
+                <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 16 }}>
+                  <Text style={{ fontSize: 28, fontWeight: '900', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                    {rc.percentage !== null && rc.percentage !== undefined ? `${rc.percentage}%` : '0%'}
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>
+                    Overall Result
                   </Text>
                 </View>
-                <View style={[styles.percentageBadge, { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }]}>
-                  <Text style={[styles.percentageBadgeText, { color: isDarkMode ? '#4ADE80' : '#15803D' }]}>
-                    {rc.percentage ? `${rc.percentage}%` : 'Published'}
-                  </Text>
+
+                <View style={{ borderTopWidth: 1, borderTopColor: isDarkMode ? '#1E293B' : '#F1F5F9', marginTop: 14, paddingTop: 14, gap: 8 }}>
+                  <TouchableOpacity
+                    onPress={() => setSelectedReportCard(rc)}
+                    activeOpacity={0.8}
+                    style={{
+                      paddingVertical: 11,
+                      borderRadius: 12,
+                      backgroundColor: '#B07FA8',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexDirection: 'row',
+                      gap: 6,
+                    }}>
+                    <IconComp name="document-text-outline" size={16} color="#FFFFFF" />
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>View Details</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    onPress={() => handleDownloadReportCard(rc)}
+                    disabled={downloadingReportId === String(rc.id)}
+                    activeOpacity={0.8}
+                    style={{
+                      paddingVertical: 10,
+                      borderRadius: 12,
+                      borderWidth: 1.5,
+                      borderColor: '#B07FA8',
+                      backgroundColor: isDarkMode ? 'rgba(176,127,168,0.12)' : '#FFFFFF',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexDirection: 'row',
+                      gap: 6,
+                      opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
+                    }}>
+                    {downloadingReportId === String(rc.id) ? (
+                      <ActivityIndicator size="small" color="#B07FA8" />
+                    ) : (
+                      <IconComp name="download-outline" size={16} color="#B07FA8" />
+                    )}
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#B07FA8' }}>Download PDF</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
-            </View>
-          ))}
-        </View>
-      )}
-    </ScrollView>
-  );
+            ))}
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
 
   // =========================================================================
   // RENDER: MODULE 8 — FEES & PAYMENTS (100% Web Parity with Fees.jsx)
@@ -8259,7 +10412,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   };
 
   // =========================================================================
-  // RENDER: MODULE 10 — TIMETABLE (Web Source of Truth: src/pages/Parent/ParentTimetable.jsx)
+  // RENDER: MODULE 10 — TIMETABLE (1:1 Web ParentTimetable.jsx Table-Wise Weekly Grid)
   // =========================================================================
   const renderTimetableModule = () => {
     const days: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday')[] = [
@@ -8270,8 +10423,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       'Friday',
       'Saturday',
     ];
+    const todayName = days[new Date().getDay() - 1] || null;
 
-    // Helper to format 24h to 12h
     const formatTimeStr = (t: string) => {
       if (!t) return '';
       if (t.includes('AM') || t.includes('PM') || t.includes('am') || t.includes('pm')) return t;
@@ -8284,51 +10437,109 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return `${h.toString().padStart(2, '0')}:${m} ${ampm}`;
     };
 
-    // Resolve timetable for activeStudent
+    const subjectOf = (p: any) =>
+      p?.subjectName || p?.subject?.name || (typeof p?.subject === 'string' ? p.subject : '') || 'Subject';
+    const teacherOf = (p: any) =>
+      p?.teacherName || p?.teacher?.name || (typeof p?.teacher === 'string' ? p.teacher : '') || '';
+
     const classId = activeStudent?.classId || activeStudent?.class?.id || '';
+    const sectionId = activeStudent?.sectionId || activeStudent?.section?.id || '';
+    const ttKey = classId ? (sectionId ? `${classId}__${sectionId}` : String(classId)) : '';
     const gradeClass = (activeStudent?.gradeClass || activeStudent?.className || '').trim().toLowerCase();
 
-    // Check direct classId match, or class name match, or any key containing grade
-    let studentClassSchedule: any = null;
-    if (classId && dynamicTimetables[classId]) {
-      studentClassSchedule = dynamicTimetables[classId];
-    } else {
-      const allKeys = Object.keys(dynamicTimetables);
-      const matchedKey = allKeys.find(k => {
-        const lower = k.toLowerCase().replace(/[\s\-_]/g, '');
-        const targetClean = gradeClass.replace(/[\s\-_]/g, '');
-        return targetClean && (lower.includes(targetClean) || targetClean.includes(lower));
-      });
-      if (matchedKey) {
-        studentClassSchedule = dynamicTimetables[matchedKey];
-      } else if (allKeys.length === 1) {
-        studentClassSchedule = dynamicTimetables[allKeys[0]];
-      }
-    }
+    const rawSchedule: any =
+      (ttKey && dynamicTimetables[ttKey]) ||
+      (classId && dynamicTimetables[String(classId)]) ||
+      null;
 
-    // Check if ANY periods exist across the whole week (Source of Truth: Web hasAnyPeriod)
-    const hasAnyPeriod = days.some(d => {
-      const slots = studentClassSchedule?.[d];
-      return Array.isArray(slots) && slots.length > 0;
+    const schedule: Record<string, any[]> = {};
+    days.forEach(d => {
+      schedule[d] = Array.isArray(rawSchedule?.[d]) ? rawSchedule[d] : [];
     });
 
-    const rawDaySlots = (studentClassSchedule && studentClassSchedule[selectedTimetableDay]) || [];
-    const currentSchedule: Array<{ period: string; time: string; subject: string; teacher: string; room: string }> = Array.isArray(rawDaySlots)
-      ? rawDaySlots.map((p: any, idx: number) => ({
-        period: p.period || p.periodName || `Period ${idx + 1}`,
-        time: p.time || ((p.startTime && p.endTime) ? `${formatTimeStr(p.startTime)} - ${formatTimeStr(p.endTime)}` : p.startTime ? formatTimeStr(p.startTime) : 'Time N/A'),
-        subject: p.subjectName || p.subject?.name || (typeof p.subject === 'string' ? p.subject : '') || 'Subject',
-        teacher: p.teacherName || p.teacher?.name || (typeof p.teacher === 'string' ? p.teacher : '') || '',
-        room: p.room || p.roomNumber || '',
-      }))
-      : [];
+    const hasAnyPeriod = days.some(d => schedule[d].length > 0);
+    const periodTemplate: any[] =
+      (ttKey && timetableTemplates[ttKey]) ||
+      timetableTemplates['__global'] ||
+      (classId && timetableTemplates[String(classId)]) ||
+      (gradeClass && timetableTemplates[gradeClass]) ||
+      [];
+
+    // Exact match to Web ParentTimetable.jsx slotIdOf(p) with leading-zero time tolerance
+    const normClock = (v: any) => String(v || '').trim().replace(/^0(?=\d:)/, '');
+    const slotIdOf = (p: any): string | null => {
+      if (p?.templateSlotId) {
+        const sid = String(p.templateSlotId);
+        if (periodTemplate.some((s: any) => String(s.id) === sid)) return sid;
+      }
+      const hit = periodTemplate.find(
+        (s: any) => !s.isBreak && normClock(s.start) === normClock(p?.startTime) && normClock(s.end) === normClock(p?.endTime)
+      );
+      return hit?.id ? String(hit.id) : null;
+    };
 
     const studentDisplayName = activeStudent?.name || activeStudent?.firstName || 'Student';
-    const childClassLabel = activeStudent?.gradeClass || activeStudent?.className || '';
+    const childClassLabel =
+      activeStudent?.gradeClass ||
+      [activeStudent?.class?.name || activeStudent?.className, activeStudent?.section?.name || activeStudent?.sectionName]
+        .filter(Boolean)
+        .join(' - ');
+
+    const PERIOD_COL_W = 130;
+    const DAY_COL_W = 136;
+    const TABLE_W = PERIOD_COL_W + days.length * DAY_COL_W;
+
+    const renderPeriodCard = (p: any) => (
+      <View
+        style={{
+          backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+          padding: 9,
+          flex: 1,
+          justifyContent: 'space-between',
+        }}>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
+          <IconComp name="book-outline" size={13} color="#B07FA8" style={{ marginTop: 2 }} />
+          <Text
+            style={{ fontSize: 12.5, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1 }}
+            numberOfLines={2}>
+            {subjectOf(p)}
+          </Text>
+        </View>
+        {Boolean(teacherOf(p)) && (
+          <View
+            style={{
+              marginTop: 6,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+              paddingHorizontal: 6,
+              paddingVertical: 3,
+              borderRadius: 7,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#F1F5F9',
+              alignSelf: 'flex-start',
+              maxWidth: '100%',
+            }}>
+            <IconComp name="person-outline" size={10} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+            <Text style={{ fontSize: 10.5, fontWeight: '600', color: isDarkMode ? '#CBD5E1' : '#475569' }} numberOfLines={1}>
+              {teacherOf(p)}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
+
+    const others = periodTemplate.length > 0
+      ? days.flatMap(day => schedule[day].filter((p: any) => !slotIdOf(p)).map((p: any) => ({ day, p })))
+      : [];
 
     return (
       <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-        {/* Header Title (Matches Web ParentTimetable.jsx) */}
+        {/* Header Title (Matches Web ParentTimetable.jsx / Image 1) */}
         <View style={styles.webPageHeaderBox}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <IconComp name="calendar-outline" size={26} color="#B07FA8" />
@@ -8339,9 +10550,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           </Text>
         </View>
 
-        {!hasAnyPeriod ? (
-          /* Empty State matching Web: rounded-3xl border border-slate-200 */
-          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 16 }]}>
+        {timetableLoading && !hasAnyPeriod ? (
+          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12, paddingVertical: 56, alignItems: 'center' }]}>
+            <ActivityIndicator size="large" color="#B07FA8" />
+            <Text style={{ fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 12 }}>Loading timetable...</Text>
+          </View>
+        ) : !hasAnyPeriod ? (
+          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12 }]}>
             <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 64, paddingHorizontal: 20 }}>
               <IconComp name="calendar-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} style={{ marginBottom: 14, opacity: 0.8 }} />
               <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>
@@ -8349,79 +10564,219 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
           </View>
-        ) : (
-          <View>
-            {/* Day Pills Selector */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 14, marginTop: 4 }}>
-              {days.map(d => {
-                const isSelected = selectedTimetableDay === d;
-                return (
-                  <TouchableOpacity
-                    key={d}
-                    style={{
-                      paddingHorizontal: 16,
-                      paddingVertical: 9,
-                      borderRadius: 20,
-                      backgroundColor: isSelected ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                      borderWidth: 1,
-                      borderColor: isSelected ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
-                    }}
-                    onPress={() => setSelectedTimetableDay(d)}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: isSelected ? '#FFFFFF' : (isDarkMode ? '#94A3B8' : '#64748B') }}>
-                      {d}
+        ) : periodTemplate.length > 0 ? (
+          /* Web Image 1 Template-Wise Table Grid */
+          <View
+            style={{
+              marginTop: 8,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+              backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+              overflow: 'hidden',
+            }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={true}>
+              <View style={{ width: TABLE_W }}>
+                {/* Header Row */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                    borderBottomWidth: 1,
+                    borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0',
+                  }}>
+                  <View style={{ width: PERIOD_COL_W, padding: 12, justifyContent: 'center' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.6 }}>
+                      PERIOD
                     </Text>
-                  </TouchableOpacity>
-                );
-              })}
+                  </View>
+                  {days.map(day => {
+                    const isToday = day === todayName;
+                    return (
+                      <View
+                        key={day}
+                        style={{
+                          width: DAY_COL_W,
+                          padding: 12,
+                          borderLeftWidth: 1,
+                          borderLeftColor: isDarkMode ? '#334155' : '#E2E8F0',
+                          backgroundColor: isToday ? (isDarkMode ? 'rgba(176,127,168,0.2)' : '#FAEDF7') : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '800',
+                            textTransform: 'uppercase',
+                            letterSpacing: 0.5,
+                            color: isToday ? (isDarkMode ? '#D8B4D2' : '#8C5E85') : (isDarkMode ? '#E2E8F0' : '#334155'),
+                          }}>
+                          {day}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {/* Template Rows (Periods + Breaks) */}
+                {periodTemplate.map((tSlot: any, sIdx: number) => {
+                  const timeStr = [tSlot.start ? formatTimeStr(tSlot.start) : '', tSlot.end ? formatTimeStr(tSlot.end) : '']
+                    .filter(Boolean)
+                    .join(' - ');
+
+                  if (tSlot.isBreak || tSlot.slotType !== 'PERIOD') {
+                    return (
+                      <View
+                        key={tSlot.id || `brk_${sIdx}`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          paddingVertical: 9,
+                          paddingHorizontal: 12,
+                          backgroundColor: isDarkMode ? 'rgba(217, 119, 6, 0.16)' : '#FFFBEB',
+                          borderBottomWidth: 1,
+                          borderBottomColor: isDarkMode ? 'rgba(245, 158, 11, 0.3)' : '#FDE68A',
+                        }}>
+                        <IconComp
+                          name={tSlot.slotType === 'LUNCH' ? 'restaurant-outline' : 'cafe-outline'}
+                          size={13}
+                          color={isDarkMode ? '#FBBF24' : '#B45309'}
+                        />
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: isDarkMode ? '#FBBF24' : '#B45309' }}>
+                          {tSlot.name}{timeStr ? ` · ${timeStr}` : ''}
+                        </Text>
+                      </View>
+                    );
+                  }
+
+                  return (
+                    <View
+                      key={tSlot.id || `slot_${sIdx}`}
+                      style={{
+                        flexDirection: 'row',
+                        borderBottomWidth: sIdx === periodTemplate.length - 1 ? 0 : 1,
+                        borderBottomColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                        backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
+                      }}>
+                      {/* Period Column */}
+                      <View
+                        style={{
+                          width: PERIOD_COL_W,
+                          padding: 11,
+                          backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                          justifyContent: 'center',
+                        }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: isDarkMode ? '#F1F5F9' : '#1E293B' }}>
+                          {tSlot.name}
+                        </Text>
+                        {Boolean(timeStr) && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                            <IconComp name="time-outline" size={11} color="#B07FA8" />
+                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B07FA8', flexShrink: 1 }}>
+                              {timeStr}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Monday..Saturday Cells */}
+                      {days.map(day => {
+                        const p = schedule[day].find((x: any) => slotIdOf(x) === tSlot.id);
+                        return (
+                          <View
+                            key={day}
+                            style={{
+                              width: DAY_COL_W,
+                              padding: 7,
+                              borderLeftWidth: 1,
+                              borderLeftColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                              minHeight: 78,
+                              justifyContent: 'center',
+                            }}>
+                            {p ? (
+                              renderPeriodCard(p)
+                            ) : (
+                              <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: '700', color: isDarkMode ? '#475569' : '#CBD5E1' }}>
+                                —
+                              </Text>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  );
+                })}
+              </View>
             </ScrollView>
 
-            {/* Period List Cards */}
-            {currentSchedule.length === 0 ? (
-              <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { paddingVertical: 40, alignItems: 'center', marginTop: 10 }]}>
-                <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#64748B' : '#94A3B8' }}>
-                  No Classes
+            {others.length > 0 && (
+              <View style={{ margin: 12, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#E2E8F0' : '#334155', marginBottom: 2 }}>
+                  Other periods
                 </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 10, marginTop: 10 }}>
-                {currentSchedule.map((p, idx) => (
+                {others.map(({ day, p }, oIdx) => (
                   <View
-                    key={idx}
+                    key={`${day}_${p.id || oIdx}`}
                     style={{
-                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                      borderRadius: 16,
-                      padding: 14,
+                      backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
                       borderWidth: 1,
                       borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 12,
+                      borderRadius: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
                     }}>
-                    <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC', borderRadius: 12, padding: 10, alignItems: 'center', minWidth: 64 }}>
-                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase' }}>{p.period}</Text>
-                      <IconComp name="time-outline" size={16} color="#B07FA8" style={{ marginTop: 4 }} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <IconComp name="book-outline" size={14} color="#B07FA8" />
-                        <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FFFFFF' : '#0F172A' }}>{p.subject}</Text>
-                      </View>
-                      {Boolean(p.teacher) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
-                          <IconComp name="person-outline" size={12} color="#64748B" />
-                          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
-                            {p.teacher}{p.room ? ` • ${p.room}` : ''}
-                          </Text>
-                        </View>
-                      )}
-                      <Text style={{ fontSize: 11, color: '#B07FA8', fontWeight: '700', marginTop: 4 }}>{p.time}</Text>
-                    </View>
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
+                      {day} · {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)} · {subjectOf(p)}{teacherOf(p) ? ` · ${teacherOf(p)}` : ''}
+                    </Text>
                   </View>
                 ))}
               </View>
             )}
           </View>
+        ) : (
+          /* No template yet: horizontally scrollable 6-day columns matching Web ParentTimetable.jsx */
+          <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginTop: 8 }} contentContainerStyle={{ gap: 12, paddingBottom: 8 }}>
+            {days.map(day => (
+              <View
+                key={day}
+                style={{
+                  width: 175,
+                  backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                  padding: 12,
+                }}>
+                <View style={{ paddingBottom: 10, marginBottom: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: day === todayName ? '#B07FA8' : (isDarkMode ? '#F8FAFC' : '#0F172A') }}>
+                    {day}
+                  </Text>
+                </View>
+                {schedule[day].length > 0 ? (
+                  <View style={{ gap: 10 }}>
+                    {schedule[day].map((p: any, idx: number) => (
+                      <View key={p.id || idx}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
+                          <IconComp name="time-outline" size={11} color="#B07FA8" />
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8' }}>
+                            {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)}
+                          </Text>
+                        </View>
+                        {renderPeriodCard(p)}
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
+                    No Classes
+                  </Text>
+                )}
+              </View>
+            ))}
+          </ScrollView>
         )}
       </ScrollView>
     );
@@ -8431,65 +10786,156 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // RENDER: MODULE 11 — RESOURCES (Real-time Sync with Teachers' Uploads)
   // =========================================================================
   const renderResourcesModule = () => {
-    const studentClassName = (activeStudent?.className || activeStudent?.gradeClass || '').toLowerCase().trim();
-
     const filteredResources = studentResources.filter((item: any) => {
-      if (studentResourceType !== 'All') {
-        const typeStr = (item.type || '').toLowerCase();
-        if (!typeStr.includes(studentResourceType.toLowerCase())) return false;
+      const normalizedType = String(item.type || item.fileType || 'document').toLowerCase();
+      if (studentResourceType !== 'All' && normalizedType !== studentResourceType.toLowerCase()) {
+        return false;
       }
-      if (studentResourceSubject !== 'All') {
-        if (item.subject !== studentResourceSubject) return false;
+      const subjectLabel = item.subjectName || item.subject || 'General';
+      if (studentResourceSubject !== 'All' && subjectLabel !== studentResourceSubject) {
+        return false;
       }
       if (studentResourceSearch.trim()) {
-        const q = studentResourceSearch.toLowerCase();
-        const matchTitle = (item.title || '').toLowerCase().includes(q);
-        const matchSubject = (item.subject || '').toLowerCase().includes(q);
-        const matchTeacher = (item.teacherName || '').toLowerCase().includes(q);
-        if (!matchTitle && !matchSubject && !matchTeacher) return false;
+        const q = studentResourceSearch.trim().toLowerCase();
+        const hit = [
+          item.title,
+          item.subjectName,
+          item.subject,
+          item.description,
+          item.uploaderName,
+          item.teacherName,
+          normalizedType,
+        ].some(v => String(v || '').toLowerCase().includes(q));
+        if (!hit) return false;
       }
       return true;
     });
 
-    const resourceTypes = ['All', 'Document', 'Video', 'Link', 'Image'];
+    const resourceTypes = [
+      { key: 'All', label: 'All Files' },
+      { key: 'Document', label: 'Documents' },
+      { key: 'Video', label: 'Videos' },
+      { key: 'Link', label: 'Links' },
+      { key: 'Image', label: 'Images' },
+    ];
+
+    const resolveResourceUrl = (raw: any): string => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:')) return s;
+      if (s.startsWith('/')) return `${BASE_URL}${s}`;
+      return `${BASE_URL}/uploads/${s}`;
+    };
+
+    const handleOpenResource = async (res: any) => {
+      const resolvedUrl = resolveResourceUrl(res.fileUrl || res.url);
+      if (!resolvedUrl) {
+        Alert.alert('Notice', 'No URL or attachment attached to this resource.');
+        return;
+      }
+      if (resolvedUrl.startsWith('data:')) {
+        try {
+          const commaIdx = resolvedUrl.indexOf(',');
+          const header = commaIdx > -1 ? resolvedUrl.slice(5, commaIdx) : '';
+          const mimeType = (header.split(';')[0] || 'application/octet-stream').trim();
+          const b64 = commaIdx > -1 ? resolvedUrl.slice(commaIdx + 1) : '';
+          const ext = mimeType.includes('pdf') ? 'pdf' : (mimeType.split('/')[1] || 'bin');
+          const safeTitle = String(res.title || 'resource').replace(/[^a-zA-Z0-9._-]/g, '_');
+          if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.downloadFile === 'function' && b64) {
+            const fname = `${safeTitle}.${ext}`;
+            await ZunaFilePicker.downloadFile(fname, mimeType, b64);
+            showToast(`Saved to Downloads: ${fname}`);
+            return;
+          }
+        } catch (err: any) {
+          Alert.alert('Download Error', err?.message || 'Could not save resource file.');
+          return;
+        }
+      }
+      Linking.openURL(resolvedUrl).catch(() => {
+        Alert.alert('Unable to open', 'Please verify the resource URL.');
+      });
+    };
+
+    const formatResourceClassLabel = (res: any): string => {
+      const cls = String(res.className || res.class || '').trim();
+      const sec = String(res.sectionName || res.section || '').trim();
+      if (!cls && !sec) return '';
+      if (!sec) return cls.toUpperCase();
+      const secText = sec.toLowerCase().startsWith('section') ? sec : `Section ${sec}`;
+      return `${cls} - ${secText}`.toUpperCase();
+    };
+
+    const formatResourceDate = (res: any): string => {
+      if (res.createdAt) {
+        const d = new Date(res.createdAt);
+        if (!Number.isNaN(d.getTime())) {
+          const dd = String(d.getDate()).padStart(2, '0');
+          const mm = String(d.getMonth() + 1).padStart(2, '0');
+          return `${dd}/${mm}/${d.getFullYear()}`;
+        }
+      }
+      return res.date || 'Recently';
+    };
 
     return (
       <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
         <ModuleHeaderCard
           icon="folder-open-outline"
-          title="Study Resources"
-          subtitle="Access syllabus, worksheets, reference links & class notes uploaded by your teachers."
+          title="Resources"
+          subtitle="Study materials, notes and links shared by your child's teachers."
           badgeText={`${filteredResources.length} Files`}
         />
 
-        {/* Search Bar */}
-        <SearchInputBox
-          wrapperStyle={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-            paddingHorizontal: 12,
-            paddingVertical: 6,
-            marginBottom: 12,
-          }}
-          placeholder="Search materials by title, subject, teacher..."
-          value={studentResourceSearch}
-          onChangeText={setStudentResourceSearch}
-          onClear={() => setStudentResourceSearch('')}
-        />
+        {/* Search + Refresh Row */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <View style={{ flex: 1 }}>
+            <SearchInputBox
+              wrapperStyle={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+              placeholder="Search resources..."
+              value={studentResourceSearch}
+              onChangeText={setStudentResourceSearch}
+              onClear={() => setStudentResourceSearch('')}
+            />
+          </View>
+          <TouchableOpacity
+            onPress={() => reportStudentId && fetchStudentResourcesList(String(reportStudentId))}
+            disabled={!reportStudentId || studentResourcesLoading}
+            style={{
+              height: 44,
+              paddingHorizontal: 12,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+              backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              opacity: !reportStudentId ? 0.5 : 1,
+            }}>
+            <IconComp name="refresh-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+          </TouchableOpacity>
+        </View>
 
         {/* Type Filter Chips */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             {resourceTypes.map(t => {
-              const active = studentResourceType === t;
+              const active = studentResourceType === t.key;
               return (
                 <TouchableOpacity
-                  key={t}
-                  onPress={() => setStudentResourceType(t)}
+                  key={t.key}
+                  onPress={() => setStudentResourceType(t.key)}
                   style={{
                     paddingHorizontal: 14,
                     paddingVertical: 7,
@@ -8499,7 +10945,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
                   }}>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#64748B') }}>
-                    {t}
+                    {t.label}
                   </Text>
                 </TouchableOpacity>
               );
@@ -8508,25 +10954,52 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </ScrollView>
 
         {/* Resources List */}
-        {filteredResources.length === 0 ? (
+        {!reportStudentId ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <IconComp name="person-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12, textAlign: 'center', paddingHorizontal: 24 }}>
+              Select a child to see the resources shared with their class.
+            </Text>
+          </View>
+        ) : studentResourcesLoading && studentResources.length === 0 ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <ActivityIndicator size="large" color="#B07FA8" />
+            <Text style={{ fontSize: 13, color: '#94A3B8', marginTop: 12 }}>Loading resources...</Text>
+          </View>
+        ) : studentResourcesError ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 40, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 20 }}>
+            <IconComp name="alert-circle-outline" size={40} color="#EF4444" />
+            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#FCA5A5' : '#DC2626', marginTop: 10, textAlign: 'center' }}>{studentResourcesError}</Text>
+            <TouchableOpacity
+              onPress={() => fetchStudentResourcesList(String(reportStudentId))}
+              style={{ marginTop: 14, backgroundColor: '#B07FA8', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredResources.length === 0 ? (
           <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
             <IconComp name="folder-open-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
-            <Text style={{ fontSize: 15, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12 }}>No Resources Found</Text>
+            <Text style={{ fontSize: 15, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12 }}>No Resources Yet</Text>
             <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center', paddingHorizontal: 24 }}>
-              Materials uploaded by teachers will appear here automatically in real time.
+              Resources teachers share with your child's class will appear here.
             </Text>
           </View>
         ) : (
           <View style={{ gap: 12 }}>
             {filteredResources.map((res: any) => {
+              const rType = String(res.type || res.fileType || 'document').toLowerCase();
               const typeIcon =
-                res.type === 'video' ? 'videocam-outline' :
-                  res.type === 'image' ? 'image-outline' :
-                    res.type === 'link' ? 'link-outline' : 'document-text-outline';
+                rType === 'video' ? 'videocam-outline' :
+                  rType === 'image' ? 'image-outline' :
+                    rType === 'link' ? 'link-outline' : 'document-text-outline';
               const typeColor =
-                res.type === 'video' ? '#EF4444' :
-                  res.type === 'image' ? '#10B981' :
-                    res.type === 'link' ? '#B07FA8' : '#B07FA8';
+                rType === 'video' ? '#EF4444' :
+                  rType === 'image' ? '#10B981' :
+                    rType === 'link' ? '#0EA5E9' : '#B07FA8';
+              const classBadge = formatResourceClassLabel(res);
+              const subjectBadge = String(res.subjectName || res.subject || 'General').toUpperCase();
+              const uploader = res.uploaderName || res.teacherName || '';
+              const hasAttachment = Boolean(res.fileUrl || res.url);
 
               return (
                 <View
@@ -8559,20 +11032,25 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.2 }}>
                         {res.title}
                       </Text>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, alignItems: 'center' }}>
-                        {!!res.subject && (
-                          <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>{res.subject}</Text>
+                      {!!uploader && (
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                          By {uploader}
+                        </Text>
+                      )}
+                      {!!res.description && (
+                        <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 6 }} numberOfLines={3}>
+                          {res.description}
+                        </Text>
+                      )}
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
+                        {!!classBadge && (
+                          <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#475569', letterSpacing: 0.3 }}>{classBadge}</Text>
                           </View>
                         )}
-                        {!!res.class && (
-                          <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 8, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>{res.class}</Text>
-                          </View>
-                        )}
-                        {!!res.size && (
-                          <Text style={{ fontSize: 11, color: '#94A3B8' }}>• {res.size}</Text>
-                        )}
+                        <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8', letterSpacing: 0.3 }}>{subjectBadge}</Text>
+                        </View>
                       </View>
                     </View>
                   </View>
@@ -8580,39 +11058,30 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   <View style={{ height: 1, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', marginVertical: 12 }} />
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <View>
-                      <Text style={{ fontSize: 11, color: '#94A3B8' }}>
-                        Shared by {res.teacherName || 'Teacher'}
-                      </Text>
-                      <Text style={{ fontSize: 10, color: isDarkMode ? '#64748B' : '#CBD5E1', marginTop: 1 }}>
-                        {res.date || res.createdAt?.split('T')[0] || 'Recently'}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={() => {
-                        if (res.url) {
-                          Linking.openURL(res.url).catch(() => {
-                            Alert.alert('Unable to open', 'Please verify the URL: ' + res.url);
-                          });
-                        } else {
-                          Alert.alert('Notice', 'No URL or attachment attached to this resource.');
-                        }
-                      }}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        backgroundColor: '#B07FA8',
-                        paddingHorizontal: 14,
-                        paddingVertical: 8,
-                        borderRadius: 10,
-                      }}
-                      activeOpacity={0.8}>
-                      <IconComp name="cloud-download-outline" size={15} color="#FFFFFF" />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
-                        {res.type === 'link' ? 'Open Link' : 'View File'}
-                      </Text>
-                    </TouchableOpacity>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: '#94A3B8' }}>
+                      {formatResourceDate(res)}
+                    </Text>
+                    {hasAttachment ? (
+                      <TouchableOpacity
+                        onPress={() => handleOpenResource(res)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          backgroundColor: '#B07FA8',
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                        }}
+                        activeOpacity={0.8}>
+                        <IconComp name={rType === 'link' ? 'open-outline' : 'cloud-download-outline'} size={15} color="#FFFFFF" />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                          {rType === 'link' ? 'Open Link' : 'Download'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <Text style={{ fontSize: 11, color: '#94A3B8' }}>No file</Text>
+                    )}
                   </View>
                 </View>
               );
@@ -9061,7 +11530,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </View>
             <View style={styles.schoolBrandDetails}>
               <Text style={[styles.headerBrandTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
-                {schoolName}
+                {resolvedSchoolName}
               </Text>
               <View style={styles.schoolSubRow}>
                 <View style={[styles.officialBadgeInline, isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' }]}>
@@ -9333,30 +11802,6 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           onClose={() => setDatePickerTarget(null)}
         />
 
-        {/* Date Picker Modal for Leave Start */}
-        <CalendarDatePickerModal
-          visible={datePickerTarget === 'leaveStart'}
-          title="Select Leave Start Date"
-          currentDateStr={leaveForm.startDate}
-          onSelectDate={dStr => {
-            setLeaveForm(prev => ({ ...prev, startDate: dStr }));
-            setDatePickerTarget(null);
-          }}
-          onClose={() => setDatePickerTarget(null)}
-        />
-
-        {/* Date Picker Modal for Leave End */}
-        <CalendarDatePickerModal
-          visible={datePickerTarget === 'leaveEnd'}
-          title="Select Leave End Date"
-          currentDateStr={leaveForm.endDate}
-          onSelectDate={dStr => {
-            setLeaveForm(prev => ({ ...prev, endDate: dStr }));
-            setDatePickerTarget(null);
-          }}
-          onClose={() => setDatePickerTarget(null)}
-        />
-
         {/* Date Picker Modal for PTM */}
         <CalendarDatePickerModal
           visible={datePickerTarget === 'ptm'}
@@ -9587,6 +12032,30 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </View>
           </KeyboardSafeView>
         </Modal>
+
+        {/* Date Picker Modal for Leave Start */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveStart'}
+          title="Select Leave Start Date"
+          currentDateStr={leaveForm.startDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, startDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
+
+        {/* Date Picker Modal for Leave End */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveEnd'}
+          title="Select Leave End Date"
+          currentDateStr={leaveForm.endDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, endDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
         {/* Leave Type Dropdown Selection Modal */}
         <Modal visible={showLeaveTypeDropdown} transparent animationType="fade" onRequestClose={() => setShowLeaveTypeDropdown(false)}>
@@ -10590,6 +13059,386 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           onClose={() => setPreviewMediaModal(null)}
           showToast={showToast}
         />
+
+        {/* Chat Message Delete Scope Modal (Web Parent/Chat.jsx Parity) */}
+        <Modal
+          visible={deleteModal.isOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+            <View
+              style={[styles.modalCardContainer, { maxWidth: 340, padding: 20, borderRadius: 22 }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 }]}
+              onStartShouldSetResponder={() => true}>
+              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 6 }}>
+                Delete Message
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginBottom: 16, lineHeight: 19 }}>
+                Are you sure you want to delete this message?
+              </Text>
+              <View style={{ gap: 10 }}>
+                {deleteModal.isMe && !(deleteModal.msg?.deleted || deleteModal.msg?.isDeletedForEveryone) && (
+                  <TouchableOpacity
+                    disabled={deletingMessage}
+                    onPress={() => { void handleDeleteAction('for_everyone'); }}
+                    style={{
+                      paddingVertical: 12,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                      backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.2)' : '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.45)' : '#FECACA',
+                      alignItems: 'center',
+                      opacity: deletingMessage ? 0.6 : 1,
+                    }}>
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FCA5A5' : '#DC2626' }}>
+                      Delete for Everyone
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
+                  disabled={deletingMessage}
+                  onPress={() => { void handleDeleteAction('for_me'); }}
+                  style={{
+                    paddingVertical: 12,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    alignItems: 'center',
+                    opacity: deletingMessage ? 0.6 : 1,
+                  }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
+                    Delete for Me
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={deletingMessage}
+                  onPress={() => setDeleteModal({ isOpen: false, msg: null, isMe: false })}
+                  style={{
+                    paddingVertical: 11,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    alignItems: 'center',
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Report Card Details Modal (1:1 Web ReportCardView.jsx / Image 4 Sheet Parity) */}
+        <Modal
+          visible={Boolean(selectedReportCard)}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedReportCard(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 520, width: '96%', maxHeight: '92%', padding: 14, borderRadius: 22 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 },
+              ]}>
+              {(() => {
+                const rc = selectedReportCard;
+                if (!rc) return null;
+                const doc = getReportCardDoc(rc);
+                const colWidths = doc.columns.map((_, i) => (i === 0 ? 128 : 68));
+                const tableWidth = colWidths.reduce((a, b) => a + b, 0);
+
+                return (
+                  <>
+                    {/* Top Action Bar matching Web Grades.jsx */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => setSelectedReportCard(null)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                        }}>
+                        <IconComp name="arrow-back-outline" size={15} color={isDarkMode ? '#F8FAFC' : '#334155'} />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#334155' }}>Back to List</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDownloadReportCard(rc)}
+                        disabled={downloadingReportId === String(rc.id)}
+                        activeOpacity={0.8}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          backgroundColor: '#0F172A',
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? '#334155' : '#0F172A',
+                          opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
+                        }}>
+                        {downloadingReportId === String(rc.id) ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <IconComp name="download-outline" size={15} color="#FFFFFF" />
+                        )}
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>
+                          {downloadingReportId === String(rc.id) ? 'Preparing...' : 'Download Report Card'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Official White Report Card Sheet matching Web Image 4 */}
+                    <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                      <View style={{ padding: 14 }}>
+                        {/* School Header */}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', paddingBottom: 10, borderBottomWidth: 3, borderBottomColor: doc.themeColor, gap: 10 }}>
+                          {doc.logoUrl ? (
+                            <Image
+                              source={{ uri: doc.logoUrl }}
+                              style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: '#F8FAFC' }}
+                              resizeMode="contain"
+                            />
+                          ) : null}
+                          <View style={{ flex: 1, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, textTransform: 'uppercase', textAlign: 'center' }}>
+                              {doc.schoolTitle}
+                            </Text>
+                            {doc.schoolAddress ? (
+                              <Text style={{ fontSize: 11, color: '#334155', marginTop: 2, textAlign: 'center' }}>
+                                {doc.schoolAddress}
+                              </Text>
+                            ) : null}
+                            {(doc.schoolPhone || doc.schoolEmail) ? (
+                              <Text style={{ fontSize: 10, color: '#334155', fontWeight: '600', marginTop: 2, textAlign: 'center' }}>
+                                {[doc.schoolPhone ? `Contact Number: ${doc.schoolPhone}` : '', doc.schoolEmail ? `Email: ${doc.schoolEmail}` : ''].filter(Boolean).join(' | ')}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+
+                        {/* Progress Report Title */}
+                        <View style={{ alignItems: 'center', paddingVertical: 14 }}>
+                          <Text
+                            style={{
+                              fontSize: 16,
+                              fontWeight: '800',
+                              color: '#0F172A',
+                              textTransform: 'uppercase',
+                              textDecorationLine: 'underline',
+                              textDecorationColor: doc.themeColor,
+                            }}>
+                            {doc.title}
+                          </Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 3 }}>
+                            {doc.subtitle}
+                          </Text>
+                        </View>
+
+                        {/* Student Info Grid Box */}
+                        <View style={{ borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', padding: 10, marginBottom: 14, gap: 6 }}>
+                          {doc.studentFields.map((f, idx) => (
+                            <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: idx === doc.studentFields.length - 1 ? 0 : 1, borderBottomColor: '#E2E8F0', paddingBottom: idx === doc.studentFields.length - 1 ? 0 : 4 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>{f.label}:</Text>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', flexShrink: 1, textAlign: 'right', paddingLeft: 8 }}>{f.value}</Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Multi-Column Report Table (Horizontal Scroll preserves all Web columns cleanly) */}
+                        <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginBottom: 14 }}>
+                          <View style={{ minWidth: '100%', width: Math.max(tableWidth, 300), borderWidth: 1, borderColor: '#94A3B8' }}>
+                            {/* Table Header */}
+                            <View style={{ flexDirection: 'row', backgroundColor: doc.themeColor, borderBottomWidth: 1, borderBottomColor: '#94A3B8' }}>
+                              {doc.columns.map((c, cIdx) => (
+                                <View
+                                  key={c.key}
+                                  style={{
+                                    width: colWidths[cIdx],
+                                    paddingVertical: 7,
+                                    paddingHorizontal: 6,
+                                    borderRightWidth: cIdx === doc.columns.length - 1 ? 0 : 1,
+                                    borderRightColor: 'rgba(255,255,255,0.35)',
+                                    justifyContent: 'center',
+                                  }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 10,
+                                      fontWeight: '800',
+                                      color: '#FFFFFF',
+                                      textTransform: 'uppercase',
+                                      textAlign: c.align === 'left' ? 'left' : 'center',
+                                    }}>
+                                    {c.label}
+                                  </Text>
+                                </View>
+                              ))}
+                            </View>
+
+                            {/* Table Rows */}
+                            {doc.rows.length === 0 ? (
+                              <View style={{ padding: 14, alignItems: 'center', backgroundColor: '#FFFFFF' }}>
+                                <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
+                                  No subject marks recorded for this examination yet.
+                                </Text>
+                              </View>
+                            ) : (
+                              doc.rows.map((row, rIdx) => {
+                                const borderBottom = rIdx === doc.rows.length - 1 ? 0 : 1;
+                                if (row.kind === 'heading') {
+                                  return (
+                                    <View key={rIdx} style={{ backgroundColor: '#F1F5F9', paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#0F172A', textAlign: 'center', textTransform: 'uppercase' }}>
+                                        {row.label}
+                                      </Text>
+                                    </View>
+                                  );
+                                }
+                                if (row.kind === 'span') {
+                                  const firstW = colWidths[0] || 128;
+                                  return (
+                                    <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <View style={{ width: firstW, paddingVertical: 6, paddingHorizontal: 6, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '600', color: '#0F172A' }}>{row.label}</Text>
+                                      </View>
+                                      <View style={{ flex: 1, paddingVertical: 6, paddingHorizontal: 8, justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F172A' }}>{row.value}</Text>
+                                      </View>
+                                    </View>
+                                  );
+                                }
+                                if (row.kind === 'summaryRow') {
+                                  const leadW = colWidths.slice(0, row.leadSpan).reduce((a, b) => a + b, 0);
+                                  return (
+                                    <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <View style={{ width: leadW, paddingVertical: 7, paddingHorizontal: 8, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'right', textTransform: 'uppercase' }}>
+                                          {row.leadLabel}
+                                        </Text>
+                                      </View>
+                                      {row.tailCells.map((cell, cIdx) => {
+                                        const cw = colWidths[row.leadSpan + cIdx] || 68;
+                                        return (
+                                          <View key={cIdx} style={{ width: cw, paddingVertical: 7, paddingHorizontal: 6, borderRightWidth: cIdx === row.tailCells.length - 1 ? 0 : 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                            <Text style={{ fontSize: 11, fontWeight: '800', color: cell.accent ? doc.themeColor : '#0F172A', textAlign: 'center' }}>
+                                              {cell.text}
+                                            </Text>
+                                          </View>
+                                        );
+                                      })}
+                                    </View>
+                                  );
+                                }
+                                return (
+                                  <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: rIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                    {row.cells.map((cell, cIdx) => (
+                                      <View
+                                        key={cIdx}
+                                        style={{
+                                          width: colWidths[cIdx] || 68,
+                                          paddingVertical: 6,
+                                          paddingHorizontal: 6,
+                                          borderRightWidth: cIdx === row.cells.length - 1 ? 0 : 1,
+                                          borderRightColor: '#94A3B8',
+                                          justifyContent: 'center',
+                                        }}>
+                                        <Text
+                                          style={{
+                                            fontSize: 11,
+                                            fontWeight: cell.isAbsent ? '900' : (cIdx === 0 ? '600' : '700'),
+                                            color: cell.isAbsent ? '#DC2626' : '#0F172A',
+                                            textAlign: cell.align,
+                                          }}>
+                                          {cell.text}
+                                        </Text>
+                                      </View>
+                                    ))}
+                                  </View>
+                                );
+                              })
+                            )}
+                          </View>
+                        </ScrollView>
+
+                        {/* Summary Strip matching Web Image 4 */}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', marginBottom: 14 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                            <View>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Total Marks:</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A', marginTop: 1 }}>
+                                {doc.totalObtained} / {doc.totalMax}
+                              </Text>
+                            </View>
+                            <View style={{ borderLeftWidth: 1, borderLeftColor: '#CBD5E1', paddingLeft: 14 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Grade:</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
+                                {doc.overallGrade || '-'}
+                              </Text>
+                            </View>
+                          </View>
+                          {doc.showPercentage ? (
+                            <View style={{ alignItems: 'flex-end' }}>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Percentage:</Text>
+                              <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
+                                {doc.percentage}%
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+
+                        {/* Remarks */}
+                        {doc.showRemarks && doc.remarks ? (
+                          <View style={{ padding: 10, borderRadius: 10, borderWidth: 1.5, borderColor: '#CBD5E1', marginBottom: 14 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155', marginBottom: 3 }}>Class Teacher's Remarks:</Text>
+                            <Text style={{ fontSize: 11, fontStyle: 'italic', color: '#475569', lineHeight: 16 }}>{doc.remarks}</Text>
+                          </View>
+                        ) : null}
+
+                        {/* Signatures */}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingTop: 18, gap: 8 }}>
+                          {doc.signatures.map((sig, i) => (
+                            <View key={i} style={{ alignItems: 'center', flex: 1 }}>
+                              <View style={{ width: '88%', height: 1.5, backgroundColor: '#0F172A', marginBottom: 5 }} />
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>
+                                {sig}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Grading Scale Footer */}
+                        {doc.gradingScaleText ? (
+                          <View style={{ borderTopWidth: 1, borderTopColor: '#CBD5E1', marginTop: 14, paddingTop: 8, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase', marginBottom: 2 }}>
+                              Grading Scale
+                            </Text>
+                            <Text style={{ fontSize: 9.5, color: '#475569', textAlign: 'center', lineHeight: 13 }}>
+                              {doc.gradingScaleText}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </ScrollView>
+                  </>
+                );
+              })()}
+            </View>
+          </View>
+        </Modal>
       </SafeAreaView>
     </StudentThemeContext.Provider>
   );

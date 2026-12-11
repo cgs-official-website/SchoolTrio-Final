@@ -176,9 +176,11 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
 }) => {
   const validUri = normalizeAvatarUri(uri);
   const [imgError, setImgError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     setImgError(false);
+    setImgLoaded(false);
   }, [validUri]);
 
   const radius = borderRadius !== undefined ? borderRadius : size / 2;
@@ -197,14 +199,7 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
         },
         containerStyle,
       ]}>
-      {validUri && !imgError ? (
-        <Image
-          source={{ uri: validUri }}
-          style={{ width: size, height: size, borderRadius: radius }}
-          resizeMode="cover"
-          onError={() => setImgError(true)}
-        />
-      ) : (
+      {(!validUri || imgError || !imgLoaded) && (
         <Text
           style={[
             {
@@ -217,6 +212,26 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
           {initials || 'U'}
         </Text>
       )}
+      {validUri && !imgError ? (
+        <Image
+          source={{ uri: validUri }}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: size,
+            height: size,
+            borderRadius: radius,
+            opacity: imgLoaded ? 1 : 0,
+          }}
+          resizeMode="cover"
+          onLoad={() => setImgLoaded(true)}
+          onError={() => {
+            setImgLoaded(false);
+            setImgError(true);
+          }}
+        />
+      ) : null}
     </View>
   );
 };

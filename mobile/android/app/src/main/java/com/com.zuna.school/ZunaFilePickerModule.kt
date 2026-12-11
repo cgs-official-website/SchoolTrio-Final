@@ -1,10 +1,18 @@
 package com.zuna.school
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
@@ -13,6 +21,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.bridge.WritableMap
 import java.io.File
 import java.io.FileOutputStream
@@ -141,6 +150,121 @@ class ZunaFilePickerModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(result)
         } catch (e: Exception) {
             promise.reject("SAVE_OPEN_ERROR", e.message, e)
+        }
+    }
+
+    // Saves the file straight into the phone's Downloads folder (no share sheet)
+    @ReactMethod
+    fun downloadFile(fileName: String, mimeType: String, base64Data: String, promise: Promise) {
+        try {
+            val cleanBase64 = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
+            val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+            val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val mime = if (mimeType.isNotBlank()) mimeType else "application/octet-stream"
+            var savedPath = ""
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = reactContext.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw Exception("Could not create file in Downloads")
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw Exception("Could not write file")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                savedPath = uri.toString()
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                var target = File(dir, safeName)
+                var n = 1
+                val base = safeName.substringBeforeLast(".", safeName)
+                val ext = if (safeName.contains(".")) "." + safeName.substringAfterLast(".") else ""
+                while (target.exists()) {
+                    target = File(dir, "$base ($n)$ext")
+                    n++
+                }
+                FileOutputStream(target).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                MediaScannerConnection.scanFile(reactContext, arrayOf(target.absolutePath), arrayOf(mime), null)
+                savedPath = target.absolutePath
+            }
+
+            UiThreadUtil.runOnUiThread {
+                Toast.makeText(reactContext, "Saved to Downloads: $safeName", Toast.LENGTH_LONG).show()
+            }
+            val result: WritableMap = Arguments.createMap().apply {
+                putBoolean("success", true)
+                putString("filePath", savedPath)
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.reject("DOWNLOAD_ERROR", e.message, e)
+        }
+    }
+
+    // Opens a file that was saved to Downloads (used by the "Open PDF" / "Open File" buttons)
+    @ReactMethod
+    fun openFile(fileName: String, mimeType: String, promise: Promise) {
+        val currentActivity = reactContext.currentActivity
+        if (currentActivity == null) {
+            promise.reject("ACTIVITY_NOT_FOUND", "Activity doesn't exist")
+            return
+        }
+        try {
+            val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            val mime = if (mimeType.isNotBlank()) mimeType else "*/*"
+            var uri: Uri? = null
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val base = safeName.substringBeforeLast(".", safeName)
+                val cursor = reactContext.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
+                    arrayOf("$base%"),
+                    "${MediaStore.Downloads.DATE_ADDED} DESC"
+                )
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, it.getLong(0))
+                    }
+                }
+            } else {
+                val f = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), safeName)
+                if (f.exists()) {
+                    uri = FileProvider.getUriForFile(reactContext, "${reactContext.packageName}.provider", f)
+                }
+            }
+
+            if (uri == null) {
+                promise.reject("FILE_NOT_FOUND", "File not found in Downloads")
+                return
+            }
+
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                currentActivity.startActivity(intent)
+                promise.resolve(true)
+            } catch (e: ActivityNotFoundException) {
+                promise.reject("NO_APP", "No app found to open this file")
+            }
+        } catch (e: Exception) {
+            promise.reject("OPEN_ERROR", e.message, e)
         }
     }
 
