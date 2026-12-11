@@ -5,6 +5,18 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export const BASE_URL = 'https://schooltrio-final-production.up.railway.app';
 
 const TOKEN_KEY = '@zuna_auth_token';
+let cachedToken: string | null | undefined = undefined;
+
+export function primeAuthToken(token: string | null) {
+  cachedToken = token;
+}
+
+async function getStoredToken(): Promise<string | null> {
+  if (cachedToken !== undefined) return cachedToken;
+  const t = await AsyncStorage.getItem(TOKEN_KEY);
+  cachedToken = t;
+  return t;
+}
 
 /** Error thrown by apiFetch. `status` = HTTP status (0 = network failure). */
 export class ApiError extends Error {
@@ -29,21 +41,48 @@ export class ApiError extends Error {
 // `sms_refresh_token` cookie that /auth/login set.
 let refreshPromise: Promise<string> | null = null;
 
+const REQUEST_TIMEOUT_MS = 20000;
+const UPLOAD_TIMEOUT_MS = 35000;
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (e: any) {
+    if (e?.name === 'AbortError') {
+      throw new ApiError('Request timed out. Please check your connection and try again.', 408);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function refreshAccessToken(): Promise<string> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       let res: Response;
       try {
-        res = await fetch(BASE_URL + '/api/v1/auth/refresh', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-        });
+        res = await fetchWithTimeout(
+          BASE_URL + '/api/v1/auth/refresh',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+          },
+          REQUEST_TIMEOUT_MS
+        );
       } catch (e: any) {
+        if (e instanceof ApiError) throw e;
         throw new ApiError('Cannot reach server (' + (e?.message || 'network error') + ')', 0);
       }
       if (!res.ok) {
         await AsyncStorage.removeItem(TOKEN_KEY).catch(() => { });
+        cachedToken = null;
         throw new ApiError('Session expired. Please log in again.', 401);
       }
       const body: any = await res.json().catch(() => ({}));
@@ -52,6 +91,7 @@ async function refreshAccessToken(): Promise<string> {
         throw new ApiError('Session expired. Please log in again.', 401);
       }
       await AsyncStorage.setItem(TOKEN_KEY, next);
+      cachedToken = next;
       return next;
     })().finally(() => {
       refreshPromise = null;
@@ -62,23 +102,28 @@ async function refreshAccessToken(): Promise<string> {
 
 async function rawRequest(path: string, options: any, token: string | null): Promise<Response> {
   try {
-    return await fetch(BASE_URL + path, {
-      credentials: 'include',
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: 'Bearer ' + token } : {}),
-        ...options.headers,
+    return await fetchWithTimeout(
+      BASE_URL + path,
+      {
+        credentials: 'include',
+        ...options,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          ...options.headers,
+        },
       },
-    });
+      REQUEST_TIMEOUT_MS
+    );
   } catch (e: any) {
+    if (e instanceof ApiError) throw e;
     // Network level failure (server unreachable / cleartext blocked / wrong URL)
     throw new ApiError('Cannot reach server at ' + BASE_URL + ' (' + (e?.message || 'network error') + ')', 0);
   }
 }
 
 export async function apiFetch(path: string, options: any = {}) {
-  let token = await AsyncStorage.getItem(TOKEN_KEY);
+  let token = await getStoredToken();
 
   let res = await rawRequest(path, options, token);
 
@@ -128,22 +173,30 @@ export function guessMimeType(name: string): string {
  * apiFetch() forces JSON headers, so multipart uploads go through this helper instead.
  */
 export async function uploadFile(file: { uri: string; name: string; type?: string }): Promise<{ url: string; name: string; size?: number; type: string }> {
-  const type = file.type || guessMimeType(file.name);
+  const type =
+    file.type && file.type !== 'application/octet-stream'
+      ? file.type
+      : guessMimeType(file.name);
   const send = async (token: string | null) => {
     const form = new FormData();
     form.append('file', { uri: file.uri, name: file.name, type } as any);
     try {
-      return await fetch(BASE_URL + '/api/v1/uploads', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) }, // no Content-Type: fetch sets the multipart boundary
-        body: form,
-      });
+      return await fetchWithTimeout(
+        BASE_URL + '/api/v1/uploads',
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) }, // no Content-Type: fetch sets the multipart boundary
+          body: form,
+        },
+        UPLOAD_TIMEOUT_MS
+      );
     } catch (e: any) {
+      if (e instanceof ApiError) throw e;
       throw new ApiError('Cannot reach server (' + (e?.message || 'network error') + ')', 0);
     }
   };
-  let token = await AsyncStorage.getItem(TOKEN_KEY);
+  let token = await getStoredToken();
   let res = await send(token);
   if (res.status === 401) {
     token = await refreshAccessToken();

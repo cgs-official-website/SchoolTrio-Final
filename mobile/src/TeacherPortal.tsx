@@ -418,7 +418,14 @@ export default function TeacherPortal({
   const [Gs, qs] = useState('');
   const [fetchedSchoolName, setFetchedSchoolName] = useState('');
   const [lpScopeSubjects, setLpScopeSubjects] = useState<any[]>([]);
+  const [lpScopeUnits, setLpScopeUnits] = useState<any[]>([]);
+  const [lpScopeLoaded, setLpScopeLoaded] = useState<boolean>(false);
+  const [lpScopeRestricted, setLpScopeRestricted] = useState<boolean>(true);
+  const [ttTemplate, setTtTemplate] = useState<any>(null);
   const [noticeViewers, setNoticeViewers] = useState<{ open: boolean; list: any[]; title: string }>({ open: false, list: [], title: '' });
+  const [payrollMeta, setPayrollMeta] = useState<{ authorizedSignature?: string | null; school?: any }>({ authorizedSignature: null, school: null });
+  const [transportStopsMap, setTransportStopsMap] = useState<Record<string, any>>({});
+  const [allSchoolClassesMap, setAllSchoolClassesMap] = useState<{ classes: Record<string, string>; sections: Record<string, string> }>({ classes: {}, sections: {} });
   const [classSubjectsMap, setClassSubjectsMap] = useState<Record<string, any[]>>({});
   const [gradeStudents, setGradeStudents] = useState<{ key: string; list: any[]; failed?: boolean } | null>(null);
   const [Ys, Qs] = useState(false);
@@ -486,6 +493,7 @@ export default function TeacherPortal({
       });
       is((cur: any) => (cur && cur.id === target.id ? resetToPending(cur) : cur));
       Qn((list: any[]) => list.map((a: any) => (a.id === target.id ? resetToPending(a) : a)));
+      setPerfSyncTick((n) => n + 1);
       showToast('All marks cleared. You can now delete this assessment if needed.');
     } catch (err: any) {
       Alert.alert('Clear Failed', err?.message || 'Failed to clear assessment marks.');
@@ -527,6 +535,7 @@ export default function TeacherPortal({
               const remaining = Yn.filter((x: any) => x.id !== a.id);
               Qn(remaining);
               is((cur: any) => (cur && cur.id === a.id ? remaining[0] || null : cur));
+              setPerfSyncTick((n) => n + 1);
               showToast('Assessment deleted');
             } catch (err: any) {
               Alert.alert('Delete Failed', err?.message || 'Failed to delete assessment.');
@@ -815,13 +824,20 @@ export default function TeacherPortal({
   const [Xc, eh] = useState(false);
   const [oh, ah] = useState(false);
   const [nh, sh] = useState(null);
+  const [resAllowedTargets, setResAllowedTargets] = useState<any[] | null>(null);
+  const [resUploadLimitMb, setResUploadLimitMb] = useState<number>(3);
+  const [hwScopeUnits, setHwScopeUnits] = useState<any[]>([]);
+  const [hwIsScoped, setHwIsScoped] = useState<boolean>(false);
+  const [perfSyncTick, setPerfSyncTick] = useState<number>(0);
   const [hh, uh] = useState({
     title: '',
     type: 'document',
     class: '',
     classId: '',
+    sectionId: '',
     subject: '',
     subjectId: '',
+    audience: 'teachers_students',
     url: '',
     description: '',
   });
@@ -1165,7 +1181,7 @@ export default function TeacherPortal({
                   : t.includes('ptm')
                     ? (U('All Modules'), K('PTM Scheduler'))
                     : t.includes('salary') || t.includes('payroll')
-                      ? (U('All Modules'), K('Payroll'))
+                      ? (U('All Modules'), K('My Salary'))
                       : ml(true);
       },
     });
@@ -1303,7 +1319,7 @@ export default function TeacherPortal({
     },
     {
       id: 'sm9',
-      name: 'Payroll',
+      name: 'My Salary',
       icon: 'cash-outline',
       color: '#059669',
       badge: 'Payslip',
@@ -1540,120 +1556,177 @@ export default function TeacherPortal({
   var Em = (function () {
     var e = async () => {
       try {
+        var [
+          staffRes,
+          myClsRes,
+          allClsRes,
+          subRes,
+          ttRes,
+          tplResSettled,
+          noticesRes,
+          calRes,
+          hwRes,
+          lpRes,
+          myLeavesRes,
+          classLeavesRes,
+          resRes,
+          ptmRes,
+          transportRes,
+          salaryRes,
+          examsRes,
+          savedProfileRes,
+        ] = await Promise.allSettled([
+          apiFetch('/api/v1/staff/me'),
+          apiFetch('/api/v1/classes/my-classes'),
+          apiFetch('/api/v1/classes?limit=100'),
+          apiFetch('/api/v1/subjects?limit=100'),
+          apiFetch('/api/v1/timetables/my-schedule'),
+          apiFetch('/api/v1/timetables/template'),
+          apiFetch('/api/v1/notices?limit=100'),
+          apiFetch('/api/v1/calendar/events?limit=200'),
+          apiFetch('/api/v1/homework?limit=100'),
+          apiFetch('/api/v1/lesson-plans?limit=100'),
+          apiFetch('/api/v1/leaves/my-leaves'),
+          apiFetch('/api/v1/staff/me/class-leaves?limit=500'),
+          apiFetch('/api/v1/academic-resources?limit=100'),
+          apiFetch('/api/v1/ptm/teacher?limit=100'),
+          apiFetch('/api/v1/transport/assignments?limit=500'),
+          apiFetch('/api/v1/hr-payroll/my-salary'),
+          apiFetch('/api/v1/exams?limit=100'),
+          AsyncStorage.getItem(`@zuna_saved_teacher_profile_${userId || 'default'}`),
+        ]);
+
         var e = null;
-        try {
-          var r = await apiFetch('/api/v1/staff/me'),
-            a = r?.data ?? r;
-          if (a && a.id) {
-            re(a), (e = a.assignedClassId || null);
-            var i = 'object' == typeof a.customData && null !== a.customData ? a.customData : {},
-              n =
-                'object' == typeof a.qualifications && null !== a.qualifications
-                  ? a.qualifications
-                  : 'object' == typeof i.qualifications && null !== i.qualifications
-                    ? i.qualifications
-                    : {},
-              s =
-                'object' == typeof a.experience && null !== a.experience
-                  ? a.experience
-                  : 'object' == typeof i.experience && null !== i.experience
-                    ? i.experience
-                    : {},
-              d =
-                'object' == typeof a.documents && null !== a.documents
-                  ? a.documents
-                  : 'object' == typeof i.documents && null !== i.documents
-                    ? i.documents
-                    : {},
-              c =
-                'object' == typeof a.financial && null !== a.financial
-                  ? a.financial
-                  : 'object' == typeof i.financial && null !== i.financial
-                    ? i.financial
-                    : {},
-              h = a.name || a.fullName || '',
-              u = h.trim().split(' '),
-              x = a.firstName || i.firstName || (u.length > 0 ? u[0] : ''),
-              m = a.lastName || i.lastName || (u.length > 1 ? u.slice(1).join(' ') : ''),
-              g = normalizeAvatarUri(
-                a.avatarUrl ||
-                a.photoUrl ||
-                a.avatar ||
-                a.profileImage ||
-                d.photoUrl ||
-                i.photoUrl ||
-                i.avatarUrl ||
-                ''
-              );
-            g &&
-              (Kd((e) => normalizeAvatarUri(e) || g),
-                saveAvatarLocally('Teacher', userId, g).catch(() => { })),
+        if (staffRes.status === 'fulfilled') {
+          try {
+            var r = staffRes.value,
+              a = r?.data ?? r;
+            if (a && a.id) {
+              re(a), (e = a.assignedClassId || null);
+              var i = 'object' == typeof a.customData && null !== a.customData ? a.customData : {},
+                n =
+                  'object' == typeof a.qualifications && null !== a.qualifications
+                    ? a.qualifications
+                    : 'object' == typeof i.qualifications && null !== i.qualifications
+                      ? i.qualifications
+                      : {},
+                s =
+                  'object' == typeof a.experience && null !== a.experience
+                    ? a.experience
+                    : 'object' == typeof i.experience && null !== i.experience
+                      ? i.experience
+                      : {},
+                d =
+                  'object' == typeof a.documents && null !== a.documents
+                    ? a.documents
+                    : 'object' == typeof i.documents && null !== i.documents
+                      ? i.documents
+                      : {},
+                c =
+                  'object' == typeof a.financial && null !== a.financial
+                    ? a.financial
+                    : 'object' == typeof i.financial && null !== i.financial
+                      ? i.financial
+                      : {},
+                h = a.name || a.fullName || '',
+                u = h.trim().split(' '),
+                x = a.firstName || i.firstName || (u.length > 0 ? u[0] : ''),
+                m = a.lastName || i.lastName || (u.length > 1 ? u.slice(1).join(' ') : ''),
+                g = (() => {
+                  const rawAv =
+                    a.avatarUrl ||
+                    a.photoUrl ||
+                    a.avatar ||
+                    a.profileImage ||
+                    d.photoUrl ||
+                    i.photoUrl ||
+                    i.avatarUrl ||
+                    '';
+                  const sAv = typeof rawAv === 'string' ? rawAv.trim() : '';
+                  const absAv = sAv.startsWith('/') ? `${BASE_URL}${sAv}` : sAv;
+                  return normalizeAvatarUri(absAv);
+                })();
+              g &&
+                (Kd((e) => normalizeAvatarUri(e) || g),
+                  saveAvatarLocally('Teacher', userId, g).catch(() => { })),
+                Ud((e) => ({
+                  ...e,
+                  firstName: x || e.firstName,
+                  lastName: m || e.lastName,
+                  fullName: h || `${x} ${m}`.trim() || e.fullName,
+                  avatarUrl: g || normalizeAvatarUri(e.avatarUrl) || '',
+                  photoUrl: g || normalizeAvatarUri(e.photoUrl) || '',
+                  dob: a.dob || i.dob || e.dob,
+                  bloodGroup: a.bloodGroup || i.bloodGroup || e.bloodGroup,
+                  gender: a.gender || i.gender || 'Male',
+                  nationality: a.nationality || i.nationality || e.nationality,
+                  maritalStatus: a.maritalStatus || i.maritalStatus || 'Single',
+                  fatherGuardianName:
+                    a.fatherGuardianName ||
+                    i.fatherGuardianName ||
+                    i.fatherName ||
+                    e.fatherGuardianName,
+                  languagesKnown: a.languagesKnown || i.languagesKnown || e.languagesKnown,
+                  mobileNumber: a.phone || a.mobileNumber || e.mobileNumber,
+                  residentialAddress:
+                    a.address || a.residentialAddress || i.address || e.residentialAddress,
+                  emergencyContact: a.emergencyContact || i.emergencyContact || e.emergencyContact,
+                  highestQualification:
+                    n.highestQualification ||
+                    ('string' == typeof a.qualifications ? a.qualifications : '') ||
+                    e.highestQualification,
+                  degreeSpecialization: n.degreeSpecialization || e.degreeSpecialization,
+                  universityName: n.universityName || e.universityName,
+                  yearOfPassing: n.yearOfPassing || e.yearOfPassing,
+                  previousExperience:
+                    s.previousExperience ||
+                    ('string' == typeof a.experience ? a.experience : '') ||
+                    e.previousExperience,
+                  previousOrganization: s.previousOrganization || e.previousOrganization,
+                  subjectSpecialization: s.subjectSpecialization || e.subjectSpecialization,
+                  gradesClassesHandled: s.gradesClassesHandled || e.gradesClassesHandled,
+                  professionalCertifications:
+                    s.professionalCertifications || e.professionalCertifications,
+                  designation: a.designation || a.role || e.designation,
+                  department: a.department || e.department,
+                  govtIdType: c.govtIdType || d.govtIdType || e.govtIdType,
+                  govtIdNumber: c.govtIdNumber || d.govtIdNumber || e.govtIdNumber,
+                  aadharNumber: c.aadharNumber || d.aadharNumber || e.aadharNumber,
+                  panNumber: c.panNumber || d.panNumber || e.panNumber,
+                  pfNumber: c.pfNumber || d.pfNumber || e.pfNumber,
+                  esicNumber: c.esicNumber || d.esicNumber || e.esicNumber,
+                  uanNumber: c.uanNumber || d.uanNumber || e.uanNumber,
+                  taxIdDetails: c.taxIdDetails || d.taxIdDetails || e.taxIdDetails,
+                  bankAccountNumber: c.bankAccountNumber || a.accountNumber || e.bankAccountNumber,
+                  bankName: c.bankName || a.bankName || e.bankName,
+                  branchName: c.branchName || e.branchName,
+                  ifscCode: c.ifscCode || a.ifscCode || e.ifscCode,
+                }));
+            }
+          } catch { }
+        }
+        if (savedProfileRes.status === 'fulfilled' && savedProfileRes.value) {
+          try {
+            var fe = JSON.parse(savedProfileRes.value);
+            if (fe && 'object' == typeof fe) {
+              var be = normalizeAvatarUri(fe.avatarUrl || fe.photoUrl);
               Ud((e) => ({
                 ...e,
-                firstName: x || e.firstName,
-                lastName: m || e.lastName,
-                fullName: h || `${x} ${m}`.trim() || e.fullName,
-                avatarUrl: g || normalizeAvatarUri(e.avatarUrl) || '',
-                photoUrl: g || normalizeAvatarUri(e.photoUrl) || '',
-                dob: a.dob || i.dob || e.dob,
-                bloodGroup: a.bloodGroup || i.bloodGroup || e.bloodGroup,
-                gender: a.gender || i.gender || 'Male',
-                nationality: a.nationality || i.nationality || e.nationality,
-                maritalStatus: a.maritalStatus || i.maritalStatus || 'Single',
-                fatherGuardianName:
-                  a.fatherGuardianName ||
-                  i.fatherGuardianName ||
-                  i.fatherName ||
-                  e.fatherGuardianName,
-                languagesKnown: a.languagesKnown || i.languagesKnown || e.languagesKnown,
-                mobileNumber: a.phone || a.mobileNumber || e.mobileNumber,
-                residentialAddress:
-                  a.address || a.residentialAddress || i.address || e.residentialAddress,
-                emergencyContact: a.emergencyContact || i.emergencyContact || e.emergencyContact,
-                highestQualification:
-                  n.highestQualification ||
-                  ('string' == typeof a.qualifications ? a.qualifications : '') ||
-                  e.highestQualification,
-                degreeSpecialization: n.degreeSpecialization || e.degreeSpecialization,
-                universityName: n.universityName || e.universityName,
-                yearOfPassing: n.yearOfPassing || e.yearOfPassing,
-                previousExperience:
-                  s.previousExperience ||
-                  ('string' == typeof a.experience ? a.experience : '') ||
-                  e.previousExperience,
-                previousOrganization: s.previousOrganization || e.previousOrganization,
-                subjectSpecialization: s.subjectSpecialization || e.subjectSpecialization,
-                gradesClassesHandled: s.gradesClassesHandled || e.gradesClassesHandled,
-                professionalCertifications:
-                  s.professionalCertifications || e.professionalCertifications,
-                designation: a.designation || a.role || e.designation,
-                department: a.department || e.department,
-                govtIdType: c.govtIdType || d.govtIdType || e.govtIdType,
-                govtIdNumber: c.govtIdNumber || d.govtIdNumber || e.govtIdNumber,
-                aadharNumber: c.aadharNumber || d.aadharNumber || e.aadharNumber,
-                panNumber: c.panNumber || d.panNumber || e.panNumber,
-                pfNumber: c.pfNumber || d.pfNumber || e.pfNumber,
-                esicNumber: c.esicNumber || d.esicNumber || e.esicNumber,
-                uanNumber: c.uanNumber || d.uanNumber || e.uanNumber,
-                taxIdDetails: c.taxIdDetails || d.taxIdDetails || e.taxIdDetails,
-                bankAccountNumber: c.bankAccountNumber || a.accountNumber || e.bankAccountNumber,
-                bankName: c.bankName || a.bankName || e.bankName,
-                branchName: c.branchName || e.branchName,
-                ifscCode: c.ifscCode || a.ifscCode || e.ifscCode,
-              }));
-          }
-        } catch (e) { }
+                ...fe,
+                avatarUrl: be || normalizeAvatarUri(e.avatarUrl) || '',
+                photoUrl: be || normalizeAvatarUri(e.photoUrl) || '',
+              })),
+                be && Kd((e) => normalizeAvatarUri(e) || be);
+            }
+          } catch { }
+        }
+
         var y = e || de,
           f = xe;
         try {
-          var b = [];
-          try {
-            var T = await apiFetch('/api/v1/classes/my-classes');
-            b = toArr(T);
-          } catch { }
-          if (!b || 0 === b.length) {
-            var j = await apiFetch('/api/v1/classes?limit=100');
-            b = toArr(j);
+          var b = myClsRes.status === 'fulfilled' ? toArr(myClsRes.value) : [];
+          if ((!b || 0 === b.length) && allClsRes.status === 'fulfilled') {
+            b = toArr(allClsRes.value);
           }
           ye(b);
           var C = b.map((e) => ({
@@ -1707,177 +1780,194 @@ export default function TeacherPortal({
                   className: k.label,
                 })));
           }
-        } catch (e) { }
+        } catch { }
         setInChargeReady(true);
-        try {
-          var D = await apiFetch('/api/v1/subjects?limit=100'),
-            M = toArr(D);
-          Pe(M),
-            M.length > 0 &&
-            0 === ka.selectedSubjects.length &&
-            Da((e) => ({
-              ...e,
-              selectedSubjects: [M[0].name],
-            }));
-        } catch (e) { }
-        try {
-          var P = '/api/v1/students?limit=500';
-          y &&
-            w(y) &&
-            (P = `/api/v1/students?limit=200&classId=${y}${f && w(f) ? `&sectionId=${f}` : ''}`);
-          var V = await apiFetch(P),
-            E = toArr(V);
-          if (0 === E.length && y && w(y))
-            try {
-              var z = await apiFetch('/api/v1/students?limit=500'),
-                R = toArr(z);
-              R.length > 0 && (E = R);
-            } catch { }
-          var N = E.map((e, t) => {
-            var r =
-              e.name || `${e.firstName || ''} ${e.lastName || ''}`.trim() || `Student ${t + 1}`,
-              o = r.split(' '),
-              a = ((o[0]?.[0] || 'S') + (o[1]?.[0] || '')).toUpperCase().slice(0, 2),
-              i = e.admissionNumber || e.admissionNo || `ADM-${String(t + 1).padStart(3, '0')}`,
-              l =
-                'object' == typeof e.section && e.section?.name
-                  ? e.section.name
-                  : e.sectionName || S(e) || '',
-              n = 'object' == typeof e.class && e.class?.name ? e.class.name : e.className || '',
-              s = l && n ? `${n} - Section ${l}` : e.className || n || 'Grade 8 - Section A';
-            return {
-              ...e,
-              id: e.id || `st_${t}`,
-              name: r,
-              admissionNo: i,
-              initials: a,
-              gender: e.gender || (t % 2 == 0 ? 'Male' : 'Female'),
-              gradeClass: s,
-              classId: e.classId || e.class?.id || y || '',
-              sectionId: e.sectionId || e.section?.id || f || '',
-              sectionName: l,
-              parentName: e.parentName || e.customData?.parentName || 'Parent',
-              parentPhone: e.parentPhone || e.customData?.parentPhone || '9876543210',
-            };
-          });
-          Re(N);
-        } catch (e) { }
-        try {
-          var O = `/api/v1/attendance/sessions?date=${A()}&limit=10`;
-          y && w(y) && (O += `&classId=${y}`), f && w(f) && (O += `&sectionId=${f}`);
-          var W = await apiFetch(O),
-            H = toArr(W),
-            L = H.find((e) => 'FN' === e.session) || H[0];
-          if (L) {
-            var $ = L;
-            if (!L.records || 0 === L.records.length)
-              try {
-                var U = await apiFetch(`/api/v1/attendance/sessions/${L.id}`);
-                $ = U?.data || U?.session || U || L;
-              } catch { }
-            var _ = {};
-            ($.records || []).forEach((e) => {
-              e.studentId && (_[e.studentId] = e.status);
-            }),
-              xt(_);
-          } else xt({});
-        } catch (e) { }
-        try {
-          var G = await apiFetch('/api/v1/timetables/my-schedule'),
-            q = G?.data ?? G;
-          q &&
-            (Lr(Boolean(q.isClassTeacher)),
-              q.classSchedule && Er(q.classSchedule),
-              q.subjectSchedule && Or(q.subjectSchedule),
-              ttSetFromSchedule(q));
-        } catch (e) { }
-        try {
-          var K = await apiFetch('/api/v1/notices?limit=100'),
-            J = toArr(K);
-          yi(J.filter((e) => 'global' === e.type || !e.type)),
-            wi(J.filter((e) => 'class' === e.type));
-        } catch (e) { }
-        try {
-          var Y = await apiFetch('/api/v1/calendar/events?limit=200'),
-            Q = toArr(Y);
-          Kl(
-            Q.map((e) => ({
-              ...e,
-              startDate: F(e.startDate || e.date),
-              endDate: F(e.endDate || e.startDate || e.date),
-              isHoliday: !!e.isHoliday || 'holiday' === e.type,
-            }))
-          );
-        } catch (e) { }
-        try {
-          var Z = await apiFetch('/api/v1/homework?limit=100');
-          ao(toArr(Z));
-        } catch (e) { }
-        try {
-          var X = await apiFetch('/api/v1/lesson-plans?limit=100');
-          Zl(toArr(X));
-        } catch (e) { }
-        try {
-          var ee = await apiFetch('/api/v1/leaves/my-leaves');
-          id(toArr(ee));
-        } catch (e) {
+
+        if (subRes.status === 'fulfilled') {
           try {
-            var te = await apiFetch('/api/v1/leaves?limit=100'),
-              oe = toArr(te);
-            id(oe.filter((e) => e.applicantId === userId || e.userId === userId));
-          } catch (e) { }
+            var M = toArr(subRes.value);
+            Pe(M);
+          } catch { }
         }
-        try {
-          var ae = await apiFetch('/api/v1/staff/me/class-leaves?limit=500');
-          ae && ae.success && Array.isArray(ae.data)
-            ? (dd(ae.data),
-              setLeaveClassInfo(Array.isArray(ae.classes) ? ae.classes : []),
-              Array.isArray(ae.classes) &&
-              ae.classes.length > 0 &&
-              xd(ae.classes.map((e) => (e.sectionName ? `${e.name} - ${e.sectionName}` : e.name)).join(', ')))
-            : (dd(toArr(ae)), setLeaveClassInfo([]));
-        } catch (e) {
+        if (examsRes.status === 'fulfilled') {
+          try {
+            ts(toArr(examsRes.value));
+          } catch { }
+        }
+        if (allClsRes.status === 'fulfilled') {
+          try {
+            var clsLookupArr = toArr(allClsRes.value);
+            var cMap: Record<string, string> = {};
+            var sMap: Record<string, string> = {};
+            clsLookupArr.forEach((cItem: any) => {
+              if (!cItem?.id) return;
+              cMap[cItem.id] = String(cItem.name || cItem.className || '').trim();
+              if (Array.isArray(cItem.sections)) {
+                cItem.sections.forEach((secItem: any) => {
+                  if (secItem?.id) sMap[secItem.id] = String(secItem.name || '').trim();
+                });
+              }
+            });
+            setAllSchoolClassesMap({ classes: cMap, sections: sMap });
+          } catch { }
+        }
+        if (ttRes.status === 'fulfilled') {
+          try {
+            var q = ttRes.value?.data ?? ttRes.value;
+            q &&
+              (Lr(Boolean(q.isClassTeacher)),
+                q.classSchedule && Er(q.classSchedule),
+                q.subjectSchedule && Or(q.subjectSchedule),
+                ttSetFromSchedule(q));
+          } catch { }
+        }
+        if (tplResSettled.status === 'fulfilled') {
+          try {
+            var tplObj = tplResSettled.value?.data?.data || tplResSettled.value?.data || tplResSettled.value;
+            if (tplObj && Array.isArray(tplObj.slots)) setTtTemplate(tplObj);
+          } catch { }
+        }
+        if (noticesRes.status === 'fulfilled') {
+          try {
+            var J = toArr(noticesRes.value);
+            yi(J.filter((e) => 'global' === e.type || !e.type)),
+              wi(J.filter((e) => 'class' === e.type));
+          } catch { }
+        }
+        if (calRes.status === 'fulfilled') {
+          try {
+            var Q = toArr(calRes.value);
+            Kl(
+              Q.map((e) => ({
+                ...e,
+                startDate: F(e.startDate || e.date),
+                endDate: F(e.endDate || e.startDate || e.date),
+                isHoliday: !!e.isHoliday || 'holiday' === e.type,
+              }))
+            );
+          } catch { }
+        }
+        if (hwRes.status === 'fulfilled') {
+          try { ao(toArr(hwRes.value)); } catch { }
+        }
+        if (lpRes.status === 'fulfilled') {
+          try { Zl(toArr(lpRes.value)); } catch { }
+        }
+        if (myLeavesRes.status === 'fulfilled') {
+          try { id(toArr(myLeavesRes.value)); } catch { }
+        } else {
+          apiFetch('/api/v1/leaves?limit=100')
+            .then((te) => id(toArr(te).filter((e) => e.applicantId === userId || e.userId === userId)))
+            .catch(() => { });
+        }
+        if (classLeavesRes.status === 'fulfilled') {
+          try {
+            var ae = classLeavesRes.value;
+            ae && ae.success && Array.isArray(ae.data)
+              ? (dd(ae.data),
+                setLeaveClassInfo(Array.isArray(ae.classes) ? ae.classes : []),
+                Array.isArray(ae.classes) &&
+                ae.classes.length > 0 &&
+                xd(ae.classes.map((e) => (e.sectionName ? `${e.name} - ${e.sectionName}` : e.name)).join(', ')))
+              : (dd(toArr(ae)), setLeaveClassInfo([]));
+          } catch {
+            dd([]);
+            setLeaveClassInfo([]);
+          }
+        } else {
           dd([]);
           setLeaveClassInfo([]);
         }
-        try {
-          var ie = await apiFetch('/api/v1/academic-resources?limit=100');
-          Lc(toArr(ie));
-        } catch (e) { }
-        try {
-          var ne = await apiFetch('/api/v1/ptm/teacher?limit=100');
-          Mh(toArr(ne));
-        } catch (e) {
-          try {
-            var se = await apiFetch('/api/v1/ptm?limit=100');
-            Mh(toArr(se));
-          } catch (e) { }
+        if (resRes.status === 'fulfilled') {
+          try { Lc(toArr(resRes.value)); } catch { }
         }
-        try {
-          var he = await apiFetch('/api/v1/transport/assignments?limit=200');
-          pu(toArr(he));
-        } catch (e) { }
-        try {
-          var ue = await apiFetch('/api/v1/hr-payroll/my-salary'),
-            me = toArr(ue);
-          dp(me);
-        } catch (e) { }
-        try {
-          var ge = await AsyncStorage.getItem(`@zuna_saved_teacher_profile_${userId || 'default'}`);
-          if (ge) {
-            var fe = JSON.parse(ge);
-            if (fe && 'object' == typeof fe) {
-              var be = normalizeAvatarUri(fe.avatarUrl || fe.photoUrl);
-              Ud((e) => ({
-                ...e,
-                ...fe,
-                avatarUrl: be || normalizeAvatarUri(e.avatarUrl) || '',
-                photoUrl: be || normalizeAvatarUri(e.photoUrl) || '',
-              })),
-                be && Kd((e) => normalizeAvatarUri(e) || be);
+        if (ptmRes.status === 'fulfilled') {
+          try { Mh(toArr(ptmRes.value)); } catch { }
+        } else {
+          apiFetch('/api/v1/ptm?limit=100').then((se) => Mh(toArr(se))).catch(() => { });
+        }
+        if (transportRes.status === 'fulfilled') {
+          try { pu(toArr(transportRes.value)); } catch { }
+        }
+        if (salaryRes.status === 'fulfilled') {
+          try {
+            var ue: any = salaryRes.value;
+            dp(toArr(ue));
+            if (ue?.meta) setPayrollMeta(ue.meta);
+          } catch { }
+        }
+
+        // Wave 2: students + today's attendance session in parallel once primary unit (y, f) resolves
+        var P = '/api/v1/students?limit=500';
+        y && w(y) && (P = `/api/v1/students?limit=200&classId=${y}${f && w(f) ? `&sectionId=${f}` : ''}`);
+        var O = `/api/v1/attendance/sessions?date=${A()}&limit=10`;
+        y && w(y) && (O += `&classId=${y}`), f && w(f) && (O += `&sectionId=${f}`);
+
+        var [stuResSettled, attResSettled] = await Promise.allSettled([
+          apiFetch(P),
+          apiFetch(O),
+        ]);
+
+        if (stuResSettled.status === 'fulfilled') {
+          try {
+            var E = toArr(stuResSettled.value);
+            if (0 === E.length && y && w(y)) {
+              try {
+                var z = await apiFetch('/api/v1/students?limit=500'),
+                  R = toArr(z);
+                R.length > 0 && (E = R);
+              } catch { }
             }
-          }
-        } catch (e) { }
+            var N = E.map((e, t) => {
+              var r =
+                e.name || `${e.firstName || ''} ${e.lastName || ''}`.trim() || `Student ${t + 1}`,
+                o = r.split(' '),
+                a = ((o[0]?.[0] || 'S') + (o[1]?.[0] || '')).toUpperCase().slice(0, 2),
+                i = e.admissionNumber || e.admissionNo || `ADM-${String(t + 1).padStart(3, '0')}`,
+                l =
+                  'object' == typeof e.section && e.section?.name
+                    ? e.section.name
+                    : e.sectionName || S(e) || '',
+                n = 'object' == typeof e.class && e.class?.name ? e.class.name : e.className || '',
+                s = l && n ? `${n} - Section ${l}` : e.className || n || 'Grade 8 - Section A';
+              return {
+                ...e,
+                id: e.id || `st_${t}`,
+                name: r,
+                admissionNo: i,
+                initials: a,
+                gender: e.gender || (t % 2 == 0 ? 'Male' : 'Female'),
+                gradeClass: s,
+                classId: e.classId || e.class?.id || y || '',
+                sectionId: e.sectionId || e.section?.id || f || '',
+                sectionName: l,
+                parentName: e.parentName || e.customData?.parentName || 'Parent',
+                parentPhone: e.parentPhone || e.customData?.parentPhone || '9876543210',
+              };
+            });
+            Re(N);
+          } catch { }
+        }
+        if (attResSettled.status === 'fulfilled') {
+          try {
+            var H = toArr(attResSettled.value),
+              L = H.find((e) => 'FN' === e.session) || H[0];
+            if (L) {
+              var $ = L;
+              if (!L.records || 0 === L.records.length) {
+                try {
+                  var U = await apiFetch(`/api/v1/attendance/sessions/${L.id}`);
+                  $ = U?.data || U?.session || U || L;
+                } catch { }
+              }
+              var _ = {};
+              ($.records || []).forEach((e) => {
+                e.studentId && (_[e.studentId] = e.status);
+              }),
+                xt(_);
+            } else xt({});
+          } catch { }
+        }
       } catch (e) {
         console.warn('[TeacherPortal] Initial data load exception:', e);
       }
@@ -1891,7 +1981,7 @@ export default function TeacherPortal({
   }, [userId]);
   var zm = (function () {
     var e = async () => {
-      Z(true), await Em(), Z(false), showToast('Portal refreshed successfully!');
+      Z(true), Op({}), await Em(), setPerfSyncTick((n) => n + 1), Z(false), showToast('Portal refreshed successfully!');
     };
     return function () {
       return e.apply(this, arguments);
@@ -2021,23 +2111,40 @@ export default function TeacherPortal({
         }),
         Nm.map((t) => {
           var r = e.get(t.id) || {},
-            o = r?.transportRoute || r?.route || t.transportRoute || t.route,
+            stopMeta = transportStopsMap[r?.busStopId || t?.busStopId || r?.pickupStopId || t?.pickupStopId || ''] || null,
+            stopBus = Array.isArray(stopMeta?.buses) && stopMeta.buses.length > 0 ? stopMeta.buses[0] : null,
+            stopRoute = Array.isArray(stopMeta?.routes) && stopMeta.routes.length > 0 ? stopMeta.routes[0] : null,
+            o = r?.transportRoute || r?.route || t.transportRoute || t.route || stopRoute,
             a = o?.vehicle || r?.vehicle || r?.bus || o?.bus || t.vehicle || t.bus,
             drv = a?.driver || o?.driver || r?.driver,
-            i = pick(o?.name, txt(o), o?.routeName, r?.routeName, r?.busRoute, t.busRoute, t.transportDetails, a?.name, a?.busName, r?.busName),
-            l = pick(a?.registrationNumber, a?.vehicleNumber, a?.vehicleNo, a?.regNo, a?.number, o?.vehicleNumber, o?.routeNumber, r?.vehicleNumber),
-            busName = pick(a?.customData?.name, a?.customData?.busName, a?.customData?.vehicleName, a?.name, a?.busName, a?.vehicleName, a?.model, a?.title, o?.busName, r?.busName, t.busName),
+            i = pick(o?.name, txt(o), o?.routeName, stopBus?.routeName, r?.routeName, r?.busRoute, t.busRoute, t.transportDetails, a?.name, a?.busName, r?.busName),
+            l = pick(a?.registrationNumber, a?.vehicleNumber, a?.vehicleNo, a?.regNo, a?.number, stopBus?.busNumber, o?.vehicleNumber, o?.routeNumber, r?.vehicleNumber),
+            busName = pick(
+              a?.customData?.vehicleName,
+              a?.customData?.busName,
+              a?.customData?.name,
+              stopBus?.vehicleName,
+              a?.name,
+              a?.busName,
+              a?.vehicleName,
+              a?.model,
+              a?.title,
+              o?.busName,
+              r?.busName,
+              t.busName
+            ),
             busStop = pick(
               r?.pickupStop?.stopName,
               r?.busStop?.stopName,
+              stopMeta?.stopName,
               txt(r?.stop), txt(r?.pickupStop), txt(r?.boardingStop), txt(r?.busStop), txt(r?.pickupPoint), txt(r?.dropStop),
               r?.stopName, r?.pickupStopName, r?.pickupPointName,
               txt(t.busStop), txt(t.stop), txt(t.pickupStop), t.stopName, t.pickupPoint,
               txt(o?.stop)
             ),
-            n = pick(drv?.name, drv?.fullName, o?.driverName, a?.driverName, r?.driverName),
-            s = pick(drv?.phone, drv?.mobile, drv?.contactNumber, o?.driverPhone, a?.driverPhone, r?.driverPhone),
-            d = Boolean(i || busName || busStop || l || r?.transportRouteId || t.transportRouteId);
+            n = pick(drv?.name, drv?.fullName, o?.driverName, stopRoute?.driverName, a?.driverName, r?.driverName),
+            s = pick(drv?.phone, drv?.mobile, drv?.contactNumber, o?.driverPhone, stopRoute?.driverPhone, a?.driverPhone, r?.driverPhone),
+            d = Boolean(i || busName || busStop || l || r?.transportRouteId || t.transportRouteId || r?.busStopId || t?.busStopId);
           return {
             ...t,
             hasTransport: d,
@@ -2050,7 +2157,7 @@ export default function TeacherPortal({
           };
         })
       );
-    }, [Nm, xu]),
+    }, [Nm, xu, transportStopsMap]),
     Wm = useMemo(() => Om.filter((e) => e.hasTransport).length, [Om]),
     Hm = useMemo(() => {
       if (!du.trim()) return Om;
@@ -2195,6 +2302,24 @@ export default function TeacherPortal({
         }
       })
       .catch(() => { });
+    apiFetch('/api/v1/homework/my-scope')
+      .then((res: any) => {
+        const d = res?.data?.data || res?.data || res;
+        if (Array.isArray(d?.units)) setHwScopeUnits(d.units);
+        if (typeof d?.scoped === 'boolean') setHwIsScoped(d.scoped);
+      })
+      .catch(() => { });
+    apiFetch('/api/v1/academic-resources/upload-config')
+      .then((res: any) => {
+        const d = res?.data?.data || res?.data || res;
+        if (d) {
+          if (d.allowedTargets === null || Array.isArray(d.allowedTargets)) {
+            setResAllowedTargets(d.allowedTargets);
+          }
+          if (Number(d.maxFileSizeMb) > 0) setResUploadLimitMb(Number(d.maxFileSizeMb));
+        }
+      })
+      .catch(() => { });
   }, []);
   useEffect(() => {
     if (scopeUnits.length === 0) return;
@@ -2208,27 +2333,137 @@ export default function TeacherPortal({
     () => scopeUnits.find((u) => u.id === selectedUnitId) || null,
     [scopeUnits, selectedUnitId]
   );
-  // Lesson plans: one entry per individual class + section (e.g. "X - A", "X - B"), each with its own assigned subjects
-  const lpClassOptions: any[] = useMemo(
-    () =>
-      scopeUnits.length > 0
-        ? scopeUnits
-          .filter((u: any) => u && u.classId)
-          .map((u: any) => ({
-            id: u.id,
-            classId: u.classId,
-            sectionId: u.sectionId || null,
-            name: u.label || `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`,
-            displayName: u.label || `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`,
-            isClassTeacher: Boolean(u.isClassTeacher),
-            teachingSubjectIds: Array.isArray(u.teachingSubjectIds) ? u.teachingSubjectIds : null,
-          }))
-        : Ae,
-    [scopeUnits, Ae]
-  );
+  // Lesson plans & sections: always prefer per-section units from /lesson-plans/my-scope or /assessments/my-scope
+  const lpClassOptions: any[] = useMemo(() => {
+    const baseUnits =
+      lpScopeUnits.length > 0
+        ? lpScopeUnits
+        : scopeUnits.length > 0
+          ? scopeUnits
+          : myUnitsAll;
+    if (baseUnits.length > 0) {
+      return baseUnits
+        .filter((u: any) => u && (u.classId || u.id))
+        .map((u: any) => {
+          const cId = u.classId || u.id;
+          const sId = u.sectionId || null;
+          const matchingScope: any = scopeUnits.find(
+            (su: any) => su.classId === cId && (su.sectionId || null) === sId
+          );
+          const secName = u.sectionName || u.section || matchingScope?.sectionName || '';
+          const clsName = u.className || u.name || matchingScope?.className || 'Class';
+          const fallbackLabel = secName ? `${clsName} - Section ${secName}` : clsName;
+          const lbl = u.label || u.displayName || fallbackLabel;
+          return {
+            id: u.id || `${cId}:${sId || 'all'}`,
+            key: u.key || `${cId}:${sId || 'all'}`,
+            classId: cId,
+            sectionId: sId,
+            className: clsName,
+            sectionName: secName || null,
+            name: lbl,
+            displayName: lbl,
+            isClassTeacher: Boolean(u.isClassTeacher || matchingScope?.isClassTeacher),
+            teachingSubjectIds: Array.isArray(u.teachingSubjectIds)
+              ? u.teachingSubjectIds
+              : (Array.isArray(matchingScope?.teachingSubjectIds) ? matchingScope.teachingSubjectIds : null),
+          };
+        });
+    }
+    return [];
+  }, [lpScopeUnits, scopeUnits, myUnitsAll]);
+  // Refresh Resources when Resources screen opens
+  useEffect(() => {
+    if ('Resources' !== q) return;
+    let off = false;
+    apiFetch('/api/v1/academic-resources?limit=100')
+      .then((res: any) => {
+        if (!off) Lc(toArr(res));
+      })
+      .catch(() => { });
+    return () => { off = true; };
+  }, [q]);
+
+  // Resource sharing target options (per-section classId:sectionId matching Web ResourceSharing.jsx)
+  const resClassOptions: any[] = useMemo(() => {
+    const base = myUnitsAll.length > 0 ? myUnitsAll : lpClassOptions;
+    const opts = base
+      .filter((u: any) => u && (u.classId || u.id))
+      .map((u: any) => {
+        const cId = u.classId || u.id;
+        const sId = u.sectionId || null;
+        const cName = u.className || u.name || 'Class';
+        const sName = u.sectionName || u.section || '';
+        const lbl = u.label || u.displayName || (sName ? `${cName} - Section ${sName}` : cName);
+        const matchTarget = Array.isArray(resAllowedTargets)
+          ? resAllowedTargets.find((t: any) => t.classId === cId && (t.sectionId || null) === sId) ||
+            resAllowedTargets.find((t: any) => t.classId === cId && !t.sectionId)
+          : null;
+        const scUnit: any = scopeUnits.find((su: any) => su.classId === cId && (su.sectionId || null) === sId);
+        if (Array.isArray(resAllowedTargets) && !matchTarget) return null;
+        return {
+          key: `${cId}:${sId || ''}`,
+          id: `${cId}:${sId || ''}`,
+          classId: cId,
+          sectionId: sId,
+          className: cName,
+          sectionName: sName || null,
+          displayName: lbl,
+          isClassTeacher: Boolean(matchTarget?.allSubjects || u.isClassTeacher || scUnit?.isClassTeacher),
+          allSubjects: resAllowedTargets === null ? true : Boolean(matchTarget?.allSubjects || u.isClassTeacher || scUnit?.isClassTeacher),
+          teachingSubjectIds: Array.isArray(matchTarget?.subjectIds)
+            ? matchTarget.subjectIds
+            : (Array.isArray(scUnit?.teachingSubjectIds) ? scUnit.teachingSubjectIds : null),
+        };
+      })
+      .filter(Boolean);
+    return opts.length > 0 ? opts : lpClassOptions;
+  }, [myUnitsAll, lpClassOptions, resAllowedTargets, scopeUnits]);
+
+  // Homework handled/incharge units + exact role labels matching Web HomeworkManagement.jsx
+  const hwRoleLabel = (u: any): string => {
+    if (!u) return '';
+    const base =
+      u.label ||
+      `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`;
+    const isSubjectTeacher = Boolean(u.canEnterMarks || (Array.isArray(u.teachingSubjectIds) && u.teachingSubjectIds.length > 0));
+    const showRole = hwIsScoped || hwScopeUnits.length > 0 || scopeUnits.length > 0;
+    return `${base}${showRole && u.isClassTeacher ? ' (Class Teacher)' : ''}${showRole && isSubjectTeacher ? ' (Subject Teacher)' : ''}`;
+  };
+
+  const hwScopedUnits: any[] = useMemo(() => {
+    const raw = hwScopeUnits.length > 0 ? hwScopeUnits : scopeUnits;
+    const filtered = raw.filter(
+      (u: any) =>
+        u &&
+        u.classId &&
+        (u.isClassTeacher || u.canEnterMarks || (Array.isArray(u.teachingSubjectIds) && u.teachingSubjectIds.length > 0))
+    );
+    const source = filtered.length > 0 ? filtered : raw;
+    return source.map((u: any) => {
+      const cId = u.classId || u.id;
+      const sId = u.sectionId || null;
+      const baseName = u.label || `${u.className || u.name || 'Class'}${u.sectionName ? ` - ${u.sectionName}` : ''}`;
+      const isSubjectTeacher = Boolean(u.canEnterMarks || (Array.isArray(u.teachingSubjectIds) && u.teachingSubjectIds.length > 0));
+      const roleTagged = `${baseName}${u.isClassTeacher ? ' (Class Teacher)' : ''}${isSubjectTeacher ? ' (Subject Teacher)' : ''}`;
+      return {
+        ...u,
+        id: u.id || `${cId}:${sId || ''}`,
+        unitKey: `${cId}:${sId || ''}`,
+        classId: cId,
+        sectionId: sId,
+        baseLabel: baseName,
+        displayName: roleTagged,
+        isClassTeacher: Boolean(u.isClassTeacher),
+        canEnterMarks: Boolean(isSubjectTeacher),
+        teachingSubjectIds: Array.isArray(u.teachingSubjectIds) ? u.teachingSubjectIds : null,
+      };
+    });
+  }, [hwScopeUnits, scopeUnits]);
+
   // Subjects allowed for one class/section:
-  //  - class teacher  -> every subject of that class
-  //  - subject teacher -> only the subjects he/she handles in that class/section
+  //  - Class Incharge  -> ANY subject of that class (falls back to all school subjects Me, never restricted to 1 subject)
+  //  - Subject Teacher -> ONLY the subjects he/she handles in that class/section
   const unitSubjectsFor = (unit: any): any[] => {
     if (!unit) return Me;
     const collect = (...srcs: any[]) => {
@@ -2245,16 +2480,44 @@ export default function TeacherPortal({
     const mu: any = myUnitsAll.find(
       (x: any) => x.classId === unit.classId && (x.sectionId || null) === (unit.sectionId || null)
     );
+    const ttIds = new Set<string>();
+    const sched = Nr && 'object' == typeof Nr ? Object.values(Nr).flat() : [];
+    sched.forEach((p: any) => {
+      if (!p) return;
+      const pCid = p.classId || p.class?.id || '';
+      const pSid = p.sectionId || p.section?.id || null;
+      if (pCid === unit.classId && (!unit.sectionId || !pSid || pSid === unit.sectionId)) {
+        const subId = p.subjectId || p.subject?.id;
+        if (subId) ttIds.add(subId);
+      }
+    });
+    const assignedIds = collect(
+      te?.customData?.assignments?.assignedSubjectIds,
+      te?.customData?.assignedSubjectIds,
+      te?.assignedSubjectIds,
+      (currentUser as any)?.customData?.assignments?.assignedSubjectIds,
+      (currentUser as any)?.assignedSubjectIds
+    );
+    const handled = collect(unit.teachingSubjectIds);
+    if (handled.size > 0) {
+      const merged = new Set<string>([...handled, ...ttIds]);
+      const list = Me.filter((x: any) => merged.has(x.id) || merged.has(x.subjectId));
+      if (list.length > 0) return list;
+    }
+    if (ttIds.size > 0) {
+      const list = Me.filter((x: any) => ttIds.has(x.id) || ttIds.has(x.subjectId));
+      if (list.length > 0) return list;
+    }
+    if (assignedIds.size > 0) {
+      const list = Me.filter((x: any) => assignedIds.has(x.id) || assignedIds.has(x.subjectId));
+      if (list.length > 0) return list;
+    }
     const classLevel = collect(
       ...['subjects', 'classSubjects', 'subjectIds', 'assignedSubjects'].flatMap((k) => [mu?.rawSection?.[k], mu?.rawClass?.[k]]),
       classSubjectsMap[unit.classId]
     );
-    const handled = collect(unit.teachingSubjectIds);
-    const pickIds = unit.isClassTeacher
-      ? classLevel.size > 0 ? classLevel : handled
-      : handled.size > 0 ? handled : classLevel;
-    if (pickIds.size > 0) {
-      const list = Me.filter((x: any) => pickIds.has(x.id) || pickIds.has(x.subjectId));
+    if (classLevel.size > 0) {
+      const list = Me.filter((x: any) => classLevel.has(x.id) || classLevel.has(x.subjectId));
       if (list.length > 0) return list;
     }
     return Me;
@@ -2264,30 +2527,36 @@ export default function TeacherPortal({
     try {
       const res = await apiFetch(`/api/v1/subjects?classId=${encodeURIComponent(classId)}&limit=100`);
       const list = toArr(res);
-      // keep only if the server really narrowed the list to this class
       setClassSubjectsMap((m) => ({ ...m, [classId]: list.length > 0 && list.length < Me.length ? list : [] }));
     } catch (e) {
       setClassSubjectsMap((m) => ({ ...m, [classId]: [] }));
     }
   };
-  const hwUnitFor = (classId: any, sectionId: any) =>
-    lpClassOptions.find((u: any) => (u.classId || u.id) === classId && (u.sectionId || null) === (sectionId || null)) ||
-    lpClassOptions.find((u: any) => (u.classId || u.id) === classId) ||
-    null;
+  const hwUnitFor = (classId: any, sectionId: any) => {
+    const pool = hwScopedUnits.length > 0 ? hwScopedUnits : lpClassOptions;
+    return (
+      pool.find((u: any) => (u.classId || u.id) === classId && (u.sectionId || null) === (sectionId || null)) ||
+      pool.find((u: any) => (u.classId || u.id) === classId) ||
+      null
+    );
+  };
   const hwBlankForm = () => {
+    const pool = hwScopedUnits.length > 0 ? hwScopedUnits : lpClassOptions;
     const u: any =
-      lpClassOptions.find((x: any) => (x.classId || x.id) === de && (x.sectionId || null) === (xe || null)) ||
-      lpClassOptions.find((x: any) => (x.classId || x.id) === de) ||
-      lpClassOptions[0];
+      pool.find((x: any) => (x.classId || x.id) === de && (x.sectionId || null) === (xe || null)) ||
+      pool.find((x: any) => (x.classId || x.id) === de) ||
+      pool[0];
     if (u) loadClassSubjects(u.classId || u.id);
+    const allowedInit = u ? unitSubjectsFor(u) : [];
+    const singleInit = allowedInit.length === 1 ? allowedInit[0] : null;
     return {
       title: '',
       description: '',
       classId: u ? u.classId || u.id : '',
       className: u ? u.displayName || u.name : ie || '',
       sectionId: u?.sectionId || null,
-      subjectId: '',
-      subjectName: '',
+      subjectId: singleInit ? (singleInit.subjectId || singleInit.id || '') : '',
+      subjectName: singleInit ? (singleInit.name || '') : '',
       selectedSubjects: [],
       dueDate: A(),
       maxMarks: '100',
@@ -2478,28 +2747,69 @@ export default function TeacherPortal({
   useEffect(() => {
     eg(selectedScopeUnit?.classId || Gs || de, selectedScopeUnit?.sectionId || null);
   }, [eg, selectedScopeUnit?.classId, selectedScopeUnit?.sectionId]);
-  // Transport assignments: reload each time the Transport module opens so newly assigned buses/stops show up
+  // Transport assignments + V2 bus stops: reload when Transport opens or class changes
   useEffect(() => {
     if ('Transport' !== q) return;
     let off = false;
     (async () => {
       try {
-        const res = await apiFetch('/api/v1/transport/assignments');
-        if (!off) pu(toArr(res));
+        const qs = de && w(de) ? `?limit=500&classId=${encodeURIComponent(String(de))}` : '?limit=500';
+        const [res, stopsRes]: any[] = await Promise.all([
+          apiFetch(`/api/v1/transport/assignments${qs}`).catch(() => null),
+          apiFetch('/api/v1/transport/v2/stops').catch(() => null),
+        ]);
+        if (!off && res) pu(toArr(res));
+        if (!off && stopsRes) {
+          const sMap: Record<string, any> = {};
+          toArr(stopsRes).forEach((st: any) => {
+            if (st?.id) sMap[st.id] = st;
+          });
+          setTransportStopsMap(sMap);
+        }
       } catch (e) { }
     })();
     return () => {
       off = true;
     };
-  }, [q]);
-  // Lesson plans: subjects this teacher is allowed to plan for (same source the website uses)
+  }, [q, de, xe]);
+  // Refresh timetable & template whenever Timetable tab or module is opened
+  useEffect(() => {
+    if ('Timetable' !== H && 'Timetable' !== q) return;
+    let off = false;
+    (async () => {
+      try {
+        const [schedRes, tplRes]: any[] = await Promise.all([
+          apiFetch('/api/v1/timetables/my-schedule').catch(() => null),
+          apiFetch('/api/v1/timetables/template').catch(() => null),
+        ]);
+        if (off) return;
+        const sData = schedRes?.data ?? schedRes;
+        if (sData) {
+          Lr(Boolean(sData.isClassTeacher));
+          if (sData.classSchedule) Er(sData.classSchedule);
+          if (sData.subjectSchedule) Or(sData.subjectSchedule);
+          ttSetFromSchedule(sData);
+        }
+        const tplObj = tplRes?.data?.data || tplRes?.data || tplRes;
+        if (tplObj && Array.isArray(tplObj.slots)) {
+          setTtTemplate(tplObj);
+        }
+      } catch { }
+    })();
+    return () => { off = true; };
+  }, [H, q]);
+
+  // Lesson plans: units + subjects this teacher is allowed to plan for (1:1 Web LessonPlans.jsx)
   useEffect(() => {
     apiFetch('/api/v1/lesson-plans/my-scope')
       .then((res: any) => {
         const d = res?.data?.data || res?.data || res;
+        if (Array.isArray(d?.units)) setLpScopeUnits(d.units);
         if (Array.isArray(d?.subjects)) setLpScopeSubjects(d.subjects);
+        if (typeof d?.restricted === 'boolean') setLpScopeRestricted(d.restricted);
       })
-      .catch(() => { });
+      .catch(() => { })
+      .finally(() => setLpScopeLoaded(true));
   }, []);
   // School name for the header: load the real school name (same source the website uses)
   useEffect(() => {
@@ -2562,6 +2872,11 @@ export default function TeacherPortal({
   }, [q, Gs, de, selectedScopeUnit?.classId, selectedScopeUnit?.sectionId]);
   useEffect(() => {
     if ('Grades & Exams' === q) {
+      apiFetch('/api/v1/exams?limit=100')
+        .then((e) => {
+          ts(toArr(e));
+        })
+        .catch(() => { });
       apiFetch('/api/v1/assessments/my-scope')
         .then((res) => {
           const units = res?.data?.units || (Array.isArray(res?.units) ? res.units : []);
@@ -3010,6 +3325,7 @@ export default function TeacherPortal({
                     })
                 ),
                   br('Attendance saved successfully!'),
+                  setPerfSyncTick((n) => n + 1),
                   showToast('Attendance saved successfully!'),
                   setTimeout(() => br(''), 3e3);
               } catch (e) {
@@ -3111,10 +3427,17 @@ export default function TeacherPortal({
               (e.description || '').toLowerCase().includes(t) ||
               (e.subjectName || e.subject?.name || '').toLowerCase().includes(t) ||
               (e.className || '').toLowerCase().includes(t),
-            o = !uo || e.classId === uo;
+            o = !uo || (() => {
+              const selUnit: any = hwScopedUnits.find((u: any) => u.id === uo || u.unitKey === uo);
+              if (selUnit) {
+                const secMatch = !selUnit.sectionId || !e.sectionId || e.sectionId === selUnit.sectionId;
+                return e.classId === selUnit.classId && secMatch;
+              }
+              return e.classId === uo || `${e.classId}:${e.sectionId || ''}` === uo;
+            })();
           return r && o;
         }),
-      [oo, no, uo]
+      [oo, no, uo, hwScopedUnits]
     ),
     dg = useCallback(async (e = false) => {
       e || _o(true);
@@ -3147,10 +3470,12 @@ export default function TeacherPortal({
                       return;
                     }
                   }
-                  var o = Ae.find((t) => t.id === e || t.sectionId === e),
+                  var o = hwUnitFor(e, (ka as any).sectionId) || Ae.find((t) => t.id === e || t.sectionId === e),
                     a = Me.find((t) => t.id === r || t.subjectId === r),
                     resolvedClassId = o?.classId || e,
-                    resolvedSectionId = (ka as any).sectionId || o?.sectionId || (w(xe) ? xe : undefined),
+                    resolvedSectionId = (ka as any).sectionId !== undefined && (ka as any).sectionId !== null && (ka as any).sectionId !== ''
+                      ? (ka as any).sectionId
+                      : (o?.sectionId || undefined),
                     resolvedSubjectId = a?.subjectId || a?.id || r,
                     i: any = {
                       title: ka.title.trim(),
@@ -4129,22 +4454,33 @@ export default function TeacherPortal({
     Ag = (function () {
       var e = async () => {
         if (Fn.topic.trim()) {
-          var e = lpClassOptions.find((e) => e.displayName === Fn.class || e.id === Fn.classId) || lpClassOptions[0],
-            r = Me.find((e) => e.name === Fn.subject || e.id === Fn.subjectId) || Me[0];
-          if (e && w(e.classId || e.id)) {
-            if (r && w(r.id)) {
+          var e =
+            lpClassOptions.find(
+              (u) =>
+                (u.classId === Fn.classId && (u.sectionId || null) === (Fn.sectionId || null)) ||
+                u.id === Fn.classId ||
+                u.displayName === Fn.class
+            ) ||
+            (Fn.classId ? lpClassOptions.find((u) => u.classId === Fn.classId) : null);
+          var subjPool = lpScopeSubjects.length > 0 ? [...lpScopeSubjects, ...Me] : Me;
+          var r = Fn.subjectId || Fn.subject
+            ? subjPool.find((s) => s.id === Fn.subjectId || s.subjectId === Fn.subjectId || s.name === Fn.subject)
+            : null;
+          const resolvedClassId = e?.classId || (w(Fn.classId) ? Fn.classId : '');
+          const resolvedSecId = e ? (e.sectionId || null) : (w(Fn.sectionId) ? Fn.sectionId : null);
+          if (resolvedClassId && w(resolvedClassId)) {
+            if (r && w(r.subjectId || r.id)) {
               bn(true);
               try {
-                const resolvedClassId = e.classId || e.id;
-                const resolvedSecId = e.sectionId || (w(xe) ? xe : undefined);
                 var o: any = {
                   classId: resolvedClassId,
-                  ...(resolvedSecId ? { sectionId: resolvedSecId } : {}),
+                  sectionId: resolvedSecId || null,
                   subjectId: r.subjectId || r.id,
                   topic: Fn.topic.trim(),
                   date: F(Fn.date),
                   status: (Fn.status || 'Draft').toLowerCase(),
                 };
+                const savedClassDisplay = e?.displayName || e?.name || Fn.class;
                 if (
                   (Fn.objectives && Fn.objectives.trim() && (o.objectives = Fn.objectives.trim()),
                     pn?.id)
@@ -4159,7 +4495,8 @@ export default function TeacherPortal({
                           ? {
                             ...t,
                             ...o,
-                            className: e.displayName || e.name,
+                            className: e?.className || savedClassDisplay,
+                            sectionName: e?.sectionName || null,
                             subjectName: r.name,
                           }
                           : t
@@ -4174,7 +4511,8 @@ export default function TeacherPortal({
                     i = {
                       ...(a?.data ?? a),
                       ...o,
-                      className: e.displayName || e.name,
+                      className: e?.className || savedClassDisplay,
+                      sectionName: e?.sectionName || null,
                       subjectName: r.name,
                     };
                   Zl((e) => [i, ...e]), showToast('Lesson plan created successfully!');
@@ -4184,6 +4522,7 @@ export default function TeacherPortal({
                   jn({
                     class: '',
                     classId: '',
+                    sectionId: '',
                     subject: '',
                     subjectId: '',
                     topic: '',
@@ -4192,13 +4531,13 @@ export default function TeacherPortal({
                     objectives: '',
                   });
               } catch (e) {
-                Alert.alert('Lesson Plan NOT Saved', e?.message || 'Could not save lesson plan.');
+                Alert.alert('Save Failed', e?.message || 'Failed to save lesson plan.');
               } finally {
                 bn(false);
               }
-            } else Alert.alert('Required', 'Please select a valid subject.');
-          } else Alert.alert('Required', 'Please select a valid class.');
-        } else Alert.alert('Required', 'Please enter topic name.');
+            } else Alert.alert('Required Field', 'Please select a valid subject.');
+          } else Alert.alert('Required Field', 'Please select a Class / Section.');
+        } else Alert.alert('Required Field', 'Please enter a topic name.');
       };
       return function () {
         return e.apply(this, arguments);
@@ -4252,8 +4591,7 @@ export default function TeacherPortal({
                 };
                 selectedScopeSectionId && (o.sectionId = selectedScopeSectionId);
                 w(ed.examId) && (o.examId = ed.examId),
-                  w(ed.subjectId) && (o.subjectId = ed.subjectId),
-                  ed.manualExamLink?.trim() && (o.examUrl = ed.manualExamLink.trim());
+                  w(ed.subjectId) && (o.subjectId = ed.subjectId);
                 var a = await apiFetch('/api/v1/assessments', {
                   method: 'POST',
                   body: JSON.stringify(o),
@@ -4271,7 +4609,6 @@ export default function TeacherPortal({
                       userEmail ||
                       null,
                     access: { canEdit: true, canDelete: true, isClassTeacher: Boolean(Zm), canView: true },
-                    ...(ed.manualExamLink?.trim() ? { examUrl: ed.manualExamLink.trim() } : {}),
                   };
                 return (
                   Qn((e) => [i, ...e]),
@@ -4283,7 +4620,6 @@ export default function TeacherPortal({
                     totalMarks: '100',
                     examId: '',
                     subjectId: '',
-                    manualExamLink: '',
                   }),
                   void showToast('Assessment created successfully!')
                 );
@@ -4306,6 +4642,7 @@ export default function TeacherPortal({
             };
             Qn((e) => [n, ...e]),
               is(n),
+              setPerfSyncTick((x) => x + 1),
               Es(false),
               td({
                 title: '',
@@ -4424,6 +4761,7 @@ export default function TeacherPortal({
             setEditingSubmitted(false);
             is((cur: any) => (cur ? patchAsm(cur) : null)),
               Qn((list: any[]) => list.map((a: any) => (a.id === as.id ? patchAsm(a) : a))),
+              setPerfSyncTick((n) => n + 1),
               showToast(
                 nextCount === 0
                   ? 'Marks cleared'
@@ -5026,7 +5364,7 @@ export default function TeacherPortal({
             }
           } else if (nh && nh.name) {
             const ok =
-              (resType === 'document' && /\.(pdf|doc|docx)$/i.test(nh.name)) ||
+              (resType === 'document' && /\.(pdf|doc|docx|ppt|pptx|xls|xlsx|txt|csv|rtf|odt)$/i.test(nh.name)) ||
               (resType === 'video' && /\.(mp4|mov|avi|mkv|webm|m4v)$/i.test(nh.name)) ||
               (resType === 'image' && /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(nh.name));
             if (!ok) {
@@ -5034,13 +5372,23 @@ export default function TeacherPortal({
               return;
             }
           }
-          var e = Ae.find((t) => (hh.sectionId && t.sectionId === hh.sectionId) || t.id === hh.classId || t.displayName === hh.class) || Ae[0],
-            r = Me.find((t) => t.id === hh.subjectId || t.name === hh.subject);
-          if (e && w(e.classId || e.id)) {
+          var e =
+            resClassOptions.find(
+              (t: any) =>
+                (t.classId || t.id) === hh.classId &&
+                (t.sectionId || '') === (hh.sectionId || '')
+            ) ||
+            resClassOptions.find(
+              (t: any) =>
+                t.displayName === hh.class ||
+                (t.classId || t.id) === hh.classId
+            );
+          var r = Me.find((t) => t.id === hh.subjectId || t.name === hh.subject);
+          const resolvedClassId = e?.classId || (w(hh.classId) ? hh.classId : '');
+          const resolvedSectionId = e ? (e.sectionId || null) : (w(hh.sectionId) ? hh.sectionId : null);
+          if (resolvedClassId && w(resolvedClassId)) {
             ah(true);
             try {
-              const resolvedClassId = e.classId || e.id;
-              const resolvedSectionId = hh.sectionId || e.sectionId || (w(xe) ? xe : undefined);
               let finalFileUrl = hh.url.trim();
               if (!finalFileUrl && nh?.uri && resType !== 'link') {
                 if (String(nh.uri).startsWith('http')) {
@@ -5061,6 +5409,7 @@ export default function TeacherPortal({
                 ...(resolvedSectionId ? { sectionId: resolvedSectionId } : {}),
                 subjectId: r?.id || null,
                 type: (hh.type || 'document').toLowerCase(),
+                audience: 'teachers_students',
                 fileUrl: finalFileUrl,
                 description: hh.description.trim() || null,
               },
@@ -5068,16 +5417,19 @@ export default function TeacherPortal({
                   method: 'POST',
                   body: JSON.stringify(o),
                 }),
-                newId = a?.data?.id || a?.data?.resource?.id || a?.data?.data?.id || a?.id || a?.resource?.id || a?.data?._id || a?._id,
+                createdList = Array.isArray(a?.data) ? a.data : [a?.data ?? a],
+                firstCreated = createdList[0] || {},
+                newId = firstCreated?.id || a?.id || a?.resource?.id,
                 i = {
-                  ...(a?.data ?? a),
+                  ...firstCreated,
                   ...o,
                   ...(newId ? { id: newId } : {}),
-                  className: e.displayName || e.name,
+                  className: e?.className || e?.displayName || e?.name || hh.class,
+                  sectionName: e?.sectionName || firstCreated?.sectionName || null,
                   subjectName: r?.name || 'General',
-                  createdAt: new Date().toISOString(),
+                  createdAt: firstCreated?.createdAt || new Date().toISOString(),
                 };
-              Lc((e) => [i, ...e]),
+              Lc((prev) => [i, ...prev]),
                 eh(false),
                 sh(null),
                 uh({
@@ -5085,8 +5437,10 @@ export default function TeacherPortal({
                   type: 'document',
                   class: '',
                   classId: '',
+                  sectionId: '',
                   subject: '',
                   subjectId: '',
+                  audience: 'teachers_students',
                   url: '',
                   description: '',
                 }),
@@ -5547,7 +5901,54 @@ export default function TeacherPortal({
         })();
         e();
       }
-    }, [ju, apiFetch, toArr, userId]);
+    }, [ju?.id, ju?.roomId, userId]);
+  useEffect(() => {
+    if ('Messages' !== q) return;
+    const msgTimer = setInterval(async () => {
+      if ('dms' === yu && ju?.id && ju?.roomId) {
+        try {
+          const i = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages?limit=100`);
+          const n = toArr(i);
+          const mapped = n.map((m: any) => {
+            const isDeleted = Boolean(m.deleted || m.isDeletedForEveryone);
+            return {
+              id: m.id,
+              senderId: m.senderId || null,
+              sender: m.senderId === userId || 'teacher' === m.senderRole || 'Teacher' === m.sender ? 'Teacher' : 'Parent',
+              text: isDeleted ? '' : (m.text || m.content || ''),
+              editedAt: m.editedAt || null,
+              deleted: isDeleted,
+              isDeletedForEveryone: Boolean(m.isDeletedForEveryone || m.deleted),
+              mediaUrl: isDeleted ? null : (m.mediaUrl || null),
+              mediaType: isDeleted ? null : (m.mediaType || (m.mediaUrl?.includes('audio') || m.mediaUrl?.includes('voice') ? 'audio' : null)),
+              duration: m.duration || ('audio' === m.mediaType ? '0:05' : null),
+              createdAt: m.createdAt,
+              time: m.createdAt
+                ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : '',
+            };
+          });
+          Au((prev: any) => {
+            const cur = prev[ju.id] || [];
+            if (cur.length === mapped.length && cur[cur.length - 1]?.id === mapped[mapped.length - 1]?.id && cur[cur.length - 1]?.text === mapped[mapped.length - 1]?.text) {
+              return prev;
+            }
+            return { ...prev, [ju.id]: mapped };
+          });
+        } catch { }
+      } else if ('channels' === yu && Vx?.id) {
+        try {
+          const r = toArr(await apiFetch(`/api/v1/chats/channels/${Vx.id}/posts?limit=100`));
+          Ox((prev: any) => {
+            const cur = prev[Vx.id] || [];
+            if (cur.length === r.length && cur[cur.length - 1]?.id === r[r.length - 1]?.id) return prev;
+            return { ...prev, [Vx.id]: r };
+          });
+        } catch { }
+      }
+    }, 3000);
+    return () => clearInterval(msgTimer);
+  }, [q, yu, ju?.id, ju?.roomId, Vx?.id, userId]);
   var Ug = (function () {
     var e = async (e) => {
       if (e) {
@@ -6012,14 +6413,46 @@ export default function TeacherPortal({
   // PAYROLL - SALARY FETCH & PAYSLIP PDF EXPORT
   // ==========================================================================
   useEffect(() => {
-    if ('Payroll' === q) {
+    if ('Noticeboard' !== q) return;
+    let off = false;
+    (async () => {
+      try {
+        const res: any = await apiFetch('/api/v1/notices?limit=100');
+        if (off) return;
+        const rows = toArr(res);
+        yi(rows.filter((nItem: any) => 'global' === nItem.type || !nItem.type));
+        wi(rows.filter((nItem: any) => 'class' === nItem.type));
+        const myIds = [userId, currentUser?.id, currentUser?.uid].filter(Boolean);
+        rows.forEach((nItem: any) => {
+          const nId = nItem?.id || nItem?._id;
+          if (!nId) return;
+          const viewed = Array.isArray(nItem.viewedBy) && nItem.viewedBy.some((v: any) => {
+            const vid = v?.uid || v?.userId || v?.id;
+            return vid && myIds.includes(vid);
+          });
+          if (!viewed && !vl.includes(nId)) {
+            El(nId);
+          }
+        });
+      } catch (err) {
+        console.log('Noticeboard refresh err:', err);
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [q]);
+
+  useEffect(() => {
+    if ('My Salary' === q) {
       var e = (function () {
         var e = async () => {
           gp(true);
           try {
-            var e = await apiFetch('/api/v1/hr-payroll/my-salary'),
+            var e: any = await apiFetch('/api/v1/hr-payroll/my-salary'),
               r = toArr(e);
             dp(r);
+            if (e?.meta) setPayrollMeta(e.meta);
           } catch (e) {
             console.log('Error fetching my salary:', e);
           } finally {
@@ -6039,7 +6472,7 @@ export default function TeacherPortal({
         try {
           var t = $d.fullName || userEmail.split('@')[0] || 'Staff Member',
             o = $d.designation || 'Teacher',
-            a = N(schoolName || 'KSRD School', e, t, o),
+            a = N(payrollMeta?.school?.name || headerSchoolName || schoolName || 'School', e, t, o),
             i = V(a),
             l = `Payslip_${(e.month || 'Salary').replace(/[\s\-_]/g, '_')}_${t.replace(
               /[\s\-_]/g,
@@ -6180,9 +6613,23 @@ export default function TeacherPortal({
                     : 'My_Subject_Timetable';
                 var t = Jr.trim() || defaultBase,
                   r = t.toLowerCase().endsWith('.xlsx') ? t : `${t}.xlsx`;
-                await P(r, 'Weekly Timetable', e, [15, 20, 25, 20, 20, 20]),
-                  Gr(false),
-                  showToast('Timetable exported successfully!');
+                const savedTt = await P(r, 'Weekly Timetable', e, [15, 20, 25, 20, 20, 20]);
+                  if (savedTt) {
+                    Gr(false);
+                    Alert.alert(
+                      'Downloaded to Phone Storage',
+                      `${savedTt} has been saved to your Downloads folder.`,
+                      [
+                        { text: 'OK' },
+                        {
+                          text: 'Open File',
+                          onPress: () => {
+                            f && 'function' == typeof f.openFile && f.openFile(savedTt, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+                          },
+                        },
+                      ]
+                    );
+                  }
               } else
                 Alert.alert('Selection Required', 'Please select at least one column to export.');
             } else Alert.alert('No Data', 'No timetable data available to export.');
@@ -6215,9 +6662,13 @@ export default function TeacherPortal({
               var r = {
                 'S.No': t + 1,
               };
+              const clsRaw = e.className || e.class?.displayName || e.class?.name || e.class || '';
+              const secRaw = e.sectionName || e.section?.name || '';
+              const clsDisplay = secRaw && clsRaw && !String(clsRaw).toLowerCase().includes(String(secRaw).toLowerCase())
+                ? `${clsRaw} - Section ${secRaw}`
+                : clsRaw;
               return (
-                Gn.class &&
-                (r['Class / Section'] = e.className || e.class?.name || e.class || ''),
+                Gn.class && (r['Class / Section'] = clsDisplay),
                 Gn.subject &&
                 (r['Subject Name'] = e.subjectName || e.subject?.name || e.subject || ''),
                 Gn.topic && (r['Topic Name'] = e.topic || ''),
@@ -6228,9 +6679,23 @@ export default function TeacherPortal({
             }),
               t = Ln.trim() || 'My_Lesson_Plans',
               r = t.toLowerCase().endsWith('.xlsx') ? t : `${t}.xlsx`;
-            await P(r, 'Lesson Plans', e, [10, 20, 20, 25, 15, 15]),
-              On(false),
-              showToast('Lesson plans exported successfully!');
+            const savedLp = await P(r, 'Lesson Plans', e, [10, 22, 20, 25, 15, 15]);
+            if (savedLp) {
+              On(false);
+              Alert.alert(
+                'Downloaded to Phone Storage',
+                `${savedLp} has been saved to your Downloads folder.`,
+                [
+                  { text: 'OK' },
+                  {
+                    text: 'Open File',
+                    onPress: () => {
+                      f && 'function' == typeof f.openFile && f.openFile(savedLp, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+                    },
+                  },
+                ]
+              );
+            }
           } else Alert.alert('Selection Required', 'Please select at least one column to export.');
         } else Alert.alert('No Data', 'No lesson plan data available to export.');
       };
@@ -6262,14 +6727,14 @@ export default function TeacherPortal({
         }
         const isAllowedFile = (fileName: string) => {
           const lower = String(fileName || '').toLowerCase();
-          if (resType === 'document') return /\.(pdf|doc|docx)$/i.test(lower);
+          if (resType === 'document') return /\.(pdf|doc|docx|ppt|pptx|xls|xlsx|txt|csv|rtf|odt)$/i.test(lower);
           if (resType === 'video') return /\.(mp4|mov|avi|mkv|webm|m4v)$/i.test(lower);
           if (resType === 'image') return /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(lower);
           return true;
         };
         const expectedDesc =
           resType === 'document'
-            ? 'PDF or DOC/DOCX files (.pdf, .doc, .docx)'
+            ? 'Document files (.pdf, .doc, .docx, .ppt, .pptx, .xls, .xlsx, .txt, .csv)'
             : resType === 'video'
               ? 'Video files (.mp4, .mov, .avi, .mkv, .webm)'
               : 'Image files (.jpg, .jpeg, .png, .gif, .webp)';
@@ -6340,7 +6805,9 @@ export default function TeacherPortal({
                   p = Number(t.totalMarks || t.maxMarks || 100);
                 if (Number.isFinite(x) && Number.isFinite(p) && !(p <= 0)) {
                   (o += x), (a += p);
-                  var m = t.date ? new Date(t.date).getTime() : 0,
+                  var candDate = t.date || t.exam?.startDate || t.createdAt;
+                  var parsedMs = candDate ? new Date(candDate).getTime() : 0;
+                  var m = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : 0,
                     g = -1 === l || m > l,
                     y = m === l && String(t.id).localeCompare(String(n || '')) > 0;
                   (g || y) && ((l = m), (n = t.id), (i = Math.round((x / p) * 100)));
@@ -6477,6 +6944,10 @@ export default function TeacherPortal({
     if (('Performance' === q || 'All Modules' === H) && de) {
       var e = true;
       Ep(true);
+      if ('Performance' === q) {
+        Op({});
+        Rm(de, xe || null);
+      }
       const scopeSuffix = !isTeacherAdminRole ? '&classTeacherOnly=true' : '';
       var r = (function () {
         var r = async () => {
@@ -6486,29 +6957,37 @@ export default function TeacherPortal({
             ),
               o = toArr(r).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
             e && qp(o);
-            var a = {},
+            var a: any = {},
               i = async (asm: any) => {
                 try {
-                  var resG = await apiFetch(`/api/v1/assessments/${asm.id}/grades?limit=200${scopeSuffix}`),
-                    listG = toArr(resG);
+                  var allListG: any[] = [], pNum = 1, hasMoreG = true;
+                  while (hasMoreG && pNum <= 25) {
+                    var resG: any = await apiFetch(`/api/v1/assessments/${asm.id}/grades?page=${pNum}&limit=100${scopeSuffix}`);
+                    var pageItems = toArr(resG);
+                    allListG = allListG.concat(pageItems);
+                    var pg = resG?.pagination;
+                    if (pg && typeof pg.totalPages === 'number') hasMoreG = pNum < pg.totalPages;
+                    else if (pg && typeof pg.hasNextPage === 'boolean') hasMoreG = pg.hasNextPage;
+                    else hasMoreG = pageItems.length === 100;
+                    pNum += 1;
+                  }
                   a[asm.id] = {};
-                  listG.forEach((t: any) => {
-                    t &&
-                      t.studentId &&
-                      (t.isAbsent || t.isExempt
-                        ? (a[asm.id][t.studentId] = {
-                          isAbsent: Boolean(t.isAbsent),
-                          isExempt: Boolean(t.isExempt),
-                          marksObtained: null,
-                        })
-                        : undefined !== t.marksObtained &&
-                        null !== t.marksObtained &&
-                        '' !== t.marksObtained &&
-                        (a[asm.id][t.studentId] = {
-                          isAbsent: false,
-                          isExempt: false,
-                          marksObtained: Number(t.marksObtained),
-                        }));
+                  allListG.forEach((t: any) => {
+                    var sid = t?.studentId || t?.student?.id;
+                    if (!sid) return;
+                    if (t.isAbsent || t.isExempt) {
+                      a[asm.id][sid] = {
+                        isAbsent: Boolean(t.isAbsent),
+                        isExempt: Boolean(t.isExempt),
+                        marksObtained: null,
+                      };
+                    } else if (undefined !== t.marksObtained && null !== t.marksObtained && '' !== t.marksObtained) {
+                      a[asm.id][sid] = {
+                        isAbsent: false,
+                        isExempt: false,
+                        marksObtained: Number(t.marksObtained),
+                      };
+                    }
                   });
                 } catch { }
               };
@@ -6523,7 +7002,7 @@ export default function TeacherPortal({
               let recs = sess.records || [];
               if (recs.length === 0 && sess.id) {
                 try {
-                  const fullSess = await apiFetch(`/api/v1/attendance/sessions/${sess.id}`);
+                  const fullSess = await apiFetch(`/api/v1/attendance/sessions/${sess.id}${scopeSuffix ? '?classTeacherOnly=true' : ''}`);
                   const sessObj = fullSess?.data || fullSess?.session || fullSess;
                   if (Array.isArray(sessObj?.records)) recs = sessObj.records;
                 } catch { }
@@ -6556,7 +7035,7 @@ export default function TeacherPortal({
         }
       );
     }
-  }, [q, de, xe, Te.length, inChargeReady, isTeacherAdminRole]);
+  }, [q, de, xe, Te.length, inChargeReady, isTeacherAdminRole, perfSyncTick]);
   var uy = [
     {
       key: 'admissionNo',
@@ -6652,20 +7131,40 @@ export default function TeacherPortal({
     }, [xy]),
     Ty = (function () {
       var e = async (e, r) => {
+        const nextStatus = r.toLowerCase();
+        const prevOverride = Np[e];
         im(true),
           Op((t) => ({
             ...t,
-            [e]: r.toLowerCase(),
+            [e]: nextStatus,
           }));
         try {
           await apiFetch(`/api/v1/students/${encodeURIComponent(e)}/performance-status`, {
             method: 'PATCH',
             body: JSON.stringify({
-              status: r.toLowerCase(),
+              status: nextStatus,
             }),
-          }),
-            showToast(`Performance status saved as ${r}`);
+          });
+          Re((list: any[]) =>
+            list.map((st: any) =>
+              st.id === e
+                ? {
+                    ...st,
+                    performanceStatus: nextStatus,
+                    customData: { ...(st.customData || {}), performanceStatus: nextStatus },
+                  }
+                : st
+            )
+          );
+          setPerfSyncTick((n) => n + 1);
+          showToast(`Performance status saved as ${r}`);
         } catch (err: any) {
+          Op((t) => {
+            const copy = { ...t };
+            if (prevOverride !== undefined) copy[e] = prevOverride;
+            else delete copy[e];
+            return copy;
+          });
           Alert.alert('Update Failed', err?.message || 'Could not save performance status to server.');
         } finally {
           im(false), tm(null);
@@ -6772,20 +7271,14 @@ export default function TeacherPortal({
               U('All Modules'), K('Profile');
             }}
           >
-            {Jd ? (
-              <ProfileAvatar
-                uri={Jd}
-                initials={Yd}
-                size={38}
-                borderRadius={19}
-                backgroundColor="#10B981"
-                textStyle={Tl.teacherAvatarInitialsText}
-              />
-            ) : (
-              <View style={Tl.teacherAvatarGreenCircle}>
-                <Text style={Tl.teacherAvatarInitialsText}>{Yd}</Text>
-              </View>
-            )}
+            <ProfileAvatar
+              uri={Jd}
+              initials={Yd || 'TE'}
+              size={38}
+              borderRadius={19}
+              backgroundColor="#10B981"
+              textStyle={Tl.teacherAvatarInitialsText}
+            />
           </TouchableOpacity>
           <View style={Tl.schoolBrandDetails}>
             <Text style={[Tl.headerBrandTitle, fl && Tl.headerBrandTitleDark]} numberOfLines={1}>
@@ -7476,6 +7969,11 @@ export default function TeacherPortal({
                               <TouchableOpacity
                                 style={Tl.studentActionBtn}
                                 onPress={() => {
+                                  const matchUnit: any = scopeUnits.find(
+                                    (u: any) => u.classId === de && (!u.sectionId || u.sectionId === xe)
+                                  );
+                                  if (matchUnit?.id) setSelectedUnitId(matchUnit.id);
+                                  if (de) qs(de);
                                   K('Grades & Exams'),
                                     showToast(`Opening Grades & Exams for ${e.name}`);
                                 }}
@@ -7621,155 +8119,388 @@ export default function TeacherPortal({
                   {ptmChip('all', 'All My Classes', ttActiveKey === 'all', () => setTtUnitKey('all'))}
                 </ScrollView>
               )}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={Tl.dayPillsScroll}
-              >
-                {[
-                  'All Days',
-                  'Monday',
-                  'Tuesday',
-                  'Wednesday',
-                  'Thursday',
-                  'Friday',
-                  'Saturday',
-                ].map((e) => {
-                  var t = Fr === e,
-                    r =
-                      'All Days' === e
-                        ? Object.values(oy).reduce(
-                          (e, t) => e + (Array.isArray(t) ? t.length : 0),
-                          0
-                        )
-                        : oy[e]?.length || 0;
-                  return (
-                    <TouchableOpacity
-                      key={e}
-                      style={[Tl.dayPillBtn, t && Tl.dayPillBtnActive]}
-                      onPress={() => jr(e)}
-                    >
-                      <Text style={[Tl.dayPillText, t && Tl.dayPillTextActive]}>
-                        {e} {r > 0 ? `(${r})` : ''}
-                      </Text>
-                    </TouchableOpacity>
+              {(() => {
+                const TT_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+                const todayName = TT_DAYS[new Date().getDay() - 1] || null;
+                const slots: any[] = Array.isArray(ttTemplate?.slots) ? ttTemplate.slots : [];
+                const hasAnyPeriod = TT_DAYS.some((d) => Array.isArray(oy[d]) && oy[d].length > 0);
+                const slotIdOf = (p: any): string | null => {
+                  if (p?.templateSlotId) return String(p.templateSlotId);
+                  const hit = slots.find(
+                    (s: any) =>
+                      s.slotType === 'PERIOD' &&
+                      s.startTime === p?.startTime &&
+                      s.endTime === p?.endTime
                   );
-                })}
-              </ScrollView>
-              <View
-                style={{
-                  gap: 14,
-                  marginTop: 14,
-                }}
-              >
-                {('All Days' === Fr
-                  ? ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-                  : [Fr]
-                ).map((e) => {
-                  var t = oy[e] || [];
+                  return hit?.id ? String(hit.id) : null;
+                };
+                const subjectOf = (p: any) =>
+                  p?.subjectName ||
+                  (typeof p?.subject === 'object' && p?.subject
+                    ? p.subject.name || p.subject.code || ''
+                    : p?.subject || 'Subject');
+                const classLabelOf = (p: any) => {
+                  if (p?.__unitLabel) return p.__unitLabel;
+                  const cName =
+                    p?.className ||
+                    (typeof p?.class === 'object' && p?.class ? p.class.name || '' : p?.class || '');
+                  const sName =
+                    p?.sectionName ||
+                    (typeof p?.section === 'object' && p?.section
+                      ? p.section.name || ''
+                      : typeof p?.section === 'string'
+                        ? p.section
+                        : '');
+                  return [cName, sName].filter(Boolean).join(' - ');
+                };
+                const teacherOf = (p: any) =>
+                  p?.teacherName ||
+                  (typeof p?.teacher === 'object' && p?.teacher ? p.teacher.name || '' : p?.teacher || '');
+
+                if (!hasAnyPeriod) {
                   return (
-                    <View key={e} style={Tl.ttDayCard}>
-                      <View style={Tl.ttDayCardHeader}>
-                        <Text style={Tl.ttDayCardTitle}>{e}</Text>
-                        {t.length > 0 && (
-                          <View style={Tl.ttDayCountBadge}>
-                            <Text style={Tl.ttDayCountBadgeText}>
-                              {t.length}
-                              {' Periods'}
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                      <View style={Tl.ttDayCardBody}>
-                        {t.length > 0 ? (
-                          t.map((e, t) => {
-                            var r =
-                              e.time ||
-                              (e.startTime && e.endTime
-                                ? `${k(e.startTime)} - ${k(e.endTime)}`
-                                : `Period ${t + 1}`),
-                              o =
-                                e.subjectName ||
-                                ('object' == typeof e.subject && null !== e.subject
-                                  ? e.subject.name || e.subject.code || ''
-                                  : e.subject || 'Subject'),
-                              a =
-                                e.className ||
-                                ('object' == typeof e.class && null !== e.class
-                                  ? e.class.name || ''
-                                  : e.class || ''),
-                              i = e.roomNumber || e.room || 'Room (Auto)',
-                              l =
-                                e.teacherName ||
-                                ('object' == typeof e.teacher && null !== e.teacher
-                                  ? e.teacher.name || ''
-                                  : e.teacher || '');
-                            return (
-                              <View key={e.id || t} style={Tl.ttPeriodCard}>
-                                <View style={Tl.ttPeriodTimeRow}>
-                                  <O name="time-outline" size={13} color="#B07FA8" />
-                                  <Text style={Tl.ttPeriodTimeText}>{r}</Text>
-                                </View>
-                                <Text style={Tl.ttPeriodSubjectTitle}>{o}</Text>
-                                {!!(e.__unitLabel ||
-                                  a) && (
-                                    <Text style={Tl.ttPeriodClassSub}>
-                                      {e.__unitLabel ||
-                                        [
-                                          a,
-                                          e.sectionName ||
-                                          ('object' == typeof e.section && e.section
-                                            ? e.section.name
-                                            : 'string' == typeof e.section
-                                              ? e.section
-                                              : ''),
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' - ')}
-                                    </Text>
-                                  )}
-                                {'class' === Br && !!l && (
-                                  <Text style={Tl.ttPeriodTeacherSub}>
-                                    {'Teacher: '}
-                                    {l}
-                                  </Text>
-                                )}
-                                <View style={Tl.ttPeriodFooterRow}>
-                                  <View
-                                    style={{
-                                      flexDirection: 'row',
-                                      alignItems: 'center',
-                                      gap: 4,
-                                    }}
-                                  >
-                                    <O name="location-outline" size={12} color="#64748B" />
-                                    <Text style={Tl.ttPeriodRoomText}>{i}</Text>
-                                  </View>
-                                  <View
-                                    style={{
-                                      flexDirection: 'row',
-                                      alignItems: 'center',
-                                      gap: 4,
-                                    }}
-                                  >
-                                    <O name="book-outline" size={12} color="#B07FA8" />
-                                    <Text style={Tl.ttPeriodPrepText}>Prep</Text>
-                                  </View>
-                                </View>
-                              </View>
-                            );
-                          })
-                        ) : (
-                          <View style={Tl.ttNoClassesBox}>
-                            <O name="calendar-outline" size={32} color="#CBD5E1" />
-                            <Text style={Tl.ttNoClassesText}>No Classes</Text>
-                          </View>
-                        )}
-                      </View>
+                    <View style={[Tl.ttNoClassesBox, { marginTop: 16, paddingVertical: 44, backgroundColor: fl ? '#0F172A' : '#FFFFFF', borderRadius: 18, borderWidth: 1, borderColor: fl ? '#1E293B' : '#E2E8F0' }]}>
+                      <O name="calendar-outline" size={40} color={fl ? '#475569' : '#CBD5E1'} />
+                      <Text style={[Tl.ttNoClassesText, { marginTop: 8 }]}>No classes scheduled yet.</Text>
                     </View>
                   );
-                })}
-              </View>
+                }
+
+                if (slots.length > 0) {
+                  const PERIOD_COL_W = 130;
+                  const DAY_COL_W = 142;
+                  const TABLE_W = PERIOD_COL_W + TT_DAYS.length * DAY_COL_W;
+                  const others = TT_DAYS.flatMap((day) =>
+                    (Array.isArray(oy[day]) ? oy[day] : [])
+                      .filter((p: any) => !slotIdOf(p))
+                      .map((p: any) => ({ day, p }))
+                  );
+
+                  return (
+                    <View
+                      style={{
+                        marginTop: 14,
+                        borderRadius: 18,
+                        borderWidth: 1,
+                        borderColor: fl ? '#334155' : '#E2E8F0',
+                        backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled>
+                        <View style={{ width: TABLE_W }}>
+                          {/* Header Row */}
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                              borderBottomWidth: 1,
+                              borderBottomColor: fl ? '#334155' : '#E2E8F0',
+                            }}
+                          >
+                            <View style={{ width: PERIOD_COL_W, padding: 12, justifyContent: 'center' }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.6 }}>
+                                PERIOD
+                              </Text>
+                            </View>
+                            {TT_DAYS.map((day) => {
+                              const isToday = day === todayName;
+                              return (
+                                <View
+                                  key={day}
+                                  style={{
+                                    width: DAY_COL_W,
+                                    padding: 12,
+                                    borderLeftWidth: 1,
+                                    borderLeftColor: fl ? '#334155' : '#E2E8F0',
+                                    backgroundColor: isToday ? (fl ? 'rgba(176,127,168,0.2)' : '#FAEDF7') : 'transparent',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  <Text
+                                    style={{
+                                      fontSize: 12,
+                                      fontWeight: '800',
+                                      textTransform: 'uppercase',
+                                      letterSpacing: 0.5,
+                                      color: isToday ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#E2E8F0' : '#334155'),
+                                    }}
+                                  >
+                                    {day}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+
+                          {/* Template Slots (Periods + Breaks) */}
+                          {slots.map((tSlot: any, sIdx: number) => {
+                            const startStr = tSlot.startTime || tSlot.start || '';
+                            const endStr = tSlot.endTime || tSlot.end || '';
+                            const timeStr = [startStr ? k(startStr) : '', endStr ? k(endStr) : ''].filter(Boolean).join(' - ');
+                            const slotLabel = tSlot.label || tSlot.name || (tSlot.slotType === 'LUNCH' ? 'Lunch Break' : tSlot.slotType === 'BREAK' ? 'Break' : `Period ${sIdx + 1}`);
+                            if (tSlot.slotType !== 'PERIOD') {
+                              return (
+                                <View
+                                  key={tSlot.id || `brk_${sIdx}`}
+                                  style={{
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 6,
+                                    paddingVertical: 9,
+                                    paddingHorizontal: 12,
+                                    backgroundColor: fl ? 'rgba(217, 119, 6, 0.16)' : '#FFFBEB',
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: fl ? 'rgba(245, 158, 11, 0.3)' : '#FDE68A',
+                                  }}
+                                >
+                                  <O
+                                    name={tSlot.slotType === 'LUNCH' ? 'restaurant-outline' : 'cafe-outline'}
+                                    size={13}
+                                    color={fl ? '#FBBF24' : '#B45309'}
+                                  />
+                                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: fl ? '#FBBF24' : '#B45309' }}>
+                                    {slotLabel}{timeStr ? ` · ${timeStr}` : ''}
+                                  </Text>
+                                </View>
+                              );
+                            }
+
+                            return (
+                              <View
+                                key={tSlot.id || `slot_${sIdx}`}
+                                style={{
+                                  flexDirection: 'row',
+                                  borderBottomWidth: sIdx === slots.length - 1 ? 0 : 1,
+                                  borderBottomColor: fl ? '#1E293B' : '#E2E8F0',
+                                  backgroundColor: fl ? '#131B2E' : '#F8FAFC',
+                                }}
+                              >
+                                <View
+                                  style={{
+                                    width: PERIOD_COL_W,
+                                    padding: 11,
+                                    backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 13, fontWeight: '800', color: fl ? '#F1F5F9' : '#1E293B' }}>
+                                    {slotLabel}
+                                  </Text>
+                                  {Boolean(timeStr) && (
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                                      <O name="time-outline" size={11} color="#B07FA8" />
+                                      <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B07FA8', flexShrink: 1 }}>
+                                        {timeStr}
+                                      </Text>
+                                    </View>
+                                  )}
+                                </View>
+
+                                {TT_DAYS.map((day) => {
+                                  const dayList = Array.isArray(oy[day]) ? oy[day] : [];
+                                  const matches = dayList.filter((x: any) => slotIdOf(x) === String(tSlot.id));
+                                  return (
+                                    <View
+                                      key={day}
+                                      style={{
+                                        width: DAY_COL_W,
+                                        padding: 7,
+                                        borderLeftWidth: 1,
+                                        borderLeftColor: fl ? '#1E293B' : '#E2E8F0',
+                                        minHeight: 80,
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                      }}
+                                    >
+                                      {matches.length > 0 ? (
+                                        matches.map((p: any, mIdx: number) => {
+                                          const cLbl = classLabelOf(p);
+                                          const tName = teacherOf(p);
+                                          return (
+                                            <View
+                                              key={`${p.__unitKey || ''}${p.id || mIdx}`}
+                                              style={{
+                                                backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                                                borderRadius: 12,
+                                                borderWidth: 1,
+                                                borderColor: fl ? '#334155' : '#E2E8F0',
+                                                padding: 8,
+                                              }}
+                                            >
+                                              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}>
+                                                <O name="book-outline" size={12} color="#B07FA8" style={{ marginTop: 2 }} />
+                                                <Text style={{ fontSize: 12, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flex: 1 }} numberOfLines={2}>
+                                                  {subjectOf(p)}
+                                                </Text>
+                                              </View>
+                                              {Boolean(cLbl) && (
+                                                <View style={{ marginTop: 5, backgroundColor: fl ? 'rgba(176,127,168,0.2)' : '#FAEDF7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, alignSelf: 'flex-start' }}>
+                                                  <Text style={{ fontSize: 10, fontWeight: '700', color: fl ? '#D8B4D2' : '#8C5E85' }} numberOfLines={1}>
+                                                    {cLbl}
+                                                  </Text>
+                                                </View>
+                                              )}
+                                              {'class' === Br && Boolean(tName) && (
+                                                <View style={{ marginTop: 4, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                                  <O name="person-outline" size={10} color={fl ? '#94A3B8' : '#64748B'} />
+                                                  <Text style={{ fontSize: 10, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569', flexShrink: 1 }} numberOfLines={1}>
+                                                    {tName}
+                                                  </Text>
+                                                </View>
+                                              )}
+                                            </View>
+                                          );
+                                        })
+                                      ) : (
+                                        <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: '700', color: fl ? '#475569' : '#CBD5E1' }}>
+                                          {'class' === Br ? '—' : 'Free'}
+                                        </Text>
+                                      )}
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            );
+                          })}
+
+                          {others.length > 0 && (
+                            <View style={{ margin: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: fl ? '#334155' : '#E2E8F0', backgroundColor: fl ? '#1E293B' : '#F8FAFC' }}>
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: fl ? '#E2E8F0' : '#334155', marginBottom: 6 }}>Other periods</Text>
+                              <View style={{ gap: 6 }}>
+                                {others.map(({ day, p }: any, idx: number) => (
+                                  <View key={`${day}-${p.id || idx}`} style={{ backgroundColor: fl ? '#0F172A' : '#FFFFFF', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: fl ? '#334155' : '#E2E8F0' }}>
+                                    <Text style={{ fontSize: 11, fontWeight: '600', color: fl ? '#CBD5E1' : '#334155' }}>
+                                      {day} · {p.startTime && p.endTime ? `${k(p.startTime)} - ${k(p.endTime)} · ` : ''}{subjectOf(p)}
+                                      {'class' === Br ? (teacherOf(p) ? ` · ${teacherOf(p)}` : '') : (classLabelOf(p) ? ` · ${classLabelOf(p)}` : '')}
+                                    </Text>
+                                  </View>
+                                ))}
+                              </View>
+                            </View>
+                          )}
+                        </View>
+                      </ScrollView>
+                    </View>
+                  );
+                }
+
+                return (
+                  <>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={Tl.dayPillsScroll}
+                    >
+                      {[
+                        'All Days',
+                        'Monday',
+                        'Tuesday',
+                        'Wednesday',
+                        'Thursday',
+                        'Friday',
+                        'Saturday',
+                      ].map((e) => {
+                        var t = Fr === e,
+                          r =
+                            'All Days' === e
+                              ? Object.values(oy).reduce(
+                                (e, t) => e + (Array.isArray(t) ? t.length : 0),
+                                0
+                              )
+                              : oy[e]?.length || 0;
+                        return (
+                          <TouchableOpacity
+                            key={e}
+                            style={[Tl.dayPillBtn, t && Tl.dayPillBtnActive]}
+                            onPress={() => jr(e)}
+                          >
+                            <Text style={[Tl.dayPillText, t && Tl.dayPillTextActive]}>
+                              {e} {r > 0 ? `(${r})` : ''}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                    <View
+                      style={{
+                        gap: 14,
+                        marginTop: 14,
+                      }}
+                    >
+                      {('All Days' === Fr
+                        ? TT_DAYS
+                        : [Fr]
+                      ).map((e) => {
+                        var t = oy[e] || [];
+                        return (
+                          <View key={e} style={Tl.ttDayCard}>
+                            <View style={Tl.ttDayCardHeader}>
+                              <Text style={Tl.ttDayCardTitle}>{e}</Text>
+                              {t.length > 0 && (
+                                <View style={Tl.ttDayCountBadge}>
+                                  <Text style={Tl.ttDayCountBadgeText}>
+                                    {t.length}
+                                    {' Periods'}
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                            <View style={Tl.ttDayCardBody}>
+                              {t.length > 0 ? (
+                                t.map((e, t) => {
+                                  var r =
+                                    e.time ||
+                                    (e.startTime && e.endTime
+                                      ? `${k(e.startTime)} - ${k(e.endTime)}`
+                                      : `Period ${t + 1}`),
+                                    o = subjectOf(e),
+                                    a = classLabelOf(e),
+                                    i = e.roomNumber || e.room || 'Room (Auto)',
+                                    l = teacherOf(e);
+                                  return (
+                                    <View key={e.id || t} style={Tl.ttPeriodCard}>
+                                      <View style={Tl.ttPeriodTimeRow}>
+                                        <O name="time-outline" size={13} color="#B07FA8" />
+                                        <Text style={Tl.ttPeriodTimeText}>{r}</Text>
+                                      </View>
+                                      <Text style={Tl.ttPeriodSubjectTitle}>{o}</Text>
+                                      {!!a && <Text style={Tl.ttPeriodClassSub}>{a}</Text>}
+                                      {'class' === Br && !!l && (
+                                        <Text style={Tl.ttPeriodTeacherSub}>
+                                          {'Teacher: '}
+                                          {l}
+                                        </Text>
+                                      )}
+                                      <View style={Tl.ttPeriodFooterRow}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                          <O name="location-outline" size={12} color="#64748B" />
+                                          <Text style={Tl.ttPeriodRoomText}>{i}</Text>
+                                        </View>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                          <O name="book-outline" size={12} color="#B07FA8" />
+                                          <Text style={Tl.ttPeriodPrepText}>Prep</Text>
+                                        </View>
+                                      </View>
+                                    </View>
+                                  );
+                                })
+                              ) : (
+                                <View style={Tl.ttNoClassesBox}>
+                                  <O name="calendar-outline" size={32} color="#CBD5E1" />
+                                  <Text style={Tl.ttNoClassesText}>No Classes</Text>
+                                </View>
+                              )}
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  </>
+                );
+              })()}
             </ScrollView>
           )}
           {/* ==================================================================
@@ -8680,8 +9411,8 @@ export default function TeacherPortal({
                 >
                   <Text style={Tl.hwClassDropdownBtnText} numberOfLines={1}>
                     {uo
-                      ? Ae.find((e) => e.id === uo)?.displayName ||
-                      Ae.find((e) => e.id === uo)?.name ||
+                      ? hwScopedUnits.find((e) => e.id === uo || e.unitKey === uo)?.displayName ||
+                      Ae.find((e) => e.id === uo)?.displayName ||
                       'Filtered Class'
                       : 'All Classes'}
                   </Text>
@@ -8702,9 +9433,9 @@ export default function TeacherPortal({
                       All Classes
                     </Text>
                   </TouchableOpacity>
-                  {Ae.map((e) => (
+                  {(hwScopedUnits.length > 0 ? hwScopedUnits : Ae).map((e: any) => (
                     <TouchableOpacity
-                      key={e.id}
+                      key={e.id || e.unitKey}
                       style={[Tl.hwClassDropdownItem, uo === e.id && Tl.hwClassDropdownItemActive]}
                       onPress={() => {
                         xo(e.id), yo(false);
@@ -8716,7 +9447,7 @@ export default function TeacherPortal({
                           uo === e.id && Tl.hwClassDropdownItemActiveText,
                         ]}
                       >
-                        {e.displayName || B(e)}
+                        {e.displayName || hwRoleLabel(e)}
                       </Text>
                     </TouchableOpacity>
                   ))}
@@ -9165,7 +9896,9 @@ export default function TeacherPortal({
                             <Text style={Tl.webEmptySubtitle}>
                               {'Global' === ui
                                 ? "You're all caught up!"
-                                : 'Create your first notice for your class.'}
+                                : canCreateNoticeHere
+                                  ? 'Create your first notice for your class.'
+                                  : 'No notices for this class yet.'}
                             </Text>
                             {'Class' === ui && canCreateNoticeHere && (
                               <TouchableOpacity
@@ -9191,102 +9924,7 @@ export default function TeacherPortal({
                               gap: 12,
                             }}
                           >
-                            <Modal
-                              visible={noticeViewers.open}
-                              transparent
-                              animationType="fade"
-                              onRequestClose={() => setNoticeViewers((v) => ({ ...v, open: false }))}
-                            >
-                              <TouchableOpacity
-                                style={Tl.modalOverlayDark}
-                                activeOpacity={1}
-                                onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))}
-                              >
-                                <TouchableOpacity
-                                  activeOpacity={1}
-                                  style={{
-                                    width: '100%',
-                                    maxWidth: 420,
-                                    maxHeight: '80%',
-                                    alignSelf: 'center',
-                                    backgroundColor: fl ? '#0F172A' : '#FFFFFF',
-                                    borderRadius: 20,
-                                    padding: 16,
-                                    overflow: 'hidden',
-                                  }}
-                                >
-                                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-                                      <O name="eye-outline" size={18} color="#B07FA8" />
-                                      <Text style={{ fontSize: 15, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flexShrink: 1 }} numberOfLines={1}>
-                                        {'Read Receipts ('}{noticeViewers.list.length}{')'}
-                                      </Text>
-                                    </View>
-                                    <TouchableOpacity onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                                      <O name="close" size={22} color="#64748B" />
-                                    </TouchableOpacity>
-                                  </View>
-                                  {!!noticeViewers.title && (
-                                    <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 8 }} numberOfLines={1}>
-                                      {noticeViewers.title}
-                                    </Text>
-                                  )}
-                                  <ScrollView style={{ maxHeight: 420 }}>
-                                    {0 === noticeViewers.list.length ? (
-                                      <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
-                                        No one has viewed this notice yet.
-                                      </Text>
-                                    ) : (
-                                      noticeViewers.list.map((vw: any, vi: number) => {
-                                        const vName =
-                                          vw.studentName ||
-                                          (String(vw.role || '').toLowerCase() === 'parent' && String(vw.name || '').match(/\(([^)]+)\)$/)?.[1]?.trim()) ||
-                                          vw.name ||
-                                          vw.userName ||
-                                          'Staff Member';
-                                        const vUnit: any = noticeViewUnits.find(
-                                          (x: any) => x.classId === vw.classId && (!vw.sectionId || (x.sectionId || null) === vw.sectionId)
-                                        );
-                                        const vClass =
-                                          [vw.className, vw.sectionName].filter(Boolean).join(' - ') || vUnit?.label || '';
-                                        const vWhen = vw.viewedAt ? new Date(vw.viewedAt) : null;
-                                        return (
-                                          <View
-                                            key={vi}
-                                            style={{
-                                              flexDirection: 'row',
-                                              justifyContent: 'space-between',
-                                              alignItems: 'flex-start',
-                                              gap: 10,
-                                              paddingVertical: 10,
-                                              borderBottomWidth: 1,
-                                              borderBottomColor: fl ? '#1E293B' : '#F1F5F9',
-                                            }}
-                                          >
-                                            <View style={{ flex: 1 }}>
-                                              <Text style={{ fontSize: 14, fontWeight: '700', color: fl ? '#F8FAFC' : '#0F172A' }}>{vName}</Text>
-                                              <Text style={{ fontSize: 11, color: '#64748B', textTransform: 'capitalize' }}>
-                                                {vw.role || 'Member'}
-                                                {vClass ? ` - ${vClass}` : ''}
-                                              </Text>
-                                            </View>
-                                            {vWhen && !isNaN(vWhen.getTime()) && (
-                                              <View style={{ alignItems: 'flex-end' }}>
-                                                <Text style={{ fontSize: 10, color: '#94A3B8' }}>Viewed</Text>
-                                                <Text style={{ fontSize: 11, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
-                                                  {vWhen.toLocaleDateString()}{' '}
-                                                  {vWhen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                                </Text>
-                                              </View>
-                                            )}
-                                          </View>
-                                        );
-                                      })
-                                    )}
-                                  </ScrollView>
-                                </TouchableOpacity>
-                              </TouchableOpacity>
-                            </Modal>
+
                             {('Global' === ui ? gi : Ti.filter(noticeMatchesFilter)).map((e, r) => {
                               var o = 'high' === e.priority,
                                 a =
@@ -9348,19 +9986,30 @@ export default function TeacherPortal({
                                       {'' !== n && <Text style={Tl.noticeCardDateText}>{n}</Text>}
                                     </View>
                                     {'Global' === ui ||
+                                      canManageNotice(e) ||
                                       [e.authorId, e.author?.id, e.createdById, e.createdBy?.id, e.createdBy]
                                         .filter(Boolean)
-                                        .some((x: any) => x === (currentUser?.id || userId)) ? (
+                                        .some((x: any) => [userId, currentUser?.id, currentUser?.uid, te?.userId, te?.id].filter(Boolean).includes(x)) ? (
                                       <TouchableOpacity
                                         style={Tl.viewsBadgePill}
                                         activeOpacity={0.7}
-                                        onPress={() =>
+                                        onPress={async () => {
+                                          const initialList = Array.isArray(e.viewedBy) ? e.viewedBy : (Array.isArray(e.views) ? e.views : []);
                                           setNoticeViewers({
                                             open: true,
-                                            list: Array.isArray(e.viewedBy) ? e.viewedBy : [],
+                                            list: initialList,
                                             title: e.title || '',
-                                          })
-                                        }
+                                          });
+                                          if (e.id) {
+                                            try {
+                                              const fresh: any = await apiFetch(`/api/v1/notices/${encodeURIComponent(String(e.id))}`);
+                                              const dto = fresh?.data || fresh;
+                                              if (dto && Array.isArray(dto.viewedBy)) {
+                                                setNoticeViewers((prev) => prev.open ? { ...prev, list: dto.viewedBy } : prev);
+                                              }
+                                            } catch { }
+                                          }
+                                        }}
                                       >
                                         <O name="eye-outline" size={13} color="#B07FA8" />
                                         <Text style={Tl.viewsBadgeText}>
@@ -9811,13 +10460,17 @@ export default function TeacherPortal({
                               style={Tl.lpNewPlanBtn}
                               onPress={() => {
                                 mn(null);
-                                var e = Ae[0],
-                                  t = Me[0];
+                                var defaultUnit = lpClassOptions.length === 1 ? lpClassOptions[0] : null;
+                                var defaultSubs = defaultUnit
+                                  ? unitSubjectsFor(defaultUnit).filter((s: any) => lpScopeSubjects.length === 0 || lpScopeSubjects.some((ls: any) => ls.id === s.id))
+                                  : lpScopeSubjects;
+                                var defaultSub = defaultSubs.length === 1 ? defaultSubs[0] : null;
                                 jn({
-                                  class: e?.displayName || '',
-                                  classId: e?.id || '',
-                                  subject: t?.name || '',
-                                  subjectId: t?.id || '',
+                                  class: defaultUnit?.displayName || '',
+                                  classId: defaultUnit?.classId || '',
+                                  sectionId: defaultUnit?.sectionId || '',
+                                  subject: defaultSub?.name || '',
+                                  subjectId: defaultSub?.id || '',
                                   topic: '',
                                   date: A(),
                                   status: 'Draft',
@@ -9914,11 +10567,13 @@ export default function TeacherPortal({
                                       >
                                         <View style={Tl.lpClassBadge}>
                                           <Text style={Tl.lpClassBadgeText}>
-                                            {e.className ||
-                                              e.class?.displayName ||
-                                              e.class?.name ||
-                                              e.class ||
-                                              'All Classes'}
+                                            {(() => {
+                                              const cn = e.className || e.class?.displayName || e.class?.name || e.class || 'All Classes';
+                                              const sn = e.sectionName || e.section?.name || '';
+                                              return sn && cn && !String(cn).toLowerCase().includes(String(sn).toLowerCase())
+                                                ? `${cn} - Section ${sn}`
+                                                : cn;
+                                            })()}
                                           </Text>
                                         </View>
                                         <Text style={Tl.lpCardTopicTitle}>{e.topic}</Text>
@@ -9980,19 +10635,30 @@ export default function TeacherPortal({
                                           style={Tl.lpEditLinkBtn}
                                           onPress={() => {
                                             mn(e);
-                                            var t = Ae.find(
-                                              (t) =>
-                                                t.id === e.classId ||
-                                                t.displayName === (e.className || e.class)
-                                            ),
-                                              r = Me.find(
-                                                (t) =>
-                                                  t.id === e.subjectId ||
-                                                  t.name === (e.subjectName || e.subject)
+                                            var t =
+                                              lpClassOptions.find(
+                                                (u: any) =>
+                                                  u.classId === e.classId &&
+                                                  (u.sectionId || null) === (e.sectionId || null)
+                                              ) ||
+                                              lpClassOptions.find(
+                                                (u: any) =>
+                                                  u.classId === e.classId ||
+                                                  u.displayName === (e.className || e.class)
                                               );
+                                            var subjPool = lpScopeSubjects.length > 0 ? [...lpScopeSubjects, ...Me] : Me;
+                                            var r = subjPool.find(
+                                              (s: any) =>
+                                                s.id === e.subjectId ||
+                                                s.name === (e.subjectName || e.subject)
+                                            );
+                                            const cn = e.className || e.class?.name || e.class || '';
+                                            const sn = e.sectionName || e.section?.name || '';
+                                            const fallbackDisp = sn && cn && !String(cn).toLowerCase().includes(String(sn).toLowerCase()) ? `${cn} - Section ${sn}` : cn;
                                             jn({
-                                              class: t?.displayName || e.className || e.class || '',
-                                              classId: e.classId || t?.id || '',
+                                              class: t?.displayName || fallbackDisp || '',
+                                              classId: e.classId || t?.classId || '',
+                                              sectionId: e.sectionId || t?.sectionId || '',
                                               subject: r?.name || e.subjectName || e.subject || '',
                                               subjectId: e.subjectId || r?.id || '',
                                               topic: e.topic || '',
@@ -12538,15 +13204,18 @@ export default function TeacherPortal({
                           <TouchableOpacity
                             style={Tl.resAddBtn}
                             onPress={() => {
-                              var e = Ae[0],
-                                t = Me[0];
+                              var e = resClassOptions.length === 1 ? resClassOptions[0] : (resClassOptions.find((u: any) => u.classId === de && (!u.sectionId || u.sectionId === xe)) || resClassOptions[0]);
+                              var allowedSubs = e ? unitSubjectsFor(e) : [];
+                              var t = !e?.isClassTeacher && allowedSubs.length === 1 ? allowedSubs[0] : null;
                               uh({
                                 title: '',
                                 type: 'document',
                                 class: e?.displayName || '',
-                                classId: e?.id || '',
+                                classId: e?.classId || e?.id || '',
+                                sectionId: e?.sectionId || '',
                                 subject: t?.name || '',
                                 subjectId: t?.id || '',
+                                audience: 'teachers_students',
                                 url: '',
                                 description: '',
                               }),
@@ -12691,16 +13360,23 @@ export default function TeacherPortal({
                                     <View style={Tl.resCardBadgesRow}>
                                       <View style={Tl.resClassBadge}>
                                         <Text style={Tl.resClassBadgeText}>
-                                          {e.className ||
-                                            e.class?.displayName ||
-                                            e.class?.name ||
-                                            e.class ||
-                                            'All Classes'}
+                                          {(() => {
+                                            const cn = e.className || e.class?.displayName || e.class?.name || e.class || 'All Classes';
+                                            const sn = e.sectionName || e.section?.name || '';
+                                            return sn && cn && !String(cn).toLowerCase().includes(String(sn).toLowerCase())
+                                              ? `${cn} - Section ${sn}`
+                                              : cn;
+                                          })()}
                                         </Text>
                                       </View>
                                       <View style={Tl.resSubjectBadge}>
                                         <Text style={Tl.resSubjectBadgeText}>
                                           {e.subjectName || e.subject?.name || e.subject || 'General'}
+                                        </Text>
+                                      </View>
+                                      <View style={{ backgroundColor: e.audience === 'teachers' ? '#FEF3C7' : '#DCFCE7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                                        <Text style={{ fontSize: 10, fontWeight: '700', color: e.audience === 'teachers' ? '#92400E' : '#15803D' }}>
+                                          {e.audience === 'teachers' ? 'Teachers Only' : 'Parents & Students'}
                                         </Text>
                                       </View>
                                     </View>
@@ -13580,7 +14256,7 @@ export default function TeacherPortal({
                           <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled>
                             <View
                               style={{
-                                minWidth: 680,
+                                minWidth: 920,
                               }}
                             >
                               <View style={Tl.transTableHeaderRow}>
@@ -13609,7 +14285,27 @@ export default function TeacherPortal({
                                   style={[
                                     Tl.transTableHeaderText,
                                     {
-                                      width: 120,
+                                      width: 130,
+                                    },
+                                  ]}
+                                >
+                                  BUS NAME
+                                </Text>
+                                <Text
+                                  style={[
+                                    Tl.transTableHeaderText,
+                                    {
+                                      width: 140,
+                                    },
+                                  ]}
+                                >
+                                  BUS STOP
+                                </Text>
+                                <Text
+                                  style={[
+                                    Tl.transTableHeaderText,
+                                    {
+                                      width: 110,
                                     },
                                   ]}
                                 >
@@ -13619,7 +14315,7 @@ export default function TeacherPortal({
                                   style={[
                                     Tl.transTableHeaderText,
                                     {
-                                      width: 120,
+                                      width: 110,
                                     },
                                   ]}
                                 >
@@ -13629,7 +14325,7 @@ export default function TeacherPortal({
                                   style={[
                                     Tl.transTableHeaderText,
                                     {
-                                      width: 120,
+                                      width: 110,
                                       textAlign: 'right',
                                       paddingRight: 16,
                                     },
@@ -13704,25 +14400,20 @@ export default function TeacherPortal({
                                         ]}
                                       >
                                         {a ? (
-                                          <View>
-                                            <View
-                                              style={{
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                gap: 4,
-                                              }}
-                                            >
-                                              <O name="location-outline" size={14} color="#B07FA8" />
-                                              <Text style={[Tl.transRouteNameText, { flexShrink: 1 }]} numberOfLines={2}>
-                                                {a}
-                                              </Text>
-                                            </View>
-                                            {e.busStop ? (
-                                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2, marginLeft: 18 }} numberOfLines={2}>
-                                                {'Stop: '}{e.busStop}
-                                              </Text>
-                                            ) : null}
+                                          <View
+                                            style={{
+                                              flexDirection: 'row',
+                                              alignItems: 'center',
+                                              gap: 4,
+                                            }}
+                                          >
+                                            <O name="navigate-outline" size={14} color="#B07FA8" />
+                                            <Text style={[Tl.transRouteNameText, { flexShrink: 1 }]} numberOfLines={2}>
+                                              {a}
+                                            </Text>
                                           </View>
+                                        ) : e.hasTransport ? (
+                                          <Text style={Tl.transEmptyDashText}>—</Text>
                                         ) : (
                                           <Text style={Tl.transSelfTransportText}>
                                             Self Transport
@@ -13733,20 +14424,16 @@ export default function TeacherPortal({
                                         style={[
                                           Tl.transTableCell,
                                           {
-                                            width: 120,
+                                            width: 130,
                                           },
                                         ]}
                                       >
-                                        {i ? (
-                                          <View>
-                                            <View style={Tl.transVehiclePill}>
-                                              <Text style={Tl.transVehiclePillText}>{i}</Text>
-                                            </View>
-                                            {e.busName ? (
-                                              <Text style={{ fontSize: 11, color: '#64748B', marginTop: 3 }} numberOfLines={2}>
-                                                {e.busName}
-                                              </Text>
-                                            ) : null}
+                                        {e.busName ? (
+                                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                            <O name="bus-outline" size={14} color="#B07FA8" />
+                                            <Text style={[Tl.transRouteNameText, { flexShrink: 1 }]} numberOfLines={2}>
+                                              {e.busName}
+                                            </Text>
                                           </View>
                                         ) : (
                                           <Text style={Tl.transEmptyDashText}>—</Text>
@@ -13756,7 +14443,42 @@ export default function TeacherPortal({
                                         style={[
                                           Tl.transTableCell,
                                           {
-                                            width: 120,
+                                            width: 140,
+                                          },
+                                        ]}
+                                      >
+                                        {e.busStop ? (
+                                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                            <O name="location-outline" size={14} color="#10B981" />
+                                            <Text style={[Tl.transRouteNameText, { flexShrink: 1 }]} numberOfLines={2}>
+                                              {e.busStop}
+                                            </Text>
+                                          </View>
+                                        ) : (
+                                          <Text style={Tl.transEmptyDashText}>—</Text>
+                                        )}
+                                      </View>
+                                      <View
+                                        style={[
+                                          Tl.transTableCell,
+                                          {
+                                            width: 110,
+                                          },
+                                        ]}
+                                      >
+                                        {i ? (
+                                          <View style={Tl.transVehiclePill}>
+                                            <Text style={Tl.transVehiclePillText}>{i}</Text>
+                                          </View>
+                                        ) : (
+                                          <Text style={Tl.transEmptyDashText}>—</Text>
+                                        )}
+                                      </View>
+                                      <View
+                                        style={[
+                                          Tl.transTableCell,
+                                          {
+                                            width: 110,
                                           },
                                         ]}
                                       >
@@ -13781,7 +14503,7 @@ export default function TeacherPortal({
                                         style={[
                                           Tl.transTableCell,
                                           {
-                                            width: 120,
+                                            width: 110,
                                             alignItems: 'flex-end',
                                             paddingRight: 16,
                                           },
@@ -15082,7 +15804,7 @@ export default function TeacherPortal({
                     {/* ========================================================
                         PAYROLL - MODULE VIEW
                         ======================================================== */}
-                    {'Payroll' === q && (
+                    {'My Salary' === q && (
                       <View>
                         <View
                           style={{
@@ -15185,7 +15907,7 @@ export default function TeacherPortal({
                                   <View style={Tl.salaryEmptyIconContainer}>
                                     <O name="card-outline" size={44} color="#94A3B8" />
                                   </View>
-                                  <Text style={Tl.salaryEmptyTitle}>No Payroll Records</Text>
+                                  <Text style={Tl.salaryEmptyTitle}>No Salary Records</Text>
                                   <Text style={Tl.salaryEmptySubtitle}>
                                     Your salary records will appear here once processed by the admin.
                                   </Text>
@@ -16213,111 +16935,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={sm} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => { setShowCalYearGrid(false); dm(false); }}>
           <View style={Tl.datePickerModalContainer} onStartShouldSetResponder={() => true}>
@@ -16411,29 +17028,46 @@ export default function TeacherPortal({
                 </View>
               </ScrollView>
             ) : (
-              <View
-                style={{
-                  flexDirection: 'row',
-                  flexWrap: 'wrap',
-                }}
-              >
-                {Array.from(
-                  {
-                    length: new Date(gm, Tm + 1, 0).getDate(),
-                  },
-                  (e, t) => t + 1
-                ).map((e) => {
-                  var t = Cm === e;
-                  return (
-                    <TouchableOpacity
-                      key={e}
-                      style={[Tl.dateCell, t && Tl.dateCellSelected]}
-                      onPress={() => Sm(e)}
-                    >
-                      <Text style={[Tl.dateCellText, t && Tl.dateCellTextSelected]}>{e}</Text>
-                    </TouchableOpacity>
-                  );
-                })}
+              <View>
+                <View style={{ flexDirection: 'row', marginBottom: 4 }}>
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                    <View key={d} style={{ width: '14.28%', alignItems: 'center', paddingVertical: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: fl ? '#94A3B8' : '#64748B' }}>
+                        {d}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  {Array.from(
+                    { length: new Date(gm, Tm, 1).getDay() },
+                    (_, i) => (
+                      <View key={`cal_pad_${i}`} style={Tl.dateCell} />
+                    )
+                  )}
+                  {Array.from(
+                    {
+                      length: new Date(gm, Tm + 1, 0).getDate(),
+                    },
+                    (e, t) => t + 1
+                  ).map((e) => {
+                    var t = Cm === e;
+                    return (
+                      <TouchableOpacity
+                        key={e}
+                        style={[Tl.dateCell, t && Tl.dateCellSelected]}
+                        onPress={() => Sm(e)}
+                      >
+                        <Text style={[Tl.dateCellText, t && Tl.dateCellTextSelected]}>{e}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
             )}
             <TouchableOpacity
@@ -16451,111 +17085,6 @@ export default function TeacherPortal({
             >
               <Text style={Tl.savePrimaryBtnText}>Confirm Date</Text>
             </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -16689,53 +17218,7 @@ export default function TeacherPortal({
                     </TouchableOpacity>
                   </View>
                 </View>
-                {Va && (
-                  <View style={Tl.hwInlinePickerMenu}>
-                    {lpClassOptions.map((e) => (
-                      <TouchableOpacity
-                        key={e.id}
-                        style={Tl.hwInlinePickerItem}
-                        onPress={() => {
-                          const allowed = unitSubjectsFor(e);
-                          Da((t: any) => ({
-                            ...t,
-                            classId: e.classId || e.id,
-                            className: e.displayName || B(e),
-                            sectionId: e.sectionId || null,
-                            ...(allowed.some((x: any) => x.id === t.subjectId) ? {} : { subjectId: '', subjectName: '' }),
-                          })),
-                            loadClassSubjects(e.classId || e.id),
-                            Ea(false);
-                        }}
-                      >
-                        <Text style={Tl.hwInlinePickerItemText}>{e.displayName || B(e)}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-                {Na && (
-                  <View style={Tl.hwInlinePickerMenu}>
-                    {unitSubjectsFor(hwUnitFor(ka.classId, (ka as any).sectionId)).map((e) => (
-                      <TouchableOpacity
-                        key={e.id}
-                        style={Tl.hwInlinePickerItem}
-                        onPress={() => {
-                          Da((t) => ({
-                            ...t,
-                            subjectId: e.id,
-                            subjectName: e.name,
-                          })),
-                            Oa(false);
-                        }}
-                      >
-                        <Text style={Tl.hwInlinePickerItemText}>
-                          {e.name}
-                          {e.code ? ` (${e.code})` : ''}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
+
                 <View
                   style={{
                     flexDirection: 'row',
@@ -16870,111 +17353,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={Co} transparent animationType="fade">
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.hwModalCard}>
@@ -17062,50 +17440,7 @@ export default function TeacherPortal({
                     </TouchableOpacity>
                   </View>
                 </View>
-                {ai && (
-                  <View style={Tl.hwInlinePickerMenu}>
-                    {lpClassOptions.map((e) => (
-                      <TouchableOpacity
-                        key={e.id}
-                        style={Tl.hwInlinePickerItem}
-                        onPress={() => {
-                          const allowed = unitSubjectsFor(e);
-                          ti((t: any) => ({
-                            ...t,
-                            classId: e.classId || e.id,
-                            className: e.displayName || e.name,
-                            sectionId: e.sectionId || null,
-                            ...(allowed.some((x: any) => x.id === t.subjectId) ? {} : { subjectId: '', subjectName: '' }),
-                          })),
-                            loadClassSubjects(e.classId || e.id),
-                            ii(false);
-                        }}
-                      >
-                        <Text style={Tl.hwInlinePickerItemText}>{e.displayName || e.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
-                {si && (
-                  <View style={Tl.hwInlinePickerMenu}>
-                    {unitSubjectsFor(hwUnitFor(ei.classId, (ei as any).sectionId)).map((e) => (
-                      <TouchableOpacity
-                        key={e.id}
-                        style={Tl.hwInlinePickerItem}
-                        onPress={() => {
-                          ti((t) => ({
-                            ...t,
-                            subjectId: e.id,
-                            subjectName: e.name,
-                          })),
-                            di(false);
-                        }}
-                      >
-                        <Text style={Tl.hwInlinePickerItemText}>{e.name}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                )}
+
                 <View
                   style={{
                     flexDirection: 'row',
@@ -18360,111 +18695,6 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={cl} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => hl(false)}>
           <View style={Tl.dropdownMenuModal}>
@@ -18494,111 +18724,6 @@ export default function TeacherPortal({
                 {Ki === e.val && <O name="checkmark" size={16} color="#B07FA8" />}
               </TouchableOpacity>
             ))}
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -18745,111 +18870,6 @@ export default function TeacherPortal({
             </View>
           </View>
         </KeyboardSafeView>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
       </Modal>
       <Modal visible={Ce} transparent animationType="fade" onRequestClose={() => Se(false)}>
         <TouchableOpacity
@@ -19165,111 +19185,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       {/* ==================================================================
           MODALS - LESSON PLANS (CREATE/EDIT, PICKERS & EXPORT)
           ================================================================== */}
@@ -19440,111 +19355,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={Bn} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => vn(false)}>
           <View style={Tl.dropdownMenuModal}>
@@ -19554,138 +19364,46 @@ export default function TeacherPortal({
                 maxHeight: 300,
               }}
             >
-              {lpClassOptions.map((e) => {
-                var t = Fn.classId === e.id || Fn.class === e.displayName;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      jn((t) => {
-                        // keep the chosen subject only if this class/section is assigned that subject
-                        const keep = !Array.isArray(e.teachingSubjectIds) || e.teachingSubjectIds.includes(t.subjectId);
-                        return {
-                          ...t,
-                          class: e.displayName,
-                          classId: e.id,
-                          ...(keep ? {} : { subject: '', subjectId: '' }),
-                        };
-                      }),
+              {lpClassOptions.length === 0 ? (
+                <Text style={{ textAlign: 'center', color: '#94A3B8', paddingVertical: 20 }}>
+                  {lpScopeLoaded ? 'No class / section assigned to you.' : 'Loading classes...'}
+                </Text>
+              ) : (
+                lpClassOptions.map((e) => {
+                  var t =
+                    (Fn.classId === e.classId && (Fn.sectionId || null) === (e.sectionId || null)) ||
+                    Fn.classId === e.id ||
+                    Fn.class === e.displayName;
+                  return (
+                    <TouchableOpacity
+                      key={e.key || e.id}
+                      style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
+                      onPress={() => {
+                        jn((prev) => {
+                          const keep =
+                            !Array.isArray(e.teachingSubjectIds) ||
+                            e.teachingSubjectIds.length === 0 ||
+                            e.teachingSubjectIds.includes(prev.subjectId);
+                          return {
+                            ...prev,
+                            class: e.displayName,
+                            classId: e.classId || e.id,
+                            sectionId: e.sectionId || '',
+                            ...(keep ? {} : { subject: '', subjectId: '' }),
+                          };
+                        });
+                        if (e.classId) loadClassSubjects(e.classId);
                         vn(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.displayName}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
+                      }}
+                    >
+                      <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
+                        {e.displayName}{e.isClassTeacher ? ' (Class Teacher)' : ''}
+                      </Text>
+                      {t && <O name="checkmark" size={16} color="#B07FA8" />}
+                    </TouchableOpacity>
+                  );
+                })
+              )}
             </ScrollView>
           </View>
         </TouchableOpacity>
@@ -19700,31 +19418,30 @@ export default function TeacherPortal({
               }}
             >
               {(() => {
-                const assignedIds: string[] =
-                  currentUser?.assignments?.assignedSubjectIds ||
-                  currentUser?.assignedSubjectIds ||
-                  [];
-                const specNames = String($d.subjectSpecialization || currentUser?.subjectSpecialization || '')
-                  .split(/[,;/]+/)
-                  .map((s) => s.trim().toLowerCase())
-                  .filter(Boolean);
-                const filtered = Me.filter((s) => {
-                  if (assignedIds.length > 0 && assignedIds.includes(s.id)) return true;
-                  if (specNames.length > 0 && specNames.includes(String(s.name || '').trim().toLowerCase())) return true;
-                  return false;
-                });
-                const lpUnit: any = lpClassOptions.find((u: any) => u.id === Fn.classId || u.displayName === Fn.class);
-                const unitSubs = Array.isArray(lpUnit?.teachingSubjectIds)
-                  ? Me.filter((s) => lpUnit.teachingSubjectIds.includes(s.id))
+                const lpUnit: any =
+                  lpClassOptions.find(
+                    (u: any) =>
+                      u.classId === Fn.classId &&
+                      (u.sectionId || null) === (Fn.sectionId || null)
+                  ) ||
+                  lpClassOptions.find((u: any) => u.id === Fn.classId || u.displayName === Fn.class);
+                const basePool = lpScopeRestricted && lpScopeLoaded
+                  ? lpScopeSubjects
+                  : (lpScopeSubjects.length > 0 ? lpScopeSubjects : Me);
+                const unitSubs = Array.isArray(lpUnit?.teachingSubjectIds) && lpUnit.teachingSubjectIds.length > 0
+                  ? basePool.filter((s: any) => lpUnit.teachingSubjectIds.includes(s.id))
                   : [];
                 const listToRender =
                   unitSubs.length > 0
                     ? unitSubs
-                    : lpUnit && !Array.isArray(lpUnit.teachingSubjectIds) && lpScopeSubjects.length > 0
-                      ? lpScopeSubjects
-                      : filtered.length > 0
-                        ? filtered
-                        : Me;
+                    : basePool;
+                if (listToRender.length === 0) {
+                  return (
+                    <Text style={{ textAlign: 'center', color: '#94A3B8', paddingVertical: 20 }}>
+                      No assigned subjects for this class.
+                    </Text>
+                  );
+                }
                 return listToRender.map((e) => {
                   var t = Fn.subjectId === e.id || Fn.subject === e.name;
                   return (
@@ -19749,111 +19466,6 @@ export default function TeacherPortal({
                   );
                 });
               })()}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
             </ScrollView>
           </View>
         </TouchableOpacity>
@@ -19883,111 +19495,6 @@ export default function TeacherPortal({
                 </TouchableOpacity>
               );
             })}
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -20132,111 +19639,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       {/* ==================================================================
           MODALS - PERFORMANCE TRACKING (EXPORT & STATUS PICKER)
           ================================================================== */}
@@ -20356,111 +19758,6 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={null !== em} transparent animationType="fade" onRequestClose={() => tm(null)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => tm(null)}>
           <View style={Tl.perfStatusPickerCard}>
@@ -20551,111 +19848,6 @@ export default function TeacherPortal({
             <TouchableOpacity style={Tl.perfStatusPickerCancelBtn} onPress={() => tm(null)}>
               <Text style={Tl.perfStatusPickerCancelText}>Cancel</Text>
             </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -20854,111 +20046,6 @@ export default function TeacherPortal({
           </View>
         </View>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={qh} transparent animationType="fade" onRequestClose={() => Kh(false)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Kh(false)}>
           <View style={Tl.perfStatusPickerCard}>
@@ -21028,111 +20115,6 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={Qh} transparent animationType="fade" onRequestClose={() => Zh(false)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Zh(false)}>
           <View style={Tl.perfStatusPickerCard}>
@@ -21171,111 +20153,6 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={tu} transparent animationType="fade" onRequestClose={() => ru(false)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => ru(false)}>
           <View style={Tl.perfStatusPickerCard}>
@@ -21311,111 +20188,6 @@ export default function TeacherPortal({
             <TouchableOpacity style={Tl.perfStatusPickerCancelBtn} onPress={() => ru(false)}>
               <Text style={Tl.perfStatusPickerCancelText}>Done</Text>
             </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -21488,111 +20260,6 @@ export default function TeacherPortal({
             <TouchableOpacity style={Tl.perfStatusPickerCancelBtn} onPress={() => lu(false)}>
               <Text style={Tl.perfStatusPickerCancelText}>Close</Text>
             </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -21678,7 +20345,7 @@ export default function TeacherPortal({
                 </TouchableOpacity>
               </View>
               <View>
-                <Text style={Tl.resFormLabel}>Subject (Optional)</Text>
+                <Text style={Tl.resFormLabel}>Subject (Optional for Class Teachers)</Text>
                 <TouchableOpacity style={Tl.resFormDropdownBtn} onPress={() => Ch(true)}>
                   <Text style={Tl.resFormDropdownText} numberOfLines={1}>
                     {hh.subject || 'General / None'}
@@ -21692,7 +20359,7 @@ export default function TeacherPortal({
                   <TouchableOpacity style={Tl.resUploadBox} activeOpacity={0.7} onPress={sy}>
                     <O name="cloud-upload-outline" size={38} color="#B07FA8" />
                     <Text style={Tl.resUploadPromptText}>{nh ? 'Change file' : 'Select a file'}</Text>
-                    <Text style={Tl.resUploadSubText}>Any file up to 3MB</Text>
+                    <Text style={Tl.resUploadSubText}>Any file up to {resUploadLimitMb}MB</Text>
                     {nh && (
                       <View style={Tl.resFileAttachedPill}>
                         <O
@@ -21746,116 +20413,11 @@ export default function TeacherPortal({
                 disabled={oh}
                 onPress={Rg}
               >
-                <Text style={Tl.resSaveBtnText}>{oh ? 'Adding...' : 'Save Resource'}</Text>
+                <Text style={Tl.resSaveBtnText}>{oh ? 'Sending...' : 'Send to Student'}</Text>
               </TouchableOpacity>
             </View>
           </View>
         </KeyboardSafeView>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
       </Modal>
       <Modal visible={mh} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => gh(false)}>
@@ -21907,111 +20469,6 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
       <Modal visible={bh} transparent animationType="fade">
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Th(false)}>
           <View style={Tl.dropdownMenuModal}>
@@ -22021,19 +20478,18 @@ export default function TeacherPortal({
                 maxHeight: 300,
               }}
             >
-              {Ae.map((e, idx) => {
-                var t = (hh.sectionId ? hh.sectionId === e.sectionId : hh.classId === (e.classId || e.id)) && hh.class === e.displayName;
+              {resClassOptions.map((e: any, idx: number) => {
+                var t = (hh.classId === (e.classId || e.id) && (hh.sectionId || '') === (e.sectionId || ''));
                 return (
                   <TouchableOpacity
-                    key={e.sectionId || `${e.id}-${idx}`}
+                    key={e.key || `${e.id}-${idx}`}
                     style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
                     onPress={() => {
-                      uh((t) => ({
-                        ...t,
+                      uh((prev: any) => ({
+                        ...prev,
                         class: e.displayName,
                         classId: e.classId || e.id,
                         sectionId: e.sectionId || '',
-                        // subject list depends on class -> clear previously picked subject
                         subject: '',
                         subjectId: '',
                       })),
@@ -22041,112 +20497,7 @@ export default function TeacherPortal({
                     }}
                   >
                     <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.displayName}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    subjectId: '',
-                  })),
-                    Os(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.subjectId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- Select Subject (Optional) --
-                </Text>
-                {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {Me.map((e) => {
-                var t = ed.subjectId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        subjectId: e.id,
-                      })),
-                        Os(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.name}
-                      {e.code ? ` (${e.code})` : ''}
-                    </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
-          <View style={Tl.dropdownMenuModal}>
-            <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
-              <TouchableOpacity
-                style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
-                onPress={() => {
-                  td((e) => ({
-                    ...e,
-                    examId: '',
-                  })),
-                    $s(false);
-                }}
-              >
-                <Text
-                  style={[Tl.dropdownMenuItemText, !ed.examId && Tl.dropdownMenuItemTextActive]}
-                >
-                  -- No Exam Link --
-                </Text>
-                {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
-              </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
-                return (
-                  <TouchableOpacity
-                    key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
-                    onPress={() => {
-                      td((t) => ({
-                        ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
-                      })),
-                        $s(false);
-                    }}
-                  >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
+                      {e.displayName}{e.isClassTeacher ? ' (Class Teacher)' : ''}
                     </Text>
                     {t && <O name="checkmark" size={16} color="#B07FA8" />}
                   </TouchableOpacity>
@@ -22184,21 +20535,17 @@ export default function TeacherPortal({
                 {!hh.subject && <O name="checkmark" size={16} color="#B07FA8" />}
               </TouchableOpacity>
               {(() => {
-                // Only subjects ASSIGNED to this staff for the selected class/section (same as website)
                 const resUnit: any = hh.classId
-                  ? lpClassOptions.find(
+                  ? resClassOptions.find(
                     (u: any) => (u.classId || u.id) === hh.classId && (u.sectionId || null) === (hh.sectionId || null)
-                  ) || lpClassOptions.find((u: any) => (u.classId || u.id) === hh.classId)
+                  ) || resClassOptions.find((u: any) => (u.classId || u.id) === hh.classId)
                   : null;
                 let list: any[] = Me;
                 if (resUnit) {
-                  list =
-                    !resUnit.isClassTeacher && Array.isArray(resUnit.teachingSubjectIds)
-                      ? Me.filter((x: any) => resUnit.teachingSubjectIds.includes(x.id) || resUnit.teachingSubjectIds.includes(x.subjectId))
-                      : unitSubjectsFor(resUnit);
+                  list = unitSubjectsFor(resUnit);
                 } else {
                   const ids = new Set<string>();
-                  lpClassOptions.forEach((u: any) => Array.isArray(u.teachingSubjectIds) && u.teachingSubjectIds.forEach((i: string) => ids.add(i)));
+                  resClassOptions.forEach((u: any) => Array.isArray(u.teachingSubjectIds) && u.teachingSubjectIds.forEach((i: string) => ids.add(i)));
                   if (ids.size > 0) list = Me.filter((x: any) => ids.has(x.id) || ids.has(x.subjectId));
                 }
                 return list;
@@ -22344,7 +20691,7 @@ export default function TeacherPortal({
                 </TouchableOpacity>
               </View>
               <View>
-                <Text style={Tl.assessmentFormLabel}>Exam Link</Text>
+                <Text style={Tl.assessmentFormLabel}>Link to Formal Exam (Optional)</Text>
                 <TouchableOpacity style={Tl.assessmentFormDropdownBtn} onPress={() => $s(true)}>
                   <Text
                     style={[
@@ -22355,29 +20702,15 @@ export default function TeacherPortal({
                     ]}
                     numberOfLines={1}
                   >
-                    {es.find((e) => e.id === ed.examId)?.title || '-- No Exam Link --'}
+                    {(() => {
+                      const selExam = es.find((e) => e.id === ed.examId);
+                      return selExam ? (selExam.name || selExam.title || '-- No Exam Link --') : '-- No Exam Link --';
+                    })()}
                   </Text>
                   <O name="chevron-down" size={16} color={fl ? '#94A3B8' : '#64748B'} />
                 </TouchableOpacity>
-                <TextInput
-                  style={[
-                    Tl.assessmentFormDropdownBtn,
-                    { marginTop: 8, color: fl ? '#F8FAFC' : '#0F172A' },
-                  ]}
-                  placeholder="Or paste custom Exam Link / URL (https://...)"
-                  placeholderTextColor="#94A3B8"
-                  autoCapitalize="none"
-                  keyboardType="url"
-                  value={ed.manualExamLink || ''}
-                  onChangeText={(txt) =>
-                    td((t) => ({
-                      ...t,
-                      manualExamLink: txt,
-                    }))
-                  }
-                />
                 <Text style={Tl.assessmentFormHintText}>
-                  Select an exam above or paste an external exam URL manually.
+                  Linking to an exam will include these marks in the formal Report Card.
                 </Text>
               </View>
             </KeyboardAwareFormScrollView>
@@ -22392,15 +20725,11 @@ export default function TeacherPortal({
           </View>
         </KeyboardSafeView>
       </Modal>
-      <Modal visible={Ns} transparent animationType="fade">
+      <Modal visible={Ns} transparent animationType="fade" onRequestClose={() => Os(false)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Os(false)}>
           <View style={Tl.dropdownMenuModal}>
             <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
-            <ScrollView
-              style={{
-                maxHeight: 300,
-              }}
-            >
+            <ScrollView style={{ maxHeight: 300 }}>
               <TouchableOpacity
                 style={[Tl.dropdownMenuItem, !ed.subjectId && Tl.dropdownMenuItemActive]}
                 onPress={() => {
@@ -22418,7 +20747,7 @@ export default function TeacherPortal({
                 </Text>
                 {!ed.subjectId && <O name="checkmark" size={16} color="#B07FA8" />}
               </TouchableOpacity>
-              {Me.map((e) => {
+              {(selectedScopeUnit ? unitSubjectsFor(selectedScopeUnit) : Me).map((e) => {
                 var t = ed.subjectId === e.id;
                 return (
                   <TouchableOpacity
@@ -22444,15 +20773,11 @@ export default function TeacherPortal({
           </View>
         </TouchableOpacity>
       </Modal>
-      <Modal visible={Ls} transparent animationType="fade">
+      <Modal visible={Ls} transparent animationType="fade" onRequestClose={() => $s(false)}>
         <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => $s(false)}>
           <View style={Tl.dropdownMenuModal}>
             <Text style={Tl.dropdownMenuTitle}>Select Exam Link</Text>
-            <ScrollView
-              style={{
-                maxHeight: 320,
-              }}
-            >
+            <ScrollView style={{ maxHeight: 320 }}>
               <TouchableOpacity
                 style={[Tl.dropdownMenuItem, !ed.examId && Tl.dropdownMenuItemActive]}
                 onPress={() => {
@@ -22470,26 +20795,183 @@ export default function TeacherPortal({
                 </Text>
                 {!ed.examId && <O name="checkmark" size={16} color="#B07FA8" />}
               </TouchableOpacity>
-              {es.map((e) => {
-                var t = ed.examId === e.id;
+              {es
+                .filter((ex: any) => {
+                  const activeCid = Jm || de;
+                  const activeSid = selectedScopeSectionId || null;
+                  return (
+                    (!ex.classId || ex.classId === activeCid) &&
+                    (!ex.sectionId || !activeSid || ex.sectionId === activeSid) &&
+                    ex.status !== 'FINALIZED'
+                  );
+                })
+                .map((e: any) => {
+                  var t = ed.examId === e.id;
+                  return (
+                    <TouchableOpacity
+                      key={e.id}
+                      style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
+                      onPress={() => {
+                        td((t) => ({
+                          ...t,
+                          examId: e.id,
+                          totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
+                        })),
+                          $s(false);
+                      }}
+                    >
+                      <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
+                        {e.name || e.title}
+                        {e.term ? ` (${e.term})` : ''}
+                      </Text>
+                      {t && <O name="checkmark" size={16} color="#B07FA8" />}
+                    </TouchableOpacity>
+                  );
+                })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      {/* ==================================================================
+          MODALS - HOMEWORK CLASS & SUBJECT PICKERS (NO OVERLAP)
+          ================================================================== */}
+      <Modal visible={Va} transparent animationType="fade" onRequestClose={() => Ea(false)}>
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Ea(false)}>
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Select Class / Section</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {(hwScopedUnits.length > 0 ? hwScopedUnits : lpClassOptions).map((e: any) => {
+                const isSel = (e.classId || e.id) === ka.classId && (e.sectionId || null) === ((ka as any).sectionId || null);
+                return (
+                  <TouchableOpacity
+                    key={e.id || e.unitKey}
+                    style={[Tl.dropdownMenuItem, isSel && Tl.dropdownMenuItemActive]}
+                    onPress={() => {
+                      const allowed = unitSubjectsFor(e);
+                      const autoSub = allowed.length === 1 ? allowed[0] : null;
+                      Da((t: any) => ({
+                        ...t,
+                        classId: e.classId || e.id,
+                        className: e.displayName || hwRoleLabel(e),
+                        sectionId: e.sectionId || null,
+                        ...(allowed.some((x: any) => x.id === t.subjectId)
+                          ? {}
+                          : autoSub
+                            ? { subjectId: autoSub.subjectId || autoSub.id, subjectName: autoSub.name }
+                            : { subjectId: '', subjectName: '' }),
+                      })),
+                        loadClassSubjects(e.classId || e.id),
+                        Ea(false);
+                    }}
+                  >
+                    <Text style={[Tl.dropdownMenuItemText, isSel && Tl.dropdownMenuItemTextActive]}>
+                      {e.displayName || hwRoleLabel(e)}
+                    </Text>
+                    {isSel && <O name="checkmark" size={16} color="#B07FA8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      <Modal visible={Na} transparent animationType="fade" onRequestClose={() => Oa(false)}>
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => Oa(false)}>
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {unitSubjectsFor(hwUnitFor(ka.classId, (ka as any).sectionId)).map((e) => {
+                const isSel = ka.subjectId === e.id;
                 return (
                   <TouchableOpacity
                     key={e.id}
-                    style={[Tl.dropdownMenuItem, t && Tl.dropdownMenuItemActive]}
+                    style={[Tl.dropdownMenuItem, isSel && Tl.dropdownMenuItemActive]}
                     onPress={() => {
-                      td((t) => ({
+                      Da((t) => ({
                         ...t,
-                        examId: e.id,
-                        totalMarks: e.maxMarks ? String(e.maxMarks) : t.totalMarks,
+                        subjectId: e.id,
+                        subjectName: e.name,
                       })),
-                        $s(false);
+                        Oa(false);
                     }}
                   >
-                    <Text style={[Tl.dropdownMenuItemText, t && Tl.dropdownMenuItemTextActive]}>
-                      {e.title}
-                      {e.term ? ` (${e.term})` : ''}
+                    <Text style={[Tl.dropdownMenuItemText, isSel && Tl.dropdownMenuItemTextActive]}>
+                      {e.name}
+                      {e.code ? ` (${e.code})` : ''}
                     </Text>
-                    {t && <O name="checkmark" size={16} color="#B07FA8" />}
+                    {isSel && <O name="checkmark" size={16} color="#B07FA8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      <Modal visible={ai} transparent animationType="fade" onRequestClose={() => ii(false)}>
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => ii(false)}>
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Select Class / Section</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {(hwScopedUnits.length > 0 ? hwScopedUnits : lpClassOptions).map((e: any) => {
+                const isSel = (e.classId || e.id) === ei.classId && (e.sectionId || null) === ((ei as any).sectionId || null);
+                return (
+                  <TouchableOpacity
+                    key={e.id || e.unitKey}
+                    style={[Tl.dropdownMenuItem, isSel && Tl.dropdownMenuItemActive]}
+                    onPress={() => {
+                      const allowed = unitSubjectsFor(e);
+                      const autoSub = allowed.length === 1 ? allowed[0] : null;
+                      ti((t: any) => ({
+                        ...t,
+                        classId: e.classId || e.id,
+                        className: e.displayName || hwRoleLabel(e),
+                        sectionId: e.sectionId || null,
+                        ...(allowed.some((x: any) => x.id === t.subjectId)
+                          ? {}
+                          : autoSub
+                            ? { subjectId: autoSub.subjectId || autoSub.id, subjectName: autoSub.name }
+                            : { subjectId: '', subjectName: '' }),
+                      })),
+                        loadClassSubjects(e.classId || e.id),
+                        ii(false);
+                    }}
+                  >
+                    <Text style={[Tl.dropdownMenuItemText, isSel && Tl.dropdownMenuItemTextActive]}>
+                      {e.displayName || hwRoleLabel(e)}
+                    </Text>
+                    {isSel && <O name="checkmark" size={16} color="#B07FA8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      <Modal visible={si} transparent animationType="fade" onRequestClose={() => di(false)}>
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => di(false)}>
+          <View style={Tl.dropdownMenuModal}>
+            <Text style={Tl.dropdownMenuTitle}>Select Subject</Text>
+            <ScrollView style={{ maxHeight: 320 }}>
+              {unitSubjectsFor(hwUnitFor(ei.classId, (ei as any).sectionId)).map((e) => {
+                const isSel = ei.subjectId === e.id;
+                return (
+                  <TouchableOpacity
+                    key={e.id}
+                    style={[Tl.dropdownMenuItem, isSel && Tl.dropdownMenuItemActive]}
+                    onPress={() => {
+                      ti((t) => ({
+                        ...t,
+                        subjectId: e.id,
+                        subjectName: e.name,
+                      })),
+                        di(false);
+                    }}
+                  >
+                    <Text style={[Tl.dropdownMenuItemText, isSel && Tl.dropdownMenuItemTextActive]}>
+                      {e.name}
+                      {e.code ? ` (${e.code})` : ''}
+                    </Text>
+                    {isSel && <O name="checkmark" size={16} color="#B07FA8" />}
                   </TouchableOpacity>
                 );
               })}
@@ -22663,6 +21145,108 @@ export default function TeacherPortal({
         </TouchableOpacity>
       </Modal>
       {/* ==================================================================
+          MODALS - NOTICEBOARD READ RECEIPTS / VIEWERS
+          ================================================================== */}
+      <Modal
+        visible={noticeViewers.open}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setNoticeViewers((v) => ({ ...v, open: false }))}
+      >
+        <TouchableOpacity
+          style={Tl.modalOverlayDark}
+          activeOpacity={1}
+          onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              maxHeight: '80%',
+              alignSelf: 'center',
+              backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+              borderRadius: 20,
+              padding: 16,
+              overflow: 'hidden',
+              borderWidth: 1,
+              borderColor: fl ? '#334155' : '#E2E8F0',
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                <O name="eye-outline" size={18} color="#B07FA8" />
+                <Text style={{ fontSize: 15, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flexShrink: 1 }} numberOfLines={1}>
+                  {'Read Receipts ('}{noticeViewers.list.length}{')'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setNoticeViewers((v) => ({ ...v, open: false }))} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <O name="close" size={22} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            {!!noticeViewers.title && (
+              <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 8 }} numberOfLines={1}>
+                {noticeViewers.title}
+              </Text>
+            )}
+            <ScrollView style={{ maxHeight: 420 }}>
+              {0 === noticeViewers.list.length ? (
+                <Text style={{ textAlign: 'center', color: '#64748B', paddingVertical: 24 }}>
+                  No one has viewed this notice yet.
+                </Text>
+              ) : (
+                noticeViewers.list.map((vw: any, vi: number) => {
+                  const vRoleLower = String(vw.role || '').toLowerCase();
+                  const vName =
+                    vRoleLower === 'parent'
+                      ? (vw.name || (vw.parentName && vw.studentName ? `${vw.parentName} (${vw.studentName})` : vw.studentName) || vw.userName || 'Parent')
+                      : (vw.name || vw.studentName || vw.userName || 'Staff Member');
+                  const vUnit: any = noticeViewUnits.find(
+                    (x: any) => x.classId === vw.classId && (!vw.sectionId || (x.sectionId || null) === vw.sectionId)
+                  );
+                  const lookupClass = vw.className || allSchoolClassesMap.classes[vw.classId] || '';
+                  const lookupSec = vw.sectionName || (vw.sectionId ? allSchoolClassesMap.sections[vw.sectionId] : '') || '';
+                  const vClass =
+                    [lookupClass, lookupSec].filter(Boolean).join(' - ') || vUnit?.label || '';
+                  const vWhen = vw.viewedAt ? new Date(vw.viewedAt) : null;
+                  return (
+                    <View
+                      key={vi}
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                        paddingVertical: 10,
+                        borderBottomWidth: 1,
+                        borderBottomColor: fl ? '#1E293B' : '#F1F5F9',
+                      }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14, fontWeight: '700', color: fl ? '#F8FAFC' : '#0F172A' }}>{vName}</Text>
+                        <Text style={{ fontSize: 11, color: '#64748B', textTransform: 'capitalize' }}>
+                          {vw.role || 'Member'}
+                          {vClass ? ` - ${vClass}` : ''}
+                        </Text>
+                      </View>
+                      {vWhen && !isNaN(vWhen.getTime()) && (
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text style={{ fontSize: 10, color: '#94A3B8' }}>Viewed</Text>
+                          <Text style={{ fontSize: 11, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
+                            {vWhen.toLocaleDateString()}{' '}
+                            {vWhen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })
+              )}
+            </ScrollView>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+      {/* ==================================================================
           MODALS - PAYROLL (PAYSLIP PREVIEW)
           ================================================================== */}
       <Modal visible={!!up} transparent animationType="slide">
@@ -22717,7 +21301,7 @@ export default function TeacherPortal({
                       marginBottom: 16,
                     }}
                   >
-                    <Text style={Tl.payslipSchoolTitle}>{schoolName || 'KSRD School'}</Text>
+                    <Text style={Tl.payslipSchoolTitle}>{payrollMeta?.school?.name || headerSchoolName || schoolName || 'School'}</Text>
                     <Text style={Tl.payslipDocTitle}>OFFICIAL PAYSLIP</Text>
                     <Text style={Tl.payslipMonthSubtitle}>
                       {'Month: '}
@@ -24205,14 +22789,8 @@ var baseStyles = {
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: '#10B981',
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 1,
-    },
-    shadowOpacity: 0.12,
-    shadowRadius: 2.5,
-    elevation: 2.5,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
   teacherAvatarBadgeDark: {
     borderColor: '#334155',
@@ -26273,7 +24851,9 @@ var baseStyles = {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
   },
   hwClassSubjectPill: {
     backgroundColor: '#FAEDF7',
@@ -26281,7 +24861,8 @@ var baseStyles = {
     borderColor: '#E5C9E0',
     borderRadius: 20,
     paddingHorizontal: 10,
-    paddingVertical: 3,
+    paddingVertical: 4,
+    flexShrink: 1,
   },
   hwClassSubjectPillText: {
     color: '#8C5E85',

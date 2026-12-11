@@ -29,7 +29,7 @@ import { StaffDirectoryScreen, StaffItem as StaffDirectoryItem, ALL_ROLES_LIST }
 import { KeyboardAwareFormScrollView } from './src/KeyboardAwareFormScrollView';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { TransportManagementModule } from './src/TransportManagementModule';
-import { apiFetch, toArr } from './src/api';
+import { apiFetch, toArr, primeAuthToken } from './src/api';
 import { adminApi } from './src/adminApi';
 import TeacherPortal from './src/TeacherPortal';
 import {
@@ -7931,7 +7931,8 @@ function App() {
       const user = resData?.user || resData;
 
       if (resData?.accessToken) {
-        await AsyncStorage.setItem('@zuna_auth_token', resData.accessToken);
+        primeAuthToken(resData.accessToken);
+        AsyncStorage.setItem('@zuna_auth_token', resData.accessToken).catch(() => { });
       }
 
       if (user && (user.id || user.email || user.systemRole)) {
@@ -7978,7 +7979,7 @@ function App() {
         else if (detectedRole === 'Admin') setActiveAdminTab('Dashboard');
 
         if (rememberMe) {
-          await AsyncStorage.setItem(
+          AsyncStorage.setItem(
             '@zuna_user_session',
             JSON.stringify({
               loggedIn: true,
@@ -8684,8 +8685,12 @@ function App() {
   };
 
   const handleLogout = async () => {
+    primeAuthToken(null);
     try {
-      await AsyncStorage.removeItem('@zuna_user_session');
+      await Promise.all([
+        AsyncStorage.removeItem('@zuna_user_session'),
+        AsyncStorage.removeItem('@zuna_auth_token'),
+      ]);
     } catch (e) { }
     setIsLoggedIn(false);
     setActiveRole('Admin');
