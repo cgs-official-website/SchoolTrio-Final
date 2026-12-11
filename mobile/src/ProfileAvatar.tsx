@@ -175,12 +175,36 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
   textStyle,
 }) => {
   const validUri = normalizeAvatarUri(uri);
+  const displayInitials = String(initials || '').trim().toUpperCase() || 'U';
   const [imgError, setImgError] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
 
   useEffect(() => {
     setImgError(false);
     setImgLoaded(false);
+    if (!validUri) return;
+    let alive = true;
+    // Probe image dimensions so empty/corrupt local or remote files fall back cleanly to initials
+    if (!validUri.startsWith('data:')) {
+      Image.getSize(
+        validUri,
+        (w, h) => {
+          if (alive && (!w || !h)) {
+            setImgLoaded(false);
+            setImgError(true);
+          }
+        },
+        () => {
+          if (alive) {
+            setImgLoaded(false);
+            setImgError(true);
+          }
+        },
+      );
+    }
+    return () => {
+      alive = false;
+    };
   }, [validUri]);
 
   const radius = borderRadius !== undefined ? borderRadius : size / 2;
@@ -209,11 +233,12 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
             },
             textStyle,
           ]}>
-          {initials || 'U'}
+          {displayInitials}
         </Text>
       )}
       {validUri && !imgError ? (
         <Image
+          key={validUri}
           source={{ uri: validUri }}
           style={{
             position: 'absolute',
@@ -225,7 +250,15 @@ export const ProfileAvatar: React.FC<ProfileAvatarProps> = ({
             opacity: imgLoaded ? 1 : 0,
           }}
           resizeMode="cover"
-          onLoad={() => setImgLoaded(true)}
+          onLoad={(e) => {
+            const src = e?.nativeEvent?.source;
+            if (src && (src.width === 0 || src.height === 0)) {
+              setImgLoaded(false);
+              setImgError(true);
+              return;
+            }
+            setImgLoaded(true);
+          }}
           onError={() => {
             setImgLoaded(false);
             setImgError(true);
