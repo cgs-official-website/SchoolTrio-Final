@@ -41,6 +41,7 @@ import {
 } from './src/AdminOpsModules';
 import { AuditLogsModule } from './src/AuditLogsModule';
 import MarqueeText from './src/MarqueeText';
+import { useGlobalNotifications, clearNativeNotificationSession } from './src/GlobalNotificationManager';
 
 const { ZunaFilePicker } = NativeModules;
 
@@ -1425,6 +1426,30 @@ function App() {
   const [activeRole, setActiveRole] = useState<Role>('Admin');
   const [selectedDemoRole, setSelectedDemoRole] = useState<Role>('Admin');
   const [activeAdminTab, setActiveAdminTab] = useState<AdminTab>('Dashboard');
+
+  useGlobalNotifications({
+    enabled: Boolean(isLoggedIn && activeRole === 'Admin' && (currentUser?.id || auth?.currentUser?.uid)),
+    role: 'Admin',
+    userId: String(currentUser?.id || auth?.currentUser?.uid || ''),
+    userName: String(currentUser?.name || currentUser?.email || 'Admin'),
+    onNavigateTarget: (target) => {
+      const r = (target.route || target.module || '').toLowerCase();
+      setActiveAdminTab('All Modules');
+      if (r.includes('notice')) {
+        setActiveModuleModal('Noticeboard');
+      } else if (r.includes('complaint')) {
+        setActiveModuleModal('Complaints');
+      } else if (r.includes('support')) {
+        setActiveModuleModal('Support Tickets');
+      } else if (r.includes('message')) {
+        setActiveModuleModal('Chat Monitor');
+      } else if (r.includes('fee')) {
+        setActiveModuleModal('Fee Management');
+      } else {
+        setActiveModuleModal('Notifications');
+      }
+    },
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [activeStaffTab, setActiveStaffTab] = useState<StaffTab>('Dashboard');
   const [adminSchoolId, setAdminSchoolId] = useState<string>('SchoolS024');
@@ -8686,6 +8711,7 @@ function App() {
 
   const handleLogout = async () => {
     primeAuthToken(null);
+    clearNativeNotificationSession().catch(() => { });
     try {
       await Promise.all([
         AsyncStorage.removeItem('@zuna_user_session'),

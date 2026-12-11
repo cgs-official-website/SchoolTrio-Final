@@ -2223,21 +2223,52 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     userId: currentUserId,
     userName: parentDisplayName,
     studentId: activeStudent?.id || '',
+    studentClassId: String(activeStudent?.classId || activeStudent?.class?.id || ''),
+    studentSectionId: String(activeStudent?.sectionId || activeStudent?.section?.id || ''),
+    studentIds: children.map((c: any) => String(c?.id || c?.studentId || '')).filter(Boolean),
     preferences: notifPreferences,
     activeChatRoomId: activeBottomTab === 'Messages' && !activeAllModule ? (activeConversation?.roomId || null) : null,
     activeChannelId: activeBottomTab === 'Messages' && !activeAllModule ? (activeChannel?.id || null) : null,
     refreshSignal: refreshTick,
     onNavigateTarget: (target: NotificationNavTarget) => {
       const r = (target.route || target.module || '').toLowerCase();
+      setRefreshTick(n => n + 1);
       if (r.includes('message') || target.roomId) {
         setActiveAllModule(null);
         setActiveBottomTab('Messages');
+        if (target.roomId) {
+          setChatSubTab('dms');
+          setActiveChannel(null);
+          const matchRoom = conversations.find((c: any) => String(c?.roomId || c?.id || '') === String(target.roomId));
+          if (matchRoom) {
+            handleSelectConversation(matchRoom);
+          } else {
+            setActiveConversation({
+              id: target.roomId,
+              roomId: target.roomId,
+              teacherName: target.title || 'Teacher',
+            });
+          }
+        } else if (target.refId) {
+          const matchCh = channels.find((ch: any) => String(ch?.id || '') === String(target.refId));
+          if (matchCh) {
+            setChatSubTab('channels');
+            setActiveConversation(null);
+            setActiveChannel(matchCh);
+          }
+        }
       } else if (r.includes('homework')) {
         setActiveAllModule(null);
         setActiveBottomTab('Homework');
       } else if (r.includes('attendance')) {
         setActiveAllModule(null);
         setActiveBottomTab('Attendance');
+      } else if (r.includes('report')) {
+        setActiveAllModule('Report Card');
+      } else if (r.includes('resource')) {
+        setActiveAllModule('Resources');
+      } else if (r.includes('performance') || r.includes('grade') || r.includes('assess')) {
+        setActiveAllModule('Performance');
       } else if (r.includes('notice')) {
         setActiveAllModule('Noticeboard');
       } else if (r.includes('leave')) {

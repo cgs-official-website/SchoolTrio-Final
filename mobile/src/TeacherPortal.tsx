@@ -1168,21 +1168,51 @@ export default function TeacherPortal({
       activeChannelId: ('Messages' === q && Vx?.id) || null,
       onNavigateTarget: (e) => {
         var t = (e.route || e.module || '').toLowerCase();
-        t.includes('message') || e.roomId
-          ? (U('All Modules'), K('Messages'))
-          : t.includes('notice')
-            ? (U('All Modules'), K('Noticeboard'))
-            : t.includes('leave')
-              ? (U('All Modules'), K('Leave Requests'))
-              : t.includes('homework')
-                ? (K(null), U('Homework'))
-                : t.includes('attendance')
-                  ? (K(null), U('Attendance'))
-                  : t.includes('ptm')
-                    ? (U('All Modules'), K('PTM Scheduler'))
-                    : t.includes('salary') || t.includes('payroll')
-                      ? (U('All Modules'), K('My Salary'))
-                      : ml(true);
+        if (t.includes('message') || e.roomId) {
+          U('All Modules');
+          K('Messages');
+          if (e.roomId) {
+            fu('dms');
+            Ex(null);
+            const foundRoom = Array.isArray(xu)
+              ? xu.find((r: any) => String(r?.roomId || r?.id || '') === String(e.roomId))
+              : null;
+            Cu(foundRoom || { id: e.roomId, roomId: e.roomId, name: e.title || 'Parent' });
+          } else if (e.refId && Array.isArray(Ou)) {
+            const foundCh = Ou.find((ch: any) => String(ch?.id || '') === String(e.refId));
+            if (foundCh) {
+              fu('channels');
+              Cu(null);
+              Ex(foundCh);
+            }
+          }
+        } else if (t.includes('notice')) {
+          U('All Modules');
+          K('Noticeboard');
+        } else if (t.includes('leave')) {
+          U('All Modules');
+          K('Leave Requests');
+        } else if (t.includes('homework')) {
+          K(null);
+          U('Homework');
+        } else if (t.includes('attendance')) {
+          K(null);
+          U('Attendance');
+        } else if (t.includes('ptm')) {
+          U('All Modules');
+          K('PTM Scheduler');
+        } else if (t.includes('salary') || t.includes('payroll') || t.includes('payslip')) {
+          U('All Modules');
+          K('My Salary');
+        } else if (t.includes('resource')) {
+          U('All Modules');
+          K('Resources');
+        } else if (t.includes('performance') || t.includes('grade') || t.includes('assess')) {
+          U('All Modules');
+          K('Grades & Assessments');
+        } else {
+          ml(true);
+        }
       },
     });
 
