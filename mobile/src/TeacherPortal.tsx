@@ -66,6 +66,225 @@ const isBeforeAssessmentDate = (date: any) => {
   return String(date).slice(0, 10) > todayLocal();
 };
 
+// Teacher Profile validation helpers (1:1 parity with web frontend/src/utils/profileValidation.js)
+const PROFILE_BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const PROFILE_NAME_RE = /^[A-Za-z][A-Za-z\s.'-]*$/;
+const PROFILE_TEXT_RE = /^[A-Za-z0-9][A-Za-z0-9\s.,&()'/+#:-]*$/;
+const PROFILE_MOBILE_RE = /^[6-9]\d{9}$/;
+const PROFILE_AADHAAR_RE = /^[2-9]\d{11}$/;
+const PROFILE_PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+const PROFILE_IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+const PROFILE_ACCOUNT_RE = /^\d{9,18}$/;
+const PROFILE_UAN_RE = /^\d{12}$/;
+const PROFILE_ESIC_RE = /^\d{17}$/;
+const PROFILE_PF_RE = /^[A-Z0-9/-]{5,26}$/;
+const PROFILE_VOTER_RE = /^[A-Z]{3}[0-9]{7}$/;
+const PROFILE_PASSPORT_RE = /^[A-Z][0-9]{7}$/;
+const PROFILE_DL_RE = /^[A-Z]{2}[0-9]{2}[0-9]{11}$/;
+const PROFILE_DIGITS_ONLY: Record<string, number> = {
+  mobileNumber: 10,
+  emergencyContact: 10,
+  aadharNumber: 12,
+  bankAccountNumber: 18,
+  uanNumber: 12,
+  esicNumber: 17,
+  yearOfPassing: 4,
+};
+const PROFILE_UPPERCASE: Record<string, number> = {
+  panNumber: 10,
+  ifscCode: 11,
+  pfNumber: 26,
+};
+
+const normalizeProfilePhone = (value: any): string => {
+  let d = String(value || '').replace(/\D/g, '');
+  if (d.length === 12 && d.startsWith('91')) d = d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) d = d.slice(1);
+  return d.slice(0, 10);
+};
+
+const sanitizeProfileField = (name: string, value: any, formData: any = {}): string => {
+  let v = value == null ? '' : String(value);
+  if (PROFILE_DIGITS_ONLY[name]) {
+    return v.replace(/\D/g, '').slice(0, PROFILE_DIGITS_ONLY[name]);
+  }
+  if (PROFILE_UPPERCASE[name]) {
+    return v.toUpperCase().replace(/[^A-Z0-9/-]/g, '').slice(0, PROFILE_UPPERCASE[name]);
+  }
+  if (name === 'previousExperience') {
+    v = v.replace(/[^\d.]/g, '');
+    const parts = v.split('.');
+    if (parts.length > 2) v = `${parts[0]}.${parts.slice(1).join('')}`;
+    return v.slice(0, 5);
+  }
+  if (name === 'govtIdNumber') {
+    const max = formData.govtIdType === 'Aadhaar' ? 12 : 20;
+    const cleaned = v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, max);
+    return formData.govtIdType === 'Aadhaar' ? cleaned.replace(/\D/g, '') : cleaned;
+  }
+  if (name === 'firstName' || name === 'lastName') {
+    return v.replace(/[^A-Za-z\s.'-]/g, '').slice(0, 100);
+  }
+  if (name === 'nationality' || name === 'fatherGuardianName' || name === 'languagesKnown' || name === 'bankName') {
+    return v.replace(/[^A-Za-z\s.,'-]/g, '').slice(0, 100);
+  }
+  return v;
+};
+
+const isProfileBlank = (v: any) => v === undefined || v === null || String(v).trim() === '';
+
+const validateTeacherProfile = (f: any): Record<string, string> => {
+  const e: Record<string, string> = {};
+  const req = (key: string, msg: string) => {
+    if (isProfileBlank(f[key])) e[key] = msg;
+  };
+
+  req('firstName', 'First name is required');
+  if (!e.firstName && !PROFILE_NAME_RE.test(String(f.firstName || '').trim())) {
+    e.firstName = 'Only letters are allowed';
+  }
+  if (!isProfileBlank(f.lastName) && !PROFILE_NAME_RE.test(String(f.lastName || '').trim())) {
+    e.lastName = 'Only letters are allowed';
+  }
+
+  req('dob', 'Date of birth is required');
+  if (!e.dob) {
+    let iso = String(f.dob || '').trim();
+    const dmy = iso.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+    if (dmy) iso = `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    const d = new Date(iso);
+    const now = new Date();
+    if (Number.isNaN(d.getTime())) e.dob = 'Enter a valid date of birth';
+    else if (d > now) e.dob = 'Date of birth cannot be in the future';
+    else {
+      let age = now.getFullYear() - d.getFullYear();
+      const m = now.getMonth() - d.getMonth();
+      if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+      if (age < 18) e.dob = 'You must be at least 18 years old';
+      else if (age > 80) e.dob = 'Enter a valid date of birth';
+    }
+  }
+  req('gender', 'Select a gender');
+  if (!isProfileBlank(f.bloodGroup) && !PROFILE_BLOOD_GROUPS.includes(String(f.bloodGroup).toUpperCase())) {
+    e.bloodGroup = 'Select a valid blood group';
+  }
+  if (!isProfileBlank(f.nationality) && !PROFILE_NAME_RE.test(String(f.nationality).trim())) {
+    e.nationality = 'Only letters are allowed';
+  }
+  if (
+    !isProfileBlank(f.fatherGuardianName) &&
+    (!PROFILE_NAME_RE.test(String(f.fatherGuardianName).trim()) || String(f.fatherGuardianName).trim().length < 2)
+  ) {
+    e.fatherGuardianName = 'Enter a valid name (letters only)';
+  }
+  if (!isProfileBlank(f.languagesKnown) && !/^[A-Za-z][A-Za-z\s.,'-]*$/.test(String(f.languagesKnown).trim())) {
+    e.languagesKnown = 'Only letters, commas and spaces are allowed';
+  }
+
+  req('mobileNumber', 'Mobile number is required');
+  if (!e.mobileNumber && !PROFILE_MOBILE_RE.test(String(f.mobileNumber || ''))) {
+    e.mobileNumber = 'Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9';
+  }
+  req('emergencyContact', 'Emergency contact is required');
+  if (!e.emergencyContact) {
+    if (!PROFILE_MOBILE_RE.test(String(f.emergencyContact || ''))) {
+      e.emergencyContact = 'Enter a valid 10-digit mobile number starting with 6, 7, 8 or 9';
+    } else if (String(f.emergencyContact) === String(f.mobileNumber)) {
+      e.emergencyContact = 'Emergency contact must be different from your mobile number';
+    }
+  }
+
+  req('residentialAddress', 'Residential address is required');
+  if (!e.residentialAddress && String(f.residentialAddress || '').trim().length < 10) {
+    e.residentialAddress = 'Enter your full address (at least 10 characters)';
+  }
+
+  req('highestQualification', 'Highest qualification is required');
+  if (!e.highestQualification && !isProfileBlank(f.highestQualification) && !PROFILE_TEXT_RE.test(String(f.highestQualification).trim())) {
+    e.highestQualification = 'Enter a valid qualification (e.g. M.Sc, B.Ed)';
+  }
+  if (!isProfileBlank(f.degreeSpecialization) && !PROFILE_TEXT_RE.test(String(f.degreeSpecialization).trim())) {
+    e.degreeSpecialization = 'Enter a valid specialization';
+  }
+  if (!isProfileBlank(f.universityName) && !PROFILE_TEXT_RE.test(String(f.universityName).trim())) {
+    e.universityName = 'Enter a valid university / college name';
+  }
+  if (!isProfileBlank(f.yearOfPassing)) {
+    const y = Number(f.yearOfPassing);
+    const thisYear = new Date().getFullYear();
+    if (!/^\d{4}$/.test(String(f.yearOfPassing)) || y < 1960 || y > thisYear) {
+      e.yearOfPassing = `Enter a year between 1960 and ${thisYear}`;
+    }
+  }
+
+  if (!isProfileBlank(f.previousExperience)) {
+    const n = Number(f.previousExperience);
+    if (Number.isNaN(n) || n < 0 || n > 50) {
+      e.previousExperience = 'Enter experience between 0 and 50 years';
+    }
+  }
+  if (!isProfileBlank(f.previousOrganization) && !PROFILE_TEXT_RE.test(String(f.previousOrganization).trim())) {
+    e.previousOrganization = 'Enter a valid organization name';
+  }
+  if (!isProfileBlank(f.subjectSpecialization) && !PROFILE_TEXT_RE.test(String(f.subjectSpecialization).trim())) {
+    e.subjectSpecialization = 'Enter a valid subject';
+  }
+  if (!isProfileBlank(f.gradesClassesHandled) && !PROFILE_TEXT_RE.test(String(f.gradesClassesHandled).trim())) {
+    e.gradesClassesHandled = 'Enter valid classes (e.g. Class 8 - 10)';
+  }
+
+  if (!isProfileBlank(f.aadharNumber) && !PROFILE_AADHAAR_RE.test(String(f.aadharNumber))) {
+    e.aadharNumber = 'Aadhaar must be 12 digits and cannot start with 0 or 1';
+  }
+  if (!isProfileBlank(f.panNumber) && !PROFILE_PAN_RE.test(String(f.panNumber))) {
+    e.panNumber = 'PAN format: 5 letters, 4 digits, 1 letter (e.g. ABCDE1234F)';
+  }
+  if (!isProfileBlank(f.pfNumber) && !PROFILE_PF_RE.test(String(f.pfNumber))) {
+    e.pfNumber = 'Enter a valid PF number (5-26 letters / digits)';
+  }
+  if (!isProfileBlank(f.esicNumber) && !PROFILE_ESIC_RE.test(String(f.esicNumber))) {
+    e.esicNumber = 'ESIC number must be 17 digits';
+  }
+  if (!isProfileBlank(f.uanNumber) && !PROFILE_UAN_RE.test(String(f.uanNumber))) {
+    e.uanNumber = 'UAN must be 12 digits';
+  }
+
+  if (!isProfileBlank(f.govtIdNumber)) {
+    const rules: Record<string, [RegExp, string]> = {
+      Aadhaar: [PROFILE_AADHAAR_RE, 'Aadhaar must be 12 digits and cannot start with 0 or 1'],
+      PAN: [PROFILE_PAN_RE, 'PAN format: ABCDE1234F'],
+      'Voter ID': [PROFILE_VOTER_RE, 'Voter ID format: 3 letters + 7 digits (e.g. ABC1234567)'],
+      Passport: [PROFILE_PASSPORT_RE, 'Passport format: 1 letter + 7 digits (e.g. A1234567)'],
+      'Driving License': [PROFILE_DL_RE, 'Driving license format: TN0120201234567'],
+    };
+    const [re, msg] = rules[f.govtIdType] || [/^[A-Z0-9]{4,20}$/, 'Enter a valid ID number'];
+    if (!re.test(String(f.govtIdNumber))) e.govtIdNumber = msg;
+  }
+
+  const bankKeys = ['bankName', 'bankAccountNumber', 'branchName', 'ifscCode'];
+  const bankStarted = bankKeys.some((k) => !isProfileBlank(f[k]));
+  if (bankStarted) {
+    if (isProfileBlank(f.bankName)) e.bankName = 'Bank name is required';
+    if (isProfileBlank(f.bankAccountNumber)) e.bankAccountNumber = 'Account number is required';
+    if (isProfileBlank(f.branchName)) e.branchName = 'Branch name is required';
+    if (isProfileBlank(f.ifscCode)) e.ifscCode = 'IFSC code is required';
+  }
+  if (!e.bankName && !isProfileBlank(f.bankName) && !PROFILE_NAME_RE.test(String(f.bankName).trim())) {
+    e.bankName = 'Enter a valid bank name (letters only)';
+  }
+  if (!e.branchName && !isProfileBlank(f.branchName) && !PROFILE_TEXT_RE.test(String(f.branchName).trim())) {
+    e.branchName = 'Enter a valid branch name';
+  }
+  if (!e.bankAccountNumber && !isProfileBlank(f.bankAccountNumber) && !PROFILE_ACCOUNT_RE.test(String(f.bankAccountNumber))) {
+    e.bankAccountNumber = 'Account number must be 9 to 18 digits';
+  }
+  if (!e.ifscCode && !isProfileBlank(f.ifscCode) && !PROFILE_IFSC_RE.test(String(f.ifscCode))) {
+    e.ifscCode = 'IFSC format: 4 letters, 0, then 6 letters/digits (e.g. HDFC0001234)';
+  }
+
+  return e;
+};
+
 export type StaffTab = 'Dashboard' | 'Timetable' | 'Attendance' | 'Homework' | 'All Modules';
 
 export interface TeacherPortalProps {
@@ -581,25 +800,30 @@ export default function TeacherPortal({
   const [Nd, Od] = useState(false);
   var Wd = (function () {
     var e = async () => {
-      if (!f || 'function' != typeof f.pickFile) {
+      const zfp = NativeModules.ZunaFilePicker;
+      if (!zfp || 'function' != typeof zfp.pickFile) {
         Alert.alert('Unavailable', 'File picker is not available on this device.');
         return;
       }
       try {
-        var picked = await f.pickFile({
-          type: 'all',
+        var picked = await zfp.pickFile({
+          type: '*/*',
         });
         if (picked && picked.name) {
+          const safeUri = picked.filePath
+            ? (String(picked.filePath).startsWith('file://') ? picked.filePath : `file://${picked.filePath}`)
+            : picked.uri;
           Dd({
             name: picked.name,
             size: picked.size || 'Attached',
-            uri: picked.uri,
-            type: picked.type || 'application/octet-stream',
+            uri: safeUri,
+            type: picked.mimeType || picked.type || 'application/octet-stream',
           });
           showToast(`Attached: ${picked.name}`);
         }
       } catch (err: any) {
-        if ('CANCELLED' !== err?.code) {
+        const msg = String(err?.message || '').toLowerCase();
+        if ('CANCELLED' !== err?.code && !msg.includes('cancel')) {
           Alert.alert('Attachment Error', err?.message || 'Could not select supporting document.');
         }
       }
@@ -652,6 +876,28 @@ export default function TeacherPortal({
     branchName: '',
     ifscCode: '',
   });
+  const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
+  const updateProfileField = (field: string, rawVal: any, extra: Record<string, any> = {}) => {
+    Ud((prev: any) => {
+      const cleaned = sanitizeProfileField(field, rawVal, prev);
+      const next = { ...prev, [field]: cleaned, ...extra };
+      if (field === 'firstName') next.fullName = `${cleaned} ${prev.lastName || ''}`.trim();
+      if (field === 'lastName') next.fullName = `${prev.firstName || ''} ${cleaned}`.trim();
+      return next;
+    });
+    setProfileErrors((prev) => {
+      if (!prev[field]) return prev;
+      const copy = { ...prev };
+      delete copy[field];
+      return copy;
+    });
+  };
+  const renderFieldError = (field: string) =>
+    profileErrors[field] ? (
+      <Text style={{ fontSize: 11, color: '#EF4444', fontWeight: '600', marginTop: 4 }}>
+        {profileErrors[field]}
+      </Text>
+    ) : null;
   const [qd, Kd] = useState(null);
   useEffect(() => {
     var e = true;
@@ -1697,10 +1943,10 @@ export default function TeacherPortal({
                     i.fatherName ||
                     e.fatherGuardianName,
                   languagesKnown: a.languagesKnown || i.languagesKnown || e.languagesKnown,
-                  mobileNumber: a.phone || a.mobileNumber || e.mobileNumber,
+                  mobileNumber: normalizeProfilePhone(a.phone || a.mobileNumber) || e.mobileNumber,
                   residentialAddress:
                     a.address || a.residentialAddress || i.address || e.residentialAddress,
-                  emergencyContact: a.emergencyContact || i.emergencyContact || e.emergencyContact,
+                  emergencyContact: normalizeProfilePhone(a.emergencyContact || i.emergencyContact) || e.emergencyContact,
                   highestQualification:
                     n.highestQualification ||
                     ('string' == typeof a.qualifications ? a.qualifications : '') ||
@@ -3516,10 +3762,23 @@ export default function TeacherPortal({
                       dueDate: F(ka.dueDate),
                       maxMarks: Number(ka.maxMarks) || 100,
                       remarks: ka.remarks?.trim() || '',
-                      ...(uploadedAttachment
+                      ...(uploadedAttachment && (uploadedAttachment.url || uploadedAttachment.fileUrl)
                         ? {
-                          attachments: [uploadedAttachment],
-                          attachmentUrl: uploadedAttachment.url,
+                          attachments: [
+                            {
+                              name: uploadedAttachment.name || uploadedAttachment.originalName || La.name,
+                              url: (() => {
+                                const rawU = String(uploadedAttachment.url || uploadedAttachment.fileUrl);
+                                return rawU.startsWith('/') ? `${BASE_URL}${rawU}` : rawU;
+                              })(),
+                              size: uploadedAttachment.size ?? La.size,
+                              type: uploadedAttachment.type || uploadedAttachment.mimeType || La.type || 'application/octet-stream',
+                            },
+                          ],
+                          attachmentUrl: (() => {
+                            const rawU = String(uploadedAttachment.url || uploadedAttachment.fileUrl);
+                            return rawU.startsWith('/') ? `${BASE_URL}${rawU}` : rawU;
+                          })(),
                         }
                         : {}),
                     },
@@ -3597,14 +3856,15 @@ export default function TeacherPortal({
                     type: editHwAttachment.type,
                   });
                   if (uploaded?.url || uploaded?.fileUrl) {
-                    const upUrl = uploaded.url || uploaded.fileUrl;
+                    const rawUpUrl = String(uploaded.url || uploaded.fileUrl);
+                    const upUrl = rawUpUrl.startsWith('/') ? `${BASE_URL}${rawUpUrl}` : rawUpUrl;
                     finalAttachmentUrl = upUrl;
                     finalAttachments = [
                       {
-                        name: uploaded.name || editHwAttachment.name,
+                        name: uploaded.name || uploaded.originalName || editHwAttachment.name,
                         url: upUrl,
                         size: uploaded.size || editHwAttachment.size,
-                        mimeType: editHwAttachment.type,
+                        type: uploaded.type || uploaded.mimeType || editHwAttachment.type || 'application/octet-stream',
                       },
                     ];
                   }
@@ -3877,9 +4137,10 @@ export default function TeacherPortal({
     yg = (function () {
       var e = async () => {
         if (Ga) return qa(null), void showToast('File removed');
-        if (f)
+        const zfp = NativeModules.ZunaFilePicker;
+        if (zfp && 'function' == typeof zfp.pickFile)
           try {
-            var e = await f.pickFile({
+            var e = await zfp.pickFile({
               type: 'xlsx',
             });
             if (e && e.name) {
@@ -3911,37 +4172,44 @@ export default function TeacherPortal({
     fg = (function () {
       var e = async () => {
         if (La) return $a(null), void showToast('Attachment removed');
-        if (!f || 'function' != typeof f.pickFile) {
+        const zfp = NativeModules.ZunaFilePicker;
+        if (!zfp || 'function' != typeof zfp.pickFile) {
           Alert.alert('Not Supported', 'File picker is not available on this device.');
           return;
         }
         try {
-          var e = await f.pickFile({
-            type: 'all',
+          var picked = await zfp.pickFile({
+            type: '*/*',
           });
-          if (e && e.name) {
-            if (!/\.(pdf|jpe?g|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i.test(e.name)) {
+          if (picked && picked.name) {
+            if (!/\.(pdf|jpe?g|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i.test(picked.name)) {
               Alert.alert(
                 'Unsupported File Type',
                 'Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.'
               );
               return;
             }
-            const bytes = Number(e.size);
+            const bytes = Number(picked.size);
             if (Number.isFinite(bytes) && bytes > 3 * 1024 * 1024) {
-              Alert.alert('File Too Large', `"${e.name}" exceeds the 3MB limit. Please choose a smaller file.`);
+              Alert.alert('File Too Large', `"${picked.name}" exceeds the 3MB limit. Please choose a smaller file.`);
               return;
             }
+            const safeUri = picked.filePath
+              ? (String(picked.filePath).startsWith('file://') ? picked.filePath : `file://${picked.filePath}`)
+              : picked.uri;
             $a({
-              name: e.name,
-              size: e.size,
-              uri: e.uri,
-              type: e.mimeType || e.type,
+              name: picked.name,
+              size: picked.size,
+              uri: safeUri,
+              type: picked.mimeType || picked.type || 'application/octet-stream',
             });
-            showToast(`Attached: ${e.name}`);
+            showToast(`Attached: ${picked.name}`);
           }
         } catch (err: any) {
-          Alert.alert('Could not pick file', err?.message || 'Please try again.');
+          const msg = String(err?.message || '').toLowerCase();
+          if ('CANCELLED' !== err?.code && !msg.includes('cancel')) {
+            Alert.alert('Could not pick file', err?.message || 'Please try again.');
+          }
         }
       };
       return function () {
@@ -5161,10 +5429,10 @@ export default function TeacherPortal({
                     a.fatherName ||
                     e.fatherGuardianName,
                   languagesKnown: r.languagesKnown || a.languagesKnown || e.languagesKnown,
-                  mobileNumber: r.phone || r.mobileNumber || e.mobileNumber,
+                  mobileNumber: normalizeProfilePhone(r.phone || r.mobileNumber) || e.mobileNumber,
                   residentialAddress:
                     r.address || r.residentialAddress || a.address || e.residentialAddress,
-                  emergencyContact: r.emergencyContact || a.emergencyContact || e.emergencyContact,
+                  emergencyContact: normalizeProfilePhone(r.emergencyContact || a.emergencyContact) || e.emergencyContact,
                   highestQualification:
                     i.highestQualification ||
                     ('string' == typeof r.qualifications ? r.qualifications : '') ||
@@ -5208,6 +5476,13 @@ export default function TeacherPortal({
   }, [q, apiFetch]);
   var Eg = (function () {
     var e = async () => {
+      const validationErrors = validateTeacherProfile($d);
+      setProfileErrors(validationErrors);
+      if (Object.keys(validationErrors).length > 0) {
+        const firstMsg = Object.values(validationErrors)[0] || 'Please fix highlighted profile fields before saving.';
+        Alert.alert('Check Profile Details', firstMsg);
+        return;
+      }
       rc(true);
       try {
         // Normalize DD-MM-YYYY / DD/MM/YYYY / YYYY-MM-DD to backend YYYY-MM-DD
@@ -5424,8 +5699,15 @@ export default function TeacherPortal({
                 if (String(nh.uri).startsWith('http')) {
                   finalFileUrl = nh.uri;
                 } else {
-                  const up = await uploadFile({ uri: nh.uri, name: nh.name, type: nh.type });
-                  finalFileUrl = up?.url || up?.fileUrl || '';
+                  try {
+                    const up = await uploadFile({ uri: nh.uri, name: nh.name, type: nh.type });
+                    const rawUpUrl = String(up?.url || up?.fileUrl || '');
+                    finalFileUrl = rawUpUrl.startsWith('/') ? `${BASE_URL}${rawUpUrl}` : rawUpUrl;
+                  } catch (upErr: any) {
+                    Alert.alert('File Upload Failed', upErr?.message || 'Could not upload the selected file.');
+                    ah(false);
+                    return;
+                  }
                 }
               }
               if (!finalFileUrl) {
@@ -5437,7 +5719,7 @@ export default function TeacherPortal({
                 title: hh.title.trim(),
                 classId: resolvedClassId,
                 ...(resolvedSectionId ? { sectionId: resolvedSectionId } : {}),
-                subjectId: r?.id || null,
+                subjectId: r?.subjectId || r?.id || null,
                 type: (hh.type || 'document').toLowerCase(),
                 audience: 'teachers_students',
                 fileUrl: finalFileUrl,
@@ -5453,6 +5735,8 @@ export default function TeacherPortal({
                 i = {
                   ...firstCreated,
                   ...o,
+                  uploaderId: firstCreated?.uploaderId || te?.userId || userId || currentUser?.id || null,
+                  canDelete: true,
                   ...(newId ? { id: newId } : {}),
                   className: e?.className || e?.displayName || e?.name || hh.class,
                   sectionName: e?.sectionName || firstCreated?.sectionName || null,
@@ -5725,10 +6009,15 @@ export default function TeacherPortal({
   // ==========================================================================
   // MESSAGES / CHAT - ROOMS, CHANNELS, EDIT/DELETE, VOICE & MEDIA HANDLERS
   // ==========================================================================
+  const chatStudentsRef = useRef<any[]>([]);
+  chatStudentsRef.current = chatStudents;
+  const chatRoomsCountRef = useRef<number>(0);
+  chatRoomsCountRef.current = $u.length;
+  const teacherRoomCacheRef = useRef<Record<string, any[]>>({});
   var Lg = useCallback(async () => {
     Lx(true);
     try {
-      var e = await apiFetch('/api/v1/chats/channels?limit=50'),
+      var e = await apiFetch('/api/v1/chats/channels?limit=30'),
         r = toArr(e);
       Wu(r);
     } catch (e) {
@@ -5738,7 +6027,7 @@ export default function TeacherPortal({
     }
   }, [apiFetch, toArr]),
     $g = useCallback(async () => {
-      Ku(true);
+      if (chatRoomsCountRef.current === 0) Ku(true);
       try {
         var e = [];
         try {
@@ -5748,7 +6037,7 @@ export default function TeacherPortal({
           console.warn('Error fetching chat rooms:', e);
         }
         var o = new Map();
-        (chatUnit ? chatStudents : Nm || []).forEach((e) => {
+        (chatUnit ? chatStudentsRef.current : Nm || []).forEach((e) => {
           o.set(e.id, {
             ...e,
             unreadCount: 0,
@@ -5807,7 +6096,7 @@ export default function TeacherPortal({
       } finally {
         Ku(false);
       }
-    }, [apiFetch, Nm, toArr, chatUnit?.key, chatStudents]);
+    }, [apiFetch, Nm, toArr, chatUnit?.key]);
   useEffect(() => {
     'Messages' === q && (Lg(), $g());
   }, [q, Lg, $g]),
@@ -5861,46 +6150,60 @@ export default function TeacherPortal({
                   );
               }
               if (e) {
-                var i = await apiFetch(`/api/v1/chats/rooms/${e}/messages?limit=100`),
-                  n = toArr(i);
+                const cachedMsgs = teacherRoomCacheRef.current[ju.id];
+                if (cachedMsgs && cachedMsgs.length > 0) {
+                  Au((prev: any) => (prev[ju.id]?.length ? prev : { ...prev, [ju.id]: cachedMsgs }));
+                }
+                var i = await apiFetch(`/api/v1/chats/rooms/${e}/messages?limit=50&sort=createdAt&order=desc`),
+                  n = toArr(i).slice().sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+                const mappedInitial = n.map((mItem) => {
+                  const isDeleted = Boolean(mItem.deleted || mItem.isDeletedForEveryone);
+                  const rawUrl = isDeleted ? null : (mItem.mediaUrl || null);
+                  let mType = isDeleted ? null : (mItem.mediaType || null);
+                  if (!isDeleted && !mType && rawUrl) {
+                    const lu = String(rawUrl).toLowerCase();
+                    if (/\.(m4a|mp3|wav|aac|ogg|webm)(\?|$)/i.test(lu) || lu.includes('audio') || lu.includes('voice')) mType = 'audio';
+                    else if (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lu) || lu.startsWith('data:image')) mType = 'image';
+                    else mType = 'document';
+                  }
+                  let mName = mItem.mediaName || mItem.fileName || null;
+                  if (!mName && rawUrl && !String(rawUrl).startsWith('data:')) {
+                    try { mName = decodeURIComponent(String(rawUrl).split('?')[0].split('/').pop() || '') || null; } catch { }
+                  }
+                  return {
+                    id: mItem.id,
+                    senderId: mItem.senderId || null,
+                    sender:
+                      mItem.senderId === userId ||
+                        'teacher' === mItem.senderRole ||
+                        'Teacher' === mItem.sender
+                        ? 'Teacher'
+                        : 'Parent',
+                    text: isDeleted ? '' : (mItem.text || mItem.content || ''),
+                    editedAt: mItem.editedAt || null,
+                    deleted: isDeleted,
+                    isDeletedForEveryone: Boolean(mItem.isDeletedForEveryone || mItem.deleted),
+                    mediaUrl: rawUrl,
+                    mediaType: mType,
+                    mediaName: isDeleted ? null : mName,
+                    duration: mItem.duration || mItem.mediaDuration || ('audio' === mType ? '0:05' : null),
+                    createdAt: mItem.createdAt,
+                    time: mItem.createdAt
+                      ? new Date(mItem.createdAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                      : new Date().toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      }),
+                  };
+                });
+                teacherRoomCacheRef.current[ju.id] = mappedInitial;
                 if (
-                  (Au((e) => ({
-                    ...e,
-                    [ju.id]: n.map((e) => {
-                      const isDeleted = Boolean(e.deleted || e.isDeletedForEveryone);
-                      return {
-                        id: e.id,
-                        senderId: e.senderId || null,
-                        sender:
-                          e.senderId === userId ||
-                            'teacher' === e.senderRole ||
-                            'Teacher' === e.sender
-                            ? 'Teacher'
-                            : 'Parent',
-                        text: isDeleted ? '' : (e.text || e.content || ''),
-                        editedAt: e.editedAt || null,
-                        deleted: isDeleted,
-                        isDeletedForEveryone: Boolean(e.isDeletedForEveryone || e.deleted),
-                        mediaUrl: isDeleted ? null : (e.mediaUrl || null),
-                        mediaType: isDeleted
-                          ? null
-                          : (e.mediaType ||
-                            (e.mediaUrl?.includes('audio') || e.mediaUrl?.includes('voice')
-                              ? 'audio'
-                              : null)),
-                        duration: e.duration || ('audio' === e.mediaType ? '0:05' : null),
-                        createdAt: e.createdAt,
-                        time: e.createdAt
-                          ? new Date(e.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                          : new Date().toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          }),
-                      };
-                    }),
+                  (Au((prev: any) => ({
+                    ...prev,
+                    [ju.id]: mappedInitial,
                   })),
                     ju.unreadCount > 0 || n.length > 0)
                 ) {
@@ -5937,10 +6240,22 @@ export default function TeacherPortal({
     const msgTimer = setInterval(async () => {
       if ('dms' === yu && ju?.id && ju?.roomId) {
         try {
-          const i = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages?limit=100`);
-          const n = toArr(i);
+          const i = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages?limit=50&sort=createdAt&order=desc`);
+          const n = toArr(i).slice().sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
           const mapped = n.map((m: any) => {
             const isDeleted = Boolean(m.deleted || m.isDeletedForEveryone);
+            const rawUrl = isDeleted ? null : (m.mediaUrl || null);
+            let mType = isDeleted ? null : (m.mediaType || null);
+            if (!isDeleted && !mType && rawUrl) {
+              const lu = String(rawUrl).toLowerCase();
+              if (/\.(m4a|mp3|wav|aac|ogg|webm)(\?|$)/i.test(lu) || lu.includes('audio') || lu.includes('voice')) mType = 'audio';
+              else if (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lu) || lu.startsWith('data:image')) mType = 'image';
+              else mType = 'document';
+            }
+            let mName = m.mediaName || m.fileName || null;
+            if (!mName && rawUrl && !String(rawUrl).startsWith('data:')) {
+              try { mName = decodeURIComponent(String(rawUrl).split('?')[0].split('/').pop() || '') || null; } catch { }
+            }
             return {
               id: m.id,
               senderId: m.senderId || null,
@@ -5949,15 +6264,17 @@ export default function TeacherPortal({
               editedAt: m.editedAt || null,
               deleted: isDeleted,
               isDeletedForEveryone: Boolean(m.isDeletedForEveryone || m.deleted),
-              mediaUrl: isDeleted ? null : (m.mediaUrl || null),
-              mediaType: isDeleted ? null : (m.mediaType || (m.mediaUrl?.includes('audio') || m.mediaUrl?.includes('voice') ? 'audio' : null)),
-              duration: m.duration || ('audio' === m.mediaType ? '0:05' : null),
+              mediaUrl: rawUrl,
+              mediaType: mType,
+              mediaName: isDeleted ? null : mName,
+              duration: m.duration || m.mediaDuration || ('audio' === mType ? '0:05' : null),
               createdAt: m.createdAt,
               time: m.createdAt
                 ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 : '',
             };
           });
+          teacherRoomCacheRef.current[ju.id] = mapped;
           Au((prev: any) => {
             const cur = prev[ju.id] || [];
             if (cur.length === mapped.length && cur[cur.length - 1]?.id === mapped[mapped.length - 1]?.id && cur[cur.length - 1]?.text === mapped[mapped.length - 1]?.text) {
@@ -6146,20 +6463,24 @@ export default function TeacherPortal({
         var e = Math.max(tx, 1);
         Zu(false);
         try {
-          if (f && 'function' == typeof f.stopAudioRecording) {
-            var t = await f.stopAudioRecording();
-            t &&
-              (t.base64 || t.uri) &&
+          const zfp = f && 'function' == typeof f.stopAudioRecording ? f : NativeModules.ZunaFilePicker;
+          if (zfp && 'function' == typeof zfp.stopAudioRecording) {
+            var t = await zfp.stopAudioRecording();
+            if (t && (t.filePath || t.uri || t.base64)) {
+              const safeAudioUri = t.filePath
+                ? (String(t.filePath).startsWith('file://') ? t.filePath : `file://${t.filePath}`)
+                : t.uri;
               cx({
                 type: 'audio',
                 name: t.name || `voice_message_${Date.now()}.m4a`,
+                mimeType: t.type || 'audio/mp4',
                 duration: t.duration || `${Math.floor(e / 60)}:${String(e % 60).padStart(2, '0')}`,
                 seconds: t.seconds || e,
-                uri: t.base64 || t.uri,
-                localUri: t.uri,
-                base64: t.base64,
+                uri: safeAudioUri || t.base64,
+                localUri: safeAudioUri || t.uri,
                 size: t.size,
               });
+            }
           }
         } catch (e) {
           showToast(
@@ -6223,8 +6544,9 @@ export default function TeacherPortal({
     Zg = (function () {
       var e = async () => {
         try {
-          if (f && 'function' == typeof f.pickFile) {
-            var e = await f.pickFile({
+          const zfp = f && 'function' == typeof f.pickFile ? f : NativeModules.ZunaFilePicker;
+          if (zfp && 'function' == typeof zfp.pickFile) {
+            var e = await zfp.pickFile({
               type: '*/*',
             });
             if (e && e.name) {
@@ -6233,26 +6555,24 @@ export default function TeacherPortal({
                 ? (t = 'audio')
                 : (e.type?.includes('image') || /\.(jpg|jpeg|png|webp|gif)$/i.test(e.name)) &&
                 (t = 'image');
-              var r = 'string' == typeof e.base64 ? e.base64 : '',
-                o = r
-                  ? r.startsWith('data:')
-                    ? r
-                    : `data:${e.type || 'application/octet-stream'};base64,${r}`
-                  : null;
+              const safeUri = e.filePath
+                ? (String(e.filePath).startsWith('file://') ? e.filePath : `file://${e.filePath}`)
+                : e.uri;
               cx({
                 type: t,
                 name: e.name,
+                mimeType: e.type || 'application/octet-stream',
                 size: e.size,
-                uri: o && o.length <= 19e5 ? o : e.uri,
-                localUri: e.uri,
-                base64: o && o.length <= 19e5 ? o : undefined,
+                uri: safeUri,
+                localUri: safeUri,
               });
             }
           } else Alert.alert('File Picker', 'Native file picker not available on this device.');
         } catch (e) {
-          'User cancelled file selection' !== e?.message &&
-            'CANCELLED' !== e?.code &&
+          if ('User cancelled file selection' !== e?.message && 'CANCELLED' !== e?.code) {
             console.warn('File pick error:', e);
+            showToast(e?.message || 'Could not pick attachment.');
+          }
         }
       };
       return function () {
@@ -6261,12 +6581,14 @@ export default function TeacherPortal({
     })(),
     Xg = (function () {
       var e = async (e, r, o, a) => {
+        const pendingSnap = dx;
         var i = undefined !== e ? e : Du.trim(),
-          n = r || (dx ? dx.type : null),
-          s = o || (dx ? dx.base64 || dx.uri : null),
-          d = dx?.localUri || null,
-          c = a || (dx ? dx.duration : null),
-          h = dx ? dx.name : null,
+          n = r || (pendingSnap ? pendingSnap.type : null),
+          s = o || (pendingSnap ? pendingSnap.localUri || pendingSnap.uri || pendingSnap.base64 : null),
+          d = pendingSnap?.localUri || null,
+          c = a || (pendingSnap ? pendingSnap.duration : null),
+          h = pendingSnap ? pendingSnap.name : null,
+          mime = pendingSnap?.mimeType || ('audio' === n ? 'audio/mp4' : undefined),
           u = kx
             ? {
               id: kx.id,
@@ -6293,16 +6615,26 @@ export default function TeacherPortal({
             })),
               zu(true);
             try {
+              let finalChannelMediaUrl = s || null;
+              if (finalChannelMediaUrl && !/^https?:\/\//i.test(finalChannelMediaUrl)) {
+                const upRes = await uploadFile({
+                  uri: d || finalChannelMediaUrl,
+                  name: h || ('audio' === n ? `voice_${Date.now()}.m4a` : `attachment_${Date.now()}`),
+                  type: mime,
+                });
+                finalChannelMediaUrl = upRes?.url || finalChannelMediaUrl;
+              }
               await apiFetch(`/api/v1/chats/channels/${x}/posts`, {
                 method: 'POST',
                 body: JSON.stringify({
                   text: i || p.text,
-                  mediaUrl: s || null,
+                  mediaUrl: finalChannelMediaUrl,
                   mediaType: n || null,
                 }),
               });
-            } catch (e) {
+            } catch (e: any) {
               console.log('Error posting to channel:', e);
+              Alert.alert('Post Failed', e?.message || 'Could not send channel attachment.');
             } finally {
               zu(false),
                 setTimeout(
@@ -6356,11 +6688,20 @@ export default function TeacherPortal({
                   );
               }
               if (y) {
+                let finalDmMediaUrl = s || null;
+                if (finalDmMediaUrl && !/^https?:\/\//i.test(finalDmMediaUrl)) {
+                  const uploaded = await uploadFile({
+                    uri: d || finalDmMediaUrl,
+                    name: h || ('audio' === n ? `voice_${Date.now()}.m4a` : `attachment_${Date.now()}`),
+                    type: mime,
+                  });
+                  finalDmMediaUrl = uploaded?.url || finalDmMediaUrl;
+                }
                 const sentRes = await apiFetch(`/api/v1/chats/rooms/${y}/messages`, {
                   method: 'POST',
                   body: JSON.stringify({
                     text: i || null,
-                    mediaUrl: s || null,
+                    mediaUrl: finalDmMediaUrl,
                     mediaType: n || null,
                     replyTo: u,
                   }),
@@ -6375,6 +6716,7 @@ export default function TeacherPortal({
                           ...item,
                           id: savedMsg.id,
                           senderId: savedMsg.senderId || userId,
+                          mediaUrl: savedMsg.mediaUrl || finalDmMediaUrl || item.mediaUrl,
                           createdAt: savedMsg.createdAt || item.createdAt,
                         }
                         : item
@@ -6382,7 +6724,14 @@ export default function TeacherPortal({
                   }));
                 }
               }
-            } catch (e) {
+            } catch (err: any) {
+              console.warn('Send teacher message error:', err);
+              Au((prev: any) => ({
+                ...prev,
+                [m]: (prev[m] || []).filter((item: any) => item.id !== g.id),
+              }));
+              Mu(i);
+              Alert.alert('Message NOT sent', err?.message || 'Could not send message. Please check your connection and try again.');
             } finally {
               zu(false),
                 setTimeout(
@@ -6768,24 +7117,40 @@ export default function TeacherPortal({
             : resType === 'video'
               ? 'Video files (.mp4, .mov, .avi, .mkv, .webm)'
               : 'Image files (.jpg, .jpeg, .png, .gif, .webp)';
-        if (!f || 'function' != typeof f.pickFile) {
+        const zfp = NativeModules.ZunaFilePicker;
+        if (!zfp || 'function' != typeof zfp.pickFile) {
           Alert.alert('Not Supported', 'File picker is not available on this device.');
           return;
         }
         try {
-          var picked = await f.pickFile({
-            type: '*/*',
+          var picked = await zfp.pickFile({
+            type: resType === 'image' ? 'image' : '*/*',
           });
           if (picked && picked.name) {
             if (!isAllowedFile(picked.name)) {
               Alert.alert('Unsupported File Type', `Selected file "${picked.name}" does not match the chosen Resource Type. Allowed: ${expectedDesc}.`);
               return;
             }
+            const bytes = Number(picked.size);
+            const limitMb = Number(resUploadLimitMb) || 15;
+            if (Number.isFinite(bytes) && bytes > limitMb * 1024 * 1024) {
+              Alert.alert('File Too Large', `"${picked.name}" exceeds the ${limitMb}MB upload limit.`);
+              return;
+            }
+            const safeUri = picked.filePath
+              ? (String(picked.filePath).startsWith('file://') ? picked.filePath : `file://${picked.filePath}`)
+              : picked.uri;
+            const sizeLabel = Number.isFinite(bytes) && bytes > 0
+              ? (bytes >= 1024 * 1024
+                ? `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+                : `${Math.max(1, Math.round(bytes / 1024))} KB`)
+              : (picked.size || 'Attached');
             sh({
               name: picked.name,
-              size: picked.size || '1.5 MB',
-              uri: picked.uri,
-              type: picked.mimeType || picked.type,
+              size: sizeLabel,
+              rawSize: picked.size,
+              uri: safeUri,
+              type: picked.mimeType || picked.type || 'application/octet-stream',
             });
             if (!hh.title.trim()) {
               var t = picked.name.substring(0, picked.name.lastIndexOf('.')) || picked.name;
@@ -6797,7 +7162,8 @@ export default function TeacherPortal({
             showToast(`Attached: ${picked.name}`);
           }
         } catch (err: any) {
-          if ('CANCELLED' !== err?.code) {
+          const msg = String(err?.message || '').toLowerCase();
+          if ('CANCELLED' !== err?.code && !msg.includes('cancel')) {
             Alert.alert('Picker Error', err?.message || 'Could not pick resource file.');
           }
         }
@@ -12143,18 +12509,14 @@ export default function TeacherPortal({
                                   </Text>
                                 </Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.firstName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  maxLength={100}
                                   placeholder="First Name"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.firstName}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      firstName: e,
-                                      fullName: `${e} ${t.lastName}`.trim(),
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('firstName', e)}
                                 />
+                                {renderFieldError('firstName')}
                               </View>
                               <View
                                 style={{
@@ -12163,18 +12525,14 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Last Name</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.lastName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  maxLength={100}
                                   placeholder="Last Name"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.lastName}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      lastName: e,
-                                      fullName: `${t.firstName} ${e}`.trim(),
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('lastName', e)}
                                 />
+                                {renderFieldError('lastName')}
                               </View>
                             </View>
                             <View
@@ -12215,6 +12573,7 @@ export default function TeacherPortal({
                                   </Text>
                                   <O name="calendar-outline" size={16} color="#64748B" />
                                 </TouchableOpacity>
+                                {renderFieldError('dob')}
                               </View>
                               <View
                                 style={{
@@ -12262,17 +12621,14 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Nationality</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.nationality && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  maxLength={100}
                                   placeholder="e.g. Indian"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.nationality}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      nationality: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('nationality', e)}
                                 />
+                                {renderFieldError('nationality')}
                               </View>
                             </View>
                             <View
@@ -12305,17 +12661,14 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Languages Known</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.languagesKnown && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  maxLength={100}
                                   placeholder="e.g. English, Hindi"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.languagesKnown}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      languagesKnown: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('languagesKnown', e)}
                                 />
+                                {renderFieldError('languagesKnown')}
                               </View>
                             </View>
                             <View
@@ -12340,19 +12693,15 @@ export default function TeacherPortal({
                                   </Text>
                                 </Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="phone-pad"
-                                  maxLength={15}
+                                  style={[Tl.profileInput, profileErrors.mobileNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
+                                  maxLength={10}
                                   placeholder="9876543210"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.mobileNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      mobileNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('mobileNumber', e)}
                                 />
+                                {renderFieldError('mobileNumber')}
                               </View>
                               <View
                                 style={{
@@ -12370,35 +12719,28 @@ export default function TeacherPortal({
                                   </Text>
                                 </Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="phone-pad"
-                                  maxLength={15}
-                                  placeholder="Emergency contact no."
+                                  style={[Tl.profileInput, profileErrors.emergencyContact && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
+                                  maxLength={10}
+                                  placeholder="10-digit contact no."
                                   placeholderTextColor="#94A3B8"
                                   value={$d.emergencyContact}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      emergencyContact: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('emergencyContact', e)}
                                 />
+                                {renderFieldError('emergencyContact')}
                               </View>
                             </View>
                             <View>
                               <Text style={Tl.profileFieldLabel}>Father / Guardian Name</Text>
                               <W
-                                style={Tl.profileInput}
+                                style={[Tl.profileInput, profileErrors.fatherGuardianName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                maxLength={100}
                                 placeholder="Father or Guardian Name"
                                 placeholderTextColor="#94A3B8"
                                 value={$d.fatherGuardianName}
-                                onChangeText={(e) =>
-                                  Ud((t) => ({
-                                    ...t,
-                                    fatherGuardianName: e,
-                                  }))
-                                }
+                                onChangeText={(e) => updateProfileField('fatherGuardianName', e)}
                               />
+                              {renderFieldError('fatherGuardianName')}
                             </View>
                           </View>
                         </View>
@@ -12425,19 +12767,16 @@ export default function TeacherPortal({
                                   minHeight: 76,
                                   textAlignVertical: 'top',
                                 },
+                                profileErrors.residentialAddress && { borderColor: '#EF4444', borderWidth: 1.5 },
                               ]}
                               multiline
                               numberOfLines={3}
                               placeholder="Enter your full residential address"
                               placeholderTextColor="#94A3B8"
                               value={$d.residentialAddress}
-                              onChangeText={(e) =>
-                                Ud((t) => ({
-                                  ...t,
-                                  residentialAddress: e,
-                                }))
-                              }
+                              onChangeText={(e) => updateProfileField('residentialAddress', e)}
                             />
+                            {renderFieldError('residentialAddress')}
                           </View>
                         </View>
                         <View style={Tl.profileSectionCard}>
@@ -12472,17 +12811,13 @@ export default function TeacherPortal({
                                   </Text>
                                 </Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.highestQualification && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="e.g. M.Sc, B.Ed"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.highestQualification}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      highestQualification: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('highestQualification', e)}
                                 />
+                                {renderFieldError('highestQualification')}
                               </View>
                               <View
                                 style={{
@@ -12491,17 +12826,13 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Degree & Specialization</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.degreeSpecialization && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="e.g. Physics"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.degreeSpecialization}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      degreeSpecialization: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('degreeSpecialization', e)}
                                 />
+                                {renderFieldError('degreeSpecialization')}
                               </View>
                             </View>
                             <View
@@ -12517,17 +12848,13 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>University / College Name</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.universityName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="University / College Name"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.universityName}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      universityName: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('universityName', e)}
                                 />
+                                {renderFieldError('universityName')}
                               </View>
                               <View
                                 style={{
@@ -12536,19 +12863,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Year of Passing</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="numeric"
+                                  style={[Tl.profileInput, profileErrors.yearOfPassing && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
                                   maxLength={4}
                                   placeholder="e.g. 2018"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.yearOfPassing}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      yearOfPassing: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('yearOfPassing', e)}
                                 />
+                                {renderFieldError('yearOfPassing')}
                               </View>
                             </View>
                           </View>
@@ -12576,18 +12899,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Years of Previous Experience</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="numeric"
+                                  style={[Tl.profileInput, profileErrors.previousExperience && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="decimal-pad"
+                                  maxLength={5}
                                   placeholder="e.g. 5"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.previousExperience}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      previousExperience: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('previousExperience', e)}
                                 />
+                                {renderFieldError('previousExperience')}
                               </View>
                               <View
                                 style={{
@@ -12598,17 +12918,13 @@ export default function TeacherPortal({
                                   Previous School / Organization
                                 </Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.previousOrganization && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="Previous school name"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.previousOrganization}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      previousOrganization: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('previousOrganization', e)}
                                 />
+                                {renderFieldError('previousOrganization')}
                               </View>
                             </View>
                             <View>
@@ -12660,12 +12976,13 @@ export default function TeacherPortal({
                                     backgroundColor: fl ? '#0F172A' : '#FAF5FF',
                                   }}
                                   onPress={async () => {
-                                    if (!f || typeof f.pickFile !== 'function') {
+                                    const zfp = NativeModules.ZunaFilePicker;
+                                    if (!zfp || typeof zfp.pickFile !== 'function') {
                                       Alert.alert('File Picker', 'Native file picker is not available on this device.');
                                       return;
                                     }
                                     try {
-                                      const picked = await f.pickFile({ type: '*/*' });
+                                      const picked = await zfp.pickFile({ type: '*/*' });
                                       if (picked && picked.name) {
                                         if (!/\.(pdf|jpg|jpeg|png|doc|docx)$/i.test(picked.name)) {
                                           Alert.alert('Unsupported File', 'Please select a PDF, JPG, PNG, or DOC certificate file.');
@@ -12741,17 +13058,16 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Government ID Number</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.govtIdNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType={$d.govtIdType === 'Aadhaar' ? 'number-pad' : 'default'}
+                                  maxLength={$d.govtIdType === 'Aadhaar' ? 12 : 20}
+                                  autoCapitalize={$d.govtIdType === 'Aadhaar' ? 'none' : 'characters'}
                                   placeholder="ID number"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.govtIdNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      govtIdNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('govtIdNumber', e)}
                                 />
+                                {renderFieldError('govtIdNumber')}
                               </View>
                             </View>
                             <View
@@ -12767,19 +13083,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Aadhaar Number</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="numeric"
+                                  style={[Tl.profileInput, profileErrors.aadharNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
                                   maxLength={12}
                                   placeholder="12-digit Aadhaar"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.aadharNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      aadharNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('aadharNumber', e)}
                                 />
+                                {renderFieldError('aadharNumber')}
                               </View>
                               <View
                                 style={{
@@ -12788,18 +13100,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>PAN Number</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.panNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   autoCapitalize="characters"
-                                  placeholder="PAN number"
+                                  maxLength={10}
+                                  placeholder="ABCDE1234F"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.panNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      panNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('panNumber', e)}
                                 />
+                                {renderFieldError('panNumber')}
                               </View>
                             </View>
                             <View
@@ -12815,17 +13124,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>PF Number</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.pfNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  autoCapitalize="characters"
+                                  maxLength={26}
                                   placeholder="PF number"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.pfNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      pfNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('pfNumber', e)}
                                 />
+                                {renderFieldError('pfNumber')}
                               </View>
                               <View
                                 style={{
@@ -12834,17 +13141,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>ESIC Number</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  placeholder="ESIC number"
+                                  style={[Tl.profileInput, profileErrors.esicNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
+                                  maxLength={17}
+                                  placeholder="17-digit ESIC"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.esicNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      esicNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('esicNumber', e)}
                                 />
+                                {renderFieldError('esicNumber')}
                               </View>
                             </View>
                             <View
@@ -12860,17 +13165,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>UAN Number</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  placeholder="UAN number"
+                                  style={[Tl.profileInput, profileErrors.uanNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
+                                  maxLength={12}
+                                  placeholder="12-digit UAN"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.uanNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      uanNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('uanNumber', e)}
                                 />
+                                {renderFieldError('uanNumber')}
                               </View>
                               <View
                                 style={{
@@ -12919,17 +13222,13 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Bank Name</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.bankName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="e.g. HDFC Bank"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.bankName}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      bankName: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('bankName', e)}
                                 />
+                                {renderFieldError('bankName')}
                               </View>
                               <View
                                 style={{
@@ -12938,18 +13237,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Account Number</Text>
                                 <W
-                                  style={Tl.profileInput}
-                                  keyboardType="numeric"
-                                  placeholder="Account number"
+                                  style={[Tl.profileInput, profileErrors.bankAccountNumber && { borderColor: '#EF4444', borderWidth: 1.5 }]}
+                                  keyboardType="number-pad"
+                                  maxLength={18}
+                                  placeholder="9-18 digit account no."
                                   placeholderTextColor="#94A3B8"
                                   value={$d.bankAccountNumber}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      bankAccountNumber: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('bankAccountNumber', e)}
                                 />
+                                {renderFieldError('bankAccountNumber')}
                               </View>
                             </View>
                             <View
@@ -12965,17 +13261,13 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>Branch Name</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.branchName && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   placeholder="Branch name"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.branchName}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      branchName: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('branchName', e)}
                                 />
+                                {renderFieldError('branchName')}
                               </View>
                               <View
                                 style={{
@@ -12984,18 +13276,15 @@ export default function TeacherPortal({
                               >
                                 <Text style={Tl.profileFieldLabel}>IFSC Code</Text>
                                 <W
-                                  style={Tl.profileInput}
+                                  style={[Tl.profileInput, profileErrors.ifscCode && { borderColor: '#EF4444', borderWidth: 1.5 }]}
                                   autoCapitalize="characters"
-                                  placeholder="IFSC code"
+                                  maxLength={11}
+                                  placeholder="HDFC0001234"
                                   placeholderTextColor="#94A3B8"
                                   value={$d.ifscCode}
-                                  onChangeText={(e) =>
-                                    Ud((t) => ({
-                                      ...t,
-                                      ifscCode: e,
-                                    }))
-                                  }
+                                  onChangeText={(e) => updateProfileField('ifscCode', e)}
                                 />
+                                {renderFieldError('ifscCode')}
                               </View>
                             </View>
                           </View>
@@ -13424,9 +13713,28 @@ export default function TeacherPortal({
                                           gap: 10,
                                         }}
                                       >
-                                        {(isTeacherAdminRole || !e.uploaderId || e.uploaderId === userId) && (
+                                        {(isTeacherAdminRole ||
+                                          e.canDelete === true ||
+                                          !e.uploaderId ||
+                                          [userId, currentUser?.id, currentUser?.userId, te?.userId]
+                                            .filter(Boolean)
+                                            .map(String)
+                                            .includes(String(e.uploaderId))) && (
                                           <TouchableOpacity
-                                            style={Tl.resCardActionBtn}
+                                            style={[
+                                              Tl.resCardActionBtn,
+                                              {
+                                                flexDirection: 'row',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                                paddingHorizontal: 10,
+                                                paddingVertical: 6,
+                                                borderRadius: 8,
+                                                borderWidth: 1,
+                                                borderColor: fl ? 'rgba(239,68,68,0.4)' : '#FECACA',
+                                                backgroundColor: fl ? 'rgba(239,68,68,0.16)' : '#FEF2F2',
+                                              },
+                                            ]}
                                             onPress={() => Ng(e.id, e.title)}
                                             hitSlop={{
                                               top: 8,
@@ -13435,7 +13743,10 @@ export default function TeacherPortal({
                                               right: 8,
                                             }}
                                           >
-                                            <O name="trash-outline" size={17} color="#EF4444" />
+                                            <O name="trash-outline" size={15} color="#EF4444" />
+                                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#EF4444' }}>
+                                              Delete
+                                            </Text>
                                           </TouchableOpacity>
                                         )}
                                         <TouchableOpacity
@@ -15231,7 +15542,24 @@ export default function TeacherPortal({
                                                           ) : null}
                                                         </View>
                                                       ) : 'document' === e.mediaType ? (
-                                                        <View style={Tl.chatDocAttachmentCard}>
+                                                        <TouchableOpacity
+                                                          style={Tl.chatDocAttachmentCard}
+                                                          activeOpacity={0.8}
+                                                          onPress={() => {
+                                                            let docUrl = String(e.mediaUrl || e.localUri || '').trim();
+                                                            if (!docUrl) {
+                                                              showToast('No document URL attached.');
+                                                              return;
+                                                            }
+                                                            if (docUrl.startsWith('/')) docUrl = `${BASE_URL}${docUrl}`;
+                                                            const zfp = f && 'function' == typeof f.openUrl ? f : NativeModules.ZunaFilePicker;
+                                                            if (zfp && 'function' == typeof zfp.openUrl) {
+                                                              zfp.openUrl(docUrl).catch(() => Linking.openURL(docUrl).catch(() => showToast('Could not open document.')));
+                                                            } else {
+                                                              Linking.openURL(docUrl).catch(() => showToast('Could not open document.'));
+                                                            }
+                                                          }}
+                                                        >
                                                           <O
                                                             name="document-text-outline"
                                                             size={20}
@@ -15261,10 +15589,10 @@ export default function TeacherPortal({
                                                                 },
                                                               ]}
                                                             >
-                                                              View Document
+                                                              Tap to view Document
                                                             </Text>
                                                           </View>
-                                                        </View>
+                                                        </TouchableOpacity>
                                                       ) : (
                                                         <Text
                                                           style={[
@@ -17551,12 +17879,13 @@ export default function TeacherPortal({
                       style={Tl.hwAttachmentChooseBtn}
                       activeOpacity={0.7}
                       onPress={async () => {
-                        if (!f || 'function' != typeof f.pickFile) {
+                        const zfp = NativeModules.ZunaFilePicker;
+                        if (!zfp || 'function' != typeof zfp.pickFile) {
                           Alert.alert('Not Supported', 'File picker is not available on this device.');
                           return;
                         }
                         try {
-                          const picked = await f.pickFile({ type: 'all' });
+                          const picked = await zfp.pickFile({ type: '*/*' });
                           if (picked && picked.name) {
                             if (!/\.(pdf|jpe?g|png|webp|doc|docx|xls|xlsx|ppt|pptx|txt)$/i.test(picked.name)) {
                               Alert.alert(
@@ -17573,16 +17902,20 @@ export default function TeacherPortal({
                               );
                               return;
                             }
+                            const safeUri = picked.filePath
+                              ? (String(picked.filePath).startsWith('file://') ? picked.filePath : `file://${picked.filePath}`)
+                              : picked.uri;
                             setEditHwAttachment({
                               name: picked.name,
                               size: picked.size,
-                              uri: picked.uri,
-                              type: picked.mimeType || picked.type,
+                              uri: safeUri,
+                              type: picked.mimeType || picked.type || 'application/octet-stream',
                             });
                             showToast(`Attached: ${picked.name}`);
                           }
                         } catch (err: any) {
-                          if ('CANCELLED' !== err?.code) {
+                          const msg = String(err?.message || '').toLowerCase();
+                          if ('CANCELLED' !== err?.code && !msg.includes('cancel')) {
                             Alert.alert('File Error', err?.message || 'Could not pick file.');
                           }
                         }
@@ -18098,6 +18431,9 @@ export default function TeacherPortal({
               <View
                 style={{
                   flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  flex: 1,
+                  flexShrink: 1,
                   gap: 8,
                 }}
               >
@@ -25379,8 +25715,10 @@ var baseStyles = {
   },
   hwRosterFooterRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,

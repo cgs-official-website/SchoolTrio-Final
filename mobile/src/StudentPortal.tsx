@@ -294,7 +294,8 @@ interface ReportCardDocument {
 const buildReportCardDocument = (
   rc: any,
   fallbackTemplate: any,
-  schoolProfile: { name?: string; address?: string; phone?: string; email?: string; logoUrl?: string }
+  schoolProfile: { name?: string; address?: string; phone?: string; email?: string; logoUrl?: string },
+  liveAttendance?: { total?: number; present?: number; absent?: number; late?: number; percentage?: number } | null
 ): ReportCardDocument => {
   const t = normalizeReportTemplateConfig(rc?.reportTemplate || fallbackTemplate || null);
   const themeColor = t.themeColor;
@@ -302,9 +303,21 @@ const buildReportCardDocument = (
   const logoUrl = rawLogo.startsWith('/') ? `${BASE_URL}${rawLogo}` : rawLogo;
   const examName = String(rc?.examName || rc?.title || 'Term Report Card');
 
-  const attendanceSummary = rc?.attendanceSummary || null;
+  const rawAtt = rc?.attendanceSummary || null;
+  const rawTotal = Number(rawAtt?.totalSessions ?? rawAtt?.totalDays ?? 0);
+  const liveTotal = Number(liveAttendance?.total ?? 0);
+  const attendanceSummary =
+    rawTotal > 0
+      ? rawAtt
+      : liveTotal > 0
+        ? {
+            present: Number(liveAttendance?.present ?? 0) + Number(liveAttendance?.late ?? 0),
+            totalSessions: liveTotal,
+            percentage: Number(liveAttendance?.percentage ?? 0),
+          }
+        : rawAtt;
   const attendanceText = attendanceSummary
-    ? `${attendanceSummary.present ?? 0} / ${attendanceSummary.totalSessions ?? 0}`
+    ? `${attendanceSummary.present ?? 0} / ${attendanceSummary.totalSessions ?? attendanceSummary.totalDays ?? 0}`
     : '- / -';
 
   const formatDobShort = (v: any): string => {
@@ -882,13 +895,33 @@ const getPreviewFromMessage = (msg: any): string | null => {
 };
 const mapChatMessageRow = (m: any) => {
   const isDeleted = Boolean(m?.deleted || m?.isDeletedForEveryone);
+  const rawUrl = isDeleted ? null : (m?.mediaUrl || null);
+  let inferredType = isDeleted ? null : (m?.mediaType || null);
+  if (!isDeleted && !inferredType && rawUrl) {
+    const lowerUrl = String(rawUrl).toLowerCase();
+    if (/\.(m4a|mp3|wav|aac|ogg|webm)(\?|$)/i.test(lowerUrl) || lowerUrl.includes('voice') || lowerUrl.includes('audio')) {
+      inferredType = 'audio';
+    } else if (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lowerUrl) || lowerUrl.startsWith('data:image')) {
+      inferredType = 'image';
+    } else {
+      inferredType = 'document';
+    }
+  }
+  let inferredName = m?.mediaName || m?.fileName || null;
+  if (!inferredName && rawUrl && !String(rawUrl).startsWith('data:')) {
+    try {
+      inferredName = decodeURIComponent(String(rawUrl).split('?')[0].split('/').pop() || '') || null;
+    } catch { }
+  }
   return {
     ...m,
     senderId: m?.senderId || null,
     sender: m?.senderRole === 'parent' ? 'Parent' : 'Teacher',
     text: isDeleted ? null : (m?.text ?? m?.content ?? null),
-    mediaUrl: isDeleted ? null : (m?.mediaUrl || null),
-    mediaType: isDeleted ? null : (m?.mediaType || null),
+    mediaUrl: rawUrl,
+    mediaType: inferredType,
+    mediaName: isDeleted ? null : inferredName,
+    mediaDuration: m?.mediaDuration || m?.duration || null,
     editedAt: m?.editedAt || null,
     deleted: isDeleted,
     isDeletedForEveryone: Boolean(m?.isDeletedForEveryone || m?.deleted),
@@ -1712,6 +1745,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [homeworkFilter, setHomeworkFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [homeworkSearch, setHomeworkSearch] = useState<string>('');
   const [homeworkLoading, setHomeworkLoading] = useState<boolean>(false);
+  const [homeworkRefreshing, setHomeworkRefreshing] = useState<boolean>(false);
+  const homeworkReqSeqRef = useRef<number>(0);
   const [updatingHwId, setUpdatingHwId] = useState<string | null>(null);
   const [openHwDropdownId, setOpenHwDropdownId] = useState<string | null>(null);
 
@@ -1865,6 +1900,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Canteen State
   const [canteenRequests, setCanteenRequests] = useState<any[]>([]);
+  const [canteenLoading, setCanteenLoading] = useState<boolean>(false);
+  const [canteenRefreshing, setCanteenRefreshing] = useState<boolean>(false);
+  const [canteenError, setCanteenError] = useState<string | null>(null);
+  const canteenReqSeqRef = useRef<number>(0);
   const [canteenDate, setCanteenDate] = useState<string>(localDateStr());
   const [isRequestingMeal, setIsRequestingMeal] = useState<boolean>(false);
 
@@ -1962,6 +2001,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // Resources State (Sync with /api/v1/academic-resources/student/:studentId)
   const [studentResources, setStudentResources] = useState<any[]>([]);
   const [studentResourcesLoading, setStudentResourcesLoading] = useState<boolean>(false);
+  const [studentResourcesRefreshing, setStudentResourcesRefreshing] = useState<boolean>(false);
+  const resourcesReqSeqRef = useRef<number>(0);
   const [studentResourcesError, setStudentResourcesError] = useState<string | null>(null);
   const [studentResourceSearch, setStudentResourceSearch] = useState<string>('');
   const [studentResourceType, setStudentResourceType] = useState<string>('All');
@@ -1983,12 +2024,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, [currentUserId, activeStudent?.id]);
 
   const studentPortalAvatarUri = useMemo(() => {
+    const resolveAvatarCandidate = (raw: any): string | null => {
+      if (typeof raw !== 'string') return null;
+      const s = raw.trim();
+      if (!s) return null;
+      const abs = s.startsWith('/') ? `${BASE_URL}${s}` : s;
+      return normalizeAvatarUri(abs);
+    };
     return (
       normalizeAvatarUri(customStudentAvatarUri) ||
-      normalizeAvatarUri(activeStudent?.avatar) ||
-      normalizeAvatarUri(activeStudent?.photoUrl) ||
-      normalizeAvatarUri(userProfile?.avatar) ||
-      normalizeAvatarUri(userProfile?.photoUrl) ||
+      resolveAvatarCandidate(activeStudent?.avatar) ||
+      resolveAvatarCandidate(activeStudent?.photoUrl) ||
+      resolveAvatarCandidate(userProfile?.avatar) ||
+      resolveAvatarCandidate(userProfile?.photoUrl) ||
       null
     );
   }, [customStudentAvatarUri, activeStudent, userProfile]);
@@ -2766,20 +2814,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, [activeStudent?.id, activeStudent?.studentId, refreshTick]);
 
   // Hook 4: Fetch Homework for Student's Class (connected to backend)
-  useEffect(() => {
-    if (!activeStudent?.id) return;
-    let cancelled = false;
-    const sid = String(activeStudent.id);
-    const cid = String(activeStudent.classId || activeStudent.class?.id || '');
-    const secId = String(activeStudent.sectionId || activeStudent.section?.id || '');
+  const fetchHomeworkList = useCallback(async (isManualRefresh = false) => {
+    const rawSid = activeStudent?.id || activeStudent?.studentId;
+    if (!rawSid) return;
+    const reqSeq = ++homeworkReqSeqRef.current;
+    const sid = String(rawSid);
+    const cid = String(activeStudent?.classId || activeStudent?.class?.id || '');
+    const secId = String(activeStudent?.sectionId || activeStudent?.section?.id || '');
+    const gradeClass = String(activeStudent?.gradeClass || '');
     const clsQ = cid ? `&classId=${encodeURIComponent(cid)}` : '';
+    const bust = isManualRefresh ? `&_t=${Date.now()}` : '';
     const same = (a: any, b: any) => String(a) === String(b);
     const idList = (v: any): any[] => (Array.isArray(v) ? v : []);
 
     const belongsToStudent = (d: any): boolean => {
       const dCls = d.classId ?? d.class?.id;
       const dClsList = idList(d.classIds);
-      // Homework not tied to any class is visible to everyone
       if (!dCls && dClsList.length === 0) return true;
       const classMatches = !!cid && ((dCls && same(dCls, cid)) || dClsList.some((x: any) => same(x, cid)));
       if (classMatches) {
@@ -2791,49 +2841,76 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         }
         return true;
       }
-      if (d.className && activeStudent.gradeClass && String(d.className).toLowerCase().includes(String(activeStudent.gradeClass).toLowerCase())) {
+      if (d.className && gradeClass && String(d.className).toLowerCase().includes(gradeClass.toLowerCase())) {
         return true;
       }
       return false;
     };
 
-    const load = async () => {
+    const withTimeout = (url: string) =>
+      Promise.race([
+        apiFetch(url),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Homework request timed out.')), 20000)),
+      ]);
+
+    if (isManualRefresh) {
+      setHomeworkRefreshing(true);
+    } else {
       setHomeworkLoading(true);
-      let list: any[] = [];
-      let fetchedFromStudentEndpoint = false;
+    }
+
+    let list: any[] = [];
+    let fetchedFromStudentEndpoint = false;
+    let lastError: any = null;
+    try {
+      const res: any = await withTimeout(`/api/v1/students/${encodeURIComponent(sid)}/homework?limit=50&sort=dueDate&order=asc${bust}`);
+      list = extractRows(res);
+      fetchedFromStudentEndpoint = true;
+    } catch (err: any) {
+      lastError = err;
+      console.warn('Homework (student endpoint) fetch error:', err?.message || err);
+    }
+    if (!fetchedFromStudentEndpoint) {
       try {
-        // Authoritative Web Parent/Student endpoint: returns submission.status, grade, feedback, isOverdue, maxMarks, remarks
-        const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/homework?limit=50&sort=dueDate&order=asc`);
-        list = extractRows(res);
-        fetchedFromStudentEndpoint = true;
+        const res2: any = await withTimeout(`/api/v1/homework?limit=100${clsQ}${bust}`);
+        list = extractRows(res2).filter(belongsToStudent);
+        lastError = null;
       } catch (err: any) {
-        console.warn('Homework (student endpoint) fetch error:', err?.message || err);
+        lastError = err;
+        console.warn('Homework fallback fetch error:', err);
       }
-      if (!fetchedFromStudentEndpoint) {
-        try {
-          const res2: any = await apiFetch(`/api/v1/homework?limit=100${clsQ}`);
-          list = extractRows(res2).filter(belongsToStudent);
-        } catch (err: any) {
-          console.warn('Homework fallback fetch error:', err);
-        }
+    }
+    if (!fetchedFromStudentEndpoint) {
+      list = [...list].sort((a: any, b: any) => {
+        const dA = String(a.dueDate || a.assignedDate || a.createdAt || '');
+        const dB = String(b.dueDate || b.assignedDate || b.createdAt || '');
+        return dA.localeCompare(dB);
+      });
+    }
+    if (reqSeq !== homeworkReqSeqRef.current) return;
+    if (!lastError || fetchedFromStudentEndpoint || list.length > 0) {
+      setHomeworkList(list);
+      if (isManualRefresh) {
+        showToastRef.current?.('Homework updated');
       }
-      if (!fetchedFromStudentEndpoint) {
-        list = [...list].sort((a: any, b: any) => {
-          const dA = String(a.dueDate || a.assignedDate || a.createdAt || '');
-          const dB = String(b.dueDate || b.assignedDate || b.createdAt || '');
-          return dA.localeCompare(dB);
-        });
-      }
-      if (!cancelled) {
-        setHomeworkList(list);
-        setHomeworkLoading(false);
-      }
-    };
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeStudent, refreshTick, activeBottomTab, activeAllModule]);
+    } else if (isManualRefresh) {
+      showToastRef.current?.(lastError?.message || 'Failed to refresh homework.');
+    }
+    setHomeworkLoading(false);
+    setHomeworkRefreshing(false);
+  }, [
+    activeStudent?.id,
+    activeStudent?.studentId,
+    activeStudent?.classId,
+    activeStudent?.class?.id,
+    activeStudent?.sectionId,
+    activeStudent?.section?.id,
+    activeStudent?.gradeClass,
+  ]);
+
+  useEffect(() => {
+    fetchHomeworkList(false);
+  }, [fetchHomeworkList, refreshTick, activeBottomTab, activeAllModule]);
 
   // Hook 5: Fetch Leaves for Student (connected to backend)
   const fetchLeaves = useCallback(async () => {
@@ -3034,28 +3111,87 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, [activeStudent?.id, refreshTick]);
 
   // Hook 9: Fetch Canteen Requests (connected to backend matching web Canteen.jsx)
-  const fetchCanteenRequests = useCallback(async () => {
-    const studentId = activeStudent?.id;
-    try {
-      const res: any = await apiFetch(`/api/v1/canteen/requests?limit=100${studentId ? `&studentId=${studentId}` : ''}`);
-      const rows = extractRows(res);
-      // Backend may return studentId or a nested student object; the query is already filtered by studentId.
-      const list = studentId
-        ? rows.filter((d: any) => {
-          const sid = d.studentId ?? d.student?.id;
-          return sid === undefined || sid === null || String(sid) === String(studentId);
-        })
-        : [...rows];
-      list.sort((a: any, b: any) => new Date(b.createdAt || b.date || 0).getTime() - new Date(a.createdAt || a.date || 0).getTime());
-      setCanteenRequests(list);
-    } catch (err: any) {
-      console.warn('StudentPortal canteen requests err:', err);
+  const fetchCanteenRequests = useCallback(async (isManualRefresh = false) => {
+    const reqSeq = ++canteenReqSeqRef.current;
+    const rawId1 = activeStudent?.id ? String(activeStudent.id).trim() : '';
+    const rawId2 = activeStudent?.studentId ? String(activeStudent.studentId).trim() : '';
+    const candidateIds = Array.from(new Set([rawId1, rawId2].filter(Boolean)));
+    const validUuidTarget = candidateIds.find(id => isUuidSP(id)) || '';
+
+    if (isManualRefresh) {
+      setCanteenRefreshing(true);
+    } else {
+      setCanteenLoading(true);
     }
-  }, [activeStudent?.id]);
+    setCanteenError(null);
+
+    const fetchWithTimeout = (url: string) =>
+      Promise.race([
+        apiFetch(url),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Canteen request timed out.')), 20000)),
+      ]);
+
+    const bustQ = isManualRefresh ? `&_t=${Date.now()}` : '';
+    try {
+      let res: any;
+      if (validUuidTarget) {
+        try {
+          res = await fetchWithTimeout(
+            `/api/v1/canteen/requests?limit=100&studentId=${encodeURIComponent(validUuidTarget)}${bustQ}`
+          );
+        } catch (scopedErr: any) {
+          if (scopedErr?.status === 400 || scopedErr?.status === 403 || scopedErr?.status === 404) {
+            res = await fetchWithTimeout(`/api/v1/canteen/requests?limit=100${bustQ}`);
+          } else {
+            throw scopedErr;
+          }
+        }
+      } else {
+        res = await fetchWithTimeout(`/api/v1/canteen/requests?limit=100${bustQ}`);
+      }
+
+      if (reqSeq !== canteenReqSeqRef.current) return;
+      const rows = extractRows(res);
+      const filtered = candidateIds.length > 0
+        ? rows.filter((d: any) => {
+            const sid = d.studentId ?? d.student?.id;
+            return sid === undefined || sid === null || candidateIds.includes(String(sid));
+          })
+        : [...rows];
+      // If activeStudent ID mismatch filtered out valid server-scoped rows, fall back to server rows so parent always sees history
+      const list = filtered.length > 0 ? filtered : (rows.length > 0 && validUuidTarget ? [...rows] : filtered);
+      list.sort((a: any, b: any) => new Date(b.createdAt || b.timestamp || b.date || 0).getTime() - new Date(a.createdAt || a.timestamp || a.date || 0).getTime());
+      setCanteenRequests(list);
+      if (isManualRefresh) {
+        showToastRef.current?.('Canteen history updated');
+      }
+    } catch (err: any) {
+      if (reqSeq !== canteenReqSeqRef.current) return;
+      console.warn('StudentPortal canteen requests err:', err);
+      const msg = err?.message || 'Failed to load canteen requests.';
+      setCanteenError(msg);
+      if (isManualRefresh) {
+        showToastRef.current?.(msg);
+      }
+    } finally {
+      if (reqSeq === canteenReqSeqRef.current) {
+        setCanteenLoading(false);
+        setCanteenRefreshing(false);
+      }
+    }
+  }, [activeStudent?.id, activeStudent?.studentId]);
 
   useEffect(() => {
-    fetchCanteenRequests();
-  }, [fetchCanteenRequests, refreshTick]);
+    setCanteenRequests([]);
+  }, [activeStudent?.id, activeStudent?.studentId]);
+
+  useEffect(() => {
+    fetchCanteenRequests(false);
+    if (activeAllModule === 'Canteen') {
+      const t = setInterval(() => fetchCanteenRequests(false), 10000);
+      return () => clearInterval(t);
+    }
+  }, [fetchCanteenRequests, refreshTick, activeAllModule]);
 
   // Hook 10: Fetch Assessments / Grades (connected to backend matching web Performance.jsx)
   useEffect(() => {
@@ -3393,6 +3529,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   }, []);
 
+  const roomMessagesCacheRef = useRef<Record<string, any[]>>({});
   const loadRoomMessages = useCallback(async (roomId: string, opts?: { silent?: boolean }) => {
     const silent = Boolean(opts?.silent);
     if (!silent) {
@@ -3404,13 +3541,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       if (!silent) setChatMessages([]);
       return;
     }
-    if (!silent) setLoadingMessages(true);
+    const cached = roomMessagesCacheRef.current[roomId];
+    if (!silent) {
+      if (cached && cached.length > 0) {
+        setChatMessages(cached);
+      } else {
+        setLoadingMessages(true);
+      }
+    }
     try {
-      const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages?limit=100`);
+      const res: any = await apiFetch(`/api/v1/chats/rooms/${roomId}/messages?limit=50&sort=createdAt&order=desc`);
       const msgs = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-      const mapped = msgs.map(mapChatMessageRow);
+      const mapped = msgs
+        .map(mapChatMessageRow)
+        .sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+      roomMessagesCacheRef.current[roomId] = mapped;
       setChatMessages(prev => {
-        if (silent && prev.length === mapped.length && prev[prev.length - 1]?.id === mapped[mapped.length - 1]?.id && prev[prev.length - 1]?.text === mapped[mapped.length - 1]?.text) {
+        if (
+          prev.length === mapped.length &&
+          prev[prev.length - 1]?.id === mapped[mapped.length - 1]?.id &&
+          prev[prev.length - 1]?.text === mapped[mapped.length - 1]?.text &&
+          prev[prev.length - 1]?.editedAt === mapped[mapped.length - 1]?.editedAt
+        ) {
           return prev;
         }
         return mapped;
@@ -3555,52 +3707,77 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, [attendanceCumulativeStat, attendanceRecords]);
 
   // Hook 11: Fetch Digital Resources (1:1 Web ParentResources.jsx via /student/:studentId)
-  const fetchStudentResourcesList = useCallback(async (targetId: string) => {
-    if (!targetId) {
+  const fetchStudentResourcesList = useCallback(async (targetId: string, isManualRefresh = false) => {
+    const cleanTarget = String(targetId || '').trim();
+    if (!cleanTarget) {
       setStudentResources([]);
       setStudentResourcesLoading(false);
+      setStudentResourcesRefreshing(false);
       setStudentResourcesError(null);
       return;
     }
-    setStudentResourcesLoading(true);
+    const reqSeq = ++resourcesReqSeqRef.current;
+    if (isManualRefresh) {
+      setStudentResourcesRefreshing(true);
+    } else {
+      setStudentResourcesLoading(true);
+    }
     setStudentResourcesError(null);
+    const bust = isManualRefresh ? `&_t=${Date.now()}` : '';
     try {
       let all: any[] = [];
       let page = 1;
       let totalPages = 1;
       do {
-        const res: any = await apiFetch(
-          `/api/v1/academic-resources/student/${encodeURIComponent(String(targetId))}?page=${page}&limit=100`
-        );
+        const res: any = await Promise.race([
+          apiFetch(
+            `/api/v1/academic-resources/student/${encodeURIComponent(cleanTarget)}?page=${page}&limit=100${bust}`
+          ),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Resources request timed out.')), 20000)),
+        ]);
         const rows = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
         all = all.concat(rows);
         totalPages = Number(res?.pagination?.totalPages || 1);
         page += 1;
       } while (page <= totalPages && page <= 20);
+      if (reqSeq !== resourcesReqSeqRef.current) return;
       all.sort((a: any, b: any) => {
         const ta = new Date(a?.createdAt || a?.date || 0).getTime() || 0;
         const tb = new Date(b?.createdAt || b?.date || 0).getTime() || 0;
         return tb - ta;
       });
       setStudentResources(all);
+      if (isManualRefresh) {
+        showToastRef.current?.('Resources updated');
+      }
     } catch (err: any) {
+      if (reqSeq !== resourcesReqSeqRef.current) return;
       console.warn('StudentPortal resources fetch err:', err);
-      setStudentResourcesError(err?.message || 'Failed to load resources.');
-      setStudentResources([]);
+      const msg = err?.message || 'Failed to load resources.';
+      setStudentResourcesError(msg);
+      if (!isManualRefresh) setStudentResources([]);
+      if (isManualRefresh) {
+        showToastRef.current?.(msg);
+      }
     } finally {
-      setStudentResourcesLoading(false);
+      if (reqSeq === resourcesReqSeqRef.current) {
+        setStudentResourcesLoading(false);
+        setStudentResourcesRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!reportStudentId) {
+    const targetSid = String(reportStudentId || activeStudent?.id || activeStudent?.studentId || '').trim();
+    if (!targetSid) {
       setStudentResources([]);
       setStudentResourcesLoading(false);
+      setStudentResourcesRefreshing(false);
       setStudentResourcesError(null);
       return;
     }
-    fetchStudentResourcesList(String(reportStudentId));
-  }, [reportStudentId, schoolId, refreshTick, activeAllModule, fetchStudentResourcesList]);
+    fetchStudentResourcesList(targetSid, false);
+  }, [reportStudentId, activeStudent?.id, activeStudent?.studentId, schoolId, refreshTick, activeAllModule, fetchStudentResourcesList]);
 
   // Hook 13: Fetch Timetables & School Period Template (1:1 Web ParentTimetable.jsx with sectionId)
   useEffect(() => {
@@ -3675,20 +3852,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           new Promise((_, reject) => setTimeout(() => reject(new Error('Transport request timed out. Please try again.')), 20000)),
         ]);
 
+      const bustQ = isManualRefresh ? `_t=${Date.now()}` : '';
       let res: any;
       if (validUuidTarget) {
         try {
-          res = await fetchWithTimeout(`/api/v1/transport/my-transport?studentId=${encodeURIComponent(validUuidTarget)}`);
+          const sep = bustQ ? `&${bustQ}` : '';
+          res = await fetchWithTimeout(`/api/v1/transport/my-transport?studentId=${encodeURIComponent(validUuidTarget)}${sep}`);
         } catch (scopedErr: any) {
           // If scoped studentId was rejected (e.g. parent/student mismatch or stale ID), retry unscoped self-service endpoint
           if (scopedErr?.status === 400 || scopedErr?.status === 403 || scopedErr?.status === 404) {
-            res = await fetchWithTimeout('/api/v1/transport/my-transport');
+            res = await fetchWithTimeout(bustQ ? `/api/v1/transport/my-transport?${bustQ}` : '/api/v1/transport/my-transport');
           } else {
             throw scopedErr;
           }
         }
       } else {
-        res = await fetchWithTimeout('/api/v1/transport/my-transport');
+        res = await fetchWithTimeout(bustQ ? `/api/v1/transport/my-transport?${bustQ}` : '/api/v1/transport/my-transport');
       }
 
       if (reqSeq !== transportReqSeqRef.current) return;
@@ -3697,9 +3876,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         ? payload
         : Array.isArray(payload?.items)
           ? payload.items
-          : payload && typeof payload === 'object' && Object.keys(payload).length > 0
-            ? [payload]
-            : [];
+          : Array.isArray(payload?.records)
+            ? payload.records
+            : Array.isArray(payload?.transport)
+              ? payload.transport
+              : payload && typeof payload === 'object' && (payload.studentId || payload.routeName || payload.busNumber || payload.assigned !== undefined)
+                ? [payload]
+                : [];
       transportHasItemsRef.current = rows.length > 0;
       setTransportItems(rows);
       if (isManualRefresh) {
@@ -3711,6 +3894,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       const msg = err?.message || 'Failed to load transport details.';
       setTransportError(msg);
       if (!transportHasItemsRef.current) setTransportItems([]);
+      if (isManualRefresh) {
+        showToastRef.current?.(msg);
+      }
     } finally {
       if (reqSeq === transportReqSeqRef.current) {
         setTransportLoading(false);
@@ -3997,7 +4183,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       email: schoolMeta.email || userProfile?.school?.email || '',
       logoUrl: schoolMeta.logoUrl || userProfile?.school?.logoUrl || schoolBrandLogo || '',
     };
-    return buildReportCardDocument(rc, defaultReportTemplate, profileMeta);
+    return buildReportCardDocument(rc, defaultReportTemplate, profileMeta, attendanceStats);
   };
 
   const handleDownloadReportCard = async (rc: any) => {
@@ -4437,15 +4623,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     try {
       if (ZunaFilePicker && typeof ZunaFilePicker.stopAudioRecording === 'function') {
         const rec: any = await ZunaFilePicker.stopAudioRecording();
-        if (rec && (rec.base64 || rec.uri)) {
+        if (rec && (rec.filePath || rec.uri || rec.base64)) {
+          const safeAudioUri = rec.filePath
+            ? (String(rec.filePath).startsWith('file://') ? rec.filePath : `file://${rec.filePath}`)
+            : rec.uri;
           setPendingMedia({
             type: 'audio',
             name: rec.name || `voice_message_${Date.now()}.m4a`,
+            mimeType: rec.type || 'audio/mp4',
             duration: rec.duration || `${Math.floor(fallbackSecs / 60)}:${String(fallbackSecs % 60).padStart(2, '0')}`,
             seconds: rec.seconds || fallbackSecs,
-            uri: rec.base64 || rec.uri,
-            localUri: rec.uri,
-            base64: rec.base64,
+            uri: safeAudioUri || rec.base64,
+            localUri: safeAudioUri || rec.uri,
             size: rec.size,
           });
         }
@@ -4530,17 +4719,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           } else if (file.type?.includes('image') || /\.(jpg|jpeg|png|webp|gif)$/i.test(file.name)) {
             mediaType = 'image';
           }
-          const rawB64 = typeof file.base64 === 'string' ? file.base64 : '';
-          const dataUri = rawB64
-            ? (rawB64.startsWith('data:') ? rawB64 : `data:${file.type || 'application/octet-stream'};base64,${rawB64}`)
-            : null;
+          const safeUri = file.filePath
+            ? (String(file.filePath).startsWith('file://') ? file.filePath : `file://${file.filePath}`)
+            : file.uri;
           setPendingMedia({
             type: mediaType,
             name: file.name,
+            mimeType: file.type || 'application/octet-stream',
             size: file.size,
-            uri: (dataUri && dataUri.length <= 1900000) ? dataUri : file.uri,
-            localUri: file.uri,
-            base64: (dataUri && dataUri.length <= 1900000) ? dataUri : undefined,
+            uri: safeUri,
+            localUri: safeUri,
           });
         }
       } else {
@@ -4729,12 +4917,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
-  const handleOpenDocument = async (url: string, fileName?: string) => {
+  const handleOpenDocument = async (url: string, _fileName?: string) => {
     try {
-      if (ZunaFilePicker && typeof ZunaFilePicker.openFile === 'function') {
-        await ZunaFilePicker.openFile(url);
+      let target = String(url || '').trim();
+      if (!target) return;
+      if (target.startsWith('/')) target = `${BASE_URL}${target}`;
+      if (ZunaFilePicker && typeof ZunaFilePicker.openUrl === 'function') {
+        await ZunaFilePicker.openUrl(target);
       } else if (Linking && typeof Linking.openURL === 'function') {
-        await Linking.openURL(url);
+        await Linking.openURL(target);
       }
     } catch (err: any) {
       showToast('Could not open document.');
@@ -4745,8 +4936,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const handleSendMessage = async (customText?: string, customMediaType?: string, customMediaUrl?: string, customDuration?: string) => {
     const text = customText !== undefined ? customText : chatMessageText.trim();
     const mediaType = customMediaType || (pendingMedia ? pendingMedia.type : null);
-    const mediaUrl = customMediaUrl || (pendingMedia ? (pendingMedia.base64 || pendingMedia.uri) : null);
+    const mediaUrl = customMediaUrl || (pendingMedia ? (pendingMedia.localUri || pendingMedia.uri) : null);
     const localMediaUri = pendingMedia?.localUri || null;
+    const mediaMimeType = pendingMedia?.mimeType || (mediaType === 'audio' ? 'audio/mp4' : undefined);
     const duration = customDuration || (pendingMedia ? pendingMedia.duration : null);
     const mediaName = pendingMedia ? pendingMedia.name : null;
     const currentReply = replyingToMessage ? {
@@ -4812,10 +5004,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       if (!roomId) throw new Error('Chat room could not be resolved.');
 
       let finalMediaUrl = mediaUrl || null;
-      if (finalMediaUrl && !/^https?:\/\//i.test(finalMediaUrl) && !/^data:/i.test(finalMediaUrl)) {
+      if (finalMediaUrl && !/^https?:\/\//i.test(finalMediaUrl)) {
+        const uploadUri = localMediaUri || finalMediaUrl;
         const uploaded = await uploadFile({
-          uri: localMediaUri || finalMediaUrl,
+          uri: uploadUri,
           name: mediaName || (mediaType === 'audio' ? `voice_${Date.now()}.m4a` : `attachment_${Date.now()}`),
+          type: mediaMimeType,
         });
         finalMediaUrl = uploaded?.url || finalMediaUrl;
       }
@@ -4886,12 +5080,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // Back btn, Avatar (green circle / photo), Name, Role badge, Marquee, Notifications bell, Logout
   // =========================================================================
   const renderTopHeader = () => {
-    const studentInitials = (parentDisplayName || activeStudent?.name || 'PR')
-      .split(' ')
-      .map((p: string) => p[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
+    const studentInitials =
+      (parentDisplayName || activeStudent?.name || 'PR')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((p: string) => p[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase() || 'PR';
 
     const avatarUri = studentPortalAvatarUri;
 
@@ -5096,7 +5293,6 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   // =========================================================================
   // RENDER: TAB 1 — STUDENT OVERVIEW (EXACT WEB PARENT PORTAL PARITY)
   // 1. VIEWING dropdown card with + Link Another Child
-  // 2. AI WORK ASSISTANT CARD (✨ AI WORK ASSISTANT, Parent, Gemini 3.5 AI, Refresh, Welcome back {parent}, Daily Work Hub, Next Steps)
   // 3. Dark Hero Student banner (Initials circle, Name, Class/Section, ID badge)
   // 4. Pending / Overdue Fee Dues Alert Banner (⚠️ icon, 💳 PENDING FEE DUES, ₹ Amount, Due date notice, Pay Fees Now button)
   // 5. Quick Access (Attendance, Fees, Homework, Timetable)
@@ -5182,9 +5378,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <ProfileAvatar
           uri={studentPortalAvatarUri}
           initials={
-            activeStudent?.firstName
-              ? `${activeStudent.firstName[0]}${activeStudent.lastName ? activeStudent.lastName[0] : (activeStudent.name && activeStudent.name.length > 1 ? activeStudent.name[1] : '')}`
-              : (activeStudent?.name ? activeStudent.name.slice(0, 2) : 'ST')
+            String(activeStudent?.firstName || '').trim()
+              ? `${String(activeStudent.firstName).trim()[0]}${String(activeStudent?.lastName || '').trim() ? String(activeStudent.lastName).trim()[0] : (String(activeStudent?.name || '').trim().length > 1 ? String(activeStudent.name).trim()[1] : '')}`.toUpperCase()
+              : (String(activeStudent?.name || '').trim() ? String(activeStudent.name).trim().slice(0, 2).toUpperCase() : 'ST')
           }
           size={50}
           borderRadius={16}
@@ -5825,7 +6021,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
             <TouchableOpacity
-              onPress={() => setRefreshTick(n => n + 1)}
+              onPress={() => fetchHomeworkList(true)}
+              disabled={homeworkRefreshing}
               activeOpacity={0.8}
               style={{
                 flexDirection: 'row',
@@ -5837,9 +6034,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
                 borderWidth: 1,
                 borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                opacity: homeworkRefreshing ? 0.7 : 1,
               }}>
-              <IconComp name="refresh-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
-              <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>Refresh</Text>
+              {homeworkRefreshing ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              ) : (
+                <IconComp name="refresh-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              )}
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                {homeworkRefreshing ? 'Refreshing...' : 'Refresh'}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -7038,9 +7242,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               style={[
                 styles.libraryRefreshBtn,
                 isDarkMode && { backgroundColor: '#334155', borderColor: '#475569' },
+                transportRefreshing && { opacity: 0.7 },
               ]}
               onPress={() => fetchMyTransport(true)}
-              disabled={transportLoading || transportRefreshing}
+              disabled={transportRefreshing}
               activeOpacity={0.7}>
               {transportRefreshing ? (
                 <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
@@ -7048,7 +7253,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 <IconComp name="reload-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
               )}
               <Text style={[styles.libraryRefreshBtnText, isDarkMode && { color: '#CBD5E1' }]}>
-                Refresh
+                {transportRefreshing ? 'Refreshing...' : 'Refresh'}
               </Text>
             </TouchableOpacity>
           </View>
@@ -9485,10 +9690,15 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const todayStr = localDateStr();
     const hasMealRequest = (meal: string) =>
       canteenRequests.some(
-        r =>
-          ymd(r.date || r.requestDate) === todayStr &&
-          String(r.mealType || '').toLowerCase() === meal.toLowerCase() &&
-          String(r.status || '').toLowerCase() !== 'cancelled',
+        r => {
+          const st = String(r.status || '').trim().toLowerCase();
+          return (
+            ymd(r.date || r.requestDate) === todayStr &&
+            String(r.mealType || '').trim().toLowerCase() === meal.toLowerCase() &&
+            st !== 'cancelled' &&
+            st !== 'rejected'
+          );
+        },
       );
     const requestedBreakfast = hasMealRequest('Breakfast');
     const requestedLunch = hasMealRequest('Lunch');
@@ -9505,12 +9715,41 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         refreshControl={pullRefresh}>
         {/* Header matching Screenshot & Web Canteen.jsx */}
         <View style={[styles.webPageHeaderBox, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
-          <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>
-            Emergency Canteen Requests
-          </Text>
-          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}>
-            If your child forgot their meal, you can request a meal from the school canteen for today.
-          </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>
+                Emergency Canteen Requests
+              </Text>
+              <Text style={[styles.webPageHeaderSubtitle, isDarkMode && { color: '#94A3B8' }]}>
+                If your child forgot their meal, you can request a meal from the school canteen for today.
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => fetchCanteenRequests(true)}
+              disabled={canteenRefreshing}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 10,
+                backgroundColor: isDarkMode ? '#0F172A' : '#F1F5F9',
+                borderWidth: 1,
+                borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                opacity: canteenRefreshing ? 0.7 : 1,
+              }}>
+              {canteenRefreshing ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              ) : (
+                <IconComp name="refresh-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              )}
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                {canteenRefreshing ? 'Refreshing...' : 'Refresh'}
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           {activeStudent?.id && (
             <View
@@ -9615,7 +9854,25 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </Text>
 
         <View style={[styles.canteenHistoryCard, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }]}>
-          {canteenRequests.length === 0 ? (
+          {canteenLoading && canteenRequests.length === 0 ? (
+            <View style={{ paddingVertical: 40, alignItems: 'center', gap: 10 }}>
+              <ActivityIndicator size="small" color="#B07FA8" />
+              <Text style={[{ fontSize: 13, fontWeight: '500', color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
+                Loading canteen request history...
+              </Text>
+            </View>
+          ) : canteenError && canteenRequests.length === 0 ? (
+            <View style={{ paddingVertical: 32, paddingHorizontal: 16, alignItems: 'center', gap: 10 }}>
+              <Text style={{ fontSize: 13, fontWeight: '600', color: '#EF4444', textAlign: 'center' }}>
+                {canteenError}
+              </Text>
+              <TouchableOpacity
+                onPress={() => fetchCanteenRequests(true)}
+                style={{ paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: '#B07FA8' }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>Try Again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : canteenRequests.length === 0 ? (
             <View style={{ paddingVertical: 40, alignItems: 'center' }}>
               <Text style={[{ fontSize: 13, fontWeight: '500', color: '#64748B' }, isDarkMode && { color: '#94A3B8' }]}>
                 No past canteen requests found.
@@ -9632,7 +9889,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
               {/* Table Data Rows */}
               {canteenRequests.map(req => {
-                const s = String(req.status || 'Pending');
+                const rawStatus = String(req.status || 'Pending').trim();
+                const sNorm = rawStatus.toLowerCase();
+                const displayStatus = rawStatus ? rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1) : 'Pending';
+                const isApproved = sNorm === 'approved';
+                const isDelivered = sNorm === 'delivered' || sNorm === 'completed' || sNorm === 'served';
+                const isRed = sNorm === 'cancelled' || sNorm === 'rejected' || sNorm === 'declined';
                 return (
                   <View key={req.id} style={[styles.canteenTableRow, isDarkMode && { borderBottomColor: '#334155' }]}>
                     <Text style={[styles.canteenCellDateText, isDarkMode && styles.textWhite, { flex: 1.2 }]}>
@@ -9645,26 +9907,26 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <View
                         style={[
                           styles.canteenStatusBadge,
-                          s === 'Approved'
-                            ? (isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' })
-                            : s === 'Delivered'
+                          isApproved
+                            ? (isDarkMode ? { backgroundColor: 'rgba(59, 130, 246, 0.2)', borderColor: 'rgba(96, 165, 250, 0.4)' } : { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' })
+                            : isDelivered
                               ? (isDarkMode ? { backgroundColor: 'rgba(22, 163, 74, 0.2)', borderColor: 'rgba(34, 197, 94, 0.4)' } : { backgroundColor: '#ECFDF5', borderColor: '#BBF7D0' })
-                              : s === 'Cancelled'
+                              : isRed
                                 ? (isDarkMode ? { backgroundColor: 'rgba(220, 38, 38, 0.2)', borderColor: 'rgba(239, 68, 68, 0.4)' } : { backgroundColor: '#FFF1F2', borderColor: '#FECDD3' })
                                 : (isDarkMode ? { backgroundColor: 'rgba(245, 158, 11, 0.2)', borderColor: 'rgba(245, 158, 11, 0.4)' } : { backgroundColor: '#FEF3C7', borderColor: '#FDE68A' }),
                         ]}>
                         <Text
                           style={[
                             styles.canteenStatusBadgeText,
-                            s === 'Approved'
-                              ? (isDarkMode ? { color: '#D8B4D2' } : { color: '#8C5E85' })
-                              : s === 'Delivered'
+                            isApproved
+                              ? (isDarkMode ? { color: '#60A5FA' } : { color: '#1D4ED8' })
+                              : isDelivered
                                 ? (isDarkMode ? { color: '#4ADE80' } : { color: '#15803D' })
-                                : s === 'Cancelled'
+                                : isRed
                                   ? (isDarkMode ? { color: '#F87171' } : { color: '#DC2626' })
                                   : (isDarkMode ? { color: '#FBBF24' } : { color: '#B45309' }),
                           ]}>
-                          {s}
+                          {displayStatus}
                         </Text>
                       </View>
                     </View>
@@ -10908,8 +11170,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             />
           </View>
           <TouchableOpacity
-            onPress={() => reportStudentId && fetchStudentResourcesList(String(reportStudentId))}
-            disabled={!reportStudentId || studentResourcesLoading}
+            onPress={() => {
+              const targetSid = String(reportStudentId || activeStudent?.id || activeStudent?.studentId || '').trim();
+              if (targetSid) fetchStudentResourcesList(targetSid, true);
+            }}
+            disabled={!(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing}
+            activeOpacity={0.8}
             style={{
               height: 44,
               paddingHorizontal: 12,
@@ -10921,9 +11187,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               alignItems: 'center',
               justifyContent: 'center',
               gap: 6,
-              opacity: !reportStudentId ? 0.5 : 1,
+              opacity: !(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing ? 0.65 : 1,
             }}>
-            <IconComp name="refresh-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            {studentResourcesRefreshing ? (
+              <ActivityIndicator size="small" color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            ) : (
+              <IconComp name="refresh-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            )}
+            <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
+              {studentResourcesRefreshing ? 'Refreshing...' : 'Refresh'}
+            </Text>
           </TouchableOpacity>
         </View>
 
@@ -11178,7 +11451,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <ProfileAvatar
                   uri={studentPortalAvatarUri}
-                  initials={(parentDisplayName || activeStudent?.name || 'PR').slice(0, 2).toUpperCase()}
+                  initials={(parentDisplayName || activeStudent?.name || 'PR').trim().split(/\s+/).filter(Boolean).map((p: string) => p[0]).join('').slice(0, 2).toUpperCase() || 'PR'}
                   size={54}
                   borderRadius={27}
                   backgroundColor="#10B981"

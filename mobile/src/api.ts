@@ -42,7 +42,7 @@ export class ApiError extends Error {
 let refreshPromise: Promise<string> | null = null;
 
 const REQUEST_TIMEOUT_MS = 20000;
-const UPLOAD_TIMEOUT_MS = 35000;
+const UPLOAD_TIMEOUT_MS = 90000;
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   if (typeof AbortController === 'undefined') {
@@ -177,9 +177,11 @@ export async function uploadFile(file: { uri: string; name: string; type?: strin
     file.type && file.type !== 'application/octet-stream'
       ? file.type
       : guessMimeType(file.name);
+  const rawUri = String(file.uri || '').trim();
+  const normalizedUri = rawUri.startsWith('/') ? `file://${rawUri}` : rawUri;
   const send = async (token: string | null) => {
     const form = new FormData();
-    form.append('file', { uri: file.uri, name: file.name, type } as any);
+    form.append('file', { uri: normalizedUri, name: file.name, type } as any);
     try {
       return await fetchWithTimeout(
         BASE_URL + '/api/v1/uploads',
@@ -213,12 +215,37 @@ export async function uploadFile(file: { uri: string; name: string; type?: strin
 }
 
 // List endpoints-la backend shape maarinaalum app crash aagama, eppavum array-a tharum.
-// Handles: [..] | {data:[..]} | {data:{items|records|rows|results|list:[..]}} | {items:[..]}
+// Handles: [..] | {data:[..]} | {data:{items|homeworks|reportCards|...:[..]}} | {items:[..]}
 export function toArr(res: any): any[] {
   if (Array.isArray(res)) return res;
   const d = res?.data;
   if (Array.isArray(d)) return d;
-  const keys = ['items', 'records', 'rows', 'results', 'list'];
+  const keys = [
+    'items',
+    'records',
+    'rows',
+    'results',
+    'list',
+    'homeworks',
+    'homework',
+    'reportCards',
+    'resources',
+    'invoices',
+    'leaves',
+    'assessments',
+    'payrolls',
+    'slips',
+    'children',
+    'students',
+    'meetings',
+    'rooms',
+    'channels',
+    'posts',
+    'notices',
+    'notifications',
+    'complaints',
+    'tickets',
+  ];
   for (const k of keys) {
     if (Array.isArray(d?.[k])) return d[k];
     if (Array.isArray(res?.[k])) return res[k];
