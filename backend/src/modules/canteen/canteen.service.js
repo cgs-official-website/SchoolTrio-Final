@@ -1,4 +1,5 @@
 import * as canteenRepository from './canteen.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
@@ -227,6 +228,19 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
 
   // Invalidate cached pending count
   RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+
+  try {
+    const studentName = `${createdRecord.student?.firstName || ''} ${createdRecord.student?.lastName || ''}`.trim() || 'Student';
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      classId: createdRecord.student?.classId || null,
+      type: 'canteen_request',
+      message: `New canteen request (${mealType}) for ${studentName} on ${date}`,
+      date
+    });
+  } catch {
+    // Non-blocking: notification failure must not break canteen request creation
+  }
 
   return formatCanteenRequestDto(createdRecord);
 }

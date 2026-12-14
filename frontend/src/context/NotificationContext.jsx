@@ -21,6 +21,13 @@ export const NotificationProvider = ({ children }) => {
   const { userProfile, currentUser } = useAuth();
   const schoolId = userProfile?.schoolId;
   const role = userProfile?.role?.toLowerCase();
+  const isAdminAccount =
+    role === 'admin' ||
+    role === 'superadmin' ||
+    role === 'school_admin' ||
+    userProfile?.loginPanel === 'admin' ||
+    (Array.isArray(userProfile?.roleAssignments) &&
+      userProfile.roleAssignments.some((ra) => String(ra?.schoolRole?.loginPanel || '').toLowerCase() === 'admin'));
 
   const [unreadCounts, setUnreadCounts] = useState({
     noticeboard: 0,
@@ -39,6 +46,14 @@ export const NotificationProvider = ({ children }) => {
     homework: localStorage.getItem('lastViewed_homework') || '1970-01-01T00:00:00.000Z',
     notifications: localStorage.getItem('lastViewed_notifications') || '1970-01-01T00:00:00.000Z'
   });
+
+  const decrementBadge = useCallback((moduleKey, amount = 1) => {
+    if (!moduleKey) return;
+    setUnreadCounts((prev) => ({
+      ...prev,
+      [moduleKey]: Math.max(0, (prev[moduleKey] || 0) - amount)
+    }));
+  }, []);
 
   const clearBadge = useCallback((moduleKey) => {
     if (!moduleKey) return;
@@ -173,9 +188,9 @@ export const NotificationProvider = ({ children }) => {
 
     fetchHomeworkUnread();
 
-    // 5. Leaves Pending Fetch (REST API — Admin only, matching legacy role gate)
+    // 5. Leaves Pending Fetch (REST API — Admin only)
     const fetchLeavesPending = async () => {
-      if (role !== 'admin') return;
+      if (!isAdminAccount) return;
       try {
         const res = await leavesApi.getPendingLeavesCount();
         if (!isMounted) return;
@@ -189,9 +204,9 @@ export const NotificationProvider = ({ children }) => {
 
     fetchLeavesPending();
 
-    // 6. Canteen Pending Fetch (REST API — Admin, Staff, and Teacher only, matching legacy role gate)
+    // 6. Canteen Pending Fetch (REST API — Admin, Staff, and Teacher only)
     const fetchCanteenPending = async () => {
-      if (role !== 'admin' && role !== 'staff' && role !== 'teacher') return;
+      if (!isAdminAccount && role !== 'staff' && role !== 'teacher') return;
       try {
         const res = await canteenApi.getPendingCanteenCount();
         if (!isMounted) return;
@@ -205,9 +220,9 @@ export const NotificationProvider = ({ children }) => {
 
     fetchCanteenPending();
 
-    // 7. Complaints Pending Fetch (REST API — Admin only, matching legacy role gate)
+    // 7. Complaints Pending Fetch (REST API — Admin only)
     const fetchComplaintsPending = async () => {
-      if (role !== 'admin') return;
+      if (!isAdminAccount) return;
       try {
         const res = await complaintsApi.getPendingComplaintsCount();
         if (!isMounted) return;
@@ -218,6 +233,8 @@ export const NotificationProvider = ({ children }) => {
         console.error("Error fetching pending complaints count from REST:", err);
       }
     };
+
+    fetchComplaintsPending();
 
     // 8. Resources Unread Fetch (REST API: resources still visible to this user and shared since they last opened Resources)
     const fetchResourceUnread = async () => {
@@ -336,10 +353,10 @@ export const NotificationProvider = ({ children }) => {
         } catch { }
       }
     };
-  }, [schoolId, role, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
+  }, [schoolId, role, isAdminAccount, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
 
   return (
-    <NotificationContext.Provider value={{ unreadCounts, clearBadge, lastViewed }}>
+    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, lastViewed }}>
       {children}
     </NotificationContext.Provider>
   );

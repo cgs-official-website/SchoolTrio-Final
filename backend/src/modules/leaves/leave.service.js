@@ -1,4 +1,5 @@
 import * as leaveRepository from './leave.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import {
@@ -166,7 +167,7 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
     supportingDoc: data.supportingDoc || null
   });
 
-  // 4. Non-blocking post-commit audit logging
+  // 4. Non-blocking post-commit audit logging & school-wide admin notification
   createAuditLog({
     schoolId,
     entityType: 'LeaveApplication',
@@ -181,6 +182,19 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
       endDate: createdLeave.endDate
     }
   });
+
+  try {
+    const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student';
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      classId: student.classId || null,
+      type: 'leave_request',
+      message: `New leave request from ${studentName} (${createdLeave.leaveType}: ${createdLeave.startDate} to ${createdLeave.endDate})`,
+      date: createdLeave.startDate || null
+    });
+  } catch {
+    // Non-blocking: notification failure must not break leave submission
+  }
 
   return formatLeave(createdLeave);
 }
@@ -447,6 +461,18 @@ export async function createStaffLeave(schoolId, actor, data) {
       endDate: createdLeave.endDate
     }
   });
+
+  try {
+    const staffName = staffProfile.name || actor?.name || 'Staff Member';
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      type: 'leave_request',
+      message: `New staff leave request from ${staffName} (${createdLeave.leaveType}: ${createdLeave.startDate} to ${createdLeave.endDate})`,
+      date: createdLeave.startDate || null
+    });
+  } catch {
+    // Non-blocking: notification failure must not break staff leave submission
+  }
 
   const applicantMap = new Map();
   applicantMap.set(staffProfile.id, {

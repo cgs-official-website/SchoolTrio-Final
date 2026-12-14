@@ -1,5 +1,6 @@
 import { prisma } from '../../database/prisma.client.js';
 import * as complaintRepository from './complaint.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
@@ -192,6 +193,16 @@ export async function createComplaint(schoolId, actor, { title, description }) {
 
   // Invalidate cached pending count
   RedisCacheService.del(`complaints:pending-count:${schoolId}`).catch(() => {});
+
+  try {
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      type: 'complaint',
+      message: `New complaint submitted: ${complaint.title}`
+    });
+  } catch {
+    // Non-blocking: notification failure must not break complaint creation
+  }
 
   return formatComplaintDto(complaint);
 }

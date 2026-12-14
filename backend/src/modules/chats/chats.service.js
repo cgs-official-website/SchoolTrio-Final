@@ -247,6 +247,15 @@ export function formatChannelPost(post) {
 export function isAdministrator(actor) {
   if (!actor) return false;
 
+  if (actor.hasAdminPanelRole === true) return true;
+
+  if (
+    Array.isArray(actor.roleAssignments) &&
+    actor.roleAssignments.some((a) => String(a?.schoolRole?.loginPanel || '').toLowerCase() === 'admin')
+  ) {
+    return true;
+  }
+
   const role = (actor.systemRole || actor.role || '').toUpperCase();
   const roles = Array.isArray(actor.roles) ? actor.roles.map((r) => String(r).toUpperCase()) : [];
 
@@ -467,9 +476,10 @@ export async function listRooms(schoolId, query = {}, actor) {
   let total = 0;
 
   if (isAdministrator(actor)) {
+    const adminOptions = { ...options, includeEmpty: true };
     [rooms, total] = await Promise.all([
-      chatsRepository.findAdminRooms(schoolId, options),
-      chatsRepository.countAdminRooms(schoolId, options)
+      chatsRepository.findAdminRooms(schoolId, adminOptions),
+      chatsRepository.countAdminRooms(schoolId, adminOptions)
     ]);
   } else if (isParent(actor)) {
     const studentIds = await resolveParentAuthorizedStudents(schoolId, actor);
@@ -541,28 +551,37 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
 
   await verifyRoomAccess(schoolId, roomId, actor);
 
+  const isAdmin = isAdministrator(actor);
   const actorId = actor?.id || actor?.userId || null;
   const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+  const defaultLimit = isAdmin ? 100 : 50;
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || defaultLimit));
   const skip = (page - 1) * limit;
+
+  // Admin monitoring fetches newest messages first per page and reverses them into chronological order
+  // unless the caller explicitly specifies sort order.
+  const useLatestWindowAsc = isAdmin && !query.order;
+  const fetchOrder = useLatestWindowAsc ? 'desc' : (query.order || 'asc');
+  const hiddenFilter = !isAdmin && actorId ? { hiddenForUserId: actorId } : {};
 
   const options = {
     skip,
     limit,
     sort: query.sort || 'createdAt',
-    order: query.order || 'asc',
-    ...(actorId ? { hiddenForUserId: actorId } : {})
+    order: fetchOrder,
+    ...hiddenFilter
   };
 
   const [messages, total] = await Promise.all([
     chatsRepository.findMessagesByRoom(schoolId, roomId, options),
-    chatsRepository.countMessagesByRoom(schoolId, roomId, { ...(actorId ? { hiddenForUserId: actorId } : {}) })
+    chatsRepository.countMessagesByRoom(schoolId, roomId, hiddenFilter)
   ]);
 
+  const orderedMessages = useLatestWindowAsc ? [...messages].reverse() : messages;
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    data: messages.map(formatChatMessage),
+    data: orderedMessages.map(formatChatMessage),
     pagination: {
       page,
       limit,
@@ -589,6 +608,10 @@ export async function sendMessage(schoolId, roomId, input, actor) {
   }
 
   const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot send messages');
+  }
 
   const senderId = actor.id || actor.userId;
   const senderRole = actorRole;
@@ -655,7 +678,11 @@ export async function editMessage(schoolId, roomId, messageId, input = {}, actor
     throw new TenantAccessError('Tenant context required');
   }
 
-  await verifyRoomAccess(schoolId, roomId, actor);
+  const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot edit messages');
+  }
 
   const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
   if (!message) {
@@ -722,7 +749,11 @@ export async function deleteMessage(schoolId, roomId, messageId, scope = 'me', a
     throw new ValidationError("Delete scope must be 'everyone' or 'me'");
   }
 
-  await verifyRoomAccess(schoolId, roomId, actor);
+  const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot delete messages');
+  }
 
   const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
   if (!message) {
@@ -897,6 +928,7 @@ export async function adminListThreads(schoolId, query = {}, actor) {
     sectionId: query.sectionId,
     search: query.search,
     status: query.status,
+    includeEmpty: query.includeEmpty === true || query.includeEmpty === 'true',
     skip,
     limit,
     sort: query.sort || 'lastMessageTime',

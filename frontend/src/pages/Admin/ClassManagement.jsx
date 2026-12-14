@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import {
   listClasses,
@@ -37,12 +37,63 @@ import { sortClassesAscending, getSectionName, formatClassSection } from '../../
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 
+const EMPTY_FORM_DATA = { name: '', section: '', categoryId: '', classTeacherIds: [], classTeacherId: '' };
+
+export function areTeacherIdListsEqual(listA = [], listB = []) {
+  const normA = Array.from(new Set((listA || []).filter(Boolean))).sort();
+  const normB = Array.from(new Set((listB || []).filter(Boolean))).sort();
+  if (normA.length !== normB.length) return false;
+  return normA.every((id, idx) => id === normB[idx]);
+}
+
+export function buildClassEditFormData(cls) {
+  const teacherIds = Array.isArray(cls?.classTeacherIds) && cls.classTeacherIds.length > 0
+    ? Array.from(new Set(cls.classTeacherIds.filter(Boolean)))
+    : (cls?.classTeacherId ? [cls.classTeacherId] : []);
+  return {
+    name: cls?.name || '',
+    section: cls?.section || '',
+    categoryId: cls?.categoryId || '',
+    classTeacherIds: teacherIds,
+    classTeacherId: teacherIds[0] || ''
+  };
+}
+
+export function buildUpdateClassPayload(editingItem, formData) {
+  const normalizedName = (formData?.name || '').trim();
+  const selectedTeacherIds = Array.isArray(formData?.classTeacherIds)
+    ? Array.from(new Set(formData.classTeacherIds.filter(Boolean)))
+    : (formData?.classTeacherId ? [formData.classTeacherId] : []);
+
+  const initialTeacherIds = Array.isArray(editingItem?.classTeacherIds) && editingItem.classTeacherIds.length > 0
+    ? editingItem.classTeacherIds
+    : (editingItem?.classTeacherId ? [editingItem.classTeacherId] : []);
+
+  const payload = {
+    name: normalizedName,
+    categoryId: formData?.categoryId || null
+  };
+
+  if (!areTeacherIdListsEqual(initialTeacherIds, selectedTeacherIds)) {
+    if (editingItem?.sectionId) {
+      payload.sectionId = editingItem.sectionId;
+      payload.classTeacherIds = selectedTeacherIds;
+    } else {
+      payload.classTeacherId = selectedTeacherIds[0] || null;
+    }
+  }
+
+  return payload;
+}
+
 export default function ClassManagement() {
   const { userProfile } = useAuth();
   const { canCreate, canEdit, canDelete } = usePermissions();
-  const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('classes');
-  const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('classes');
-  const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('classes');
+  const roleVal = String(userProfile?.role || userProfile?.systemRole || '').toLowerCase();
+  const isAdminUser = ['admin', 'superadmin', 'school_admin', 'super_admin'].includes(roleVal);
+  const hasCreatePermission = isAdminUser || canCreate('classes');
+  const hasEditPermission = isAdminUser || canEdit('classes');
+  const hasDeletePermission = isAdminUser || canDelete('classes');
 
   const [rawClasses, setRawClasses] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -50,8 +101,10 @@ export default function ClassManagement() {
   const [loading, setLoading] = useState(true);
 
   // Form State
+  const formRef = useRef(null);
+  const firstInputRef = useRef(null);
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({ name: '', section: '', categoryId: '', classTeacherIds: [] });
+  const [formData, setFormData] = useState(EMPTY_FORM_DATA);
   const [saving, setSaving] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [confirmModalState, setConfirmModalState] = useState({ isOpen: false, item: null });
@@ -190,7 +243,7 @@ export default function ClassManagement() {
       toast.error("You do not have permission to create classes.");
       return;
     }
-    if (!formData.name.trim() || !formData.section.trim()) {
+    if (!formData.name.trim() || ((!editingItem || editingItem.sectionId) && !formData.section.trim())) {
       toast.error("Please fill all required fields.");
       return;
     }
@@ -204,14 +257,8 @@ export default function ClassManagement() {
         ? Array.from(new Set(formData.classTeacherIds.filter(Boolean)))
         : [];
       if (editingItem) {
-        // Update class details (name, category, classTeachers)
-        await updateClass(editingItem.classId, {
-          name: normalizedName,
-          categoryId: formData.categoryId || null,
-          ...(editingItem.sectionId
-            ? { sectionId: editingItem.sectionId, classTeacherIds: selectedTeacherIds }
-            : { classTeacherId: selectedTeacherIds[0] || null })
-        });
+        // Update class details (name, category, and classTeachers only if modified)
+        await updateClass(editingItem.classId, buildUpdateClassPayload(editingItem, formData));
 
         // Update section name if section exists and name changed
         if (editingItem.sectionId && editingItem.section !== normalizedSection) {
@@ -257,11 +304,11 @@ export default function ClassManagement() {
         }
       }
 
-      setFormData({ name: '', section: '', categoryId: '', classTeacherIds: [] });
+      setFormData(EMPTY_FORM_DATA);
       setShowForm(false);
       setEditingItem(null);
       notifyDataChanged('classes');
-      fetchData({ silent: true });
+      await fetchData({ silent: true });
     } catch (error) {
       console.error("Error saving class:", error);
       const msg = error.response?.data?.message || error.message || "Failed to save class";
@@ -271,19 +318,25 @@ export default function ClassManagement() {
     }
   };
 
+  const scrollToForm = () => {
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      firstInputRef.current?.focus({ preventScroll: true });
+    });
+  };
+
+  const handleCancelForm = () => {
+    setShowForm(false);
+    setEditingItem(null);
+    setFormData(EMPTY_FORM_DATA);
+  };
+
   const handleEditClick = (cls) => {
     if (!hasEditPermission) return;
     setEditingItem(cls);
-    setFormData({
-      name: cls.name,
-      section: cls.section,
-      categoryId: cls.categoryId || '',
-      classTeacherIds: Array.isArray(cls.classTeacherIds) && cls.classTeacherIds.length > 0
-        ? cls.classTeacherIds
-        : (cls.classTeacherId ? [cls.classTeacherId] : [])
-    });
+    setFormData(buildClassEditFormData(cls));
     setShowForm(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    scrollToForm();
   };
 
   const handleDeleteClick = (item) => {
@@ -553,10 +606,13 @@ export default function ClassManagement() {
           {hasCreatePermission && (
             <button
               onClick={() => {
-                setShowForm(!showForm);
                 if (showForm) {
+                  handleCancelForm();
+                } else {
                   setEditingItem(null);
-                  setFormData({ name: '', section: '', categoryId: '', classTeacherIds: [] });
+                  setFormData(EMPTY_FORM_DATA);
+                  setShowForm(true);
+                  scrollToForm();
                 }
               }}
               className="px-4 py-2 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 shadow-sm flex items-center gap-2 transition-colors"
@@ -568,8 +624,19 @@ export default function ClassManagement() {
       </div>
 
       {showForm && (
-        <div className="mb-8 p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm animate-fade-in-down">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">{editingItem ? 'Edit Class' : 'Add New Class'}</h3>
+        <div
+          ref={formRef}
+          className={`mb-8 p-6 bg-white dark:bg-slate-900 rounded-2xl shadow-sm animate-fade-in-down ${
+            editingItem
+              ? 'border-2 border-primary-500 ring-2 ring-primary-500/20'
+              : 'border border-slate-200 dark:border-slate-700'
+          }`}
+        >
+          <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">
+            {editingItem
+              ? `Edit Class — ${editingItem.name}${editingItem.section ? ` ${editingItem.section}` : ''}`
+              : 'Add New Class'}
+          </h3>
           <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,0.8fr)_minmax(0,1.2fr)_auto] gap-4 items-end">
             <div className="min-w-0">
               <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-nowrap">Category (Optional)</label>
@@ -587,6 +654,7 @@ export default function ClassManagement() {
             <div className="min-w-0">
               <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 whitespace-nowrap">Class Name <span className="text-red-500">*</span></label>
               <input
+                ref={firstInputRef}
                 type="text"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -628,7 +696,7 @@ export default function ClassManagement() {
                             const next = e.target.checked
                               ? [...formData.classTeacherIds, t.id]
                               : formData.classTeacherIds.filter(id => id !== t.id);
-                            setFormData({ ...formData, classTeacherIds: next });
+                            setFormData({ ...formData, classTeacherIds: next, classTeacherId: next[0] || '' });
                           }}
                           className="w-4 h-4 text-primary-600 rounded border-slate-300 dark:border-slate-600 focus:ring-primary-500"
                         />
@@ -639,13 +707,25 @@ export default function ClassManagement() {
                 )}
               </div>
             </div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-6 py-2.5 bg-slate-900 text-white rounded-xl text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors h-[46px] shrink-0 whitespace-nowrap md:col-span-2 2xl:col-span-1 w-full md:w-fit"
-            >
-              {saving ? 'Saving...' : (editingItem ? 'Update Class' : 'Save Class')}
-            </button>
+            <div className="flex items-center gap-2 md:col-span-2 2xl:col-span-1 w-full md:w-fit">
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-6 py-2.5 bg-slate-900 text-white rounded-xl text-sm font-semibold hover:bg-slate-800 disabled:opacity-50 transition-colors h-[46px] shrink-0 whitespace-nowrap flex-1 md:flex-initial"
+              >
+                {saving ? 'Saving...' : (editingItem ? 'Update Class' : 'Save Class')}
+              </button>
+              {editingItem && (
+                <button
+                  type="button"
+                  onClick={handleCancelForm}
+                  disabled={saving}
+                  className="px-4 py-2.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors h-[46px] shrink-0"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </form>
         </div>
       )}
@@ -711,7 +791,12 @@ export default function ClassManagement() {
           </p>
           {flattenedClasses.length === 0 && (
             <button
-              onClick={() => setShowForm(true)}
+              onClick={() => {
+                setEditingItem(null);
+                setFormData(EMPTY_FORM_DATA);
+                setShowForm(true);
+                scrollToForm();
+              }}
               className="px-6 py-2.5 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 transition-colors"
             >
               Create Your First Class
@@ -726,21 +811,25 @@ export default function ClassManagement() {
               onClick={() => hasEditPermission && handleEditClick(cls)}
               className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm p-6 hover:shadow-md transition-shadow relative group ${hasEditPermission ? 'cursor-pointer' : 'cursor-default'}`}
             >
-              <div className="absolute top-4 right-4 flex items-center gap-2 opacity-0 group-hover:opacity-100 z-10 transition-opacity">
+              <div className="absolute top-4 right-4 flex items-center gap-1.5 z-10">
                 {hasEditPermission && (
                   <button
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); handleEditClick(cls); }}
-                    className="p-2 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                    className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center text-slate-500 dark:text-slate-300 opacity-75 group-hover:opacity-100 hover:opacity-100 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-all"
                     title="Edit Class"
+                    aria-label="Edit class"
                   >
                     <Pencil size={18} />
                   </button>
                 )}
                 {hasDeletePermission && (
                   <button
+                    type="button"
                     onClick={(e) => { e.stopPropagation(); handleDeleteClick(cls); }}
-                    className="p-2 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                    className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center text-slate-500 dark:text-slate-300 opacity-75 group-hover:opacity-100 hover:opacity-100 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-all"
                     title="Delete Class"
+                    aria-label="Delete class"
                   >
                     <Trash2 size={18} />
                   </button>

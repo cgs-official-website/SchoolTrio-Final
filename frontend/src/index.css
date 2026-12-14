@@ -42,6 +42,23 @@
   .bg-slate-900 select {
     color: inherit;
   }
+
+  select option {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  .dark select,
+  .dark input[type="date"],
+  .dark input[type="time"],
+  .dark input[type="datetime-local"] {
+    color-scheme: dark;
+  }
+
+  .dark select option {
+    background-color: #0f172a;
+    color: #ffffff;
+  }
 }
 
 /* Glassmorphism utilities */
@@ -227,6 +244,23 @@
   .bg-slate-900 textarea,
   .bg-slate-900 select {
     color: inherit;
+  }
+
+  select option {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  .dark select,
+  .dark input[type="date"],
+  .dark input[type="time"],
+  .dark input[type="datetime-local"] {
+    color-scheme: dark;
+  }
+
+  .dark select option {
+    background-color: #0f172a;
+    color: #ffffff;
   }
 }
 

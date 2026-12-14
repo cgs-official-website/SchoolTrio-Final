@@ -1,14 +1,20 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { chatsApi } from '../../api/chats';
 import { listClasses } from '../../api/classes';
 import { sortClassesAscending } from '../../utils/classSorting';
-import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuSearch as Search, LuShieldAlert as ShieldAlert, LuDownload as DownloadIcon, LuX as XIcon, LuBan as Ban } from 'react-icons/lu';
+import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuSearch as Search, LuShieldAlert as ShieldAlert, LuDownload as DownloadIcon, LuX as XIcon, LuBan as Ban, LuRefreshCw as RefreshCw } from 'react-icons/lu';
 import CustomAudioPlayer from '../../components/CustomAudioPlayer';
 import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 
-function areMessagesEqual(prev, next) {
+export const ADMIN_MESSAGES_PAGE_LIMIT = 100;
+
+export function isDeletedMessage(msg) {
+  return Boolean(msg?.deleted || msg?.isDeletedForEveryone);
+}
+
+export function areMessagesEqual(prev, next) {
   if (prev === next) return true;
   if (!prev || !next) return false;
   if (prev.length !== next.length) return false;
@@ -20,12 +26,77 @@ function areMessagesEqual(prev, next) {
       a.text !== b.text ||
       a.mediaUrl !== b.mediaUrl ||
       a.mediaType !== b.mediaType ||
-      a.isDeletedForEveryone !== b.isDeletedForEveryone
+      a.editedAt !== b.editedAt ||
+      a.deletedAt !== b.deletedAt ||
+      Boolean(a.deleted) !== Boolean(b.deleted) ||
+      Boolean(a.isDeletedForEveryone) !== Boolean(b.isDeletedForEveryone)
     ) {
       return false;
     }
   }
   return true;
+}
+
+export function prependOlderMessages(prev = [], olderBatch = []) {
+  if (!Array.isArray(olderBatch) || olderBatch.length === 0) return prev;
+  if (!Array.isArray(prev) || prev.length === 0) return olderBatch;
+  const prevIds = new Set(prev.map((m) => m.id));
+  const uniqueOlder = olderBatch.filter((m) => !prevIds.has(m.id));
+  if (uniqueOlder.length === 0) return prev;
+  return [...uniqueOlder, ...prev];
+}
+
+export function mergeLatestMessages(prev = [], latestBatch = []) {
+  if (!Array.isArray(latestBatch) || latestBatch.length === 0) {
+    return Array.isArray(prev) && prev.length === 0 ? prev : [];
+  }
+  if (!Array.isArray(prev) || prev.length === 0) return latestBatch;
+
+  const latestById = new Map(latestBatch.map((m) => [m.id, m]));
+  const firstLatestTime = new Date(latestBatch[0].createdAt).getTime();
+  const preservedOlder = prev.filter(
+    (m) => !latestById.has(m.id) && new Date(m.createdAt).getTime() < firstLatestTime
+  );
+  const merged = [...preservedOlder, ...latestBatch];
+  return areMessagesEqual(prev, merged) ? prev : merged;
+}
+
+export function getMessagesViewState({ loadingMessages, messagesError, messages }) {
+  if (loadingMessages) return 'loading';
+  if (messagesError) return 'error';
+  if (!Array.isArray(messages) || messages.length === 0) return 'empty';
+  return 'messages';
+}
+
+export function getMessageDateKey(dateValue) {
+  if (!dateValue) return '';
+  const d = new Date(dateValue);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function formatMessageDateLabel(dateValue) {
+  const key = getMessageDateKey(dateValue);
+  if (!key) return '';
+  const now = new Date();
+  if (key === getMessageDateKey(now)) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (key === getMessageDateKey(yesterday)) return 'Yesterday';
+  return new Date(dateValue).toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric'
+  });
+}
+
+export function formatSenderRoleLabel(senderRole) {
+  if (!senderRole) return 'User';
+  const normalized = String(senderRole).toLowerCase();
+  if (normalized === 'teacher') return 'Teacher';
+  if (normalized === 'parent') return 'Parent';
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
 export default function ChatMonitor() {
@@ -35,6 +106,10 @@ export default function ChatMonitor() {
   const [threads, setThreads] = useState([]);
   const [activeThread, setActiveThread] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [messagesError, setMessagesError] = useState(null);
+  const [messagesPage, setMessagesPage] = useState(1);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,8 +119,13 @@ export default function ChatMonitor() {
   const [previewFile, setPreviewFile] = useState(null); // { url, type }
 
   const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
+  const scrollRestoreRef = useRef(null);
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0); // ignores responses of outdated filter / search requests
+  const messagesRequestSeqRef = useRef(0);
+  const activeThreadIdRef = useRef(null);
+  const shouldAutoScrollRef = useRef(true);
 
   // Open view of one student + one class incharge (a student row can hold several incharges).
   const buildActiveThread = (row, teacher) => ({
@@ -172,35 +252,90 @@ export default function ChatMonitor() {
 
   // Load messages when a thread is selected for monitoring
   const loadThreadMessages = useCallback(async (roomId) => {
+    const seq = ++messagesRequestSeqRef.current;
     if (!roomId || String(roomId).startsWith('pending:')) {
       // Student has no chat with the class incharge yet: nothing to load.
       setMessages([]);
+      setMessagesError(null);
+      setMessagesPage(1);
+      setHasOlderMessages(false);
+      setLoadingMessages(false);
       return;
     }
 
     setLoadingMessages(true);
+    setMessagesError(null);
+    shouldAutoScrollRef.current = true;
     try {
-      const res = await chatsApi.listChatMessages(roomId);
-      if (!mountedRef.current) return;
+      const res = await chatsApi.listChatMessages(roomId, {
+        page: 1,
+        limit: ADMIN_MESSAGES_PAGE_LIMIT
+      });
+      if (!mountedRef.current || seq !== messagesRequestSeqRef.current) return;
       setMessages(Array.isArray(res?.data) ? res.data : []);
+      setMessagesError(null);
+      setMessagesPage(1);
+      setHasOlderMessages(Boolean(res?.pagination?.hasNextPage));
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === messagesRequestSeqRef.current) {
         console.error("Error fetching thread messages:", err);
-        toast.error(err?.message || "Failed to load messages");
-        setMessages([]);
+        const errMsg = err?.message || "Failed to load messages";
+        setMessagesError(errMsg);
+        toast.error(errMsg);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === messagesRequestSeqRef.current) {
         setLoadingMessages(false);
       }
     }
   }, []);
 
+  const handleLoadOlderMessages = async () => {
+    const roomId = activeThread?.id;
+    if (!roomId || String(roomId).startsWith('pending:') || loadingOlderMessages || !hasOlderMessages) {
+      return;
+    }
+
+    const nextPage = messagesPage + 1;
+    const container = messagesContainerRef.current;
+    const prevScrollHeight = container ? container.scrollHeight : 0;
+    const prevScrollTop = container ? container.scrollTop : 0;
+
+    setLoadingOlderMessages(true);
+    shouldAutoScrollRef.current = false;
+    try {
+      const res = await chatsApi.listChatMessages(roomId, {
+        page: nextPage,
+        limit: ADMIN_MESSAGES_PAGE_LIMIT
+      });
+      if (!mountedRef.current || activeThreadIdRef.current !== roomId) return;
+      const olderBatch = Array.isArray(res?.data) ? res.data : [];
+      if (container && olderBatch.length > 0) {
+        scrollRestoreRef.current = { prevScrollHeight, prevScrollTop };
+      }
+      setMessages(prev => prependOlderMessages(prev, olderBatch));
+      setMessagesPage(nextPage);
+      setHasOlderMessages(Boolean(res?.pagination?.hasNextPage));
+    } catch (err) {
+      if (mountedRef.current && activeThreadIdRef.current === roomId) {
+        console.error("Error loading older thread messages:", err);
+        toast.error(err?.message || "Failed to load older messages");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoadingOlderMessages(false);
+      }
+    }
+  };
+
   useEffect(() => {
+    activeThreadIdRef.current = activeThread?.id || null;
+    setMessages([]);
+    setMessagesError(null);
+    setMessagesPage(1);
+    setHasOlderMessages(false);
     if (activeThread?.id) {
       loadThreadMessages(activeThread.id);
-    } else {
-      setMessages([]);
     }
   }, [activeThread?.id, loadThreadMessages]);
 
@@ -220,30 +355,49 @@ export default function ChatMonitor() {
   // Auto-refresh via live data broadcast
   useLiveDataRefresh(useCallback(() => {
     fetchThreads(searchQuery);
-    if (activeThread?.id && activeThread.hasThread !== false) {
-      chatsApi.listChatMessages(activeThread.id)
+    const roomId = activeThread?.id;
+    if (roomId && !String(roomId).startsWith('pending:') && activeThread.hasThread !== false) {
+      chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT })
         .then(res => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || activeThreadIdRef.current !== roomId) return;
           const newMsgs = Array.isArray(res?.data) ? res.data : [];
-          setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
+          shouldAutoScrollRef.current = true;
+          setMessages(prev => mergeLatestMessages(prev, newMsgs));
+          setMessagesError(null);
+          if (res?.pagination && typeof res.pagination.hasNextPage === 'boolean') {
+            setHasOlderMessages(prevHas => prevHas || res.pagination.hasNextPage);
+          }
         })
         .catch(() => { });
     }
-  }, [fetchThreads, searchQuery, activeThread?.id]), [fetchThreads, searchQuery, activeThread?.id], ['chats', 'all']);
+  }, [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread]), [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread], ['chats', 'all']);
 
   // Periodic message polling for active thread
   useEffect(() => {
-    if (!activeThread?.id || activeThread.hasThread === false) return;
+    const roomId = activeThread?.id;
+    if (!roomId || String(roomId).startsWith('pending:') || activeThread.hasThread === false) return;
 
     let isCancelled = false;
     const pollThreadMessages = async () => {
       if (document.visibilityState !== 'visible' || !mountedRef.current) return;
       try {
-        const res = await chatsApi.listChatMessages(activeThread.id);
-        if (isCancelled || !mountedRef.current) return;
+        const res = await chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT });
+        if (isCancelled || !mountedRef.current || activeThreadIdRef.current !== roomId) return;
         const newMsgs = Array.isArray(res?.data) ? res.data : [];
-        setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
-      } catch (err) { }
+        setMessages(prev => {
+          const next = mergeLatestMessages(prev, newMsgs);
+          if (next !== prev) {
+            shouldAutoScrollRef.current = true;
+          }
+          return next;
+        });
+        setMessagesError(null);
+        if (res?.pagination && typeof res.pagination.hasNextPage === 'boolean') {
+          setHasOlderMessages(prevHas => prevHas || res.pagination.hasNextPage);
+        }
+      } catch (_err) {
+        // Keep previously loaded messages visible during transient polling errors.
+      }
     };
 
     const interval = setInterval(pollThreadMessages, 3000);
@@ -264,19 +418,38 @@ export default function ChatMonitor() {
     return () => clearInterval(interval);
   }, [schoolId, searchQuery, fetchThreads]);
 
-  // Auto-scroll to bottom of messages
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // Preserve scroll position when prepending older messages; auto-scroll on open/new messages.
+  useLayoutEffect(() => {
+    if (scrollRestoreRef.current && messagesContainerRef.current) {
+      const { prevScrollHeight, prevScrollTop } = scrollRestoreRef.current;
+      const container = messagesContainerRef.current;
+      container.scrollTop = prevScrollTop + (container.scrollHeight - prevScrollHeight);
+      scrollRestoreRef.current = null;
+      return;
+    }
+    if (shouldAutoScrollRef.current && messages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages]);
 
   const renderMessageContent = (msg, isTeacher) => {
+    if (isDeletedMessage(msg)) {
+      return (
+        <div className="flex flex-col gap-1.5">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-xs font-semibold rounded-md self-start">
+            <Ban size={12} /> Message deleted by sender
+          </div>
+          {msg.deletedAt && (
+            <span className="text-[11px] opacity-80 italic">
+              Deleted {new Date(msg.deletedAt).toLocaleString()}
+            </span>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="flex flex-col gap-2">
-        {msg.isDeletedForEveryone && (
-          <div className="inline-flex items-center gap-1 px-2 py-0.5 bg-red-100 text-red-700 text-[10px] font-bold rounded-md self-start">
-            <Ban size={12} /> Deleted by Sender
-          </div>
-        )}
         {msg.mediaUrl && (
           <div className="mb-1 opacity-80">
             {msg.mediaType === 'image' && (
@@ -444,8 +617,8 @@ export default function ChatMonitor() {
                     <h2 className="font-bold text-slate-900 dark:text-white text-lg">
                       Monitoring: {activeThread.studentName} & {activeThread.teacherName}
                     </h2>
-                    <p className="text-xs text-red-600 font-semibold uppercase tracking-wider">
-                      Read-Only Audit Mode
+                    <p className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                      Parent: {activeThread.parentName || 'Parent'}
                     </p>
                   </div>
                 </div>
@@ -472,44 +645,109 @@ export default function ChatMonitor() {
                 </div>
               </div>
 
-              {/* Messages Area */}
-              <div className="flex-1 p-4 md:p-6 overflow-y-auto custom-scrollbar bg-slate-50/30 flex flex-col gap-4">
-                {loadingMessages ? (
-                  <div className="flex justify-center items-center h-full">
-                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-600 border-t-transparent"></div>
-                  </div>
-                ) : messages.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-300 text-center">
-                    <MessageSquare size={48} className="mb-4 text-slate-200" />
-                    <p>No messages in this thread yet.</p>
-                  </div>
-                ) : (
-                  messages.map(msg => {
-                    const isTeacher = msg.senderRole === 'teacher';
-                    const senderDisplayName = isTeacher
-                      ? (activeThread.teacherName || 'Teacher')
-                      : (activeThread.parentName || 'Parent');
+              {/* Read-Only Audit Mode Banner */}
+              <div
+                role="status"
+                data-testid="readonly-audit-banner"
+                className="px-4 py-2 border-b border-amber-200 dark:border-amber-900/50 bg-amber-50/90 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-2 shrink-0"
+              >
+                <ShieldAlert size={14} className="shrink-0" />
+                <span>Read-Only Audit Mode — Administrators can inspect complete conversation history, edits, and deletions, and cannot send, edit, or delete messages.</span>
+              </div>
 
+              {/* Messages Area */}
+              <div ref={messagesContainerRef} className="flex-1 p-4 md:p-6 overflow-y-auto custom-scrollbar bg-slate-50/30 flex flex-col gap-4">
+                {(() => {
+                  const viewState = getMessagesViewState({ loadingMessages, messagesError, messages });
+                  if (viewState === 'loading') {
                     return (
-                      <div key={msg.id} className={`flex ${isTeacher ? 'justify-end' : 'justify-start'} w-full`}>
-                        <div className={`max-w-[85%] md:max-w-[75%] flex flex-col ${isTeacher ? 'items-end' : 'items-start'}`}>
-                          <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-1 px-1 tracking-wide">
-                            {senderDisplayName} ({msg.senderRole || 'user'})
-                          </span>
-                          <div className={`rounded-2xl p-4 w-full ${isTeacher
-                            ? 'bg-slate-800 text-white rounded-tr-none'
-                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm'
-                            }`}>
-                            {renderMessageContent(msg, isTeacher)}
-                            <span className={`text-xs mt-2 block ${isTeacher ? 'text-slate-400 dark:text-slate-300' : 'text-slate-400 dark:text-slate-300'}`}>
-                              {new Date(msg.createdAt).toLocaleString()}
-                            </span>
-                          </div>
-                        </div>
+                      <div className="flex justify-center items-center h-full">
+                        <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-600 border-t-transparent"></div>
                       </div>
                     );
-                  })
-                )}
+                  }
+                  if (viewState === 'error') {
+                    return (
+                      <div className="flex-1 flex flex-col items-center justify-center text-center px-6" role="alert" data-testid="messages-error-state">
+                        <ShieldAlert size={44} className="mb-3 text-red-400" />
+                        <p className="text-base font-bold text-slate-800 dark:text-white">Could not load messages</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md">{messagesError}</p>
+                        <button
+                          type="button"
+                          onClick={() => loadThreadMessages(activeThread.id)}
+                          className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors"
+                        >
+                          <RefreshCw size={15} /> Retry
+                        </button>
+                      </div>
+                    );
+                  }
+                  if (viewState === 'empty') {
+                    return (
+                      <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-300 text-center" data-testid="messages-empty-state">
+                        <MessageSquare size={48} className="mb-4 text-slate-200" />
+                        <p>No messages in this thread yet.</p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      {hasOlderMessages && (
+                        <div className="flex justify-center">
+                          <button
+                            type="button"
+                            onClick={handleLoadOlderMessages}
+                            disabled={loadingOlderMessages}
+                            className="px-4 py-1.5 rounded-full text-xs font-semibold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                          >
+                            {loadingOlderMessages ? 'Loading older messages...' : 'Load older messages'}
+                          </button>
+                        </div>
+                      )}
+                      {messages.map((msg, idx) => {
+                        const isTeacher = msg.senderRole === 'teacher';
+                        const deleted = isDeletedMessage(msg);
+                        const senderDisplayName = isTeacher
+                          ? (activeThread.teacherName || 'Teacher')
+                          : (activeThread.parentName || 'Parent');
+                        const dateKey = getMessageDateKey(msg.createdAt);
+                        const prevDateKey = idx > 0 ? getMessageDateKey(messages[idx - 1].createdAt) : '';
+                        const showDateSeparator = Boolean(dateKey && dateKey !== prevDateKey);
+
+                        return (
+                          <React.Fragment key={msg.id}>
+                            {showDateSeparator && (
+                              <div className="flex justify-center my-1" data-testid="date-separator">
+                                <span className="px-3 py-1 rounded-full text-[11px] font-semibold bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {formatMessageDateLabel(msg.createdAt)}
+                                </span>
+                              </div>
+                            )}
+                            <div className={`flex ${isTeacher ? 'justify-end' : 'justify-start'} w-full`}>
+                              <div className={`max-w-[85%] md:max-w-[75%] flex flex-col ${isTeacher ? 'items-end' : 'items-start'}`}>
+                                <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-1 px-1 tracking-wide">
+                                  {senderDisplayName} ({formatSenderRoleLabel(msg.senderRole)})
+                                </span>
+                                <div className={`rounded-2xl p-4 w-full ${isTeacher
+                                  ? 'bg-slate-800 text-white rounded-tr-none'
+                                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm'
+                                  }`}>
+                                  {renderMessageContent(msg, isTeacher)}
+                                  <span className={`text-xs mt-2 block ${isTeacher ? 'text-slate-400 dark:text-slate-300' : 'text-slate-400 dark:text-slate-300'}`}>
+                                    {!deleted && msg.editedAt && (
+                                      <span className="italic mr-1.5" data-testid="edited-label">edited ·</span>
+                                    )}
+                                    {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          </React.Fragment>
+                        );
+                      })}
+                    </>
+                  );
+                })()}
                 <div ref={messagesEndRef} />
               </div>
             </>

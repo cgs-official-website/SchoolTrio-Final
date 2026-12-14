@@ -36,14 +36,36 @@ export function formatNotification(notification) {
  * @returns {boolean} True if admin/principal
  */
 export function isAdministrativeActor(actor) {
-  const role = (actor?.systemRole || actor?.role || '').toUpperCase();
-  return (
-    role === SYSTEM_ROLES.SUPER_ADMIN ||
-    role === SYSTEM_ROLES.SCHOOL_ADMIN ||
-    role === SYSTEM_ROLES.PRINCIPAL ||
-    role === 'SUPERADMIN' ||
-    role === 'ADMIN'
-  );
+  if (!actor) return false;
+
+  if (actor.hasAdminPanelRole === true) return true;
+
+  if (
+    Array.isArray(actor.roleAssignments) &&
+    actor.roleAssignments.some((a) => String(a?.schoolRole?.loginPanel || '').toLowerCase() === 'admin')
+  ) {
+    return true;
+  }
+
+  const ADMIN_ROLES = new Set([
+    SYSTEM_ROLES.SUPER_ADMIN,
+    SYSTEM_ROLES.SCHOOL_ADMIN,
+    SYSTEM_ROLES.PRINCIPAL,
+    'SUPER_ADMIN',
+    'SUPERADMIN',
+    'SCHOOL_ADMIN',
+    'TENANT_ADMIN',
+    'ADMIN',
+    'PRINCIPAL'
+  ]);
+
+  const role = (actor.systemRole || actor.role || '').toUpperCase();
+  if (ADMIN_ROLES.has(role)) return true;
+
+  const roles = Array.isArray(actor.roles) ? actor.roles.map((r) => String(r).toUpperCase()) : [];
+  if (roles.some((r) => ADMIN_ROLES.has(r))) return true;
+
+  return false;
 }
 
 /**
