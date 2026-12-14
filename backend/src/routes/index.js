@@ -55,6 +55,7 @@ import { platformBrandingRouter } from '../modules/platform-branding/platform-br
 import { emailsRouter } from '../modules/emails/emails.routes.js';
 import { publicContactMessagesRouter, superAdminContactMessagesRouter } from '../modules/contact-messages/contact-messages.routes.js';
 import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
+import academicYearRoutes from '../modules/academic-years/academic-year.routes.js';
 import zunaSupportRoutes from '../modules/zuna-support/zuna-support.routes.js';
 
 const router = Router();
@@ -394,7 +395,7 @@ router.use('/emails', emailsRouter);
  * Dynamic Dashboard & AI Briefing Endpoints mounted under /api/v1/dashboard
  */
 router.use('/dashboard', dashboardRoutes);
-
+router.use('/academic-years', academicYearRoutes);
 /**
  * API v1 Foundation Root Status Endpoint
  */

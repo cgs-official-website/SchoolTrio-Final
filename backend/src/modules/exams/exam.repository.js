@@ -35,6 +35,10 @@ export async function findExams(schoolId, query = {}, pagination = {}) {
   if (query.academicYear) {
     where.academicYear = query.academicYear;
   }
+  
+  if (query.academicYearId) {
+    where.academicYearId = query.academicYearId;
+  }
 
   if (query.publishedOnly) {
     where.status = { in: ['PUBLISHED', 'FINALIZED'] };
@@ -121,6 +125,7 @@ export async function createExam(schoolId, data, tx = prisma) {
       name: data.name,
       term: data.term,
       academicYear: data.academicYear,
+      academicYearId: data.academicYearId ?? null,
       examType: data.examType || 'Final',
       status: data.status || 'DRAFT',
       classId: data.classId || null,
@@ -151,6 +156,7 @@ export async function updateExam(schoolId, id, data, tx = prisma) {
       ...(data.name !== undefined && { name: data.name }),
       ...(data.term !== undefined && { term: data.term }),
       ...(data.academicYear !== undefined && { academicYear: data.academicYear }),
+      ...(data.academicYearId !== undefined && { academicYearId: data.academicYearId }),
       ...(data.examType !== undefined && { examType: data.examType }),
       ...(data.status !== undefined && { status: data.status }),
       ...(data.classId !== undefined && { classId: data.classId }),

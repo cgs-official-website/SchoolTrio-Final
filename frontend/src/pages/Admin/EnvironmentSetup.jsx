@@ -10,6 +10,7 @@ import { listRoles } from '../../api/staff';
 import { LuSave as Save, LuBuilding2 as Building2, LuMapPin as MapPin, LuPhone as Phone, LuGlobe as Globe, LuImage as ImageIcon, LuPalette as Palette, LuCalendar as Calendar, LuCircleCheck as CheckCircle2, LuSettings as Settings, LuPlus as Plus, LuPencil as Pencil, LuTrash as Trash, LuX as X, LuIndianRupee as IndianRupee, LuClock as Clock, LuTriangleAlert as AlertTriangle, LuUserCheck as UserCheck } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ConfirmModal from '../../components/ConfirmModal';
+import AcademicYearsManager from '../../components/AcademicYearsManager';
 import { notifyDataChanged } from '../../utils/liveData';
 
 export default function EnvironmentSetup() {
@@ -652,17 +653,31 @@ export default function EnvironmentSetup() {
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">Academic Configuration</h2>
           </div>
           <div className="p-8 grid md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Current Academic Year</label>
-              <select 
-                value={formData.academicConfig.currentYear}
-                onChange={(e) => setFormData({...formData, academicConfig: { ...formData.academicConfig, currentYear: e.target.value }})}
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-              >
-                <option value="2025-2026">2025 - 2026</option>
-                <option value="2026-2027">2026 - 2027</option>
-                <option value="2027-2028">2027 - 2028</option>
-              </select>
+            <AcademicYearsManager
+              onCurrentYearChange={(label) =>
+                setFormData((prev) => ({
+                  ...prev,
+                  academicConfig: { ...prev.academicConfig, currentYear: label }
+                }))
+              }
+            />
+            <div className="md:col-span-2 space-y-3">
+              <label className="flex items-center gap-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={!!formData.academicConfig.yearScopingEnabled}
+                  onChange={(e) => setFormData({ ...formData, academicConfig: { ...formData.academicConfig, yearScopingEnabled: e.target.checked } })}
+                />
+                Filter Records by Academic Year
+              </label>
+              <label className="flex items-center gap-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={!!formData.academicConfig.teachersCanViewPastYears}
+                  onChange={(e) => setFormData({ ...formData, academicConfig: { ...formData.academicConfig, teachersCanViewPastYears: e.target.checked } })}
+                />
+                Allow Teachers to View Past Years
+              </label>
             </div>
             <div>
               <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Term Type</label>

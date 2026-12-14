@@ -14,7 +14,8 @@ export async function listAssessments(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const actor = req.user || req.auth;
-    const { assessments, pagination } = await assessmentService.listAssessments(schoolId, req.query, actor);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const { assessments, pagination } = await assessmentService.listAssessments(schoolId, { ...req.query, yearScope }, actor);
     return ApiResponse.paginated(res, assessments, pagination, 'Assessments retrieved successfully');
   } catch (error) {
     return next(error);

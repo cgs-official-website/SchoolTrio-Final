@@ -75,6 +75,7 @@ model School {
   auditLogs              AuditLog[]
   reportCardTemplates    ReportCardTemplate[]
   supportTickets         SupportTicket[]
+  academicYears          AcademicYear[]
 
   @@map("schools")
 }
@@ -774,13 +775,15 @@ model Examination {
   subjectsConfig Json?    @map("subjects_config")
   startDate      String?  @map("start_date") @db.VarChar(10)
   endDate        String?  @map("end_date") @db.VarChar(10)
+  academicYearId String?  @map("academic_year_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   school      School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   assessments Assessment[]
-
+  academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
   @@unique([schoolId, id])
+  @@index([schoolId, academicYearId])
   @@map("examinations")
 }
 
@@ -1792,4 +1795,25 @@ model FeeDeletion {
   @@index([schoolId, studentId])
   @@index([schoolId, createdAt])
   @@map("fee_deletions")
+}
+
+model AcademicYear {
+  id        String    @id @default(uuid()) @db.Uuid
+  schoolId  String    @map("school_id") @db.Uuid
+  label     String    @db.VarChar(20)
+  startDate String    @map("start_date") @db.VarChar(10)
+  endDate   String    @map("end_date") @db.VarChar(10)
+  status    String    @default("UPCOMING") @db.VarChar(20) // UPCOMING | ACTIVE | CLOSED
+  isCurrent Boolean   @default(false) @map("is_current")
+  closedAt  DateTime? @map("closed_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examinations Examination[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, label])
+  @@index([schoolId, isCurrent])
+  @@map("academic_years")
 }

@@ -13,7 +13,8 @@ import { HTTP_STATUS } from '../../config/constants.js';
 export async function listExams(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    const { exams, pagination } = await examService.listExams(schoolId, req.query, req.user || req.auth);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const { exams, pagination } = await examService.listExams(schoolId, req.query, req.user || req.auth, yearScope);
     return ApiResponse.paginated(res, exams, pagination, 'Examinations retrieved successfully');
   } catch (error) {
     return next(error);

@@ -10,43 +10,36 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import {
+  normalizeYearLabel,
+  findYearForDate,
+  ensureCurrentYear,
+  fallbackLabelForDate
+} from '../academic-years/academic-year.service.js';
 
 /**
  * Attendance & Daily Operations Service Layer
  */
 
-/**
- * Resolves the academic year for an attendance date.
- * Resolution Priority:
- * 1. Explicit valid academicYear argument.
- * 2. SchoolSetting with category = 'academicConfig'.
- * 3. Deterministic April 1 - March 31 boundary calculation.
- */
+
 export async function resolveAcademicYear(schoolId, explicitYear = null, dateStr = null) {
+  const explicit = normalizeYearLabel(explicitYear);
+  if (explicit) return explicit;
   if (explicitYear && typeof explicitYear === 'string' && explicitYear.trim()) {
-    return explicitYear.trim();
+    return explicitYear.trim(); 
   }
 
   if (schoolId) {
-    const setting = await prisma.schoolSetting.findFirst({
-      where: {
-        schoolId,
-        category: 'academicConfig'
-      }
-    });
-    if (setting?.data?.academicYear) {
-      return String(setting.data.academicYear).trim();
+    if (dateStr) {
+      const byDate = await findYearForDate(schoolId, dateStr);
+      if (byDate) return byDate.label;
+    } else {
+      const current = await ensureCurrentYear(schoolId);
+      if (current) return current.label;
     }
   }
 
-  // Fallback: Indian Academic Year (April 1 – March 31)
-  const d = dateStr ? new Date(dateStr) : new Date();
-  const month = d.getMonth(); // 0-indexed: 0 = Jan, 3 = April
-  let startYear = d.getFullYear();
-  if (month < 3) {
-    startYear -= 1;
-  }
-  return `${startYear}-${String(startYear + 1).slice(-2)}`;
+  return fallbackLabelForDate(dateStr);
 }
 
 /**

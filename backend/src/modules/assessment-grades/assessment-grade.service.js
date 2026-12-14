@@ -14,6 +14,7 @@ import {
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { isTeacherActor, getTeacherScope, getAssessmentAccess } from '../../utils/teacher-scope.js';
+import { assertAssessmentWritable } from '../academic-years/academic-year.service.js';
 
 /**
  * Assessment Grade Service
@@ -328,6 +329,7 @@ export async function getAssessmentGrade(schoolId, assessmentId, studentId, acto
  * @returns {Promise<Object>}
  */
 export async function upsertSingleGrade(schoolId, assessmentId, studentId, data, actor = null) {
+  await assertAssessmentWritable(schoolId, assessmentId);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to upsert grade');
   }
@@ -486,6 +488,7 @@ export async function upsertSingleGrade(schoolId, assessmentId, studentId, data,
  * @returns {Promise<{ count: number, grades: Array<Object> }>}
  */
 export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = null) {
+  await assertAssessmentWritable(schoolId, assessmentId);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to bulk upsert grades');
   }
@@ -750,6 +753,7 @@ async function logGradeMutationAudit(schoolId, actor, actionPerformed, entityId,
  * @returns {Promise<{ message: string, assessmentId: string, studentId: string, status: string }>}
  */
 export async function deleteAssessmentGrade(schoolId, assessmentId, studentId, actor = null) {
+  await assertAssessmentWritable(schoolId, assessmentId);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete grade');
   }
@@ -813,6 +817,7 @@ export async function deleteAssessmentGrade(schoolId, assessmentId, studentId, a
  * @returns {Promise<{ message: string, assessmentId: string, deletedCount: number, status: string }>}
  */
 export async function clearAssessmentGrades(schoolId, assessmentId, actor = null) {
+  await assertAssessmentWritable(schoolId, assessmentId);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to clear assessment marks');
   }

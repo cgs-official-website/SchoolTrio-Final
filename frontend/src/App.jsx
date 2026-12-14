@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { AcademicYearProvider } from './context/AcademicYearContext';
 import { NotificationProvider } from './context/NotificationContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import usePermissions from './hooks/usePermissions';
@@ -135,7 +136,8 @@ import { Toaster } from 'react-hot-toast';
 function App() {
   return (
     <AuthProvider>
-      <NotificationProvider>
+      <AcademicYearProvider>
+       <NotificationProvider>
         <Toaster
           position="top-right"
           toastOptions={{
@@ -330,6 +332,7 @@ function App() {
           </Suspense>
         </Router>
       </NotificationProvider>
+      </AcademicYearProvider>
     </AuthProvider>
   );
 }
