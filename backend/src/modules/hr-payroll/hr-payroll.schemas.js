@@ -72,6 +72,7 @@ export const generatePayrollBodySchema = z.object({
     .trim()
     .min(1, { message: 'month cannot be empty' })
     .max(50, { message: 'month must not exceed 50 characters' }),
+  period: z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM').optional(),
   staffIds: z.array(uuidSchema).optional(),
   records: z.array(singleRecordOverrideSchema).optional()
 });

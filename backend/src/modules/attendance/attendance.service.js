@@ -10,6 +10,7 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import { limitToYear, clampDateToYear, assertDateInOpenYear } from './attendance-year.js';
 import {
   normalizeYearLabel,
   findYearForDate,
@@ -312,7 +313,7 @@ export async function verifyTeacherClassAuthorization(schoolId, classId, actor, 
 /**
  * Lists paginated attendance sessions for a tenant.
  */
-export async function listSessions(schoolId, query = {}, actor = null) {
+export async function listSessions(schoolId, query = {}, actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list attendance sessions');
   }
@@ -367,14 +368,19 @@ export async function listSessions(schoolId, query = {}, actor = null) {
   const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
   const skip = (page - 1) * limit;
 
+  const win = limitToYear(yearScope, { date: query.date, startDate: query.startDate, endDate: query.endDate });
+  if (win.empty) {
+    return { sessions: [], pagination: { page, limit, total: 0, totalPages: 1 } };
+  }
+
   const options = {
     classId: query.classId,
     sectionId: query.sectionId,
     sectionIds: scopedSectionIds,
     orScopes,
-    date: query.date,
-    startDate: query.startDate,
-    endDate: query.endDate,
+    date: win.date,
+    startDate: win.startDate,
+    endDate: win.endDate,
     session: query.session,
     skip,
     take: limit,
@@ -439,6 +445,8 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
   }
 
   const { classId, sectionId, date, session = 'STANDARD', records } = data;
+  
+  await assertDateInOpenYear(schoolId, date);
 
   // 1. Verify Class exists in tenant
   const cls = await prisma.class.findFirst({
@@ -566,6 +574,8 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
     throw new NotFoundError('Attendance session');
   }
 
+  await assertDateInOpenYear(schoolId, existingSession.date);
+
   // 1. Verify Teacher Authorization
   await verifyTeacherClassAuthorization(schoolId, existingSession.classId, actor, existingSession.sectionId || null);
 
@@ -667,9 +677,11 @@ export async function deleteAttendanceSession(schoolId, id, actor = null) {
   }
 
   const existingSession = await attendanceRepository.findSessionById(schoolId, id);
-  if (!existingSession) {
+    if (!existingSession) {
     throw new NotFoundError('Attendance session');
   }
+
+  await assertDateInOpenYear(schoolId, existingSession.date);
 
   const academicYear = await resolveAcademicYear(schoolId, null, existingSession.date);
   const absenteeThreshold = await resolveAbsenteeThreshold(schoolId);
@@ -722,12 +734,13 @@ const calcPct = (present, absent, late) => {
   return recorded === 0 ? null : Number((((present + late) / recorded) * 100).toFixed(1));
 };
 
-export async function getDashboardStats(schoolId, dateStr = null, sessionFilter = 'all') {
+export async function getDashboardStats(schoolId, dateStr = null, sessionFilter = 'all', yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
 
-  const targetDate = dateStr || new Date().toISOString().split('T')[0];
+  // With year filtering on, the day shown is always inside the selected year
+  const targetDate = clampDateToYear(yearScope, dateStr || new Date().toISOString().split('T')[0]);
   const normalizedSession = (sessionFilter || 'ALL').trim().toUpperCase();
 
   const [allClasses, dailySessions] = await Promise.all([
@@ -888,7 +901,7 @@ export async function getDashboardStats(schoolId, dateStr = null, sessionFilter 
 /**
  * Retrieves detailed student attendance timeline and cumulative statistics.
  */
-export async function getStudentAttendance(schoolId, studentId, query = {}, requester = null) {
+export async function getStudentAttendance(schoolId, studentId, query = {}, requester = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -963,7 +976,13 @@ export async function getStudentAttendance(schoolId, studentId, query = {}, requ
     options.endDate = now.toISOString().split('T')[0];
   }
 
-  const academicYear = await resolveAcademicYear(schoolId, query.academicYear);
+  if (yearScope) {
+    const win = limitToYear(yearScope, { startDate: options.startDate, endDate: options.endDate });
+    options.startDate = win.startDate;
+    options.endDate = win.endDate;
+  }
+
+  const academicYear = yearScope?.label || await resolveAcademicYear(schoolId, query.academicYear);
 
   let [records, total, cumulativeStat] = await Promise.all([
     attendanceRepository.findRecordsByStudent(schoolId, studentId, options),
@@ -972,7 +991,7 @@ export async function getStudentAttendance(schoolId, studentId, query = {}, requ
   ]);
 
   if (!cumulativeStat) {
-    const dynamicStat = await attendanceRepository.aggregateStudentRecords(schoolId, studentId);
+    const dynamicStat = await attendanceRepository.aggregateStudentRecords(schoolId, studentId, yearScope?.startDate || null, yearScope?.endDate || null);
     if (dynamicStat && dynamicStat.totalDays > 0) {
       cumulativeStat = {
         academicYear,

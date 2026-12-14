@@ -8,6 +8,7 @@ import {
   TenantAccessError,
   ValidationError
 } from '../../utils/app-error.js';
+import { resolveYearForNewPayroll, assertPayrollYearWritable } from './hr-payroll-year.js';
 
 /**
  * HR & Payroll Business Logic Service Layer
@@ -43,7 +44,7 @@ export function calculateDeductions(salary) {
  * @param {Object} query - Query options
  * @returns {Promise<{ records: Array, total: number }>}
  */
-export async function listPayrolls(schoolId, query = {}) {
+export async function listPayrolls(schoolId, query = {}, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list payroll records');
   }
@@ -58,7 +59,8 @@ export async function listPayrolls(schoolId, query = {}) {
     month: query.month?.trim(),
     status: query.status,
     staffId: query.staffId,
-    search: query.search?.trim()
+    search: query.search?.trim(),
+    yearScope
   };
 
   const [records, total] = await Promise.all([
@@ -226,6 +228,8 @@ export async function generatePayroll(schoolId, body, actor = {}) {
         schoolId,
         teacherId: staff.id,
         month,
+        payPeriod,
+        academicYearId: payYear?.id ?? null,
         baseSalary,
         pfCalculated,
         esiCalculated,
@@ -242,6 +246,11 @@ export async function generatePayroll(schoolId, body, actor = {}) {
     return results;
   });
 
+  const { payPeriod, year: payYear } = await resolveYearForNewPayroll(
+    schoolId,
+    { period: body.period, month },
+    tx
+  );
   // Non-blocking Audit log
   createAuditLog({
     schoolId,
@@ -292,6 +301,12 @@ export async function updatePayroll(schoolId, id, body, actor = {}) {
     const locked = await hrPayrollRepository.findPayrollByIdForUpdate(schoolId, id, tx);
     if (!locked) {
       throw new NotFoundError('Payroll record not found');
+    }
+
+    // Settling a salary (status/paidAt only) is allowed in a closed year. Any other change is not.
+    const isStatusOnly = Object.keys(body).every((k) => ['status', 'paidAt'].includes(k));
+    if (!isStatusOnly) {
+      await assertPayrollYearWritable(schoolId, locked.academic_year_id, tx);
     }
 
     const updateData = {};
@@ -405,7 +420,7 @@ export async function deletePayroll(schoolId, id, actor = {}) {
         `Cannot delete payroll record in '${locked.status}' status. Only draft records in 'Pending' status can be deleted.`
       );
     }
-
+    await assertPayrollYearWritable(schoolId, locked.academic_year_id, tx);
     await hrPayrollRepository.deletePayroll(schoolId, id, tx);
   });
 

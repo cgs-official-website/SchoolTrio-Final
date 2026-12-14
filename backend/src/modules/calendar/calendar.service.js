@@ -7,6 +7,7 @@ import {
   ForbiddenError
 } from '../../utils/app-error.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import { assertDateWritable } from '../academic-years/academic-year.service.js';
 
 /**
  * Checks whether the actor is an administrator for the tenant.
@@ -55,7 +56,7 @@ export function formatCalendarEventDto(record) {
  * @param {Object} [query={}] - Query parameters
  * @returns {Promise<{ data: Array<Object>, total: number }>}
  */
-export async function listCalendarEvents(schoolId, actor, query = {}) {
+export async function listCalendarEvents(schoolId, actor, query = {}, yearScope = null) {
   if (!schoolId) {
     throw new ValidationError('Tenant context required: schoolId is missing');
   }
@@ -83,6 +84,7 @@ export async function listCalendarEvents(schoolId, actor, query = {}) {
     endDate,
     type,
     audience: effectiveAudience,
+    yearScope,
     skip,
     take: limit
   });
@@ -137,7 +139,7 @@ export async function createCalendarEvent(schoolId, actor, data) {
 
   const startDate = data.date;
   const endDate = data.endDate || startDate;
-
+  await assertDateWritable(schoolId, startDate);
   if (endDate < startDate) {
     throw new ValidationError('endDate must be greater than or equal to date');
   }
@@ -194,6 +196,9 @@ export async function updateCalendarEvent(schoolId, actor, id, data) {
   if (!existing) {
     throw new NotFoundError('AcademicCalendarEvent');
   }
+
+  await assertDateWritable(schoolId, existing.date);
+  if (data.date !== undefined) await assertDateWritable(schoolId, data.date);
 
   const targetDate = data.date !== undefined ? data.date : existing.date;
   let targetEndDate = data.endDate !== undefined ? data.endDate : existing.endDate;
@@ -259,6 +264,8 @@ export async function deleteCalendarEvent(schoolId, actor, id) {
   if (!existing) {
     throw new NotFoundError('AcademicCalendarEvent');
   }
+
+  await assertDateWritable(schoolId, existing.date);
 
   await calendarRepository.deleteCalendarEvent(schoolId, id);
 

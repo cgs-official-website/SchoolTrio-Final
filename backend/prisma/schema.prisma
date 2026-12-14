@@ -672,13 +672,17 @@ model HRPayrollRecord {
   status        String    @default("Pending") @db.VarChar(30)
   paidAt        DateTime? @map("paid_at")
   customData    Json?     @map("custom_data")
+  payPeriod       String?       @map("pay_period") @db.VarChar(7)
+  academicYearId  String?       @map("academic_year_id") @db.Uuid
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
 
   staffProfile StaffProfile @relation(fields: [schoolId, teacherId], references: [schoolId, id], onDelete: Cascade)
+  academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
 
   @@unique([schoolId, id])
   @@unique([schoolId, teacherId, month])
+  @@index([schoolId, academicYearId])
   @@map("hr_payroll_records")
 }
 
@@ -1811,6 +1815,7 @@ model AcademicYear {
 
   school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   examinations Examination[]
+  hrPayrollRecords HRPayrollRecord[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, label])

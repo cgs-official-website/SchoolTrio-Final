@@ -313,3 +313,9 @@ export async function reportCardYearWhere(schoolId, yearScope) {
     ]
   };
 }
+
+export async function assertDateWritable(schoolId, dateStr, tx = prisma) {
+  if (!schoolId || !dateStr) return;
+  const year = await findYearForDate(schoolId, dateStr, tx);
+  if (year) await assertYearWritable(schoolId, year.label, tx);
+}
