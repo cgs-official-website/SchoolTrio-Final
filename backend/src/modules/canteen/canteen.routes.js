@@ -3,6 +3,7 @@ import * as canteenController from './canteen.controller.js';
 import * as canteenSchemas from './canteen.schemas.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { requireRole } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
@@ -34,6 +35,7 @@ canteenRouter.get(
   '/requests',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requireRole(
     SYSTEM_ROLES.SCHOOL_ADMIN,
     SYSTEM_ROLES.PRINCIPAL,

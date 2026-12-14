@@ -31,7 +31,8 @@ export async function listCanteenRequests(req, res, next) {
     const schoolId = req.tenant?.schoolId;
     const actor = req.auth || req.user;
 
-    const requests = await canteenService.listCanteenRequests(schoolId, req.query, actor);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const requests = await canteenService.listCanteenRequests(schoolId, req.query, actor, yearScope);
 
     res.status(200).json({
       status: 'success',

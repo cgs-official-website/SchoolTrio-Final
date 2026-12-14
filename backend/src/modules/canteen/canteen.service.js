@@ -94,12 +94,18 @@ export async function getPendingCanteenCount(schoolId, _actor) {
  * @param {Object} [actor={}] - Authenticated user context
  * @returns {Promise<Array<Object>>}
  */
-export async function listCanteenRequests(schoolId, query = {}, actor = {}) {
+export async function listCanteenRequests(schoolId, query = {}, actor = {}, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list canteen requests');
   }
 
   const filterOptions = { ...query };
+  
+  if (yearScope) {
+    const dayStart = new Date(`${yearScope.startDate}T00:00:00+05:30`);
+    filterOptions.createdFrom = dayStart;
+    filterOptions.createdTo = new Date(new Date(`${yearScope.endDate}T00:00:00+05:30`).getTime() + 24 * 60 * 60 * 1000);
+  }
 
   // 1. Parent Scope Enforcement: restrict strictly to linked children
   if (isParent(actor)) {
