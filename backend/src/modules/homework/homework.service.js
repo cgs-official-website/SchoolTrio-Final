@@ -1026,5 +1026,30 @@ export async function getUnreadHomeworkCount(schoolId, since = null, actor = nul
 }
 
 export async function getMyHomeworkScope(schoolId, actor = null) {
-  return getMyAssessmentScope(schoolId, actor);
+  const data = await getMyAssessmentScope(schoolId, actor);
+  if (!isTeacherActor(actor)) return data;
+
+  const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
+  if (!scope) return { ...data, units: [] };
+
+  const subjects = await prisma.subject.findMany({
+    where: { schoolId },
+    select: { id: true }
+  });
+
+  const units = (data.units || []).map((unit) => {
+    const teachingSubjectIds = subjects
+      .filter((s) =>
+        getAssessmentAccess(scope, {
+          classId: unit.classId,
+          sectionId: unit.sectionId || null,
+          subjectId: s.id
+        }).canEdit
+      )
+      .map((s) => s.id);
+
+    return { ...unit, teachingSubjectIds, canEnterMarks: teachingSubjectIds.length > 0 };
+  });
+
+  return { ...data, units };
 }
