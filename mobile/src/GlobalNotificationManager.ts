@@ -6,7 +6,7 @@ import { apiFetch, BASE_URL, toArr } from './api';
 const { ZunaNotificationModule } = NativeModules;
 
 const TOKEN_KEY = '@zuna_auth_token';
-const POLL_INTERVAL_MS = 6000; // 6 seconds snappy live foreground sync
+const POLL_INTERVAL_MS = 5000; // 5 seconds snappy live foreground sync
 const RECENT_BASELINE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const UNREAD_NOTIF_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
 
@@ -340,7 +340,10 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
       try {
         const uid = cfg.userId;
         const role = cfg.role;
-        const seeded: boolean = await ZunaNotificationModule.isBaselineSeeded(uid).catch(() => false);
+        const seedIdentity = role === 'Student' ? (cfg.studentId ? `${uid}__st_${cfg.studentId}` : '') : uid;
+        const seeded: boolean = seedIdentity
+          ? await ZunaNotificationModule.isBaselineSeeded(seedIdentity).catch(() => false)
+          : false;
         const seedKeys: string[] = [];
         let firedThisCycle = 0;
         const maxInitialBurst = 5;
@@ -393,202 +396,219 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
           }
         };
 
-        // 1. Canonical Backend Notifications (/api/v1/notifications?unread=true)
-        try {
-          const res: any = await apiFetch('/api/v1/notifications?unread=true&limit=25');
-          const items = toArr(res);
-          for (const n of items) {
-            if (!n?.id) continue;
-            const meta = inferBackendNotificationMeta(n.type, n.message, role);
-            const classTag = n.className && !String(n.message || '').includes(n.className) ? ` (${n.className})` : '';
-            await notifyOrSeed(
-              `notif_${n.id}`,
-              n.createdAt,
-              {
-                title: meta.title,
-                body: `${n.message || 'New school notification'}${classTag}`,
-                senderLabel: meta.senderLabel,
-                route: meta.route,
-                module: meta.route,
-                refId: String(n.id),
-              },
-              { windowMs: UNREAD_NOTIF_WINDOW_MS },
-            );
-          }
-        } catch { }
+        const tasks: Array<Promise<void>> = [];
 
-        // 2. Notices (/api/v1/notices) — excludes own notices, clarifies Admin vs Teacher sender
-        if (prefs.notices !== false && prefs.inApp !== false) {
+        // 1. Canonical Backend Notifications (/api/v1/notifications?unread=true)
+        tasks.push((async () => {
           try {
-            const res: any = await apiFetch('/api/v1/notices?limit=25');
+            const res: any = await apiFetch('/api/v1/notifications?unread=true&limit=25');
             const items = toArr(res);
             for (const n of items) {
               if (!n?.id) continue;
-              if (n.authorId && String(n.authorId) === String(uid)) continue;
-              const audience = String(n.audience || 'all').toLowerCase();
-              const isClassNotice = n.type === 'class';
-              if (role === 'Teacher' && (audience === 'parents' || audience === 'specific_parents')) continue;
-              if (role === 'Student') {
-                if (audience === 'teachers') continue;
-                if (audience === 'specific_parents') {
-                  const targets = Array.isArray(n.targetStudentIds)
-                    ? n.targetStudentIds
-                    : Array.isArray(n.attachments?.targetStudentIds)
-                      ? n.attachments.targetStudentIds
-                      : [];
-                  const allowedIds = new Set(
-                    [cfg.studentId, ...(Array.isArray(cfg.studentIds) ? cfg.studentIds : [])]
-                      .filter(Boolean)
-                      .map(String),
-                  );
-                  if (targets.length === 0 || allowedIds.size === 0 || !targets.some((tid: any) => allowedIds.has(String(tid)))) {
-                    continue;
-                  }
-                }
-                if (isClassNotice) {
-                  if (cfg.studentClassId && n.classId && String(n.classId) !== String(cfg.studentClassId)) continue;
-                  if (cfg.studentSectionId && n.sectionId && String(n.sectionId) !== String(cfg.studentSectionId)) continue;
-                }
-              }
-
-              const senderRole = isClassNotice ? 'Teacher' : 'Admin';
-              const authorName = String(n.authorName || '').trim();
-              const showAuthor =
-                authorName &&
-                authorName.toLowerCase() !== 'administrator' &&
-                authorName.toLowerCase() !== 'admin user' &&
-                authorName.toLowerCase() !== senderRole.toLowerCase();
-              const fromLabel = showAuthor ? `From ${senderRole} (${authorName})` : `From ${senderRole}`;
-              const urgentTag = n.priority === 'high' ? '[URGENT] ' : '';
-
-              const noticeStamp = n.updatedAt || n.createdAt || '';
-              const isEditedNotice = !!(n.updatedAt && n.createdAt && String(n.updatedAt) !== String(n.createdAt));
-              await notifyOrSeed(`notice_${n.id}_${noticeStamp}`, noticeStamp, {
-                title: `${fromLabel} • ${urgentTag}${isEditedNotice ? '(Updated) ' : ''}${n.title || 'School Notice'}`,
-                body: String(n.message || n.content || 'Tap to read full notice'),
-                senderLabel: isClassNotice ? `Class Notice${n.className ? ` • ${n.className}` : ''}` : 'School Notice',
-                route: 'Noticeboard',
-                module: 'Noticeboard',
-                noticeId: String(n.id),
-              });
+              const rawType = String(n.type || '').toLowerCase();
+              if (role === 'Student' && cfg.studentId && rawType.includes('resource')) continue;
+              const meta = inferBackendNotificationMeta(n.type, n.message, role);
+              const classTag = n.className && !String(n.message || '').includes(n.className) ? ` (${n.className})` : '';
+              await notifyOrSeed(
+                `notif_${n.id}`,
+                n.createdAt,
+                {
+                  title: meta.title,
+                  body: `${n.message || 'New school notification'}${classTag}`,
+                  senderLabel: meta.senderLabel,
+                  route: meta.route,
+                  module: meta.route,
+                  refId: String(n.id),
+                },
+                { windowMs: UNREAD_NOTIF_WINDOW_MS },
+              );
             }
           } catch { }
+        })());
+
+        // 2. Notices (/api/v1/notices) — stable notice_<id> key so read/view updates never duplicate
+        if (prefs.notices !== false && prefs.inApp !== false) {
+          tasks.push((async () => {
+            try {
+              const res: any = await apiFetch('/api/v1/notices?limit=25');
+              const items = toArr(res);
+              for (const n of items) {
+                if (!n?.id) continue;
+                if (n.authorId && String(n.authorId) === String(uid)) continue;
+                const audience = String(n.audience || 'all').toLowerCase();
+                const isClassNotice = n.type === 'class';
+                if (role === 'Teacher' && (audience === 'parents' || audience === 'specific_parents')) continue;
+                if (role === 'Student') {
+                  if (audience === 'teachers') continue;
+                  if (audience === 'specific_parents') {
+                    const targets = Array.isArray(n.targetStudentIds)
+                      ? n.targetStudentIds
+                      : Array.isArray(n.attachments?.targetStudentIds)
+                        ? n.attachments.targetStudentIds
+                        : [];
+                    const allowedIds = new Set(
+                      [cfg.studentId, ...(Array.isArray(cfg.studentIds) ? cfg.studentIds : [])]
+                        .filter(Boolean)
+                        .map(String),
+                    );
+                    if (targets.length === 0 || allowedIds.size === 0 || !targets.some((tid: any) => allowedIds.has(String(tid)))) {
+                      continue;
+                    }
+                  }
+                  if (isClassNotice) {
+                    if (cfg.studentClassId && n.classId && String(n.classId) !== String(cfg.studentClassId)) continue;
+                    if (cfg.studentSectionId && n.sectionId && String(n.sectionId) !== String(cfg.studentSectionId)) continue;
+                  }
+                }
+
+                const senderRole = isClassNotice ? 'Teacher' : 'Admin';
+                const authorName = String(n.authorName || '').trim();
+                const showAuthor =
+                  authorName &&
+                  authorName.toLowerCase() !== 'administrator' &&
+                  authorName.toLowerCase() !== 'admin user' &&
+                  authorName.toLowerCase() !== senderRole.toLowerCase();
+                const fromLabel = showAuthor ? `From ${senderRole} (${authorName})` : `From ${senderRole}`;
+                const urgentTag = n.priority === 'high' ? '[URGENT] ' : '';
+
+                await notifyOrSeed(`notice_${n.id}`, n.createdAt || n.updatedAt || '', {
+                  title: `${fromLabel} • ${urgentTag}${n.title || 'School Notice'}`,
+                  body: String(n.message || n.content || 'Tap to read full notice'),
+                  senderLabel: isClassNotice ? `Class Notice${n.className ? ` • ${n.className}` : ''}` : 'School Notice',
+                  route: 'Noticeboard',
+                  module: 'Noticeboard',
+                  noticeId: String(n.id),
+                });
+              }
+            } catch { }
+          })());
         }
 
         // 3. Direct Messages (/api/v1/chats/rooms)
         if (prefs.messages !== false) {
-          try {
-            const res: any = await apiFetch('/api/v1/chats/rooms?limit=40');
-            const rooms = toArr(res);
-            for (const room of rooms) {
-              if (!room?.id) continue;
-              const unread =
-                role === 'Teacher'
-                  ? Math.max(Number(room.unreadCountTeacher) || 0, Number(room.unreadCount_teacher) || 0)
-                  : role === 'Student'
-                    ? Math.max(Number(room.unreadCountParent) || 0, Number(room.unreadCount_parent) || 0)
-                    : Math.max(Number(room.unreadCountAdmin) || 0, Number(room.unreadCount_admin) || 0, Number(room.unreadCount) || 0);
-              if (unread <= 0) continue;
-
-              // Do not fire banner while user has that exact chat open on screen
-              if (cfg.activeChatRoomId && String(cfg.activeChatRoomId) === String(room.id)) continue;
-
-              const stamp = room.lastMessageTime || room.updatedAt || '';
-              const key = `dm_${role}_${room.id}_${stamp}_${unread}`;
-              const senderTitle =
-                role === 'Teacher'
-                  ? `From Parent • ${room.parentName || 'Parent'}${room.studentName ? ` (${room.studentName})` : ''}`
-                  : role === 'Student'
-                    ? `From Teacher • ${room.teacherName || 'Teacher'}`
-                    : `New Message • ${room.senderName || room.parentName || room.teacherName || 'School User'}`;
-
-              await notifyOrSeed(
-                key,
-                stamp,
-                {
-                  title: senderTitle,
-                  body: formatChatMessagePreview(room.lastMessage, unread),
-                  senderLabel: role === 'Teacher' ? 'Parent Message' : role === 'Student' ? 'Teacher Message' : 'Direct Message',
-                  route: 'Messages',
-                  module: 'Messages',
-                  roomId: String(room.id),
-                },
-                { alwaysNotifyIfUnseen: true },
-              );
-            }
-          } catch { }
-        }
-
-        // 4. Broadcast Channels (/api/v1/chats/channels)
-        if (prefs.messages !== false && (role === 'Teacher' || role === 'Student')) {
-          try {
-            const chRes: any = await apiFetch('/api/v1/chats/channels?limit=15');
-            const channels = toArr(chRes).slice(0, 6);
-            for (const ch of channels) {
-              if (!ch?.id) continue;
-              if (cfg.activeChannelId && String(cfg.activeChannelId) === String(ch.id)) continue;
-              const postsRes: any = await apiFetch(`/api/v1/chats/channels/${ch.id}/posts?limit=5`).catch(() => null);
-              const posts = toArr(postsRes);
-              const latest = posts[posts.length - 1] || posts[0];
-              if (!latest?.id) continue;
-              if (latest.senderId && String(latest.senderId) === String(uid)) continue;
-              if (latest.authorId && String(latest.authorId) === String(uid)) continue;
-
-              const senderRole = capitalizeRole(latest.senderRole || latest.authorRole) || 'Teacher / Admin';
-              const senderName = String(latest.senderName || latest.authorName || '').trim();
-              const who = senderName ? `From ${senderRole} (${senderName})` : `From ${senderRole}`;
-
-              await notifyOrSeed(`chpost_${latest.id}`, latest.createdAt, {
-                title: `${who} • #${ch.name || 'Channel'}`,
-                body: formatChatMessagePreview(latest.text || latest.message || latest.content, 1),
-                senderLabel: 'Broadcast Channel',
-                route: 'Messages',
-                module: 'Messages',
-                refId: String(ch.id),
-              });
-            }
-          } catch { }
-        }
-
-        // 5. Role-specific alerts (Homework, Report Cards, Resources, Assessments, Fees, Payslips, Leaves, PTM, Tickets)
-        if (role === 'Student') {
-          if (prefs.homework !== false) {
+          tasks.push((async () => {
             try {
-              const hwEndpoint = cfg.studentId
-                ? `/api/v1/students/${encodeURIComponent(cfg.studentId)}/homework?limit=15`
-                : '/api/v1/homework?limit=15';
-              let hwRes: any = await apiFetch(hwEndpoint).catch(() => null);
-              if (!hwRes && cfg.studentId) {
-                hwRes = await apiFetch('/api/v1/homework?limit=15').catch(() => null);
-              }
-              const hws = toArr(hwRes);
-              for (const hw of hws) {
-                if (!hw?.id) continue;
-                const tName = hw.teacherName ? ` (${hw.teacherName})` : '';
-                const subj = hw.subject ? `${hw.subject}: ` : '';
-                await notifyOrSeed(`hw_${hw.id}`, hw.createdAt, {
-                  title: `From Teacher${tName} • Homework`,
-                  body: `${subj}${hw.title || hw.description || 'New assignment posted'}`,
-                  senderLabel: 'Homework Alert',
-                  route: 'Homework',
-                  module: 'Homework',
-                  refId: String(hw.id),
-                });
+              const res: any = await apiFetch('/api/v1/chats/rooms?limit=40');
+              const rooms = toArr(res);
+              for (const room of rooms) {
+                if (!room?.id) continue;
+                const unread =
+                  role === 'Teacher'
+                    ? Math.max(Number(room.unreadCountTeacher) || 0, Number(room.unreadCount_teacher) || 0)
+                    : role === 'Student'
+                      ? Math.max(Number(room.unreadCountParent) || 0, Number(room.unreadCount_parent) || 0)
+                      : Math.max(Number(room.unreadCountAdmin) || 0, Number(room.unreadCount_admin) || 0, Number(room.unreadCount) || 0);
+                if (unread <= 0) continue;
+
+                // Do not fire banner while user has that exact chat open on screen
+                if (cfg.activeChatRoomId && String(cfg.activeChatRoomId) === String(room.id)) continue;
+
+                const lastTime = String(room.lastMessageTime || '').trim();
+                const lastText = String(room.lastMessage || '').trim();
+                const msgSig = String(room.lastMessageId || `${lastTime}_${lastText.slice(0, 48)}`);
+                const key = `dm_${role}_${room.id}_${msgSig}`;
+                const senderTitle =
+                  role === 'Teacher'
+                    ? `From Parent • ${room.parentName || 'Parent'}${room.studentName ? ` (${room.studentName})` : ''}`
+                    : role === 'Student'
+                      ? `From Teacher • ${room.teacherName || 'Teacher'}`
+                      : `New Message • ${room.senderName || room.parentName || room.teacherName || 'School User'}`;
+
+                await notifyOrSeed(
+                  key,
+                  lastTime || room.updatedAt || '',
+                  {
+                    title: senderTitle,
+                    body: formatChatMessagePreview(lastText, unread),
+                    senderLabel: role === 'Teacher' ? 'Parent Message' : role === 'Student' ? 'Teacher Message' : 'Direct Message',
+                    route: 'Messages',
+                    module: 'Messages',
+                    roomId: String(room.id),
+                  },
+                  { alwaysNotifyIfUnseen: true },
+                );
               }
             } catch { }
+          })());
+        }
+
+        // 4. Broadcast Channels (/api/v1/chats/channels) — parallel top-4 channel post check
+        if (prefs.messages !== false && (role === 'Teacher' || role === 'Student')) {
+          tasks.push((async () => {
+            try {
+              const chRes: any = await apiFetch('/api/v1/chats/channels?limit=15');
+              const channels = toArr(chRes).slice(0, 4);
+              await Promise.allSettled(
+                channels.map(async (ch: any) => {
+                  if (!ch?.id) return;
+                  if (cfg.activeChannelId && String(cfg.activeChannelId) === String(ch.id)) return;
+                  const postsRes: any = await apiFetch(`/api/v1/chats/channels/${ch.id}/posts?limit=3`).catch(() => null);
+                  const posts = toArr(postsRes);
+                  const latest = posts[posts.length - 1] || posts[0];
+                  if (!latest?.id) return;
+                  if (latest.senderId && String(latest.senderId) === String(uid)) return;
+                  if (latest.authorId && String(latest.authorId) === String(uid)) return;
+
+                  const senderRole = capitalizeRole(latest.senderRole || latest.authorRole) || 'Teacher / Admin';
+                  const senderName = String(latest.senderName || latest.authorName || '').trim();
+                  const who = senderName ? `From ${senderRole} (${senderName})` : `From ${senderRole}`;
+
+                  await notifyOrSeed(`chpost_${latest.id}`, latest.createdAt, {
+                    title: `${who} • #${ch.name || 'Channel'}`,
+                    body: formatChatMessagePreview(latest.text || latest.message || latest.content, 1),
+                    senderLabel: 'Broadcast Channel',
+                    route: 'Messages',
+                    module: 'Messages',
+                    refId: String(ch.id),
+                  });
+                }),
+              );
+            } catch { }
+          })());
+        }
+
+        // 5. Role-specific alerts (all fetched in parallel for <1s cycle latency)
+        if (role === 'Student' && cfg.studentId) {
+          const sid = cfg.studentId;
+          if (prefs.homework !== false) {
+            tasks.push((async () => {
+              try {
+                let hwRes: any = await apiFetch(
+                  `/api/v1/students/${encodeURIComponent(sid)}/homework?limit=25&sort=createdAt&order=desc`,
+                ).catch(() => null);
+                if (!hwRes) {
+                  hwRes = await apiFetch('/api/v1/homework?limit=25').catch(() => null);
+                }
+                const hws = toArr(hwRes);
+                for (const hw of hws) {
+                  if (!hw?.id) continue;
+                  const tName = hw.teacherName ? ` (${hw.teacherName})` : '';
+                  const subjName = hw.subjectName || hw.subject || '';
+                  const subj = subjName ? `${subjName}: ` : '';
+                  await notifyOrSeed(`hw_${hw.id}`, hw.createdAt || hw.assignedDate || '', {
+                    title: `From Teacher${tName} • Homework`,
+                    body: `${subj}${hw.title || hw.description || 'New assignment posted'}`,
+                    senderLabel: 'Homework Alert',
+                    route: 'Homework',
+                    module: 'Homework',
+                    refId: String(hw.id),
+                  });
+                }
+              } catch { }
+            })());
           }
 
-          if (cfg.studentId) {
-            // Report Cards Published
+          // Report Cards Published
+          tasks.push((async () => {
             try {
-              const rcRes: any = await apiFetch(`/api/v1/report-cards/student/${encodeURIComponent(cfg.studentId)}?limit=15`);
+              const rcRes: any = await apiFetch(`/api/v1/report-cards/student/${encodeURIComponent(sid)}?limit=15`);
               const rcs = toArr(rcRes);
               for (const rc of rcs) {
                 if (!rc?.id) continue;
                 const stamp = rc.publishedAt || rc.updatedAt || rc.createdAt || '';
                 const examName = rc.title || rc.examName || rc.examination?.name || 'Exam';
                 const grade = rc.grades?.overallGrade || rc.overallGrade || '';
-                await notifyOrSeed(`rc_${rc.id}_${stamp}`, stamp, {
+                await notifyOrSeed(`rc_${rc.id}`, stamp, {
                   title: 'From Admin • Report Card Published',
                   body: `${examName} report card is ready to view & download${grade ? ` — Grade ${grade}` : ''}.`,
                   senderLabel: 'Report Card',
@@ -598,10 +618,12 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 });
               }
             } catch { }
+          })());
 
-            // Academic Resources Shared by Teacher
+          // Academic Resources Shared by Teacher
+          tasks.push((async () => {
             try {
-              const resRes: any = await apiFetch(`/api/v1/academic-resources/student/${encodeURIComponent(cfg.studentId)}?page=1&limit=15`);
+              const resRes: any = await apiFetch(`/api/v1/academic-resources/student/${encodeURIComponent(sid)}?page=1&limit=15`);
               const resources = toArr(resRes);
               for (const r of resources) {
                 if (!r?.id) continue;
@@ -617,10 +639,12 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 });
               }
             } catch { }
+          })());
 
-            // Fee Invoices & Payments
+          // Fee Invoices & Payments
+          tasks.push((async () => {
             try {
-              const invRes: any = await apiFetch(`/api/v1/students/${encodeURIComponent(cfg.studentId)}/invoices?limit=15`);
+              const invRes: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/invoices?limit=15`);
               const invs = toArr(invRes);
               for (const inv of invs) {
                 if (!inv?.id) continue;
@@ -638,15 +662,17 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 });
               }
             } catch { }
+          })());
 
-            // Performance Trend Status Updates
+          // Performance Trend Status Updates
+          tasks.push((async () => {
             try {
               const chRes: any = await apiFetch('/api/v1/parents/me/children');
               const kids = toArr(chRes);
-              const matchKid = kids.find((k: any) => String(k.id || k.studentId || '') === String(cfg.studentId));
+              const matchKid = kids.find((k: any) => String(k.id || k.studentId || '') === String(sid));
               const perfStatus = String(matchKid?.performanceStatus || matchKid?.customData?.performanceStatus || '').trim();
               if (perfStatus) {
-                const key = `st_perf_${cfg.studentId}_${perfStatus.toLowerCase()}`;
+                const key = `st_perf_${sid}_${perfStatus.toLowerCase()}`;
                 const seenPerf = await ZunaNotificationModule.hasSeenKey(uid, key).catch(() => false);
                 if (!seenPerf) {
                   if (!seeded) {
@@ -663,7 +689,7 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                         senderLabel: 'Performance',
                         route: 'Performance',
                         module: 'Performance',
-                        refId: String(cfg.studentId),
+                        refId: String(sid),
                       },
                       { alwaysNotifyIfUnseen: true },
                     );
@@ -671,53 +697,57 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 }
               }
             } catch { }
-          }
+          })());
 
           // Assessments / Grades Updated
-          try {
-            const clsQ = cfg.studentClassId ? `&classId=${encodeURIComponent(cfg.studentClassId)}` : '';
-            const assRes: any = await apiFetch(`/api/v1/assessments?limit=15${clsQ}`);
-            const assesses = toArr(assRes);
-            for (const a of assesses) {
-              if (!a?.id) continue;
-              const status = String(a.status || '');
-              const aName = a.name || a.title || 'Assessment';
-              const subj = a.subject || a.subjectName || '';
-              await notifyOrSeed(`assess_${a.id}_${status}`, a.updatedAt || a.createdAt, {
-                title: 'From Teacher • Exam / Grade Update',
-                body: `${subj ? `${subj}: ` : ''}${aName}${status ? ` (${status})` : ''}`,
-                senderLabel: 'Performance',
-                route: 'Performance',
-                module: 'Performance',
-                refId: String(a.id),
-              });
-            }
-          } catch { }
-
-          if (cfg.studentId && prefs.leaves !== false) {
+          tasks.push((async () => {
             try {
-              const lvRes: any = await apiFetch(`/api/v1/students/${cfg.studentId}/leaves`);
-              const leaves = toArr(lvRes);
-              for (const lv of leaves) {
-                if (!lv?.id) continue;
-                const status = String(lv.status || '').toLowerCase();
-                if (status === 'pending' || !status) continue;
-                const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
-                await notifyOrSeed(`st_leave_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
-                  title: `From Teacher / Admin • Leave ${prettyStatus}`,
-                  body: `Leave request (${lv.leaveType || 'Leave'}) has been ${status}.`,
-                  senderLabel: 'Leave Status',
-                  route: 'Leave Requests',
-                  module: 'Leave Requests',
-                  refId: String(lv.id),
+              const clsQ = cfg.studentClassId ? `&classId=${encodeURIComponent(cfg.studentClassId)}` : '';
+              const assRes: any = await apiFetch(`/api/v1/assessments?limit=15${clsQ}`);
+              const assesses = toArr(assRes);
+              for (const a of assesses) {
+                if (!a?.id) continue;
+                const status = String(a.status || 'open').toLowerCase();
+                const aName = a.name || a.title || 'Assessment';
+                const subj = a.subject || a.subjectName || '';
+                await notifyOrSeed(`assess_${a.id}_${status}`, a.updatedAt || a.createdAt, {
+                  title: 'From Teacher • Exam / Grade Update',
+                  body: `${subj ? `${subj}: ` : ''}${aName}${a.status ? ` (${a.status})` : ''}`,
+                  senderLabel: 'Performance',
+                  route: 'Performance',
+                  module: 'Performance',
+                  refId: String(a.id),
                 });
               }
             } catch { }
+          })());
+
+          if (prefs.leaves !== false) {
+            tasks.push((async () => {
+              try {
+                const lvRes: any = await apiFetch(`/api/v1/students/${encodeURIComponent(sid)}/leaves`);
+                const leaves = toArr(lvRes);
+                for (const lv of leaves) {
+                  if (!lv?.id) continue;
+                  const status = String(lv.status || '').toLowerCase();
+                  if (status === 'pending' || !status) continue;
+                  const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
+                  await notifyOrSeed(`st_leave_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
+                    title: `From Teacher / Admin • Leave ${prettyStatus}`,
+                    body: `Leave request (${lv.leaveType || 'Leave'}) has been ${status}.`,
+                    senderLabel: 'Leave Status',
+                    route: 'Leave Requests',
+                    module: 'Leave Requests',
+                    refId: String(lv.id),
+                  });
+                }
+              } catch { }
+            })());
           }
 
-          if (cfg.studentId) {
+          tasks.push((async () => {
             try {
-              const ptmRes: any = await apiFetch(`/api/v1/ptm/student/${cfg.studentId}`);
+              const ptmRes: any = await apiFetch(`/api/v1/ptm/student/${encodeURIComponent(sid)}`);
               const ptms = toArr(ptmRes);
               for (const ptm of ptms) {
                 if (!ptm?.id) continue;
@@ -731,137 +761,151 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                 });
               }
             } catch { }
-          }
+          })());
         } else if (role === 'Teacher') {
           if (prefs.leaves !== false) {
-            try {
-              const clRes: any = await apiFetch('/api/v1/staff/me/class-leaves?limit=20');
-              const leaves = toArr(clRes);
-              for (const lv of leaves) {
-                if (!lv?.id) continue;
-                const status = String(lv.status || 'pending').toLowerCase();
-                if (status !== 'pending') continue;
-                const sName = lv.studentName || 'Student';
-                await notifyOrSeed(`t_st_leave_${lv.id}_${status}`, lv.createdAt, {
-                  title: `From Parent • ${sName}`,
-                  body: `${lv.leaveType || 'Leave'} Request: ${lv.reason || 'Awaiting your approval'}`,
-                  senderLabel: 'Student Leave',
-                  route: 'Leaves',
-                  module: 'Leaves',
-                  refId: String(lv.id),
-                });
-              }
-            } catch { }
+            tasks.push((async () => {
+              try {
+                const clRes: any = await apiFetch('/api/v1/staff/me/class-leaves?limit=20');
+                const leaves = toArr(clRes);
+                for (const lv of leaves) {
+                  if (!lv?.id) continue;
+                  const status = String(lv.status || 'pending').toLowerCase();
+                  if (status !== 'pending') continue;
+                  const sName = lv.studentName || 'Student';
+                  await notifyOrSeed(`t_st_leave_${lv.id}_${status}`, lv.createdAt, {
+                    title: `From Parent • ${sName}`,
+                    body: `${lv.leaveType || 'Leave'} Request: ${lv.reason || 'Awaiting your approval'}`,
+                    senderLabel: 'Student Leave',
+                    route: 'Leaves',
+                    module: 'Leaves',
+                    refId: String(lv.id),
+                  });
+                }
+              } catch { }
+            })());
 
-            try {
-              const myLvRes: any = await apiFetch('/api/v1/leaves/my-leaves');
-              const myLeaves = toArr(myLvRes);
-              for (const lv of myLeaves) {
-                if (!lv?.id) continue;
-                const status = String(lv.status || '').toLowerCase();
-                if (status === 'pending' || !status) continue;
-                const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
-                await notifyOrSeed(`t_mylv_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
-                  title: `From Admin • Leave ${prettyStatus}`,
-                  body: `Your ${lv.leaveType || 'Leave'} application was ${status}.`,
-                  senderLabel: 'Leave Decision',
-                  route: 'Leaves',
-                  module: 'Leaves',
-                  refId: String(lv.id),
-                });
-              }
-            } catch { }
+            tasks.push((async () => {
+              try {
+                const myLvRes: any = await apiFetch('/api/v1/leaves/my-leaves');
+                const myLeaves = toArr(myLvRes);
+                for (const lv of myLeaves) {
+                  if (!lv?.id) continue;
+                  const status = String(lv.status || '').toLowerCase();
+                  if (status === 'pending' || !status) continue;
+                  const prettyStatus = status.charAt(0).toUpperCase() + status.slice(1);
+                  await notifyOrSeed(`t_mylv_${lv.id}_${status}`, lv.updatedAt || lv.createdAt, {
+                    title: `From Admin • Leave ${prettyStatus}`,
+                    body: `Your ${lv.leaveType || 'Leave'} application was ${status}.`,
+                    senderLabel: 'Leave Decision',
+                    route: 'Leaves',
+                    module: 'Leaves',
+                    refId: String(lv.id),
+                  });
+                }
+              } catch { }
+            })());
           }
 
           if (prefs.payroll !== false) {
-            try {
-              const payRes: any = await apiFetch('/api/v1/hr-payroll/my-salary');
-              const slips = toArr(payRes);
-              for (const slip of slips) {
-                if (!slip?.id) continue;
-                const stamp = slip.updatedAt || slip.paidAt || slip.createdAt || '';
-                const netVal = slip.netPay !== undefined ? slip.netPay : slip.netSalary;
-                const netTxt = netVal ? ` (Net Rs.${Number(netVal).toLocaleString()})` : '';
-                await notifyOrSeed(`t_payslip_${slip.id}_${stamp}`, stamp, {
-                  title: 'From Admin • Payslip Released',
-                  body: `${slip.month || 'Salary'}${slip.year ? ` ${slip.year}` : ''} payslip is ready${netTxt}.`,
-                  senderLabel: 'My Salary',
-                  route: 'My Salary',
-                  module: 'My Salary',
-                  refId: String(slip.id),
-                });
-              }
-            } catch { }
+            tasks.push((async () => {
+              try {
+                const payRes: any = await apiFetch('/api/v1/hr-payroll/my-salary');
+                const slips = toArr(payRes);
+                for (const slip of slips) {
+                  if (!slip?.id) continue;
+                  const stamp = slip.paidAt || slip.updatedAt || slip.createdAt || '';
+                  const netVal = slip.netPay !== undefined ? slip.netPay : slip.netSalary;
+                  const netTxt = netVal ? ` (Net Rs.${Number(netVal).toLocaleString()})` : '';
+                  await notifyOrSeed(`t_payslip_${slip.id}`, stamp, {
+                    title: 'From Admin • Payslip Released',
+                    body: `${slip.month || 'Salary'}${slip.year ? ` ${slip.year}` : ''} payslip is ready${netTxt}.`,
+                    senderLabel: 'My Salary',
+                    route: 'My Salary',
+                    module: 'My Salary',
+                    refId: String(slip.id),
+                  });
+                }
+              } catch { }
+            })());
           }
         } else if (role === 'Admin') {
           if (prefs.leaves !== false) {
+            tasks.push((async () => {
+              try {
+                const lvRes: any = await apiFetch('/api/v1/leaves?limit=30');
+                const leaves = toArr(lvRes);
+                for (const lv of leaves) {
+                  if (!lv?.id) continue;
+                  const status = String(lv.status || 'pending').toLowerCase();
+                  if (status !== 'pending') continue;
+                  if (lv.applicantId && String(lv.applicantId) === String(uid)) continue;
+                  const applicantType = String(lv.applicantType || '').toLowerCase();
+                  const isStaff = applicantType.includes('staff') || applicantType.includes('teacher') || Boolean(lv.staffId);
+                  const fromRole = isStaff ? 'Teacher' : 'Parent';
+                  const name = lv.applicantName || lv.studentName || fromRole;
+                  await notifyOrSeed(`adm_leave_${lv.id}_${status}`, lv.createdAt, {
+                    title: `From ${fromRole} • ${name}`,
+                    body: `Pending ${lv.leaveType || 'Leave'}: ${lv.reason || 'Needs Admin review'}`,
+                    senderLabel: 'Leave Approval',
+                    route: 'Leaves',
+                    module: 'Leave Management',
+                    refId: String(lv.id),
+                  });
+                }
+              } catch { }
+            })());
+          }
+
+          tasks.push((async () => {
             try {
-              const lvRes: any = await apiFetch('/api/v1/leaves?limit=30');
-              const leaves = toArr(lvRes);
-              for (const lv of leaves) {
-                if (!lv?.id) continue;
-                const status = String(lv.status || 'pending').toLowerCase();
-                if (status !== 'pending') continue;
-                if (lv.applicantId && String(lv.applicantId) === String(uid)) continue;
-                const applicantType = String(lv.applicantType || '').toLowerCase();
-                const isStaff = applicantType.includes('staff') || applicantType.includes('teacher') || Boolean(lv.staffId);
-                const fromRole = isStaff ? 'Teacher' : 'Parent';
-                const name = lv.applicantName || lv.studentName || fromRole;
-                await notifyOrSeed(`adm_leave_${lv.id}_${status}`, lv.createdAt, {
-                  title: `From ${fromRole} • ${name}`,
-                  body: `Pending ${lv.leaveType || 'Leave'}: ${lv.reason || 'Needs Admin review'}`,
-                  senderLabel: 'Leave Approval',
-                  route: 'Leaves',
-                  module: 'Leave Management',
-                  refId: String(lv.id),
+              const cmpRes: any = await apiFetch('/api/v1/complaints?limit=15');
+              const complaints = toArr(cmpRes);
+              for (const c of complaints) {
+                if (!c?.id) continue;
+                const status = String(c.status || 'open').toLowerCase();
+                if (status === 'resolved' || status === 'closed') continue;
+                const fromRole = capitalizeRole(c.reporterRole || c.submittedByRole) || 'Parent / Teacher';
+                const byName = String(c.reporterName || c.submittedBy || '').trim();
+                await notifyOrSeed(`adm_cmp_${c.id}`, c.createdAt, {
+                  title: `From ${fromRole}${byName ? ` (${byName})` : ''} • Complaint`,
+                  body: String(c.title || c.subject || c.description || 'New feedback/complaint submitted'),
+                  senderLabel: 'Complaints Desk',
+                  route: 'Complaints',
+                  module: 'Complaints',
+                  refId: String(c.id),
                 });
               }
             } catch { }
-          }
+          })());
 
-          try {
-            const cmpRes: any = await apiFetch('/api/v1/complaints?limit=15');
-            const complaints = toArr(cmpRes);
-            for (const c of complaints) {
-              if (!c?.id) continue;
-              const status = String(c.status || 'open').toLowerCase();
-              if (status === 'resolved' || status === 'closed') continue;
-              const fromRole = capitalizeRole(c.reporterRole || c.submittedByRole) || 'Parent / Teacher';
-              const byName = String(c.reporterName || c.submittedBy || '').trim();
-              await notifyOrSeed(`adm_cmp_${c.id}`, c.createdAt, {
-                title: `From ${fromRole}${byName ? ` (${byName})` : ''} • Complaint`,
-                body: String(c.title || c.subject || c.description || 'New feedback/complaint submitted'),
-                senderLabel: 'Complaints Desk',
-                route: 'Complaints',
-                module: 'Complaints',
-                refId: String(c.id),
-              });
-            }
-          } catch { }
-
-          try {
-            const tkRes: any = await apiFetch('/api/v1/support-tickets?limit=15');
-            const tickets = toArr(tkRes);
-            for (const tk of tickets) {
-              if (!tk?.id) continue;
-              const fromRole = capitalizeRole(tk.creatorRole || tk.role) || 'School User';
-              await notifyOrSeed(`adm_tk_${tk.id}`, tk.createdAt, {
-                title: `From ${fromRole} • Support Ticket`,
-                body: String(tk.subject || tk.title || tk.description || 'New support ticket'),
-                senderLabel: 'Support Desk',
-                route: 'Support',
-                module: 'Support Tickets',
-                refId: String(tk.id),
-              });
-            }
-          } catch { }
+          tasks.push((async () => {
+            try {
+              const tkRes: any = await apiFetch('/api/v1/support-tickets?limit=15');
+              const tickets = toArr(tkRes);
+              for (const tk of tickets) {
+                if (!tk?.id) continue;
+                const fromRole = capitalizeRole(tk.creatorRole || tk.role) || 'School User';
+                await notifyOrSeed(`adm_tk_${tk.id}`, tk.createdAt, {
+                  title: `From ${fromRole} • Support Ticket`,
+                  body: String(tk.subject || tk.title || tk.description || 'New support ticket'),
+                  senderLabel: 'Support Desk',
+                  route: 'Support',
+                  module: 'Support Tickets',
+                  refId: String(tk.id),
+                });
+              }
+            } catch { }
+          })());
         }
+
+        await Promise.allSettled(tasks);
 
         if (seedKeys.length > 0) {
           await ZunaNotificationModule.markKeysSeen(uid, seedKeys).catch(() => { });
         }
-        if (!seeded) {
-          await ZunaNotificationModule.setBaselineSeeded(uid, true).catch(() => { });
+        if (!seeded && seedIdentity) {
+          await ZunaNotificationModule.setBaselineSeeded(seedIdentity, true).catch(() => { });
         }
 
         // Refresh native token after apiFetch (in case silent JWT refresh occurred)

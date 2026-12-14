@@ -315,10 +315,16 @@ object ZunaNotificationHelper {
             .apply()
 
         if (token.isNotBlank() && userId.isNotBlank() && pushEnabled) {
-            scheduleNextBackgroundPoll(context, 45_000L)
+            scheduleNextBackgroundPoll(context, 20_000L)
         } else {
             cancelBackgroundPoll(context)
         }
+    }
+
+    @Synchronized
+    fun updateToken(context: Context, newToken: String) {
+        if (newToken.isBlank()) return
+        prefs(context).edit().putString(KEY_TOKEN, newToken).apply()
     }
 
     @Synchronized
@@ -357,7 +363,7 @@ object ZunaNotificationHelper {
         }
     }
 
-    fun scheduleNextBackgroundPoll(context: Context, delayMs: Long = 45_000L) {
+    fun scheduleNextBackgroundPoll(context: Context, delayMs: Long = 20_000L) {
         try {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val intent = Intent(context.applicationContext, ZunaBackgroundPollReceiver::class.java).apply {
@@ -366,11 +372,23 @@ object ZunaNotificationHelper {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
             val pi = PendingIntent.getBroadcast(context.applicationContext, ALARM_REQUEST_CODE, intent, flags)
-            val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(30_000L)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(15_000L)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    try {
+                        am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                        return
+                    } catch (_: SecurityException) { }
+                }
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } catch (_: SecurityException) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
             } else {
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                am.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
             }
         } catch (_: Exception) { }
     }
