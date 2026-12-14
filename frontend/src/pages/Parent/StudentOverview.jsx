@@ -4,7 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getMyChildren } from '../../api/parents';
 import { getStudentInvoices } from '../../api/invoices';
 import { getStudentAttendance } from '../../api/attendance';
-import { listAssessments, getStudentAssessmentGrade } from '../../api/assessments';
+import { getStudentAllAssessmentGrades } from '../../api/assessments';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import AiDailyBriefing from '../../components/AiDailyBriefing';
 import { LuCircleUser as _UserCircle, LuCalendar as Calendar, LuGraduationCap as GraduationCap, LuCircleCheck as CheckCircle2, LuTrendingUp as TrendingUp, LuTriangleAlert as AlertTriangle, LuCreditCard as CreditCard, LuArrowRight as ArrowRight } from 'react-icons/lu';
@@ -146,45 +146,28 @@ export default function StudentOverview() {
     }
   };
 
-  // Fetch REST assessments and student-specific grades
+  // Fetch REST assessments and student-specific grades in a single batch request
   const fetchAssessmentsAndGrades = async (targetClassId, targetStudentId) => {
     try {
-      const res = await listAssessments({ classId: targetClassId, limit: 100 });
-      const rawAssessments = res?.data || [];
+      const res = await getStudentAllAssessmentGrades(targetStudentId, { classId: targetClassId, limit: 100 });
+      const rawGrades = Array.isArray(res?.data) ? res.data : [];
 
       if (!mountedRef.current || currentStudentRef.current !== targetStudentId || currentClassRef.current !== targetClassId) {
         return;
       }
 
-      // Concurrently fetch each assessment's individual grade for this student using the student-scoped endpoint
-      const gradeResults = await Promise.all(
-        rawAssessments.map(async (a) => {
-          try {
-            const gRes = await getStudentAssessmentGrade(a.id, targetStudentId);
-            const gradeData = gRes?.data;
-            if (gradeData && gradeData.marksObtained !== undefined && gradeData.marksObtained !== null && gradeData.marksObtained !== '') {
-              return {
-                ...a,
-                marks: Number(gradeData.marksObtained)
-              };
-            }
+      const gradedList = rawGrades
+        .map((gradeData) => {
+          const a = gradeData?.assessment;
+          if (!a || gradeData.marksObtained === undefined || gradeData.marksObtained === null || gradeData.marksObtained === '') {
             return null;
-          } catch (err) {
-            // If grade not found (404 / ungraded), student has no mark for this assessment
-            if (err?.status === 404 || err?.message?.includes('not found') || err?.message?.includes('404')) {
-              return null;
-            }
-            // For other errors (network/server failure), rethrow to avoid masking failures as ungraded
-            throw err;
           }
+          return {
+            ...a,
+            marks: Number(gradeData.marksObtained)
+          };
         })
-      );
-
-      if (!mountedRef.current || currentStudentRef.current !== targetStudentId || currentClassRef.current !== targetClassId) {
-        return;
-      }
-
-      const gradedList = gradeResults.filter(Boolean);
+        .filter(Boolean);
       gradedList.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
 
       setAssessments(gradedList);

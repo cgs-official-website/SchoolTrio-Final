@@ -226,6 +226,14 @@ export default function TopNavbar({
   const notifRef = useRef(null);
   const prevTotalUnreadRef = useRef(0);
   const baseTitleRef = useRef(typeof document !== 'undefined' ? document.title.replace(/^\(\d+\)\s*/, '') : 'SchoolTrio');
+  // Unread chat count the user has already dismissed with "Mark all read"
+  const [dismissedChats, setDismissedChats] = useState(0);
+  const rawChatUnread = unreadCounts?.chats || 0;
+  useEffect(() => {
+    if (rawChatUnread < dismissedChats) setDismissedChats(rawChatUnread);
+  }, [rawChatUnread, dismissedChats]);
+  const noticeOnlyBell = ['teacher', 'parent'].includes(userProfile?.role?.toLowerCase());
+  const chatUnread = noticeOnlyBell ? 0 : (rawChatUnread > dismissedChats ? rawChatUnread : 0);
 
   // Theme State
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -290,6 +298,7 @@ export default function TopNavbar({
   };
 
   const handleMarkAllAsRead = async () => {
+    setDismissedChats(rawChatUnread);
     clearBadge('notifications');
     clearBadge('noticeboard');
     if (isAdminUser) {
@@ -432,14 +441,23 @@ export default function TopNavbar({
     ...notices.map(n => ({ ...n, type: 'notice' }))
   ];
 
-  if (unreadCounts?.chats > 0) {
+  if (chatUnread > 0) {
     allNotifications.push({
       id: 'unread_chats',
       type: 'chat',
       title: 'New Messages',
-      description: `You have ${unreadCounts.chats} unread message(s).`,
+      description: `You have ${chatUnread} unread message(s).`,
       createdAt: new Date().toISOString()
     });
+  }
+
+  // Only unread items are listed; read ones disappear (e.g. after "Mark all read")
+  const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
+  for (let i = allNotifications.length - 1; i >= 0; i--) {
+    const n = allNotifications[i];
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal')) {
+      allNotifications.splice(i, 1);
+    }
   }
 
   allNotifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -447,9 +465,9 @@ export default function TopNavbar({
   const pendingAdminItems = buildPendingAdminItems({ isAdminUser, unreadCounts });
 
   const { totalUnread, hasUnread } = computeBellUnreadSummary({
-    notifications,
+    notifications: noticeOnlyBell ? [] : notifications,
     notices,
-    unreadCounts,
+    unreadCounts: { ...unreadCounts, chats: chatUnread, ...(noticeOnlyBell ? { notifications: 0 } : {}) },
     currentUserId,
     isAdminUser
   });

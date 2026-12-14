@@ -56,6 +56,7 @@ import { emailsRouter } from '../modules/emails/emails.routes.js';
 import { publicContactMessagesRouter, superAdminContactMessagesRouter } from '../modules/contact-messages/contact-messages.routes.js';
 import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
 import zunaSupportRoutes from '../modules/zuna-support/zuna-support.routes.js';
+import whatsappRoutes from '../modules/whatsapp/whatsapp.routes.js';
 
 const router = Router();
 
@@ -394,6 +395,11 @@ router.use('/emails', emailsRouter);
  * Dynamic Dashboard & AI Briefing Endpoints mounted under /api/v1/dashboard
  */
 router.use('/dashboard', dashboardRoutes);
+
+/**
+ * WhatsApp Cloud API Dispatch & Test Endpoints mounted under /api/v1/whatsapp-service
+ */
+router.use('/whatsapp-service', whatsappRoutes);
 
 /**
  * API v1 Foundation Root Status Endpoint

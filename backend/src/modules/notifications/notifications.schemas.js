@@ -18,7 +18,18 @@ export const NOTIFICATION_TYPES = [
   'announcement',
   'fee_reminder',
   'ptm_scheduled',
-  'homework_assigned'
+  'homework_assigned',
+  'chat',
+  'leave',
+  'ptm',
+  'homework',
+  'homework_submission',
+  'attendance',
+  'performance',
+  'report_card',
+  'canteen',
+  'resource',
+  'transport'
 ];
 
 /**

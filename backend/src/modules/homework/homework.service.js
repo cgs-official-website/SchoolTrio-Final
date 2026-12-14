@@ -15,6 +15,12 @@ import {
   buildScopeFilter
 } from '../../utils/teacher-scope.js';
 import { getMyAssessmentScope } from '../assessments/assessment.service.js';
+import {
+  notifyUsers,
+  parentUserIdsForStudent,
+  parentUserIdsForStudents,
+  homeworkTeacherUserIds
+} from '../notifications/notifications.helpers.js';
 
 /**
  * Normalizes input attachments, remarks, and maxMarks into standard JSON storage object.
@@ -453,12 +459,14 @@ export async function createHomework(schoolId, data, actor = null) {
   const structuredAttachments = normalizeAttachments(data.attachments, data.remarks, data.maxMarks);
 
   // 5. Create assignment
+  const actorUserId = actor?.id || actor?.userId || null;
   const created = await homeworkRepository.createHomework(schoolId, {
     title: data.title,
     description: data.description,
     classId: data.classId,
     sectionId,
     subjectId: data.subjectId,
+    createdById: actorUserId,
     dueDate: data.dueDate,
     attachments: structuredAttachments
   });
@@ -469,7 +477,7 @@ export async function createHomework(schoolId, data, actor = null) {
     action: 'homework.assignment.create',
     entityType: 'HomeworkAssignment',
     entityId: created.id,
-    userId: actor?.id || actor?.userId || null,
+    userId: actorUserId,
     metadata: {
       title: created.title,
       classId: created.classId,
@@ -478,6 +486,38 @@ export async function createHomework(schoolId, data, actor = null) {
       dueDate: created.dueDate
     }
   }).catch(() => {});
+
+  if (prisma.student?.findMany) {
+    try {
+      const targetStudents = await prisma.student.findMany({
+        where: {
+          schoolId,
+          classId: created.classId,
+          ...(sectionId ? { sectionId } : {}),
+          status: { in: ['Active', 'active', 'ACTIVE'] }
+        },
+        select: { id: true }
+      });
+      const targetStudentIds = (targetStudents || []).map((s) => s.id).filter(Boolean);
+      if (targetStudentIds.length > 0) {
+        const { allUserIds } = await parentUserIdsForStudents(schoolId, targetStudentIds);
+        if (allUserIds.length > 0) {
+          const dueLabel = created.dueDate ? ` (Due: ${created.dueDate})` : '';
+          await notifyUsers({
+            schoolId,
+            userIds: allUserIds,
+            actorUserId,
+            type: 'homework',
+            classId: created.classId || null,
+            date: created.dueDate || null,
+            message: `New homework '${created.title}'${dueLabel}`
+          });
+        }
+      }
+    } catch {
+      // Non-blocking notification failure must not break homework creation
+    }
+  }
 
   return formatHomeworkSummary(created);
 }
@@ -684,6 +724,21 @@ export async function updateStaffSubmission(schoolId, homeworkId, studentId, dat
     }
   }).catch(() => {});
 
+  const parentUserIds = await parentUserIdsForStudent(schoolId, studentId);
+  if (parentUserIds.length > 0) {
+    const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'your child';
+    const gradeSuffix = upserted.grade ? ` (Grade: ${upserted.grade})` : '';
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: actor?.id || actor?.userId || null,
+      type: 'homework',
+      classId: assignment.classId || null,
+      date: assignment.dueDate || null,
+      message: `Homework '${assignment.title}' feedback updated for ${studentName}${gradeSuffix}`
+    });
+  }
+
   return {
     id: upserted.id,
     homeworkId: upserted.homeworkId,
@@ -784,6 +839,31 @@ export async function bulkUpdateStaffSubmissions(schoolId, homeworkId, submissio
       studentIds
     }
   }).catch(() => {});
+
+  const { byStudent } = await parentUserIdsForStudents(schoolId, studentIds);
+  const actorUserId = actor?.id || actor?.userId || null;
+  const perParentSubmissions = new Map();
+  for (const sub of results) {
+    const pUserIds = byStudent.get(sub.studentId) || [];
+    for (const pUserId of pUserIds) {
+      if (!perParentSubmissions.has(pUserId)) {
+        perParentSubmissions.set(pUserId, []);
+      }
+      perParentSubmissions.get(pUserId).push(sub);
+    }
+  }
+  for (const [pUserId, subs] of perParentSubmissions.entries()) {
+    const gradeSuffix = subs.length === 1 && subs[0]?.grade ? ` (Grade: ${subs[0].grade})` : '';
+    await notifyUsers({
+      schoolId,
+      userIds: [pUserId],
+      actorUserId,
+      type: 'homework',
+      classId: assignment.classId || null,
+      date: assignment.dueDate || null,
+      message: `Homework '${assignment.title}' evaluated${gradeSuffix}`
+    });
+  }
 
   return {
     success: true,
@@ -956,6 +1036,28 @@ export async function updateStudentHomeworkStatus(schoolId, studentId, homeworkI
     }
   }).catch(() => {});
 
+  const teacherUserIds = await homeworkTeacherUserIds(schoolId, {
+    classId: assignment.classId,
+    sectionId: student.sectionId || assignment.sectionId || null,
+    subjectId: assignment.subjectId || null
+  });
+  const recipientTeacherIds = [
+    ...teacherUserIds,
+    ...(assignment.createdById ? [assignment.createdById] : [])
+  ];
+  if (recipientTeacherIds.length > 0) {
+    const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student';
+    await notifyUsers({
+      schoolId,
+      userIds: recipientTeacherIds,
+      actorUserId: actor?.id || actor?.userId || null,
+      type: 'homework_submission',
+      classId: student.classId || assignment.classId || null,
+      date: assignment.dueDate || null,
+      message: `${studentName} marked homework '${assignment.title}' as ${upserted.status}`
+    });
+  }
+
   return {
     id: upserted.id,
     homeworkId: upserted.homeworkId,
@@ -992,24 +1094,33 @@ export async function getUnreadHomeworkCount(schoolId, since = null, actor = nul
 
   let count = 0;
   
-  if (isTeacherActor(actor)) {
-    const scope = await getTeacherScope(schoolId, actor?.id || actor?.userId);
-    const scopeFilter = scope ? buildScopeFilter(scope) : null;
-    if (scopeFilter) {
-      count = await homeworkRepository.countHomeworkSince(schoolId, { scopeFilter, sinceDate });
+  if (
+    isTeacherActor(actor) ||
+    (!['PARENT', 'STUDENT', SYSTEM_ROLES.PARENT, SYSTEM_ROLES.STUDENT, SYSTEM_ROLES.SUPER_ADMIN, SYSTEM_ROLES.ADMIN, SYSTEM_ROLES.SCHOOL_ADMIN, 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN'].includes(role) &&
+      (role === SYSTEM_ROLES.STAFF || role === 'STAFF' || role === 'TENANT_USER' || Boolean(actor?.id || actor?.userId)))
+  ) {
+    const actorUserId = actor?.id || actor?.userId;
+    if (actorUserId && prisma.notification?.count) {
+      count = await prisma.notification.count({
+        where: {
+          schoolId,
+          userId: actorUserId,
+          type: 'homework_submission',
+          read: false
+        }
+      });
     }
   } else if (role === SYSTEM_ROLES.PARENT || role === 'PARENT') {
     const userId = actor?.id || actor?.userId;
-    const authorizedStudentIds = await homeworkRepository.findAuthorizedStudentIdsForParent(schoolId, userId);
-    if (authorizedStudentIds && authorizedStudentIds.length > 0) {
-      const students = await homeworkRepository.findStudentsClasses(schoolId, authorizedStudentIds);
-      const classIds = [...new Set(students.map((s) => s.classId).filter(Boolean))];
-      if (classIds.length > 0) {
-        count = await homeworkRepository.countHomeworkSince(schoolId, {
-          classIds,
-          sinceDate
-        });
-      }
+    if (userId && prisma.notification?.count) {
+      count = await prisma.notification.count({
+        where: {
+          schoolId,
+          userId,
+          type: 'homework',
+          read: false
+        }
+      });
     }
   } else if (
     role === SYSTEM_ROLES.SUPER_ADMIN ||

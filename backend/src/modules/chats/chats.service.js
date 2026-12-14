@@ -289,7 +289,19 @@ export function isParent(actor) {
  */
 export function isTeacher(actor) {
   const role = (actor?.systemRole || actor?.role || '').toUpperCase();
-  return role === SYSTEM_ROLES.TEACHER || role === 'TEACHER' || role === SYSTEM_ROLES.STAFF || role === 'STAFF';
+  if (
+    role === SYSTEM_ROLES.TEACHER ||
+    role === 'TEACHER' ||
+    role === SYSTEM_ROLES.STAFF ||
+    role === 'STAFF' ||
+    role === 'TENANT_USER'
+  ) {
+    return true;
+  }
+  return (
+    Array.isArray(actor?.roleAssignments) &&
+    actor.roleAssignments.some((a) => String(a?.schoolRole?.loginPanel || '').toLowerCase() === 'teacher')
+  );
 }
 
 /**
@@ -655,7 +667,7 @@ export async function sendMessage(schoolId, roomId, input, actor) {
     );
 
     return msg;
-  });
+  }, { maxWait: 15000, timeout: 30000 }); // default 5s is too short on a remote DB
 
   // Non-blocking audit log
   createAuditLog({

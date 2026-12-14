@@ -369,6 +369,7 @@ export default function TeacherChat() {
           const needsRead = (room.unreadCountTeacher > 0 || activeStudent.unreadCount > 0);
           const readPromise = needsRead
             ? chatsApi.markChatRoomRead(room.id).then(() => {
+              notifyDataChanged('chats-read');
               if (!isCancelled) {
                 setStudents(prev => prev.map(s => s.id === activeStudent.id ? { ...s, unreadCount: 0 } : s));
                 setChatRoomData(prev => prev ? { ...prev, unreadCountTeacher: 0, unreadCount_teacher: 0 } : prev);
@@ -440,7 +441,7 @@ export default function TeacherChat() {
         setMessages(newMsgs);
         // New message from parent while this chat is open -> mark read immediately
         if (hasIncoming) {
-          chatsApi.markChatRoomRead(roomId).catch(() => { });
+          chatsApi.markChatRoomRead(roomId).then(() => notifyDataChanged('chats-read')).catch(() => { });
           setStudents(prev => prev.map(s => s.roomId === roomId ? { ...s, unreadCount: 0 } : s));
         }
       } catch (err) { /* ignore transient poll errors */ } finally { inFlight = false; }
@@ -570,14 +571,14 @@ export default function TeacherChat() {
         const nextMessages = messagesRef.current.map((m) =>
           m.id === targetMsgId
             ? {
-                ...m,
-                text: null,
-                mediaUrl: null,
-                mediaType: null,
-                deleted: true,
-                isDeletedForEveryone: true,
-                deletedAt: data?.deletedAt || new Date().toISOString()
-              }
+              ...m,
+              text: null,
+              mediaUrl: null,
+              mediaType: null,
+              deleted: true,
+              isDeletedForEveryone: true,
+              deletedAt: data?.deletedAt || new Date().toISOString()
+            }
             : m
         );
         messagesCacheRef.current.set(roomId, nextMessages);
@@ -601,10 +602,10 @@ export default function TeacherChat() {
         setChatRoomData((prev) =>
           prev
             ? {
-                ...prev,
-                lastMessage: getPreviewFromMessage(latestMsg),
-                lastMessageTime: latestMsg?.createdAt || null
-              }
+              ...prev,
+              lastMessage: getPreviewFromMessage(latestMsg),
+              lastMessageTime: latestMsg?.createdAt || null
+            }
             : prev
         );
         toast.success('Message removed from your view');

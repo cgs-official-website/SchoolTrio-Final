@@ -29,6 +29,8 @@ export async function findStudentInTenant(schoolId, studentId, tx = prisma) {
       firstName: true,
       lastName: true,
       admissionNumber: true,
+      classId: true,
+      sectionId: true,
       status: true
     }
   });
@@ -182,6 +184,37 @@ export async function countPendingLeaves(schoolId, tx = prisma) {
 }
 
 /**
+ * Counts pending student leave applications scoped strictly to a class teacher's own sections/classes.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {{ classIds: string[], sectionIds: string[] }} scope
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<number>}
+ */
+export async function countPendingLeavesForClassStudents(schoolId, scope, tx = prisma) {
+  const or = [
+    ...(scope?.classIds?.length ? [{ classId: { in: scope.classIds } }] : []),
+    ...(scope?.sectionIds?.length ? [{ sectionId: { in: scope.sectionIds } }] : [])
+  ];
+  if (or.length === 0) return 0;
+
+  const students = await tx.student.findMany({
+    where: { schoolId, OR: or },
+    select: { id: true }
+  });
+  const studentIds = students.map((s) => s.id);
+  if (studentIds.length === 0) return 0;
+
+  return tx.leaveApplication.count({
+    where: {
+      schoolId,
+      status: 'Pending',
+      applicantId: { in: studentIds }
+    }
+  });
+}
+
+/**
  * Retrieves paginated leave applications across a tenant with optional filtering.
  *
  * @param {string} schoolId - Tenant UUID
@@ -258,6 +291,7 @@ export async function resolveApplicantMap(schoolId, leaves, tx = prisma) {
       },
       select: {
         id: true,
+        userId: true,
         name: true,
         staffType: true
       }
@@ -274,6 +308,7 @@ export async function resolveApplicantMap(schoolId, leaves, tx = prisma) {
 
   staffProfiles.forEach(sp => {
     applicantMap.set(sp.id, {
+      userId: sp.userId || null,
       applicantName: sp.name || 'Staff Member',
       applicantRole: sp.staffType === 'teaching' ? 'teacher' : 'staff'
     });

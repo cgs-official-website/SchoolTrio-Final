@@ -11,6 +11,7 @@ import {
 import { isTeacherActor } from '../../utils/teacher-scope.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
+import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
 
 /**
  * Examination Service
@@ -496,6 +497,32 @@ export async function updateExamStatus(schoolId, id, status, userId = null) {
     }
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record exam status audit log', error: auditErr.message });
+  }
+
+  if (status === 'PUBLISHED' && existing.status !== 'PUBLISHED' && prisma.assessment?.findMany && prisma.student?.findMany) {
+    try {
+      const assessments = await prisma.assessment.findMany({
+        where: { schoolId, examId: id },
+        select: { classId: true, sectionId: true }
+      });
+      const classIds = [...new Set(assessments.map((a) => a.classId).filter(Boolean))];
+      if (classIds.length > 0) {
+        const students = await prisma.student.findMany({
+          where: { schoolId, classId: { in: classIds } },
+          select: { id: true }
+        });
+        const { allUserIds } = await parentUserIdsForStudents(schoolId, students.map((s) => s.id));
+        await notifyUsers({
+          schoolId,
+          userIds: allUserIds,
+          actorUserId: userId || null,
+          type: 'report_card',
+          message: `Exam results published for ${existing.name}`
+        });
+      }
+    } catch (notifyErr) {
+      logger.warn({ msg: '[NOTIFICATIONS] Exam publish notify failed', error: notifyErr?.message });
+    }
   }
 
   return updated;

@@ -4,7 +4,6 @@ import { noticesApi } from '../api/notices';
 import { chatsApi } from '../api/chats';
 import { notificationsApi } from '../api/notifications';
 import { getUnreadResourceCount } from '../api/academic-resources';
-import { homeworkApi } from '../api/homework';
 import { leavesApi } from '../api/leaves';
 import { canteenApi } from '../api/canteen';
 import { complaintsApi } from '../api/complaints';
@@ -12,6 +11,50 @@ import { LIVE_DATA_EVENT, LIVE_DATA_CHANNEL, LIVE_DATA_STORAGE_KEY, notifyDataCh
 
 // Same type string the backend stores for "new resource shared" alerts (academic-resource.notify.js)
 const RESOURCE_NOTIFICATION_TYPE = 'resource';
+
+const EMPTY_UNREAD_COUNTS = {
+  noticeboard: 0,
+  homework: 0,
+  complaints: 0,
+  leaves: 0,
+  canteen: 0,
+  chats: 0,
+  notifications: 0,
+  resources: 0,
+  transport: 0,
+  ptm: 0,
+  attendance: 0,
+  performance: 0,
+  report_card: 0
+};
+
+/**
+ * Shared response count extractor supporting wrapped `{ data: { count } }` and raw `{ count }`.
+ */
+export function readCount(res) {
+  return res?.data?.count ?? res?.count ?? 0;
+}
+
+/**
+ * Maps sidebar moduleKey to backend Notification.type string.
+ */
+export const MODULE_NOTIFICATION_TYPES = {
+  resources: RESOURCE_NOTIFICATION_TYPE,
+  transport: 'transport',
+  ptm: 'ptm',
+  attendance: 'attendance',
+  performance: 'performance',
+  report_card: 'report_card',
+  canteen: 'canteen',
+  leaves: 'leave'
+};
+
+export function resolveNotificationTypeForModule(moduleKey, isTeacherPortalUser = false) {
+  if (moduleKey === 'homework') {
+    return isTeacherPortalUser ? 'homework_submission' : 'homework';
+  }
+  return MODULE_NOTIFICATION_TYPES[moduleKey] || null;
+}
 
 const NotificationContext = createContext();
 
@@ -28,18 +71,16 @@ export const NotificationProvider = ({ children }) => {
     userProfile?.loginPanel === 'admin' ||
     (Array.isArray(userProfile?.roleAssignments) &&
       userProfile.roleAssignments.some((ra) => String(ra?.schoolRole?.loginPanel || '').toLowerCase() === 'admin'));
+  const isParentUser = role === 'parent';
+  const isTeacherPortalUser =
+    !isAdminAccount &&
+    !isParentUser &&
+    role !== 'student' &&
+    (role === 'teacher' ||
+      String(userProfile?.loginPanel || '').toLowerCase() === 'teacher' ||
+      String(userProfile?.staffProfile?.staffType || '').toLowerCase() === 'teaching');
 
-  const [unreadCounts, setUnreadCounts] = useState({
-    noticeboard: 0,
-    homework: 0,
-    complaints: 0,
-    leaves: 0,
-    canteen: 0,
-    chats: 0,
-    notifications: 0,
-    resources: 0,
-    transport: 0
-  });
+  const [unreadCounts, setUnreadCounts] = useState(EMPTY_UNREAD_COUNTS);
 
   const [lastViewed, setLastViewed] = useState({
     noticeboard: localStorage.getItem('lastViewed_noticeboard') || '1970-01-01T00:00:00.000Z',
@@ -75,43 +116,35 @@ export const NotificationProvider = ({ children }) => {
           }
         });
       }).catch(() => { });
-    }
-
-    // Opening Resources = the user has seen the new resources: mark those alerts read (per user, server side)
-    if (moduleKey === 'resources') {
-      notificationsApi
-        .markAllNotificationsRead({ type: RESOURCE_NOTIFICATION_TYPE })
-        .then(() => notifyDataChanged('notifications'))
-        .catch(() => { });
-    }
-
-    // Opening Transport = the parent has seen the new transport fee alerts
-    if (moduleKey === 'transport') {
-      notificationsApi
-        .markAllNotificationsRead({ type: 'transport' })
-        .then(() => notifyDataChanged('notifications'))
-        .catch(() => { });
+      return;
     }
 
     // Auto-mark personal notifications as read when notifications panel is opened
     if (moduleKey === 'notifications') {
       notificationsApi.markAllNotificationsRead().catch(() => { });
+      return;
     }
-  }, [userProfile?.id, userProfile?.userId, userProfile?.uid, currentUser?.uid]);
+
+    // Admin leaves/canteen badges track pending backlogs, not personal Notification rows
+    if (isAdminAccount && (moduleKey === 'leaves' || moduleKey === 'canteen')) {
+      return;
+    }
+    if (role === 'staff' && !isTeacherPortalUser && moduleKey === 'canteen') {
+      return;
+    }
+
+    const notifType = resolveNotificationTypeForModule(moduleKey, isTeacherPortalUser);
+    if (notifType) {
+      notificationsApi
+        .markAllNotificationsRead({ type: notifType })
+        .then(() => notifyDataChanged('notifications'))
+        .catch(() => { });
+    }
+  }, [userProfile?.id, userProfile?.userId, userProfile?.uid, currentUser?.uid, isAdminAccount, isTeacherPortalUser, role]);
 
   useEffect(() => {
     if (!schoolId || !currentUser) {
-      setUnreadCounts({
-        noticeboard: 0,
-        homework: 0,
-        complaints: 0,
-        leaves: 0,
-        canteen: 0,
-        chats: 0,
-        notifications: 0,
-        resources: 0,
-        transport: 0
-      });
+      setUnreadCounts(EMPTY_UNREAD_COUNTS);
       return;
     }
 
@@ -138,87 +171,69 @@ export const NotificationProvider = ({ children }) => {
       }
     };
 
-    fetchNoticeUnread();
-
     // 2. Chats Unread Fetch (REST API)
     const fetchChatUnread = async () => {
-      if (role !== 'parent' && role !== 'teacher') return;
+      if (!isParentUser && !isTeacherPortalUser) return;
       try {
         const res = await chatsApi.getUnreadChatCount();
         if (!isMounted) return;
-        const count = typeof res?.count === 'number' ? res.count : 0;
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, chats: count }));
+        setUnreadCounts(prev => ({ ...prev, chats: readCount(res) }));
       } catch (err) {
         console.error("Error fetching chat unread count from REST:", err);
       }
     };
-
-    fetchChatUnread();
 
     // 3. Personal / System Notifications Unread Fetch (REST API)
     const fetchNotificationUnread = async () => {
       try {
         const res = await notificationsApi.getUnreadNotificationCount();
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, notifications: count }));
+        setUnreadCounts(prev => ({ ...prev, notifications: readCount(res) }));
       } catch (err) {
         console.error("Error fetching personal notifications unread count from REST:", err);
       }
     };
 
-    fetchNotificationUnread();
-
-    // 4. Homework Unread Fetch (REST API — Parents and Teachers only, matching legacy role gate)
+    // 4. Homework Unread Fetch (Teacher: submission alerts; Parent: unread homework alerts)
     const fetchHomeworkUnread = async () => {
-      if (role !== 'parent' && role !== 'teacher') return;
+      if (!isParentUser && !isTeacherPortalUser) return;
       try {
-        const since = lastViewed.homework;
-        const res = await homeworkApi.getUnreadHomeworkCount({ since });
+        const type = isTeacherPortalUser ? 'homework_submission' : 'homework';
+        const res = await notificationsApi.getUnreadNotificationCount({ type });
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, homework: count }));
+        setUnreadCounts(prev => ({ ...prev, homework: readCount(res) }));
       } catch (err) {
         console.error("Error fetching homework unread count from REST:", err);
       }
     };
 
-    fetchHomeworkUnread();
-
-    // 5. Leaves Pending Fetch (REST API — Admin only)
+    // 5. Leaves Unread/Pending Fetch (Admin: school pending; Teacher/Parent: unread 'leave' alerts)
     const fetchLeavesPending = async () => {
-      if (!isAdminAccount) return;
+      if (!isAdminAccount && !isTeacherPortalUser && !isParentUser) return;
       try {
-        const res = await leavesApi.getPendingLeavesCount();
+        const res = isAdminAccount
+          ? await leavesApi.getPendingLeavesCount()
+          : await notificationsApi.getUnreadNotificationCount({ type: 'leave' });
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, leaves: count }));
+        setUnreadCounts(prev => ({ ...prev, leaves: readCount(res) }));
       } catch (err) {
-        console.error("Error fetching pending leaves count from REST:", err);
+        console.error("Error fetching leaves badge count from REST:", err);
       }
     };
 
-    fetchLeavesPending();
-
-    // 6. Canteen Pending Fetch (REST API — Admin, Staff, and Teacher only)
+    // 6. Canteen Fetch (Admin/Staff: pending backlog; Parent: unread 'canteen' alerts)
     const fetchCanteenPending = async () => {
-      if (!isAdminAccount && role !== 'staff' && role !== 'teacher') return;
+      if (!isAdminAccount && role !== 'staff' && !isParentUser) return;
       try {
-        const res = await canteenApi.getPendingCanteenCount();
+        const res = isParentUser
+          ? await notificationsApi.getUnreadNotificationCount({ type: 'canteen' })
+          : await canteenApi.getPendingCanteenCount();
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, canteen: count }));
+        setUnreadCounts(prev => ({ ...prev, canteen: readCount(res) }));
       } catch (err) {
-        console.error("Error fetching pending canteen count from REST:", err);
+        console.error("Error fetching canteen badge count from REST:", err);
       }
     };
-
-    fetchCanteenPending();
 
     // 7. Complaints Pending Fetch (REST API — Admin only)
     const fetchComplaintsPending = async () => {
@@ -226,58 +241,74 @@ export const NotificationProvider = ({ children }) => {
       try {
         const res = await complaintsApi.getPendingComplaintsCount();
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, complaints: count }));
+        setUnreadCounts(prev => ({ ...prev, complaints: readCount(res) }));
       } catch (err) {
         console.error("Error fetching pending complaints count from REST:", err);
       }
     };
 
-    fetchComplaintsPending();
-
-    // 8. Resources Unread Fetch (REST API: resources still visible to this user and shared since they last opened Resources)
+    // 8. Resources Unread Fetch (REST API)
     const fetchResourceUnread = async () => {
-      if (role !== 'parent' && role !== 'teacher' && role !== 'staff') return;
+      if (!isParentUser && !isTeacherPortalUser && role !== 'staff') return;
       try {
         const res = await getUnreadResourceCount();
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        if (!isMounted) return;
-        setUnreadCounts(prev => ({ ...prev, resources: count }));
+        setUnreadCounts(prev => ({ ...prev, resources: readCount(res) }));
       } catch (err) {
         console.error("Error fetching resources unread count from REST:", err);
       }
     };
 
-    fetchResourceUnread();
-
-    // 9. Transport fee alerts (parents): unread notifications of type 'transport'
-    const fetchTransportUnread = async () => {
-      if (role !== 'parent') return;
+    const fetchTypedNotification = async (moduleKey, type, allowed) => {
+      if (!allowed) return;
       try {
-        const res = await notificationsApi.getUnreadNotificationCount({ type: 'transport' });
+        const res = await notificationsApi.getUnreadNotificationCount({ type });
         if (!isMounted) return;
-        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
-        setUnreadCounts(prev => ({ ...prev, transport: count }));
+        setUnreadCounts(prev => ({ ...prev, [moduleKey]: readCount(res) }));
       } catch (err) {
-        console.error("Error fetching transport unread count from REST:", err);
+        console.error(`Error fetching ${moduleKey} unread count from REST:`, err);
       }
     };
 
-    fetchTransportUnread();
+    const fetchTransportUnread = () => fetchTypedNotification('transport', 'transport', isParentUser);
+    const fetchPtmUnread = () => fetchTypedNotification('ptm', 'ptm', isParentUser || isTeacherPortalUser);
+    const fetchAttendanceUnread = () => fetchTypedNotification('attendance', 'attendance', isParentUser);
+    const fetchPerformanceUnread = () => fetchTypedNotification('performance', 'performance', isParentUser);
+    const fetchReportCardUnread = () => fetchTypedNotification('report_card', 'report_card', isParentUser);
+
+    const refreshAll = () => {
+      fetchNoticeUnread();
+      fetchChatUnread();
+      fetchNotificationUnread();
+      fetchHomeworkUnread();
+      fetchLeavesPending();
+      fetchCanteenPending();
+      fetchComplaintsPending();
+      fetchResourceUnread();
+      fetchTransportUnread();
+      fetchPtmUnread();
+      fetchAttendanceUnread();
+      fetchPerformanceUnread();
+      fetchReportCardUnread();
+    };
+
+    refreshAll();
 
     const handleLiveDataUpdate = (entity) => {
       if (!isMounted) return;
       if (entity === 'notices' || entity === 'all') fetchNoticeUnread();
-      if (entity === 'homework' || entity === 'all') fetchHomeworkUnread();
-      if (entity === 'leaves' || entity === 'leave' || entity === 'all') fetchLeavesPending();
-      if (entity === 'canteen' || entity === 'all') fetchCanteenPending();
+      if (entity === 'homework' || entity === 'notifications' || entity === 'all') fetchHomeworkUnread();
+      if (entity === 'leaves' || entity === 'leave' || entity === 'notifications' || entity === 'all') fetchLeavesPending();
+      if (entity === 'canteen' || entity === 'notifications' || entity === 'all') fetchCanteenPending();
       if (entity === 'complaints' || entity === 'all') fetchComplaintsPending();
-      if (entity === 'chats' || entity === 'all') fetchChatUnread();
+      if (entity === 'chats' || entity === 'chats-read' || entity === 'all') fetchChatUnread();
       if (entity === 'notifications' || entity === 'all') fetchNotificationUnread();
       if (entity === 'resources' || entity === 'notifications' || entity === 'all') fetchResourceUnread();
       if (entity === 'transport' || entity === 'notifications' || entity === 'all') fetchTransportUnread();
+      if (entity === 'ptm' || entity === 'notifications' || entity === 'all') fetchPtmUnread();
+      if (entity === 'attendance' || entity === 'notifications' || entity === 'all') fetchAttendanceUnread();
+      if (entity === 'performance' || entity === 'notifications' || entity === 'all') fetchPerformanceUnread();
+      if (entity === 'exams' || entity === 'marks' || entity === 'report_card' || entity === 'notifications' || entity === 'all') fetchReportCardUnread();
     };
 
     const handleCustomEvent = (event) => {
@@ -311,15 +342,7 @@ export const NotificationProvider = ({ children }) => {
     const handleFocus = () => {
       if (!isMounted) return;
       if (document.visibilityState === 'visible') {
-        fetchNoticeUnread();
-        fetchChatUnread();
-        fetchNotificationUnread();
-        fetchHomeworkUnread();
-        fetchLeavesPending();
-        fetchCanteenPending();
-        fetchComplaintsPending();
-        fetchResourceUnread();
-        fetchTransportUnread();
+        refreshAll();
       }
     };
 
@@ -328,15 +351,7 @@ export const NotificationProvider = ({ children }) => {
 
     const pollInterval = setInterval(() => {
       if (isMounted && document.visibilityState === 'visible') {
-        fetchNoticeUnread();
-        fetchChatUnread();
-        fetchNotificationUnread();
-        fetchHomeworkUnread();
-        fetchLeavesPending();
-        fetchCanteenPending();
-        fetchComplaintsPending();
-        fetchResourceUnread();
-        fetchTransportUnread();
+        refreshAll();
       }
     }, 15000);
 
@@ -353,7 +368,7 @@ export const NotificationProvider = ({ children }) => {
         } catch { }
       }
     };
-  }, [schoolId, role, isAdminAccount, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
+  }, [schoolId, role, isAdminAccount, isParentUser, isTeacherPortalUser, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
 
   return (
     <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, lastViewed }}>

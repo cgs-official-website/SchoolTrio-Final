@@ -1,5 +1,6 @@
 import * as canteenRepository from './canteen.repository.js';
 import * as notificationsRepository from '../notifications/notifications.repository.js';
+import { notifyUsers, parentUserIdsForStudent } from '../notifications/notifications.helpers.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
@@ -336,6 +337,22 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
 
   // Invalidate cached pending count
   RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+
+  if (!isParent(actor) && ['Approved', 'Delivered', 'Cancelled'].includes(newStatus)) {
+    const parentUserIds = await parentUserIdsForStudent(schoolId, updatedRecord.studentId);
+    const studentName = updatedRecord.student
+      ? `${updatedRecord.student.firstName || ''} ${updatedRecord.student.lastName || ''}`.trim() || 'your child'
+      : 'your child';
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: actor?.id || actor?.userId || null,
+      type: 'canteen',
+      classId: updatedRecord.student?.classId || null,
+      date: updatedRecord.requestedDate || null,
+      message: `Canteen request (${updatedRecord.itemName || 'meal'}) for ${studentName} was ${newStatus.toLowerCase()}`
+    });
+  }
 
   return formatCanteenRequestDto(updatedRecord);
 }
