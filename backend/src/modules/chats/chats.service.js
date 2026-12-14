@@ -632,7 +632,7 @@ export async function sendMessage(schoolId, roomId, input, actor) {
     );
 
     return msg;
-  });
+  }, { maxWait: 15000, timeout: 30000 }); // default 5s is too short on a remote DB
 
   // Non-blocking audit log
   createAuditLog({

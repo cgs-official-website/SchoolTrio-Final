@@ -3,7 +3,7 @@ import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { getMyChildren } from '../../api/parents';
 import { getStudentAttendance } from '../../api/attendance';
-import { listAssessments, getStudentAssessmentGrade } from '../../api/assessments';
+import { getStudentAllAssessmentGrades } from '../../api/assessments';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { LuTrendingUp, LuAward, LuBookOpen } from 'react-icons/lu';
 import toast from 'react-hot-toast';
@@ -57,51 +57,37 @@ export default function Performance() {
 
   const fetchAssessmentsAndGrades = async (targetClassId, targetStudentId) => {
     try {
-      const res = await listAssessments({ classId: targetClassId, limit: 100 });
-      const rawAssessments = res?.data || [];
+      const res = await getStudentAllAssessmentGrades(targetStudentId, { classId: targetClassId, limit: 100 });
+      const rawGrades = Array.isArray(res?.data) ? res.data : [];
 
       if (!mountedRef.current || currentStudentRef.current !== targetStudentId || currentClassRef.current !== targetClassId) {
         return;
       }
 
-      const gradeResults = await Promise.all(
-        rawAssessments.map(async (a) => {
-          try {
-            const gRes = await getStudentAssessmentGrade(a.id, targetStudentId);
-            const gradeData = gRes?.data;
-            if (
-              gradeData &&
-              gradeData.marksObtained !== undefined &&
-              gradeData.marksObtained !== null &&
-              gradeData.marksObtained !== ''
-            ) {
-              const score = Number(gradeData.marksObtained);
-              const totalMarks = Number(a.totalMarks) || 100;
-              return {
-                isAbsent: Boolean(gradeData.isAbsent),
-                id: a.id,
-                title: a.title,
-                date: a.date || a.assessmentDate || a.createdAt,
-                score,
-                totalMarks,
-                perc: totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0
-              };
-            }
+      const gradedList = rawGrades
+        .map((gradeData) => {
+          const a = gradeData?.assessment;
+          if (
+            !a ||
+            gradeData.marksObtained === undefined ||
+            gradeData.marksObtained === null ||
+            gradeData.marksObtained === ''
+          ) {
             return null;
-          } catch (err) {
-            if (err?.status === 404 || err?.message?.includes('not found') || err?.message?.includes('404')) {
-              return null;
-            }
-            throw err;
           }
+          const score = Number(gradeData.marksObtained);
+          const totalMarks = Number(a.totalMarks) || 100;
+          return {
+            isAbsent: Boolean(gradeData.isAbsent),
+            id: a.id,
+            title: a.title,
+            date: a.date || a.assessmentDate || a.createdAt,
+            score,
+            totalMarks,
+            perc: totalMarks > 0 ? Math.round((score / totalMarks) * 100) : 0
+          };
         })
-      );
-
-      if (!mountedRef.current || currentStudentRef.current !== targetStudentId || currentClassRef.current !== targetClassId) {
-        return;
-      }
-
-      const gradedList = gradeResults.filter(Boolean);
+        .filter(Boolean);
       gradedList.sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
 
       setAssessmentsData(gradedList);

@@ -249,6 +249,7 @@ export default function ParentChat() {
       // Mark room read
       try {
         await chatsApi.markChatRoomRead(roomId);
+        notifyDataChanged('chats-read');
         setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
       } catch (markErr) {
         console.warn("Failed to mark chat as read:", markErr);
@@ -344,7 +345,7 @@ export default function ParentChat() {
         setMessages(newMsgs);
         // New message from teacher while this chat is open -> mark it read right away
         if (hasIncoming) {
-          chatsApi.markChatRoomRead(roomId).catch(() => { });
+          chatsApi.markChatRoomRead(roomId).then(() => notifyDataChanged('chats-read')).catch(() => { });
           setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
         }
       } catch (err) { /* ignore transient poll errors */ } finally { inFlight = false; }
@@ -448,14 +449,14 @@ export default function ParentChat() {
         const nextMessages = messagesRef.current.map((m) =>
           m.id === targetMsgId
             ? {
-                ...m,
-                text: null,
-                mediaUrl: null,
-                mediaType: null,
-                deleted: true,
-                isDeletedForEveryone: true,
-                deletedAt: data?.deletedAt || new Date().toISOString()
-              }
+              ...m,
+              text: null,
+              mediaUrl: null,
+              mediaType: null,
+              deleted: true,
+              isDeletedForEveryone: true,
+              deletedAt: data?.deletedAt || new Date().toISOString()
+            }
             : m
         );
         setMessages(nextMessages);
@@ -480,10 +481,10 @@ export default function ParentChat() {
           prev.map((c) =>
             c.roomId === roomId
               ? {
-                  ...c,
-                  lastMessage: getPreviewFromMessage(latestMsg),
-                  lastMessageTime: latestMsg?.createdAt || null
-                }
+                ...c,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null
+              }
               : c
           )
         );

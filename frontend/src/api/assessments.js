@@ -119,6 +119,20 @@ export async function getStudentAssessmentGrade(assessmentId, studentId) {
 }
 
 /**
+ * Retrieves all recorded assessment grades for a student in a single batch call.
+ *
+ * @param {string} studentId - PostgreSQL Student UUID
+ * @param {Object} [query={}] - Optional query filters ({ classId, limit })
+ * @returns {Promise<{ success: boolean, data: Array<Object>, message?: string }>}
+ */
+export async function getStudentAllAssessmentGrades(studentId, query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/assessments/students/${encodeURIComponent(studentId)}/grades${qs}`, {
+    method: 'GET'
+  });
+}
+
+/**
  * Atomically saves/upserts multiple student grades for an assessment in bulk.
  *
  * @param {string} assessmentId - PostgreSQL Assessment UUID
@@ -169,6 +183,7 @@ export const assessmentsApi = {
   deleteAssessment,
   getAssessmentGrades,
   getStudentAssessmentGrade,
+  getStudentAllAssessmentGrades,
   bulkUpsertAssessmentGrades,
   deleteAssessmentGrade,
   clearAssessmentGrades,

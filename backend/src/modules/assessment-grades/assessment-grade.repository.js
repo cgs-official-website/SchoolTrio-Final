@@ -117,6 +117,62 @@ export async function findGrade(schoolId, assessmentId, studentId, tx = prisma) 
 }
 
 /**
+ * Lists all recorded grades for a single student in one query, avoiding per-assessment 404 polling.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} studentId - Student UUID
+ * @param {Object} [options={}] - Optional filters ({ classId, publishedExamsOnly, limit })
+ * @param {Object} [tx=prisma] - Optional Prisma transaction client
+ * @returns {Promise<Array<Object>>}
+ */
+export async function findGradesByStudent(schoolId, studentId, options = {}, tx = prisma) {
+  const assessmentWhere = {
+    schoolId
+  };
+
+  if (options.classId) {
+    assessmentWhere.classId = options.classId;
+  }
+
+  if (options.publishedExamsOnly) {
+    assessmentWhere.OR = [
+      { examId: null },
+      { exam: { status: { in: ['PUBLISHED', 'FINALIZED'] } } }
+    ];
+  }
+
+  return tx.assessmentGrade.findMany({
+    where: {
+      schoolId,
+      studentId,
+      assessment: assessmentWhere
+    },
+    take: options.limit || 100,
+    orderBy: {
+      assessment: {
+        date: 'desc'
+      }
+    },
+    include: {
+      assessment: {
+        select: {
+          id: true,
+          title: true,
+          totalMarks: true,
+          passingMarks: true,
+          date: true,
+          createdAt: true,
+          classId: true,
+          sectionId: true,
+          subjectId: true,
+          examId: true
+        }
+      }
+    }
+  });
+}
+
+/**
  * Lists all recorded marks for a given assessment with student info.
  *
  * @param {string} schoolId - Tenant school UUID

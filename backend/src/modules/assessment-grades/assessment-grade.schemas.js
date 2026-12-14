@@ -38,6 +38,16 @@ export const clearGradesParamsSchema = {
   })
 };
 
+export const studentGradesSchema = {
+  params: z.object({
+    studentId: z.string({ required_error: 'Student ID is required' }).regex(REGEX.UUID, 'Invalid student ID format')
+  }),
+  query: z.object({
+    classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
+    limit: z.coerce.number().int().min(1, 'Limit must be at least 1').max(200, 'Limit cannot exceed 200').optional()
+  })
+};
+
 export const listGradesSchema = {
   params: z.object({
     assessmentId: z.string({ required_error: 'Assessment ID is required' }).regex(REGEX.UUID, 'Invalid assessment ID format')

@@ -85,6 +85,13 @@ export default function TopNavbar({
   const [notifications, setNotifications] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const notifRef = useRef(null);
+  // Unread chat count the user has already dismissed with "Mark all read"
+  const [dismissedChats, setDismissedChats] = useState(0);
+  const rawChatUnread = unreadCounts?.chats || 0;
+  useEffect(() => {
+    if (rawChatUnread < dismissedChats) setDismissedChats(rawChatUnread);
+  }, [rawChatUnread, dismissedChats]);
+  const chatUnread = rawChatUnread > dismissedChats ? rawChatUnread : 0;
 
   // Theme State
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -135,6 +142,7 @@ export default function TopNavbar({
   };
 
   const handleMarkAllAsRead = async () => {
+    setDismissedChats(rawChatUnread);
     clearBadge('notifications');
     clearBadge('noticeboard');
     const unreadNotices = notices.filter(n => !n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId)));
@@ -264,14 +272,23 @@ export default function TopNavbar({
     ...notices.map(n => ({ ...n, type: 'notice' }))
   ];
 
-  if (unreadCounts?.chats > 0) {
+  if (chatUnread > 0) {
     allNotifications.push({
       id: 'unread_chats',
       type: 'chat',
       title: 'New Messages',
-      description: `You have ${unreadCounts.chats} unread message(s).`,
+      description: `You have ${chatUnread} unread message(s).`,
       createdAt: new Date().toISOString()
     });
+  }
+
+  // Only unread items are listed; read ones disappear (e.g. after "Mark all read")
+  const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
+  for (let i = allNotifications.length - 1; i >= 0; i--) {
+    const n = allNotifications[i];
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead))) {
+      allNotifications.splice(i, 1);
+    }
   }
 
   allNotifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -286,10 +303,7 @@ export default function TopNavbar({
     return true; // chats are unread by definition if they exist here
   }).length;
 
-  const hasUnread = unreadCount > 0 ||
-    (unreadCounts?.notifications || 0) > 0 ||
-    (unreadCounts?.noticeboard || 0) > 0 ||
-    (unreadCounts?.chats || 0) > 0;
+  const hasUnread = unreadCount > 0;
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -488,7 +502,7 @@ export default function TopNavbar({
                     </button>
                   )}
                   <span className="text-xs font-medium bg-primary-100 text-primary-700 px-2 py-0.5 rounded-full">
-                    {Math.max(unreadCount, (unreadCounts?.notifications || 0) + (unreadCounts?.noticeboard || 0) + (unreadCounts?.chats || 0))} new
+                    {unreadCount} new
                   </span>
                 </div>
               </div>

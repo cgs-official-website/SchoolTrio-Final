@@ -318,6 +318,84 @@ export async function getAssessmentGrade(schoolId, assessmentId, studentId, acto
 }
 
 /**
+ * Retrieves all recorded assessment grades for a student in a single batch query.
+ * Enforces the same parent, student, teacher, and exam publication rules as getAssessmentGrade.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} studentId - Student UUID
+ * @param {Object} [query={}] - Optional filters ({ classId, limit })
+ * @param {Object} [actor=null] - Authenticated user identity
+ * @returns {Promise<Array<Object>>}
+ */
+export async function listStudentAssessmentGrades(schoolId, studentId, query = {}, actor = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to list student grades');
+  }
+
+  const role = actor ? (actor.systemRole || actor.role || '').toUpperCase() : '';
+  const isParent = role === SYSTEM_ROLES.PARENT || role === 'PARENT';
+  const isStudent = role === SYSTEM_ROLES.STUDENT || role === 'STUDENT';
+
+  if (isParent) {
+    const userId = actor.id || actor.userId;
+    const parentProfile = await findParentByUserId(userId);
+    if (!parentProfile) {
+      throw new ForbiddenError('Parent profile not found');
+    }
+
+    const link = await findParentStudentLink(schoolId, studentId, parentProfile.id);
+    if (!link) {
+      throw new ForbiddenError('Access denied: You are not linked to this student');
+    }
+  }
+
+  if (isStudent) {
+    const actorStudentId = actor.studentId || actor.id;
+    if (actorStudentId !== studentId) {
+      throw new ForbiddenError('Access denied: Students can only view their own grades');
+    }
+  }
+
+  let teacherScope = null;
+  if (isTeacherActor(actor)) {
+    teacherScope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    if (!teacherScope) {
+      throw new ForbiddenError('Staff profile not found for authenticated teacher');
+    }
+  }
+
+  const records = await assessmentGradeRepository.findGradesByStudent(schoolId, studentId, {
+    classId: query.classId,
+    publishedExamsOnly: isParent || isStudent,
+    limit: query.limit || 100
+  });
+
+  const visibleRecords = teacherScope
+    ? records.filter((g) => g.assessment && getAssessmentAccess(teacherScope, g.assessment).canView)
+    : records;
+
+  return visibleRecords.map((g) => ({
+    ...serializeGrade(g),
+    assessment: g.assessment
+      ? {
+          id: g.assessment.id,
+          title: g.assessment.title,
+          totalMarks: Number(g.assessment.totalMarks),
+          passingMarks: g.assessment.passingMarks !== null && g.assessment.passingMarks !== undefined
+            ? Number(g.assessment.passingMarks)
+            : null,
+          date: g.assessment.date,
+          createdAt: g.assessment.createdAt,
+          classId: g.assessment.classId,
+          sectionId: g.assessment.sectionId,
+          subjectId: g.assessment.subjectId,
+          examId: g.assessment.examId
+        }
+      : null
+  }));
+}
+
+/**
  * Creates or updates a single student's mark for an assessment.
  *
  * @param {string} schoolId - Tenant school UUID

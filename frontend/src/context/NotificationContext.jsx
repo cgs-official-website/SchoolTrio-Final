@@ -131,7 +131,7 @@ export const NotificationProvider = ({ children }) => {
       try {
         const res = await chatsApi.getUnreadChatCount();
         if (!isMounted) return;
-        const count = typeof res?.count === 'number' ? res.count : 0;
+        const count = typeof res?.data?.count === 'number' ? res.data.count : (typeof res?.count === 'number' ? res.count : 0);
         if (!isMounted) return;
         setUnreadCounts(prev => ({ ...prev, chats: count }));
       } catch (err) {
@@ -257,7 +257,7 @@ export const NotificationProvider = ({ children }) => {
       if (entity === 'leaves' || entity === 'leave' || entity === 'all') fetchLeavesPending();
       if (entity === 'canteen' || entity === 'all') fetchCanteenPending();
       if (entity === 'complaints' || entity === 'all') fetchComplaintsPending();
-      if (entity === 'chats' || entity === 'all') fetchChatUnread();
+      if (entity === 'chats' || entity === 'chats-read' || entity === 'all') fetchChatUnread();
       if (entity === 'notifications' || entity === 'all') fetchNotificationUnread();
       if (entity === 'resources' || entity === 'notifications' || entity === 'all') fetchResourceUnread();
       if (entity === 'transport' || entity === 'notifications' || entity === 'all') fetchTransportUnread();
