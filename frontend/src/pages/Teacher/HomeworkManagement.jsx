@@ -108,9 +108,11 @@ export default function HomeworkManagement() {
   const unitLabel = (u) => `${u.className}${u.sectionName ? ` - ${u.sectionName}` : ''}`;
   const createUnits = useMemo(() => scopeUnits.filter((u) => u.canEnterMarks), [scopeUnits]);
   const subjectsForUnit = (unitId) => {
+    if (!isScoped) return subjects; 
+
     const u = scopeUnits.find((x) => x.id === unitId);
-    if (!u || !u.teachingSubjectIds) return subjects;
-    return subjects.filter((s) => u.teachingSubjectIds.includes(s.id));
+    const ids = u?.teachingSubjectIds || [];
+    return subjects.filter((s) => ids.includes(s.id));
   };
 
   // ============================================================

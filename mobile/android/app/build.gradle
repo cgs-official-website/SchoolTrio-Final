@@ -10,7 +10,7 @@ apply from: "../../node_modules/react-native-vector-icons/fonts.gradle"
  */
 react {
     entryFile = file("../../index.js")
-    debuggableVariants = ["debug", "release"]
+    debuggableVariants = ["debug"]
 
     /* Autolinking */
     autolinkLibrariesWithApp()

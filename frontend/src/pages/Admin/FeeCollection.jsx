@@ -680,7 +680,10 @@ export default function FeeCollection() {
         const settled = [];
         let receiptNumber = '';
         let failure = null;
-        const paidAtIso = payDate === todayStr ? new Date().toISOString() : `${payDate}T12:00:00.000Z`;
+        // For today's payments don't send a timestamp: the server stamps its own clock, so a browser clock
+        // that runs ahead of the server can no longer trigger "Payment date cannot be in the future".
+        // Back-dated payments are sent at 12:00 UTC of the chosen day, which is always safely in the past.
+        const paidAtIso = payDate === todayStr ? undefined : `${payDate}T12:00:00.000Z`;
 
         for (const inv of toPay) {
             try {
@@ -688,7 +691,7 @@ export default function FeeCollection() {
                     paymentMode: mode,
                     transactionReference: reference.trim() || undefined,
                     receiptNumber: receiptNumber || undefined,
-                    paidAt: paidAtIso,
+                    ...(paidAtIso ? { paidAt: paidAtIso } : {}),
                     // the server re-checks this against the fee minus its concession (catches a concession added meanwhile)
                     amount: netOf(inv),
                     // the penalty is recorded once per receipt, on the first fee settled

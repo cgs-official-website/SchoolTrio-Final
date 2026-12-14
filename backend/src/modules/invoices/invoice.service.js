@@ -375,7 +375,7 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
-    const options = {
+  const options = {
     page,
     limit,
     status: isParent && query.status === 'Cancelled' ? undefined : query.status,
@@ -608,10 +608,14 @@ export async function payInvoice(schoolId, id, data = {}, actor = null) {
       paidAt = new Date();
     } else if (data.paidAt) {
       const parsedDate = new Date(data.paidAt);
-      if (parsedDate > new Date()) {
+      // 10 minute tolerance so a small clock difference between the browser and this server
+      // is not mistaken for a future-dated payment.
+      const CLOCK_SKEW_MS = 10 * 60 * 1000;
+      if (parsedDate.getTime() > Date.now() + CLOCK_SKEW_MS) {
         throw new ValidationError('Payment date cannot be in the future');
       }
-      paidAt = parsedDate;
+      // never store a timestamp ahead of the server clock
+      paidAt = parsedDate.getTime() > Date.now() ? new Date() : parsedDate;
     } else {
       paidAt = new Date();
     }

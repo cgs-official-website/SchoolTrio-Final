@@ -45,6 +45,32 @@ export default function ChatMonitor() {
 
   const messagesEndRef = useRef(null);
   const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0); // ignores responses of outdated filter / search requests
+
+  // Open view of one student + one class incharge (a student row can hold several incharges).
+  const buildActiveThread = (row, teacher) => ({
+    ...row,
+    id: teacher.roomId || `pending:${row.studentId}:${teacher.teacherId}`,
+    hasThread: teacher.hasThread,
+    teacherId: teacher.teacherId,
+    teacherName: teacher.teacherName
+  });
+
+  const selectThread = (row) => {
+    if (Array.isArray(row.teachers) && row.teachers.length > 0) {
+      const latest = [...row.teachers].sort(
+        (a, b) => (b.lastMessageTime ? new Date(b.lastMessageTime).getTime() : 0) - (a.lastMessageTime ? new Date(a.lastMessageTime).getTime() : 0)
+      )[0];
+      setActiveThread(buildActiveThread(row, latest));
+    } else {
+      setActiveThread(row);
+    }
+  };
+
+  const isThreadActive = (row) => {
+    if (!activeThread) return false;
+    return Array.isArray(row.teachers) ? activeThread.studentId === row.studentId : activeThread.id === row.id;
+  };
 
   const handleDownload = async (url, customName = 'file') => {
     try {
@@ -77,6 +103,7 @@ export default function ChatMonitor() {
 
   // Fetch all chat threads for administrative monitoring
   const fetchThreads = useCallback(async (search = '') => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const queryParams = { limit: 100 };
@@ -86,18 +113,18 @@ export default function ChatMonitor() {
       if (classFilterId) queryParams.classId = classFilterId;
       if (classFilterId && sectionFilterId) queryParams.sectionId = sectionFilterId;
       const res = await chatsApi.listAdminChatThreads(queryParams);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
 
       const data = Array.isArray(res?.data) ? res.data : [];
       setThreads(data);
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === requestSeqRef.current) {
         console.error("Error fetching monitor chat threads:", err);
         toast.error(err?.message || "Failed to load chat threads");
         setThreads([]);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === requestSeqRef.current) {
         setLoading(false);
       }
     }
@@ -121,28 +148,32 @@ export default function ChatMonitor() {
   const selectedClass = classes.find(c => c.id === classFilterId) || null;
   const sectionOptions = Array.isArray(selectedClass?.sections) ? selectedClass.sections : [];
 
-  // Fetch threads on initial load or school change
   useEffect(() => {
     mountedRef.current = true;
-    fetchThreads();
-
     return () => {
       mountedRef.current = false;
     };
-  }, [schoolId, fetchThreads]);
+  }, []);
 
-  // Handle Search Input Debounce
+  // Changing the class / section shows a clean loading state instead of the previous list.
+  useEffect(() => {
+    setThreads([]);
+    setLoading(true);
+  }, [classFilterId, sectionFilterId]);
+
+  // One request per change: instant for filters, debounced only while typing a search.
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchThreads(searchQuery);
-    }, 300);
+    }, searchQuery ? 300 : 0);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, fetchThreads]);
+  }, [schoolId, searchQuery, fetchThreads]);
 
   // Load messages when a thread is selected for monitoring
   const loadThreadMessages = useCallback(async (roomId) => {
-    if (!roomId) {
+    if (!roomId || String(roomId).startsWith('pending:')) {
+      // Student has no chat with the class incharge yet: nothing to load.
       setMessages([]);
       return;
     }
@@ -173,10 +204,23 @@ export default function ChatMonitor() {
     }
   }, [activeThread?.id, loadThreadMessages]);
 
+  // Keep the open view in sync (e.g. a placeholder student starts chatting -> real thread).
+  useEffect(() => {
+    if (!activeThread || !Array.isArray(activeThread.teachers)) return;
+    const fresh = threads.find(t => Array.isArray(t.teachers) && t.studentId === activeThread.studentId);
+    const teacher = fresh?.teachers.find(t => t.teacherId === activeThread.teacherId);
+    if (!fresh || !teacher) return;
+    const roomId = teacher.roomId || `pending:${fresh.studentId}:${teacher.teacherId}`;
+    if (roomId !== activeThread.id || teacher.hasThread !== activeThread.hasThread) {
+      setActiveThread(buildActiveThread(fresh, teacher));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threads, activeThread]);
+
   // Auto-refresh via live data broadcast
   useLiveDataRefresh(useCallback(() => {
     fetchThreads(searchQuery);
-    if (activeThread?.id) {
+    if (activeThread?.id && activeThread.hasThread !== false) {
       chatsApi.listChatMessages(activeThread.id)
         .then(res => {
           if (!mountedRef.current) return;
@@ -189,7 +233,7 @@ export default function ChatMonitor() {
 
   // Periodic message polling for active thread
   useEffect(() => {
-    if (!activeThread?.id) return;
+    if (!activeThread?.id || activeThread.hasThread === false) return;
 
     let isCancelled = false;
     const pollThreadMessages = async () => {
@@ -207,7 +251,7 @@ export default function ChatMonitor() {
       isCancelled = true;
       clearInterval(interval);
     };
-  }, [activeThread?.id]);
+  }, [activeThread?.id, activeThread?.hasThread]);
 
   // Periodic polling for threads list
   useEffect(() => {
@@ -320,7 +364,7 @@ export default function ChatMonitor() {
                 <span>
                   {selectedClass?.name}
                   {sectionFilterId ? ` - Section ${sectionOptions.find(sec => sec.id === sectionFilterId)?.name || ''}` : ''}
-                  {' '}({threads.length} {threads.length === 1 ? 'thread' : 'threads'})
+                  {' '}({threads.length} {threads.length === 1 ? 'student' : 'students'})
                 </span>
                 <button
                   type="button"
@@ -344,21 +388,25 @@ export default function ChatMonitor() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1 custom-scrollbar">
-            {threads.length === 0 ? (
+            {loading && threads.length === 0 ? (
+              <div className="flex justify-center items-center p-10">
+                <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-600 border-t-transparent"></div>
+              </div>
+            ) : threads.length === 0 ? (
               <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">
-                {classFilterId ? 'No chat threads found for the selected class/section.' : 'No chat threads found.'}
+                {classFilterId ? 'No students or class incharge found for the selected class/section.' : 'No chat threads found.'}
               </div>
             ) : (
               threads.map(thread => (
                 <button
-                  key={thread.id}
-                  onClick={() => setActiveThread(thread)}
-                  className={`w-full text-left p-3 rounded-2xl flex items-start gap-3 transition-colors ${activeThread?.id === thread.id
-                      ? 'bg-red-50 dark:bg-slate-800 border border-red-200 dark:border-slate-700'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
+                  key={Array.isArray(thread.teachers) ? `s:${thread.studentId}` : thread.id}
+                  onClick={() => selectThread(thread)}
+                  className={`w-full text-left p-3 rounded-2xl flex items-start gap-3 transition-colors ${isThreadActive(thread)
+                    ? 'bg-red-50 dark:bg-slate-800 border border-red-200 dark:border-slate-700'
+                    : 'hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
                     }`}
                 >
-                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${activeThread?.id === thread.id ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${isThreadActive(thread) ? 'bg-red-600 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                     }`}>
                     {(thread.teacherName || 'T').substring(0, 2).toUpperCase()}
                   </div>
@@ -370,10 +418,10 @@ export default function ChatMonitor() {
                       Parent: {thread.parentName || 'Parent'}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                      Staff: {thread.teacherName || 'Teacher'}
+                      {Array.isArray(thread.teachers) && thread.teachers.length > 1 ? 'Class Incharges' : 'Staff'}: {thread.teacherName || 'Teacher'}
                     </div>
                     <div className="text-xs text-slate-400 dark:text-slate-300 truncate mt-1">
-                      {thread.lastMessage || 'No recent messages'}
+                      {thread.lastMessage || (thread.hasThread === false ? 'No chat started yet' : 'No recent messages')}
                     </div>
                   </div>
                 </button>
@@ -401,6 +449,24 @@ export default function ChatMonitor() {
                     </p>
                   </div>
                 </div>
+                {Array.isArray(activeThread.teachers) && activeThread.teachers.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5 mx-4" role="tablist" aria-label="Class incharge conversations">
+                    {activeThread.teachers.map(t => (
+                      <button
+                        key={t.teacherId}
+                        type="button"
+                        role="tab"
+                        aria-selected={t.teacherId === activeThread.teacherId}
+                        onClick={() => setActiveThread(buildActiveThread(activeThread, t))}
+                        className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${t.teacherId === activeThread.teacherId
+                          ? 'bg-red-600 text-white border-red-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'}`}
+                      >
+                        {t.teacherName}{t.hasThread ? '' : ' (no chat)'}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   {activeThread.className ? `Class: ${activeThread.className}${activeThread.sectionName ? ` - ${activeThread.sectionName}` : ''}` : ''}
                 </div>
@@ -431,8 +497,8 @@ export default function ChatMonitor() {
                             {senderDisplayName} ({msg.senderRole || 'user'})
                           </span>
                           <div className={`rounded-2xl p-4 w-full ${isTeacher
-                              ? 'bg-slate-800 text-white rounded-tr-none'
-                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm'
+                            ? 'bg-slate-800 text-white rounded-tr-none'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-tl-none shadow-sm'
                             }`}>
                             {renderMessageContent(msg, isTeacher)}
                             <span className={`text-xs mt-2 block ${isTeacher ? 'text-slate-400 dark:text-slate-300' : 'text-slate-400 dark:text-slate-300'}`}>

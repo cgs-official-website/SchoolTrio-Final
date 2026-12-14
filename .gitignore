@@ -67,3 +67,4 @@ backend/uploads/
 .gemini/
 .brain/
 .playwright-mcp/
+mobile/android/app/src/main/assets/index.android.bundle

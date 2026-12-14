@@ -79,18 +79,25 @@ export async function getTeacherScope(schoolId, userId) {
   const rawUnitIds = [...new Set([...idList(assignments.subjectClassIds), ...idList(custom.subjectClassIds)])];
   const teachingUnits = [];
 
-  // Fallback: assigned subjects x assigned classes
-  for (const u of await resolveUnits(schoolId, rawUnitIds)) {
-    if (subjectIds.length === 0) teachingUnits.push({ ...u, subjectId: null });
-    else subjectIds.forEach((subjectId) => teachingUnits.push({ ...u, subjectId }));
-  }
-
-  // Precise: timetable class + section + subject for this teacher
+  // Timetable first: exact class + section + subject
   const periods = await prisma.timetablePeriod.findMany({
     where: { schoolId, teacherId: profile.id, subjectId: { not: null } },
     select: { classId: true, sectionId: true, subjectId: true }
   });
-  periods.forEach((p) => teachingUnits.push({ classId: p.classId, sectionId: p.sectionId, subjectId: p.subjectId }));
+  periods.forEach((p) =>
+    teachingUnits.push({ classId: p.classId, sectionId: p.sectionId, subjectId: p.subjectId })
+  );
+
+  // Profile assignments only where the timetable has no entry
+  for (const u of await resolveUnits(schoolId, rawUnitIds)) {
+    const inTimetable = periods.some(
+      (p) =>
+        p.classId === u.classId &&
+        (!u.sectionId || !p.sectionId || p.sectionId === u.sectionId)
+    );
+    if (inTimetable) continue;
+    subjectIds.forEach((subjectId) => teachingUnits.push({ ...u, subjectId }));
+  }
 
   return { profile, headedClassIds, headedUnits, teachingUnits };
 }
