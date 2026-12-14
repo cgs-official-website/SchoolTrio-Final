@@ -11,7 +11,8 @@ export async function listHomework(req, res, next) {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
 
-    const result = await homeworkService.listHomework(schoolId, req.query, actor);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const result = await homeworkService.listHomework(schoolId, req.query, actor, yearScope);
 
     return ApiResponse.paginated(
       res,
@@ -201,7 +202,8 @@ export async function getStudentHomework(req, res, next) {
     const studentId = req.params.studentId;
     const actor = req.auth || req.user;
 
-    const result = await homeworkService.getStudentHomework(schoolId, studentId, req.query, actor);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const result = await homeworkService.getStudentHomework(schoolId, studentId, req.query, actor, yearScope);
 
     return ApiResponse.paginated(
       res,
