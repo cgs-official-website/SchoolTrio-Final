@@ -260,6 +260,19 @@ export async function createChannelPost(channelId, payload) {
   });
 }
 
+/**
+ * Marks unread posts in a BroadcastChannel as read (Parent).
+ * Calls POST /api/v1/chats/channels/:channelId/read.
+ *
+ * @param {string} channelId - PostgreSQL BroadcastChannel UUID
+ * @returns {Promise<{ success: boolean, data: { marked: number } }>}
+ */
+export async function markChannelRead(channelId) {
+  return apiClient(`/api/v1/chats/channels/${encodeURIComponent(channelId)}/read`, {
+    method: 'POST'
+  });
+}
+
 export const chatsApi = {
   getUnreadChatCount,
   resolveChatRoom,
@@ -276,7 +289,8 @@ export const chatsApi = {
   createChatChannel,
   deleteChatChannel,
   listChannelPosts,
-  createChannelPost
+  createChannelPost,
+  markChannelRead
 };
 
 export default chatsApi;
