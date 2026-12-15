@@ -449,14 +449,14 @@ export default function ParentChat() {
         const nextMessages = messagesRef.current.map((m) =>
           m.id === targetMsgId
             ? {
-              ...m,
-              text: null,
-              mediaUrl: null,
-              mediaType: null,
-              deleted: true,
-              isDeletedForEveryone: true,
-              deletedAt: data?.deletedAt || new Date().toISOString()
-            }
+                ...m,
+                text: null,
+                mediaUrl: null,
+                mediaType: null,
+                deleted: true,
+                isDeletedForEveryone: true,
+                deletedAt: data?.deletedAt || new Date().toISOString()
+              }
             : m
         );
         setMessages(nextMessages);
@@ -481,10 +481,10 @@ export default function ParentChat() {
           prev.map((c) =>
             c.roomId === roomId
               ? {
-                ...c,
-                lastMessage: getPreviewFromMessage(latestMsg),
-                lastMessageTime: latestMsg?.createdAt || null
-              }
+                  ...c,
+                  lastMessage: getPreviewFromMessage(latestMsg),
+                  lastMessageTime: latestMsg?.createdAt || null
+                }
               : c
           )
         );
