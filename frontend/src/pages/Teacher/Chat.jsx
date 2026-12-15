@@ -571,14 +571,14 @@ export default function TeacherChat() {
         const nextMessages = messagesRef.current.map((m) =>
           m.id === targetMsgId
             ? {
-              ...m,
-              text: null,
-              mediaUrl: null,
-              mediaType: null,
-              deleted: true,
-              isDeletedForEveryone: true,
-              deletedAt: data?.deletedAt || new Date().toISOString()
-            }
+                ...m,
+                text: null,
+                mediaUrl: null,
+                mediaType: null,
+                deleted: true,
+                isDeletedForEveryone: true,
+                deletedAt: data?.deletedAt || new Date().toISOString()
+              }
             : m
         );
         messagesCacheRef.current.set(roomId, nextMessages);
@@ -602,10 +602,10 @@ export default function TeacherChat() {
         setChatRoomData((prev) =>
           prev
             ? {
-              ...prev,
-              lastMessage: getPreviewFromMessage(latestMsg),
-              lastMessageTime: latestMsg?.createdAt || null
-            }
+                ...prev,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null
+              }
             : prev
         );
         toast.success('Message removed from your view');
