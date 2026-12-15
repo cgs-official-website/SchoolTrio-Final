@@ -6,6 +6,7 @@ import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission, requireRole } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * Custom Authorization Gate for Reading Leaves:
@@ -199,6 +200,7 @@ leaveRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('leaves', 'read'),
+  academicYearContext,
   validate(leaveSchemas.listLeavesSchema),
   leaveController.listTenantLeaves
 );

@@ -23,7 +23,7 @@ export const updateBusStop = handler(({ schoolId, actor, req }) => svc.updateBus
 export const deleteBusStop = handler(({ schoolId, actor, req }) => svc.deleteBusStop(schoolId, req.params.id, actor), { message: 'Bus stop deleted successfully' });
 
 // Bus fees
-export const listBusFees = handler(({ schoolId, req }) => svc.listBusFees(schoolId, req.query));
+export const listBusFees = handler(({ schoolId, req }) => svc.listBusFees(schoolId, req.query, req.academicYearScoped ? req.academicYear : null));
 export const getBusFee = handler(({ schoolId, req }) => svc.getBusFee(schoolId, req.params.id));
 export const createBusFee = handler(({ schoolId, actor, req }) => svc.createBusFee(schoolId, req.body, actor), { status: 201, message: 'Fee entry created successfully' });
 export const updateBusFee = handler(({ schoolId, actor, req }) => svc.updateBusFee(schoolId, req.params.id, req.body, actor), { message: 'Fee entry updated successfully' });

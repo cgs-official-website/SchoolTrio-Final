@@ -78,7 +78,12 @@ export async function listTenantLeaves(req, res, next) {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
 
-    const result = await leaveService.listTenantLeaves(schoolId, req.query, actor);
+    const result = await leaveService.listTenantLeaves(
+      schoolId,
+      req.query,
+      actor,
+      req.academicYearScoped ? req.academicYear : null
+    );
 
     return ApiResponse.paginated(
       res,

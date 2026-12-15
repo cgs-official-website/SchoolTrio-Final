@@ -7,6 +7,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 
 /**
@@ -264,6 +265,7 @@ router.get(
   '/fees',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('transport', 'read'),
   validate(v2Schemas.listBusFeesSchema),
   v2Controller.listBusFees

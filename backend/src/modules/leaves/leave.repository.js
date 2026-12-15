@@ -206,6 +206,10 @@ export async function findTenantLeaves(schoolId, options = {}, tx = prisma) {
       { reason: { contains: options.search.trim(), mode: 'insensitive' } }
     ];
   }
+  
+  if (options.yearWindow) {
+    where.startDate = { gte: options.yearWindow.startDate, lte: options.yearWindow.endDate };
+  }
 
   const orderBy = {
     createdAt: options.order === 'asc' ? 'asc' : 'desc'

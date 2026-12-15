@@ -9,7 +9,7 @@ import {
   ValidationError
 } from '../../utils/app-error.js';
 import { normalizeRegistrationNumber, normalizePhoneNumber } from './transport.schemas.js';
-import { resolveFees, academicYearOf } from './transport.billing.js';
+import { resolveFees, loadYearContext } from './transport.billing.js';
 import { findBusFees } from './transport.v2.repository.js';
 
 /**
@@ -432,10 +432,11 @@ function stripGuardianContacts(assignment) {
 async function attachTransportFees(schoolId, assignments) {
   if (!assignments.length) return assignments;
   const allFees = await findBusFees(schoolId);
+  const { yearOf } = await loadYearContext(schoolId);
   return assignments.map((a) => {
     const base = a.busStop ? resolveFees(allFees, a.busStop) : [];
     const perYear = {};
-    const withYear = base.map((f) => ({ dueDate: f.dueDate, amount: f.amount, academicYear: academicYearOf(f.dueDate) }));
+    const withYear = base.map((f) => ({ dueDate: f.dueDate, amount: f.amount, academicYear: yearOf(f.dueDate) }));
     withYear.forEach((f) => { perYear[f.academicYear] = (perYear[f.academicYear] || 0) + 1; });
     const seen = {};
     const fees = withYear.map((f) => {

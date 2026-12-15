@@ -1,5 +1,6 @@
 import { prisma } from '../../database/prisma.client.js';
 import { stopInSlab } from './transport.slab.js';
+import { getYearPolicy } from '../academic-years/academic-year.service.js';
 
 /**
  * Transport fee -> Fee ledger bridge.
@@ -57,6 +58,29 @@ export function academicYearOf(dueDate) {
 }
 
 /**
+ * Year helpers that follow the school's real academic years (only when "Filter records by academic year" is on).
+ *   yearOf(dueDate)   -> "2026-2027"  (falls back to the April - March rule when no year covers the date)
+ *   isLocked(dueDate) -> true when the date falls in a CLOSED academic year
+ * With the switch off this is exactly the old behaviour: April - March labels, nothing locked.
+ */
+export async function loadYearContext(schoolId, tx = prisma) {
+    const policy = await getYearPolicy(schoolId, tx);
+    if (!policy.scopingEnabled) return { yearOf: academicYearOf, isLocked: () => false };
+    const years = await tx.academicYear.findMany({
+        where: { schoolId },
+        select: { label: true, startDate: true, endDate: true, status: true }
+    });
+    const find = (dueDate) => {
+        const d = String(dueDate || '').slice(0, 10);
+        return years.find((y) => y.startDate <= d && d <= y.endDate) || null;
+    };
+    return {
+        yearOf: (dueDate) => find(dueDate)?.label || academicYearOf(dueDate),
+        isLocked: (dueDate) => find(dueDate)?.status === 'CLOSED'
+    };
+}
+
+/**
  * Which bus fees does this stop pay?
  *   1. the stop has its own fee(s)  -> ONLY those (the slab fee is overridden, even on other due dates)
  *   2. otherwise                    -> the distance-slab fee(s) that cover the stop's distance
@@ -74,10 +98,10 @@ export function resolveFees(allFees, stop) {
 }
 
 /** Adds academicYear / phase / phaseCount / feeName to every fee ("Transport Fee - Phase 1"). */
-function labelFees(fees) {
+function labelFees(fees, yearOf = academicYearOf) {
     const byYear = new Map();
     fees.forEach((f) => {
-        f.academicYear = academicYearOf(f.dueDate);
+        f.academicYear = yearOf(f.dueDate);
         if (!byYear.has(f.academicYear)) byYear.set(f.academicYear, []);
         byYear.get(f.academicYear).push(f);
     });
@@ -188,6 +212,7 @@ export async function syncTransportInvoices(schoolId, studentIds, tx = prisma) {
     if (!schoolId || ids.length === 0) return result;
 
     const allFees = await tx.busFee.findMany({ where: { schoolId } });
+    const { yearOf, isLocked } = await loadYearContext(schoolId, tx);
     let categoryId = null;
 
     for (const part of chunk(ids, ID_CHUNK)) {
@@ -205,12 +230,13 @@ export async function syncTransportInvoices(schoolId, studentIds, tx = prisma) {
         for (const st of students) {
             const active = ['active'].includes(String(st.status || '').toLowerCase());
             const mapped = Boolean(st.transportRouteId && st.busStopId);
-            const fees = active && mapped ? labelFees(resolveFees(allFees, st.busStop)) : [];
+            const fees = active && mapped ? labelFees(resolveFees(allFees, st.busStop), yearOf) : [];
             const wantedBusFeeIds = new Set(fees.map((f) => f.busFeeId));
 
             // ---- create / refresh invoices for the fees that apply ----
             const newFees = []; // fees the parent has not been billed for before -> one alert per student
-            for (const fee of fees) {
+                for (const fee of fees) {
+                if (isLocked(fee.dueDate)) continue;
                 if (!categoryId) categoryId = (await ensureTransportCategory(schoolId, tx)).id;
                 const structure = await upsertStructure(schoolId, fee, [st.id], categoryId, tx);
 
@@ -286,10 +312,11 @@ export async function syncTransportInvoices(schoolId, studentIds, tx = prisma) {
                     paidAt: null,
                     feeStructure: { customData: { path: ['source'], equals: TRANSPORT_SOURCE } }
                 },
-                select: { id: true, feeStructure: { select: { customData: true } } }
+                select: { id: true, dueDate: true, feeStructure: { select: { customData: true } } }
             });
             const staleIds = stale
                 .filter((i) => !wantedBusFeeIds.has(i.feeStructure?.customData?.busFeeId))
+                .filter((i) => !isLocked(i.dueDate))
                 .map((i) => i.id);
             if (staleIds.length > 0) {
                 const r = await tx.invoice.updateMany({ where: { id: { in: staleIds } }, data: { status: 'Cancelled' } });

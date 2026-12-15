@@ -2,7 +2,8 @@ import * as repo from './transport.v2.repository.js';
 import * as baseRepo from './transport.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { parseSlab, formatSlab, slabsOverlap } from './transport.slab.js';
-import { syncTransportInvoices, findMappedStudentIds, syncAllTransportInvoices, resolveFees, academicYearOf } from './transport.billing.js';
+import { syncTransportInvoices, findMappedStudentIds, syncAllTransportInvoices, resolveFees, loadYearContext } from './transport.billing.js';
+import { assertDateWritable } from '../academic-years/academic-year.service.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { TenantAccessError, NotFoundError, ConflictError, ValidationError, ForbiddenError } from '../../utils/app-error.js';
 
@@ -174,6 +175,7 @@ const MAX_PHASES_PER_YEAR = 2;
 const fmtDue = (d) => String(d || '').split('-').reverse().join('/');
 
 async function validateFeeTarget(schoolId, data, excludeId = null) {
+    const { yearOf } = await loadYearContext(schoolId);
     if (data.kind === 'STOP') {
         const stop = await repo.findBusStopById(schoolId, data.busStopId);
         if (!stop) throw new NotFoundError('Bus stop not found in active school');
@@ -182,9 +184,9 @@ async function validateFeeTarget(schoolId, data, excludeId = null) {
         if (mine.some((f) => f.dueDate === data.dueDate)) {
             throw new ConflictError('This stop already has a stop fee for this due date. Edit that entry instead of adding another.');
         }
-        const sameYear = mine.filter((f) => academicYearOf(f.dueDate) === academicYearOf(data.dueDate));
+        const sameYear = mine.filter((f) => yearOf(f.dueDate) === yearOf(data.dueDate));
         if (sameYear.length >= MAX_PHASES_PER_YEAR) {
-            throw new ConflictError(`This stop already has Phase 1 and Phase 2 stop fees for ${academicYearOf(data.dueDate)}. Edit them instead of adding more.`);
+            throw new ConflictError(`This stop already has Phase 1 and Phase 2 stop fees for ${yearOf(data.dueDate)}. Edit them instead of adding more.`);
         }
         return;
     }
@@ -206,9 +208,9 @@ async function validateFeeTarget(schoolId, data, excludeId = null) {
         if (same.some((f) => f.dueDate === data.dueDate)) {
             throw new ConflictError('This slab already has a fee for this due date. Edit that entry instead of adding another.');
         }
-        const sameYear = same.filter((f) => academicYearOf(f.dueDate) === academicYearOf(data.dueDate));
+        const sameYear = same.filter((f) => yearOf(f.dueDate) === yearOf(data.dueDate));
         if (sameYear.length >= MAX_PHASES_PER_YEAR) {
-            throw new ConflictError(`This slab already has Phase 1 and Phase 2 fees for ${academicYearOf(data.dueDate)}. Edit them instead of adding more.`);
+            throw new ConflictError(`This slab already has Phase 1 and Phase 2 fees for ${yearOf(data.dueDate)}. Edit them instead of adding more.`);
         }
         return;
     }
@@ -216,9 +218,9 @@ async function validateFeeTarget(schoolId, data, excludeId = null) {
     if (dup) throw new ConflictError('A fee entry already exists for this stop/distance and due date');
 }
 
-export async function listBusFees(schoolId, query = {}) {
+export async function listBusFees(schoolId, query = {}, yearScope = null) {
     needTenant(schoolId, 'list bus fees');
-    return (await repo.findBusFees(schoolId, query)).map(shapeFee);
+    return (await repo.findBusFees(schoolId, { ...query, yearScope })).map(shapeFee);
 }
 
 export async function getBusFee(schoolId, id) {
@@ -231,6 +233,7 @@ export async function getBusFee(schoolId, id) {
 export async function createBusFee(schoolId, data, actor = {}) {
     needTenant(schoolId, 'create bus fee');
     const clean = normalizeFee(data);
+    await assertDateWritable(schoolId, clean.dueDate);
     await validateFeeTarget(schoolId, clean);
     const fee = await baseRepo.runTransaction(async (tx) => {
         const created = await repo.createBusFee(schoolId, clean, tx);
@@ -248,6 +251,8 @@ export async function updateBusFee(schoolId, id, data, actor = {}) {
     const existing = await repo.findBusFeeById(schoolId, id);
     if (!existing) throw new NotFoundError('Fee entry not found in active school');
     const clean = normalizeFee(data);
+    await assertDateWritable(schoolId, existing.dueDate);
+    await assertDateWritable(schoolId, clean.dueDate);
     await validateFeeTarget(schoolId, clean, id);
     const fee = await baseRepo.runTransaction(async (tx) => {
         const updated = await repo.updateBusFee(schoolId, id, clean, tx);
@@ -262,6 +267,7 @@ export async function deleteBusFee(schoolId, id, actor = {}) {
     needTenant(schoolId, 'delete bus fee');
     const existing = await repo.findBusFeeById(schoolId, id);
     if (!existing) throw new NotFoundError('Fee entry not found in active school');
+    await assertDateWritable(schoolId, existing.dueDate);
     await baseRepo.runTransaction(async (tx) => {
         await repo.deleteBusFee(schoolId, id, tx);
         // unpaid invoices of the deleted fee are cancelled; paid ones stay as receipts
@@ -342,9 +348,10 @@ const roleOf = (actor) => String(actor?.systemRole || actor?.role || '').toUpper
 // Same rule as the invoices (resolveFees in transport.billing.js), plus a phase / academic year label.
 async function resolveFeesForStop(schoolId, stop) {
     if (!stop) return [];
+    const { yearOf } = await loadYearContext(schoolId);
     const all = await repo.findFeesForStop(schoolId, stop.id);
     const fees = resolveFees(all, stop).map((f) => ({
-        id: f.busFeeId, dueDate: f.dueDate, amount: f.amount, basis: f.basis, academicYear: academicYearOf(f.dueDate)
+        id: f.busFeeId, dueDate: f.dueDate, amount: f.amount, basis: f.basis, academicYear: yearOf(f.dueDate)
     }));
     const perYear = {};
     fees.forEach((f) => { perYear[f.academicYear] = (perYear[f.academicYear] || 0) + 1; });
