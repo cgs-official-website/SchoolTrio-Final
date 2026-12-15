@@ -161,6 +161,38 @@ export async function bulkImportStaff(staff) {
   });
 }
 
+export async function getStaffYearSetup() {
+  return apiClient('/api/v1/staff/year-setup', { method: 'GET' });
+}
+
+export async function prepareStaffRoster(payload = {}) {
+  return apiClient('/api/v1/staff/year-prepare', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function bulkUpdateStaffRoster(payload) {
+  return apiClient('/api/v1/staff/year-roster/bulk', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateStaffYearRoster(staffId, payload) {
+  return apiClient(`/api/v1/staff/${encodeURIComponent(staffId)}/year-roster`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function completeStaffYearSetup() {
+  return apiClient('/api/v1/staff/complete-year-setup', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
 export const staffApi = {
   listStaff,
   getStaff,
@@ -171,7 +203,12 @@ export const staffApi = {
   deleteStaff,
   listRoles,
   getStaffMe,
-  updateStaffSelf
+  updateStaffSelf,
+  getStaffYearSetup,
+  prepareStaffRoster,
+  bulkUpdateStaffRoster,
+  updateStaffYearRoster,
+  completeStaffYearSetup
 };
 
 export default staffApi;

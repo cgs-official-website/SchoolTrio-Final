@@ -147,10 +147,21 @@ export async function deleteCategory(schoolId, id, tx = prisma) {
  * @returns {Promise<number>}
  */
 export async function countClassesWithCategory(schoolId, categoryId, tx = prisma) {
-  return tx.class.count({
-    where: {
-      schoolId,
-      categoryId
-    }
-  });
+  const [masterCount, yearCount] = await Promise.all([
+    tx.class.count({
+      where: {
+        schoolId,
+        categoryId
+      }
+    }),
+    tx.academicYearClass?.count
+      ? tx.academicYearClass.count({
+        where: {
+          schoolId,
+          categoryId
+        }
+      })
+      : 0
+  ]);
+  return masterCount + yearCount;
 }

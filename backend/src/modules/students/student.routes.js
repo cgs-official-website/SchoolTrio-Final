@@ -7,6 +7,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 
 const router = Router();
@@ -25,14 +26,93 @@ const requireStudentsReadOrParent = (req, res, next) => {
  * All endpoints require authentication, tenant resolution, and authoritative RBAC permission.
  */
 
-// List students
+// List students (academic-year-aware)
 router.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'read'),
+  academicYearContext,
   validate(studentSchemas.listStudentsSchema),
   studentController.listStudents
+);
+
+// Student academic-year setup & promotion workspace endpoints (must precede /:id)
+router.get(
+  '/year-setup',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'read'),
+  academicYearContext,
+  studentController.getStudentYearSetup
+);
+
+router.get(
+  '/promotion/plan',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'read'),
+  academicYearContext,
+  studentController.getPromotionPlan
+);
+
+router.put(
+  '/promotion/progressions',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.saveProgressionsSchema),
+  studentController.saveClassProgressions
+);
+
+router.post(
+  '/promotion/start',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.startPromotionSchema),
+  studentController.startStudentPromotion
+);
+
+router.patch(
+  '/promotion/drafts',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.updatePromotionDraftsSchema),
+  studentController.updatePromotionDrafts
+);
+
+router.delete(
+  '/promotion/drafts',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  studentController.discardPromotionDrafts
+);
+
+router.post(
+  '/promotion/allocate',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.allocateSectionsSchema),
+  studentController.allocatePromotionSections
+);
+
+router.post(
+  '/promotion/confirm',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.confirmPromotionSchema),
+  studentController.confirmStudentPromotion
 );
 
 // Get single student by ID
@@ -41,6 +121,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'read'),
+  academicYearContext,
   validate(studentSchemas.studentParamsSchema),
   studentController.getStudent
 );
@@ -51,6 +132,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'create'),
+  academicYearContext,
   validate(studentSchemas.bulkImportStudentsSchema),
   studentController.bulkImportStudents
 );
@@ -61,10 +143,21 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'create'),
+  academicYearContext,
   validate(studentSchemas.createStudentSchema),
   studentController.createStudent
 );
 
+// Controlled audited year-enrollment correction after confirmation
+router.patch(
+  '/:id/year-enrollment',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('students', 'edit'),
+  academicYearContext,
+  validate(studentSchemas.correctYearEnrollmentSchema),
+  studentController.correctYearEnrollment
+);
 
 // Update student performance status
 router.patch(
@@ -82,6 +175,7 @@ router.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'edit'),
+  academicYearContext,
   validate(studentSchemas.updateStudentSchema),
   studentController.updateStudent
 );
@@ -92,6 +186,7 @@ router.delete(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('students', 'delete'),
+  academicYearContext,
   validate(studentSchemas.studentParamsSchema),
   studentController.deleteStudent
 );

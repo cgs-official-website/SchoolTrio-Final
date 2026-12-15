@@ -3,6 +3,7 @@ import * as settingsRepo from '../settings/settings.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/app-error.js';
 import { REGEX } from '../../config/constants.js';
+import { syncOperationalAssignmentsForCurrentYear } from './year-setup.helper.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -141,6 +142,7 @@ async function makeCurrent(schoolId, year, tx, syncSetting = true) {
     where: { id: year.id },
     data: { isCurrent: true, status: 'ACTIVE', closedAt: null }
   });
+  await syncOperationalAssignmentsForCurrentYear(schoolId, updated.id, tx);
   if (syncSetting) {
     const setting = await settingsRepo.findSetting(schoolId, 'academicConfig', tx);
     await settingsRepo.upsertSetting(
@@ -198,7 +200,7 @@ export async function setCurrentYear(schoolId, id, actor) {
     const updated = await makeCurrent(schoolId, year, tx, true);
     await audit(schoolId, actor, 'SET_CURRENT_ACADEMIC_YEAR', updated, {}, tx);
     return toDto(updated);
-  });
+  }, { maxWait: 10000, timeout: 45000 });
 }
 
 export async function closeYear(schoolId, id, actor) {

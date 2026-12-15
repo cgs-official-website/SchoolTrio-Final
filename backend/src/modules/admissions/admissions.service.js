@@ -9,6 +9,12 @@ import {
 } from '../../utils/app-error.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
+import {
+  assertAcademicYearWritable,
+  resolveServiceYearScope,
+  syncStudentModuleSetupState
+} from '../academic-years/year-setup.helper.js';
+import { validateYearPlacement } from '../students/student-year.service.js';
 
 /**
  * Admissions & Lead Management Service Layer
@@ -650,10 +656,19 @@ export async function deleteApplication(schoolId, id, actor = null) {
  * 4. Validates classId and optional sectionId.
  * 5. Creates Student record and marks AdmissionApplication as Approved atomically.
  */
-export async function enrollApplication(schoolId, id, enrollmentData, actor = null) {
+export async function enrollApplication(schoolId, id, enrollmentData, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to enroll application');
   }
+
+  const targetYear = await resolveServiceYearScope(
+    schoolId,
+    enrollmentData.academicYearId || explicitYear || null
+  );
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
+  }
+  const isCurrentYearTarget = !targetYear || Boolean(targetYear.isCurrent);
 
   const admissionNumber = enrollmentData.admissionNumber.trim();
 
@@ -716,29 +731,23 @@ export async function enrollApplication(schoolId, id, enrollmentData, actor = nu
       throw new ConflictError(`Admission number "${admissionNumber}" is already in use by another student`);
     }
 
-    // 5. Validate classId
-    const classEntity = await tx.class.findFirst({
-      where: {
-        id: enrollmentData.classId,
-        schoolId
-      }
-    });
-
-    if (!classEntity) {
-      throw new ValidationError('Target class not found in this institution');
-    }
-
-    // 6. Validate sectionId if supplied
-    if (enrollmentData.sectionId) {
-      const sectionEntity = await tx.section.findFirst({
-        where: {
-          id: enrollmentData.sectionId,
-          classId: enrollmentData.classId,
-          schoolId
-        }
+    // 5 & 6. Validate classId and sectionId against target academic year
+    if (targetYear && tx.academicYearClass?.findFirst) {
+      await validateYearPlacement(schoolId, targetYear, enrollmentData.classId, enrollmentData.sectionId || null, tx);
+    } else {
+      const classEntity = await tx.class.findFirst({
+        where: { id: enrollmentData.classId, schoolId }
       });
-      if (!sectionEntity) {
-        throw new ValidationError('Selected section does not belong to the target class in this institution');
+      if (!classEntity) {
+        throw new ValidationError('Target class not found in this institution');
+      }
+      if (enrollmentData.sectionId) {
+        const sectionEntity = await tx.section.findFirst({
+          where: { id: enrollmentData.sectionId, classId: enrollmentData.classId, schoolId }
+        });
+        if (!sectionEntity) {
+          throw new ValidationError('Selected section does not belong to the target class in this institution');
+        }
       }
     }
 
@@ -747,7 +756,7 @@ export async function enrollApplication(schoolId, id, enrollmentData, actor = nu
     const firstName = nameParts[0];
     const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : null;
 
-    // 8. Create permanent Student record
+    // 8. Create ONE permanent Student record (classId/sectionId mirrored ONLY if targetYear is Current)
     const newStudent = await tx.student.create({
       data: {
         schoolId,
@@ -757,9 +766,9 @@ export async function enrollApplication(schoolId, id, enrollmentData, actor = nu
         dob: app.dob || null,
         gender: app.gender || 'Male',
         photoUrl: app.photoUrl || null,
-        rollNumber: enrollmentData.rollNumber ? enrollmentData.rollNumber.trim() : null,
-        classId: enrollmentData.classId,
-        sectionId: enrollmentData.sectionId || null,
+        rollNumber: isCurrentYearTarget ? (enrollmentData.rollNumber ? enrollmentData.rollNumber.trim() : null) : null,
+        classId: isCurrentYearTarget ? enrollmentData.classId : null,
+        sectionId: isCurrentYearTarget ? (enrollmentData.sectionId || null) : null,
         status: 'Active',
         customData: {
           ...(typeof app.customData === 'object' && app.customData !== null ? app.customData : {}),
@@ -782,8 +791,47 @@ export async function enrollApplication(schoolId, id, enrollmentData, actor = nu
       }
     });
 
-    // Automatically generate invoices for every fee that applies to this student
-    await syncStudentClassFeeInvoices(schoolId, newStudent.id, newStudent.classId, tx);
+    if (targetYear?.id && tx.studentAcademicYearEnrollment?.upsert) {
+      const now = new Date();
+      const actorId = actor?.id || actor?.userId || null;
+      await tx.studentAcademicYearEnrollment.upsert({
+        where: {
+          schoolId_academicYearId_studentId: {
+            schoolId,
+            academicYearId: targetYear.id,
+            studentId: newStudent.id
+          }
+        },
+        create: {
+          schoolId,
+          academicYearId: targetYear.id,
+          studentId: newStudent.id,
+          classId: enrollmentData.classId,
+          sectionId: enrollmentData.sectionId || null,
+          rollNumber: enrollmentData.rollNumber ? enrollmentData.rollNumber.trim() : null,
+          status: 'ACTIVE',
+          isDraft: false,
+          decision: 'NEW_ADMISSION',
+          allocationStrategy: 'DIRECT',
+          decidedById: actorId,
+          decidedAt: now,
+          confirmedById: actorId,
+          confirmedAt: now
+        },
+        update: {
+          classId: enrollmentData.classId,
+          sectionId: enrollmentData.sectionId || null,
+          rollNumber: enrollmentData.rollNumber ? enrollmentData.rollNumber.trim() : null,
+          status: 'ACTIVE'
+        }
+      });
+      await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
+    }
+
+    // Automatically generate invoices for current-year enrollment only
+    if (isCurrentYearTarget) {
+      await syncStudentClassFeeInvoices(schoolId, newStudent.id, newStudent.classId, tx);
+    }
 
     // 9. Mark AdmissionApplication as Approved
     const updatedApp = await tx.admissionApplication.update({

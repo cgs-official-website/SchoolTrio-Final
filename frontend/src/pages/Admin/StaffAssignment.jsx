@@ -1,6 +1,21 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { listStaff, createStaff, bulkImportStaff, updateStaff, assignStaff, deleteStaff, listRoles } from '../../api/staff';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import {
+  listStaff,
+  createStaff,
+  bulkImportStaff,
+  updateStaff,
+  assignStaff,
+  deleteStaff,
+  listRoles,
+  getStaffYearSetup,
+  prepareStaffRoster,
+  bulkUpdateStaffRoster,
+  updateStaffYearRoster,
+  completeStaffYearSetup
+} from '../../api/staff';
+import StaffYearPrepPanel, { ROSTER_BADGE } from '../../components/StaffYearPrepPanel';
 import { listClasses } from '../../api/classes';
 import { listSubjects } from '../../api/subjects';
 import { uploadFileToCloudinaryOrFirebase, uploadCustomDataFiles } from '../../utils/cloudinary';
@@ -34,6 +49,9 @@ export function getStaffStatusBadgeClass(status) {
   const normalized = (status || 'Active').toLowerCase();
   if (normalized === 'active') {
     return 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60';
+  }
+  if (['resigned', 'relieved', 'terminated'].includes(normalized)) {
+    return 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60';
   }
   return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700';
 }
@@ -355,7 +373,19 @@ export function normalizeStaffMember(s) {
     referenceLetters: docs.referenceLetters || custom.referenceLetters || [],
     govtIdDocument: docs.govtIdDocument || custom.govtIdDocument || [],
     salarySlips: docs.salarySlips || custom.salarySlips || [],
-    customData: s.customData || custom
+    customData: s.customData || custom,
+    // Academic-Year Scope & Exit Lifecycle fields
+    academicYearId: s.academicYearId || null,
+    academicYearLabel: s.academicYearLabel || null,
+    rosterStatus: s.rosterStatus || null,
+    yearRoster: s.yearRoster || null,
+    yearAssignments: s.yearAssignments || null,
+    suggestedAssignments: s.suggestedAssignments || null,
+    isExitedForYear: Boolean(s.isExitedForYear),
+    exitBlockReason: s.exitBlockReason || null,
+    employmentEndDate: s.employmentEndDate || '',
+    exitReason: s.exitReason || '',
+    exitNotes: s.exitNotes || ''
   };
 }
 
@@ -491,11 +521,23 @@ export function isAnyClassIncharge(member, classes = [], inchargeIndex = null) {
 
 export default function StaffAssignment() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
   const schoolId = userProfile?.schoolId;
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('staff');
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('staff');
   const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('staff');
+
+  const [yearSetup, setYearSetup] = useState(null);
+  const [setupAcademicYear, setSetupAcademicYear] = useState(null);
+  const [suggestPrevAssign, setSuggestPrevAssign] = useState(false);
+  const [busySetupAction, setBusySetupAction] = useState('');
+
+  const isReadOnly = Boolean(yearSetup?.isReadOnly || selectedYear?.status === 'CLOSED');
+  const isCurrentYear = Boolean((setupAcademicYear || selectedYear)?.isCurrent ?? true);
+  const effectiveCanCreate = hasCreatePermission && !isReadOnly;
+  const effectiveCanEdit = hasEditPermission && !isReadOnly;
+  const effectiveCanDelete = hasDeletePermission && !isReadOnly;
 
   const [staff, setStaff] = useState([]);
   const [classes, setClasses] = useState([]);
@@ -759,18 +801,23 @@ export default function StaffAssignment() {
     setClassFilter('all');
   }, [schoolId]);
 
-  const fetchStaffData = useCallback(async () => {
+  const lastYearEffectAtRef = useRef(0);
+
+  const fetchStaffData = useCallback(async (opts = {}) => {
     const currentFetchTenantId = schoolId;
-    setLoading(true);
+    if (!opts?.silent) {
+      setLoading(true);
+    }
     setSubjectsLoading(true);
     setSubjectsError(null);
 
     try {
-      const [staffRes, classesRes, subjectsRes, rolesRes] = await Promise.all([
-        listStaff({ limit: 100 }),
+      const [staffRes, classesRes, subjectsRes, rolesRes, yearSetupRes] = await Promise.all([
+        listStaff({ limit: 100, ...(suggestPrevAssign ? { suggestPreviousAssignments: true } : {}) }),
         listClasses({ limit: 100 }),
         listSubjects({ limit: 100 }).then(res => ({ ok: true, res })).catch(err => ({ ok: false, err })),
-        listRoles().catch(() => ({ data: [] }))
+        listRoles().catch(() => ({ data: [] })),
+        getStaffYearSetup().catch(() => null)
       ]);
 
       // Late response check: Discard if active tenant switched during fetch
@@ -781,6 +828,10 @@ export default function StaffAssignment() {
       const rawStaff = Array.isArray(staffRes?.data) ? staffRes.data : (staffRes?.data?.data || []);
       const normalizedStaff = rawStaff.map(normalizeStaffMember);
       setStaff(normalizedStaff);
+
+      const setupPayload = yearSetupRes?.data || null;
+      setYearSetup(setupPayload?.setup || null);
+      setSetupAcademicYear(setupPayload?.academicYear || selectedYear || null);
 
       const rawClasses = Array.isArray(classesRes?.data) ? classesRes.data : (classesRes?.data?.classes || classesRes?.data?.data || []);
       setClasses(sortClassesAscending(rawClasses));
@@ -812,20 +863,91 @@ export default function StaffAssignment() {
       }
     } catch (err) {
       console.error("Error loading staff data:", err);
-      toast.error(err.message || "Failed to load staff management data.");
+      if (!opts?.silent) {
+        toast.error(err.message || "Failed to load staff management data.");
+      }
     } finally {
       if (currentFetchTenantId === latestTenantIdRef.current) {
-        setLoading(false);
+        if (!opts?.silent) {
+          setLoading(false);
+        }
         setSubjectsLoading(false);
       }
     }
-  }, [schoolId]);
+  }, [schoolId, selectedYear, suggestPrevAssign]);
 
   useEffect(() => {
+    lastYearEffectAtRef.current = Date.now();
+    setStaff([]);
+    setYearSetup(null);
+    setAssignModalOpen(false);
+    setClassFilter('all');
+    setCurrentPage(1);
     fetchStaffData();
+  }, [schoolId, selectedYear?.id, fetchStaffData]);
+
+  const handleLiveStaffRefresh = useCallback(() => {
+    if (Date.now() - lastYearEffectAtRef.current < 500) return;
+    fetchStaffData({ silent: true });
   }, [fetchStaffData]);
 
-  useLiveDataRefresh(fetchStaffData, [fetchStaffData], ['staff', 'classes', 'subjects']);
+  useLiveDataRefresh(handleLiveStaffRefresh, [handleLiveStaffRefresh], ['staff', 'classes', 'subjects', 'academic_years']);
+
+  const handlePrepareStaffRoster = async (payload) => {
+    try {
+      setBusySetupAction('prepare');
+      const res = await prepareStaffRoster({ ...payload, suggestPreviousAssignments: suggestPrevAssign });
+      toast.success(`Prepared ${res?.data?.preparedCount || 0} staff roster record(s)`);
+      notifyDataChanged('staff');
+      await fetchStaffData();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to prepare staff roster');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleBulkRosterDecision = async ({ staffIds, rosterStatus }) => {
+    try {
+      setBusySetupAction('bulk');
+      const res = await bulkUpdateStaffRoster({ staffIds, rosterStatus });
+      toast.success(`Updated ${res?.data?.updatedCount || staffIds.length} staff member(s)`);
+      notifyDataChanged('staff');
+      await fetchStaffData();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update staff roster decision');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleSingleRosterDecision = async (staffId, rosterStatus) => {
+    try {
+      setBusySetupAction('bulk');
+      await updateStaffYearRoster(staffId, { rosterStatus });
+      toast.success('Staff year status updated');
+      notifyDataChanged('staff');
+      await fetchStaffData();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update staff year status');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleCompleteStaffPreparation = async () => {
+    try {
+      setBusySetupAction('complete');
+      await completeStaffYearSetup();
+      toast.success('Staff preparation marked completed');
+      notifyDataChanged('staff');
+      await fetchStaffData();
+    } catch (err) {
+      toast.error(err?.message || 'Cannot complete staff preparation yet');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
 
   // Flatten hierarchical Class -> Section models for individual section selection in modals
   const flattenedClasses = useMemo(() => {
@@ -1331,6 +1453,9 @@ export default function StaffAssignment() {
         roleId: matchedRole ? matchedRole.id : null,
         roleName: selectedRoleName,
         status: editStaffData.status || selectedStaffToView.status || 'Active',
+        employmentEndDate: (editStaffData.employmentEndDate || '').trim() || null,
+        exitReason: (editStaffData.exitReason || '').trim() || null,
+        exitNotes: (editStaffData.exitNotes || '').trim() || null,
         qualifications: {
           ...(selectedStaffToView.qualifications || selectedStaffToView.customData?.qualifications || {}),
           highestQualification: (editStaffData.highestQualification || '').trim() || null,
@@ -1915,7 +2040,7 @@ export default function StaffAssignment() {
           >
             <FileDown size={18} /> Export
           </button>
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => {
                 setAddStaffActiveTab('Personal');
@@ -1926,7 +2051,7 @@ export default function StaffAssignment() {
               <UserPlus size={18} /> Add Staff
             </button>
           )}
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => {
                 setUploadFile(null);
@@ -1940,6 +2065,24 @@ export default function StaffAssignment() {
           )}
         </div>
       </div>
+
+      <StaffYearPrepPanel
+        academicYear={setupAcademicYear || selectedYear}
+        setup={yearSetup}
+        staffList={staff}
+        hasWritePermission={effectiveCanEdit || effectiveCanCreate}
+        suggestPrevAssign={suggestPrevAssign}
+        onToggleSuggestPrevAssign={(val) => setSuggestPrevAssign(Boolean(val))}
+        onPrepareRoster={handlePrepareStaffRoster}
+        onBulkRosterUpdate={handleBulkRosterDecision}
+        onSingleRosterUpdate={handleSingleRosterDecision}
+        onOpenAddNewStaff={() => {
+          setAddStaffActiveTab('Personal');
+          setAddStaffModalOpen(true);
+        }}
+        onCompleteSetup={handleCompleteStaffPreparation}
+        busyAction={busySetupAction}
+      />
 
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden animate-fade-in-up">
         {/* Metrics Row */}
@@ -2035,6 +2178,9 @@ export default function StaffAssignment() {
               <option value="all">All Status</option>
               <option value="Active">Active</option>
               <option value="Inactive">Inactive</option>
+              <option value="Resigned">Resigned</option>
+              <option value="Relieved">Relieved</option>
+              <option value="Terminated">Terminated</option>
             </select>
             <select
               value={genderFilter}
@@ -2144,10 +2290,16 @@ export default function StaffAssignment() {
                 <tr>
                   <td colSpan="4" className="p-12 text-center text-slate-500 dark:text-slate-400">
                     <ShieldCheck size={48} className="mx-auto mb-4 text-slate-300" />
-                    <p className="text-lg font-medium text-slate-900 dark:text-white mb-1">No staff members found</p>
+                    <p className="text-lg font-medium text-slate-900 dark:text-white mb-1">
+                      {!isCurrentYear && yearSetup?.status === 'SETUP_REQUIRED'
+                        ? `No staff roster prepared for ${(setupAcademicYear || selectedYear)?.label} yet.`
+                        : 'No staff members found'}
+                    </p>
                     <p>{selectedFilterClass
                       ? `No class incharge is assigned for ${selectedFilterClass.name} yet.`
-                      : 'Generate a teacher invite link to start onboarding your faculty.'}</p>
+                      : (!isCurrentYear && yearSetup?.status === 'SETUP_REQUIRED'
+                        ? 'Use "Prepare Staff" above to load the previous year roster and confirm continuing faculty.'
+                        : 'Generate a teacher invite link to start onboarding your faculty.')}</p>
                   </td>
                 </tr>
               ) : (
@@ -2176,6 +2328,11 @@ export default function StaffAssignment() {
                               >
                                 {member.status || 'Active'}
                               </span>
+                              {member.rosterStatus && ROSTER_BADGE[member.rosterStatus] && (
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${ROSTER_BADGE[member.rosterStatus].cls}`}>
+                                  {ROSTER_BADGE[member.rosterStatus].label}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2188,17 +2345,36 @@ export default function StaffAssignment() {
                       </td>
                       <td className="p-4">
                         <div className="flex flex-wrap gap-1.5 max-w-[280px]">
-                          {assignedClassIds.map(cid => (
-                            <span key={`class-${cid}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
-                              {getClassName(cid, member)} (Class)
-                            </span>
-                          ))}
-                          {normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
-                            <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
-                              {getClassName(id, member)} (Subj)
-                            </span>
-                          ))}
-                          {!isAssigned && (!member.subjectClassIds || member.subjectClassIds.length === 0) && (
+                          {Array.isArray(member.yearAssignments?.classTeacherUnits) && member.yearAssignments.classTeacherUnits.length > 0 ? (
+                            member.yearAssignments.classTeacherUnits.map((u, idx) => (
+                              <span key={`yct-${idx}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
+                                {u.label} (Class)
+                              </span>
+                            ))
+                          ) : (
+                            assignedClassIds.map(cid => (
+                              <span key={`class-${cid}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
+                                {getClassName(cid, member)} (Class)
+                              </span>
+                            ))
+                          )}
+                          {Array.isArray(member.yearAssignments?.subjects) && member.yearAssignments.subjects.length > 0 ? (
+                            member.yearAssignments.subjects.map(sub => (
+                              <span key={`ysub-${sub.id}`} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
+                                {sub.name} (Subj)
+                              </span>
+                            ))
+                          ) : (
+                            normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
+                              <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
+                                {getClassName(id, member)} (Subj)
+                              </span>
+                            ))
+                          )}
+                          {!isAssigned &&
+                            (!member.subjectClassIds || member.subjectClassIds.length === 0) &&
+                            (!member.yearAssignments?.classTeacherUnits?.length) &&
+                            (!member.yearAssignments?.subjects?.length) && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200/60 bg-slate-50/50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 text-[11px] font-semibold uppercase tracking-wide">
                               Unassigned
                             </span>
@@ -2235,7 +2411,7 @@ export default function StaffAssignment() {
                           >
                             <Eye size={18} />
                           </button>
-                          {canDeactivateStaff(member, hasEditPermission) && (
+                          {!isReadOnly && canDeactivateStaff(member, hasEditPermission) && (
                             <button
                               onClick={() => setConfirmStatusModalState({
                                 isOpen: true,
@@ -2250,7 +2426,7 @@ export default function StaffAssignment() {
                               <UserX size={18} />
                             </button>
                           )}
-                          {canReactivateStaff(member, hasEditPermission) && (
+                          {!isReadOnly && canReactivateStaff(member, hasEditPermission) && (
                             <button
                               onClick={() => setConfirmStatusModalState({
                                 isOpen: true,
@@ -2265,7 +2441,7 @@ export default function StaffAssignment() {
                               <UserCheck size={18} />
                             </button>
                           )}
-                          {hasDeletePermission && (
+                          {!isReadOnly && hasDeletePermission && (
                             <button
                               onClick={() => setConfirmDeleteState({ isOpen: true, id: member.id, name: member.name || `${member.firstName} ${member.lastName}` })}
                               className="p-2 text-slate-500 dark:text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
@@ -2274,7 +2450,7 @@ export default function StaffAssignment() {
                               <Trash size={18} />
                             </button>
                           )}
-                          {hasEditPermission && (
+                          {effectiveCanEdit && isCurrentYear && (
                             <button
                               onClick={() => openAssignModal(member)}
                               className="px-2.5 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-md transition-colors"
@@ -3646,6 +3822,40 @@ export default function StaffAssignment() {
                               <option value="non-teaching">Non-Teaching Staff</option>
                             </select>
                           </div>
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Employment Lifecycle Status</label>
+                            <select
+                              value={editStaffData.status || 'Active'}
+                              onChange={e => setEditStaffData({ ...editStaffData, status: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                            >
+                              <option value="Active">Active</option>
+                              <option value="On Leave">On Leave</option>
+                              <option value="Inactive">Inactive</option>
+                              <option value="Resigned">Resigned</option>
+                              <option value="Relieved">Relieved</option>
+                              <option value="Terminated">Terminated</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Employment End Date</label>
+                            <input
+                              type="date"
+                              value={editStaffData.employmentEndDate || ''}
+                              onChange={e => setEditStaffData({ ...editStaffData, employmentEndDate: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider mb-1">Exit Reason (if resigned/relieved)</label>
+                            <input
+                              type="text"
+                              placeholder="e.g. Relocated, Retired"
+                              value={editStaffData.exitReason || ''}
+                              onChange={e => setEditStaffData({ ...editStaffData, exitReason: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                            />
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -4101,23 +4311,25 @@ export default function StaffAssignment() {
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditStaffData({
-                        ...selectedStaffToView
-                      });
-                      setEditStaffErrors({});
-                      setEditStaffDocFiles({});
-                      if (!['Personal Details', 'Education & Work', 'Identity & Banking', 'Documents'].includes(addStaffActiveTab) && !String(addStaffActiveTab).startsWith('section:')) {
-                        setAddStaffActiveTab('Personal Details');
-                      }
-                      setIsStaffEditMode(true);
-                    }}
-                    className="px-6 py-2.5 bg-primary-600 text-white font-bold hover:bg-primary-700 rounded-xl transition-colors shadow-sm"
-                  >
-                    Edit
-                  </button>
+                  {effectiveCanEdit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditStaffData({
+                          ...selectedStaffToView
+                        });
+                        setEditStaffErrors({});
+                        setEditStaffDocFiles({});
+                        if (!['Personal Details', 'Education & Work', 'Identity & Banking', 'Documents'].includes(addStaffActiveTab) && !String(addStaffActiveTab).startsWith('section:')) {
+                          setAddStaffActiveTab('Personal Details');
+                        }
+                        setIsStaffEditMode(true);
+                      }}
+                      className="px-6 py-2.5 bg-primary-600 text-white font-bold hover:bg-primary-700 rounded-xl transition-colors shadow-sm"
+                    >
+                      Edit
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 const router = Router();
 
@@ -13,12 +14,44 @@ const router = Router();
  * All endpoints require authentication, tenant resolution, and authoritative RBAC permission.
  */
 
+// Academic year setup summary for Subject Management
+router.get(
+  '/year-setup',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('subjects', 'read'),
+  academicYearContext,
+  subjectController.getYearSetup
+);
+
+// Carry forward subjects into the selected academic year
+router.post(
+  '/carry-forward',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('subjects', 'create'),
+  academicYearContext,
+  validate(subjectSchemas.carryForwardSubjectsSchema),
+  subjectController.carryForwardSubjects
+);
+
+// Mark selected academic year Subject Management setup as completed
+router.post(
+  '/complete-setup',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('subjects', 'edit'),
+  academicYearContext,
+  subjectController.completeYearSetup
+);
+
 // List subjects
 router.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'read'),
+  academicYearContext,
   validate(subjectSchemas.listSubjectsSchema),
   subjectController.listSubjects
 );
@@ -29,6 +62,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'create'),
+  academicYearContext,
   validate(subjectSchemas.bulkImportSubjectsSchema),
   subjectController.bulkImportSubjects
 );
@@ -39,6 +73,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'read'),
+  academicYearContext,
   validate(subjectSchemas.subjectParamsSchema),
   subjectController.getSubject
 );
@@ -49,6 +84,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'create'),
+  academicYearContext,
   validate(subjectSchemas.createSubjectSchema),
   subjectController.createSubject
 );
@@ -59,6 +95,7 @@ router.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'edit'),
+  academicYearContext,
   validate(subjectSchemas.updateSubjectSchema),
   subjectController.updateSubject
 );
@@ -69,6 +106,7 @@ router.delete(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('subjects', 'delete'),
+  academicYearContext,
   validate(subjectSchemas.subjectParamsSchema),
   subjectController.deleteSubject
 );

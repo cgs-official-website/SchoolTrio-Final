@@ -5,9 +5,14 @@ import {
   createSubject,
   updateSubject,
   deleteSubject,
-  bulkImportSubjects
+  bulkImportSubjects,
+  getSubjectYearSetup,
+  carryForwardSubjects,
+  completeSubjectYearSetup
 } from '../../api/subjects';
-import { listStaff, assignStaff } from '../../api/staff';
+import { listStaff } from '../../api/staff';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import AcademicYearSetupPanel from '../../components/AcademicYearSetupPanel';
 import {
   LuBookOpen,
   LuPlus,
@@ -19,7 +24,8 @@ import {
   LuFileDown,
   LuSearch,
   LuChevronDown,
-  LuCheck
+  LuCheck,
+  LuSparkles
 } from 'react-icons/lu';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
@@ -41,6 +47,7 @@ const getStaffDisplayName = (t) =>
 
 export default function SubjectManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('subjects');
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('subjects');
@@ -48,12 +55,21 @@ export default function SubjectManagement() {
 
   const [subjects, setSubjects] = useState([]);
   const [teachers, setTeachers] = useState([]);
+  const [yearSetup, setYearSetup] = useState(null);
+  const [setupAcademicYear, setSetupAcademicYear] = useState(null);
+  const [showPendingOnly, setShowPendingOnly] = useState(false);
+  const [busySetupAction, setBusySetupAction] = useState('');
   const [loading, setLoading] = useState(true);
+
+  const isReadOnly = Boolean(yearSetup?.isReadOnly || selectedYear?.status === 'CLOSED');
+  const effectiveCanCreate = hasCreatePermission && !isReadOnly;
+  const effectiveCanEdit = hasEditPermission && !isReadOnly;
+  const effectiveCanDelete = hasDeletePermission && !isReadOnly;
 
   // Form Modal State
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [initialAssignedTeacherIds, setInitialAssignedTeacherIds] = useState([]);
+  const [editingSubjectSuggestions, setEditingSubjectSuggestions] = useState({ ids: [], teachers: [] });
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, onConfirm: null, message: '', title: '' });
 
   const [formData, setFormData] = useState({
@@ -80,10 +96,10 @@ export default function SubjectManagement() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [selectedExportFields, setSelectedExportFields] = useState(['name', 'code', 'teachers']);
 
-  const getTeacherAssignedSubjectIds = useCallback((teacher) => {
-    return teacher.assignments?.assignedSubjectIds ||
-      teacher.customData?.assignments?.assignedSubjectIds ||
-      [];
+  const getSubjectAssignedTeacherIds = useCallback((subject) => {
+    if (Array.isArray(subject?.assignedTeacherIds)) return subject.assignedTeacherIds;
+    if (Array.isArray(subject?.assignedTeachers)) return subject.assignedTeachers.map(t => t.id).filter(Boolean);
+    return [];
   }, []);
 
   const fetchData = useCallback(async (opts = {}) => {
@@ -91,13 +107,17 @@ export default function SubjectManagement() {
       if (!opts?.silent) {
         setLoading(true);
       }
-      const [subjectsRes, staffRes] = await Promise.all([
-        listSubjects({ limit: 100 }),
-        listStaff({ staffType: 'teaching', limit: 100 })
+      const [subjectsRes, staffRes, setupRes] = await Promise.all([
+        listSubjects({ limit: 500 }),
+        listStaff({ staffType: 'teaching', limit: 100 }),
+        getSubjectYearSetup().catch(() => null)
       ]);
 
+      const setupPayload = setupRes?.data || null;
       setSubjects(Array.isArray(subjectsRes?.data) ? subjectsRes.data : []);
       setTeachers(Array.isArray(staffRes?.data) ? staffRes.data : []);
+      setYearSetup(setupPayload?.setup || null);
+      setSetupAcademicYear(setupPayload?.academicYear || selectedYear || null);
     } catch (error) {
       console.error("Error fetching subjects and teaching staff:", error);
       toast.error(error.response?.data?.message || "Failed to load subjects");
@@ -106,17 +126,24 @@ export default function SubjectManagement() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [selectedYear]);
 
   useEffect(() => {
+    setSubjects([]);
+    setYearSetup(null);
+    setShowModal(false);
+    setEditingId(null);
+    setSubjectSearch('');
+    setStaffFilterId('all');
+    setShowPendingOnly(false);
     fetchData();
-  }, [fetchData]);
+  }, [selectedYear?.id, fetchData]);
 
   // Live data synchronization for subjects and staff assignments
   const handleLiveRefresh = useCallback(() => {
     fetchData({ silent: true });
   }, [fetchData]);
-  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['subjects', 'staff']);
+  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['subjects', 'staff', 'academic_years']);
 
   // Close staff filter dropdown on outside click
   useEffect(() => {
@@ -154,29 +181,71 @@ export default function SubjectManagement() {
       .sort((a, b) => getStaffDisplayName(a).localeCompare(getStaffDisplayName(b)));
   }, [teachers, staffSearch]);
 
-  // Subject cards after applying subject search + staff filter
+  // Subject cards after applying subject search + staff filter + pending filter
   const visibleSubjects = useMemo(() => {
     const q = subjectSearch.trim().toLowerCase();
-    const staffSubjectIds = selectedStaff ? new Set(getTeacherAssignedSubjectIds(selectedStaff)) : null;
     return subjects.filter(sub => {
       const matchesSearch = !q ||
         (sub.name || '').toLowerCase().includes(q) ||
         (sub.code || '').toLowerCase().includes(q);
-      const matchesStaff = !staffSubjectIds || staffSubjectIds.has(sub.id);
-      return matchesSearch && matchesStaff;
+      const assignedIds = getSubjectAssignedTeacherIds(sub);
+      const matchesStaff = !selectedStaff || assignedIds.includes(selectedStaff.id);
+      const matchesPending = !showPendingOnly || assignedIds.length === 0;
+      return matchesSearch && matchesStaff && matchesPending;
     });
-  }, [subjects, subjectSearch, selectedStaff, getTeacherAssignedSubjectIds]);
+  }, [subjects, subjectSearch, selectedStaff, showPendingOnly, getSubjectAssignedTeacherIds]);
 
-  const isFiltering = subjectSearch.trim() !== '' || staffFilterId !== 'all';
+  const isFiltering = subjectSearch.trim() !== '' || staffFilterId !== 'all' || showPendingOnly;
+
+  const handleCarryForward = async (opts = {}) => {
+    setBusySetupAction('carry');
+    try {
+      await carryForwardSubjects(opts);
+      toast.success(`Subjects carried forward to ${setupAcademicYear?.label || selectedYear?.label}`);
+      notifyDataChanged('subjects');
+      await fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to carry forward subjects');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleCompleteSetup = async () => {
+    setBusySetupAction('complete');
+    try {
+      await completeSubjectYearSetup();
+      toast.success(`Subject Management setup completed for ${setupAcademicYear?.label || selectedYear?.label}`);
+      notifyDataChanged('subjects');
+      await fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to mark setup as completed');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleUseSuggestedTeachers = async (subject) => {
+    if (!effectiveCanEdit || !subject?.suggestedTeacherIds?.length) return;
+    try {
+      await updateSubject(subject.id, { assignedTeacherIds: subject.suggestedTeacherIds });
+      toast.success(`Assigned suggested teacher(s) to ${subject.name}`);
+      notifyDataChanged('subjects');
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to assign suggested teachers');
+    }
+  };
 
   const handleOpenModal = (subject = null) => {
+    if (isReadOnly) return;
     if (subject) {
       setEditingId(subject.id);
-      const currentlyAssignedTeachers = teachers
-        .filter(t => getTeacherAssignedSubjectIds(t).includes(subject.id))
-        .map(t => t.id);
-
-      setInitialAssignedTeacherIds(currentlyAssignedTeachers);
+      const currentlyAssignedTeachers = getSubjectAssignedTeacherIds(subject);
+      setEditingSubjectSuggestions({
+        ids: Array.isArray(subject.suggestedTeacherIds) ? subject.suggestedTeacherIds : [],
+        teachers: Array.isArray(subject.suggestedTeachers) ? subject.suggestedTeachers : []
+      });
       setFormData({
         name: subject.name,
         code: subject.code || '',
@@ -184,7 +253,7 @@ export default function SubjectManagement() {
       });
     } else {
       setEditingId(null);
-      setInitialAssignedTeacherIds([]);
+      setEditingSubjectSuggestions({ ids: [], teachers: [] });
       setFormData({ name: '', code: '', assignedTeacherIds: [] });
     }
     setShowModal(true);
@@ -192,6 +261,10 @@ export default function SubjectManagement() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (isReadOnly) {
+      toast.error("Closed academic years are read-only.");
+      return;
+    }
     if (!formData.name?.trim()) return;
 
     const normalizedName = formData.name.trim();
@@ -205,72 +278,38 @@ export default function SubjectManagement() {
     );
 
     if (isDuplicate) {
-      toast.error("A subject with this Name or Code already exists.");
+      toast.error("A subject with this Name or Code already exists in this academic year.");
       return;
     }
 
-    if (editingId && !hasEditPermission) {
+    if (editingId && !effectiveCanEdit) {
       toast.error("You do not have permission to edit subjects.");
       return;
     }
-    if (!editingId && !hasCreatePermission) {
+    if (!editingId && !effectiveCanCreate) {
       toast.error("You do not have permission to create subjects.");
       return;
     }
 
     setSaving(true);
     try {
-      let targetSubjectId = editingId;
+      const payload = {
+        name: normalizedName,
+        code: normalizedCode,
+        assignedTeacherIds: Array.from(new Set(formData.assignedTeacherIds || []))
+      };
 
       if (editingId) {
-        await updateSubject(editingId, {
-          name: normalizedName,
-          code: normalizedCode
-        });
+        await updateSubject(editingId, payload);
         toast.success("Subject updated successfully!");
       } else {
-        const createdRes = await createSubject({
-          name: normalizedName,
-          code: normalizedCode
-        });
-        targetSubjectId = createdRes?.data?.id;
+        await createSubject(payload);
         toast.success("Subject created successfully!");
       }
 
-      // Synchronize teacher subject assignments if changed
-      if (targetSubjectId) {
-        const selectedIds = new Set(formData.assignedTeacherIds || []);
-        const initialIds = new Set(initialAssignedTeacherIds);
-
-        const newlyAddedTeachers = teachers.filter(t => selectedIds.has(t.id) && !initialIds.has(t.id));
-        const newlyRemovedTeachers = teachers.filter(t => !selectedIds.has(t.id) && initialIds.has(t.id));
-
-        const syncPromises = [];
-
-        newlyAddedTeachers.forEach(teacher => {
-          const currentSubjects = getTeacherAssignedSubjectIds(teacher);
-          const updatedSubjectIds = Array.from(new Set([...currentSubjects, targetSubjectId]));
-          syncPromises.push(assignStaff(teacher.id, { assignedSubjectIds: updatedSubjectIds }));
-        });
-
-        newlyRemovedTeachers.forEach(teacher => {
-          const currentSubjects = getTeacherAssignedSubjectIds(teacher);
-          const updatedSubjectIds = currentSubjects.filter(id => id !== targetSubjectId);
-          syncPromises.push(assignStaff(teacher.id, { assignedSubjectIds: updatedSubjectIds }));
-        });
-
-        if (syncPromises.length > 0) {
-          await Promise.allSettled(syncPromises);
-          notifyDataChanged('staff');
-        }
+      if (selectedYear?.isCurrent) {
+        notifyDataChanged('staff');
       }
-
-      if (editingId) {
-        setSubjects(prev => prev.map(s => s.id === targetSubjectId ? { ...s, name: normalizedName, code: normalizedCode } : s));
-      } else if (targetSubjectId) {
-        setSubjects(prev => [{ id: targetSubjectId, name: normalizedName, code: normalizedCode }, ...prev]);
-      }
-
       notifyDataChanged('subjects');
       setShowModal(false);
       fetchData({ silent: true });
@@ -281,7 +320,7 @@ export default function SubjectManagement() {
       } else if (error.response?.status === 403) {
         toast.error("You do not have permission to perform this action.");
       } else {
-        toast.error(error.response?.data?.message || "Failed to save subject.");
+        toast.error(error.message || error.response?.data?.message || "Failed to save subject.");
       }
     } finally {
       setSaving(false);
@@ -289,32 +328,34 @@ export default function SubjectManagement() {
   };
 
   const handleDelete = (id) => {
-    if (!hasDeletePermission) {
-      toast.error("You do not have permission to delete subjects.");
+    if (!effectiveCanDelete) {
+      toast.error(isReadOnly ? "Closed academic years are read-only." : "You do not have permission to delete subjects.");
       return;
     }
     setConfirmModal({
       isOpen: true,
-      title: "Delete Subject",
-      message: "Are you sure you want to delete this subject? Make sure no active classes or academic records are assigned to it.",
+      title: selectedYear?.isCurrent === false ? "Remove Subject from Academic Year" : "Delete Subject",
+      message: selectedYear?.isCurrent === false
+        ? `Remove this subject from academic year ${selectedYear.label}? Previous academic years and historical records will remain unchanged.`
+        : "Are you sure you want to delete this subject? Make sure no active classes or academic records are assigned to it.",
       onConfirm: async () => {
         setConfirmModal(prev => ({ ...prev, isOpen: false }));
-        setSubjects(prev => prev.filter(s => s.id !== id));
         try {
           await deleteSubject(id);
+          setSubjects(prev => prev.filter(s => s.id !== id));
           notifyDataChanged('subjects');
           toast.success("Subject deleted successfully!");
           fetchData({ silent: true });
         } catch (error) {
           console.error("Error deleting subject:", error);
-          if (error.response?.status === 409) {
-            toast.error(error.response?.data?.message || "Cannot delete this subject because it is being used by existing academic records.");
-          } else if (error.response?.status === 403) {
+          if (error.response?.status === 409 || error.status === 409) {
+            toast.error(error.message || error.response?.data?.message || "Cannot delete this subject because it is being used by existing academic records.");
+          } else if (error.response?.status === 403 || error.status === 403) {
             toast.error("You do not have permission to delete subjects.");
-          } else if (error.response?.status === 404) {
+          } else if (error.response?.status === 404 || error.status === 404) {
             toast.error("Subject not found.");
           } else {
-            toast.error(error.response?.data?.message || "Failed to delete subject.");
+            toast.error(error.message || error.response?.data?.message || "Failed to delete subject.");
           }
         }
       }
@@ -468,8 +509,10 @@ export default function SubjectManagement() {
 
     const exportData = subjects.map(subject => {
       const row = {};
-      const assignedStaff = teachers.filter(t => getTeacherAssignedSubjectIds(t).includes(subject.id));
-      const teacherNames = assignedStaff.map(t => t.name || `${t.firstName || ''} ${t.lastName || ''}`.trim()).join(', ') || 'Unassigned';
+      const assignedStaff = Array.isArray(subject.assignedTeachers) && subject.assignedTeachers.length > 0
+        ? subject.assignedTeachers
+        : teachers.filter(t => getSubjectAssignedTeacherIds(subject).includes(t.id));
+      const teacherNames = assignedStaff.map(t => getStaffDisplayName(t)).join(', ') || 'Pending / Not Assigned';
 
       if (selectedExportFields.includes('name')) {
         row['Subject Name'] = subject.name || '';
@@ -515,7 +558,7 @@ export default function SubjectManagement() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Create subjects and assign them to teaching staff.</p>
         </div>
         <div className="flex gap-3 flex-wrap w-full md:w-auto">
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => setShowImportModal(true)}
               className="px-4 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm flex items-center gap-2 transition-colors"
@@ -529,7 +572,7 @@ export default function SubjectManagement() {
           >
             <LuDownload size={18} /> Export Data
           </button>
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => handleOpenModal()}
               className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition-colors flex items-center gap-2"
@@ -538,6 +581,23 @@ export default function SubjectManagement() {
             </button>
           )}
         </div>
+      </div>
+
+      <div className="shrink-0">
+        <AcademicYearSetupPanel
+          moduleTitle="Subjects"
+          carryForwardLabel="Carry Forward Subjects"
+          unitLabel="subject"
+          academicYear={setupAcademicYear || selectedYear}
+          setup={yearSetup}
+          hasWritePermission={hasCreatePermission || hasEditPermission}
+          showPendingOnly={showPendingOnly}
+          onTogglePendingOnly={() => setShowPendingOnly((prev) => !prev)}
+          onCarryForward={handleCarryForward}
+          onCompleteSetup={handleCompleteSetup}
+          onCreateManual={() => handleOpenModal()}
+          busyAction={busySetupAction}
+        />
       </div>
 
       {/* Search + staff filter */}
@@ -609,7 +669,7 @@ export default function SubjectManagement() {
                   <p className="px-3 py-4 text-sm text-slate-400 text-center">No staff found</p>
                 ) : (
                   staffOptions.map(t => {
-                    const subjectCount = getTeacherAssignedSubjectIds(t).filter(id => subjects.some(s => s.id === id)).length;
+                    const subjectCount = subjects.filter(s => getSubjectAssignedTeacherIds(s).includes(t.id)).length;
                     const active = staffFilterId === t.id;
                     return (
                       <button
@@ -635,7 +695,7 @@ export default function SubjectManagement() {
         {isFiltering && (
           <button
             type="button"
-            onClick={() => { setSubjectSearch(''); setStaffFilterId('all'); setStaffSearch(''); }}
+            onClick={() => { setSubjectSearch(''); setStaffFilterId('all'); setStaffSearch(''); setShowPendingOnly(false); }}
             className="px-3 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center gap-1.5"
           >
             <LuX size={16} /> Clear
@@ -645,11 +705,17 @@ export default function SubjectManagement() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 flex-1 overflow-y-auto custom-scrollbar content-start">
         {subjects.length === 0 ? (
-          <div className="col-span-full p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700">
-            <LuBookOpen size={48} className="mx-auto text-slate-300 mb-4" />
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Subjects Created</h3>
-            <p className="text-slate-500 dark:text-slate-400 mt-1">Click the button above to add your first subject.</p>
-          </div>
+          (yearSetup?.status === 'SETUP_REQUIRED' && !isReadOnly) ? null : (
+            <div className="col-span-full p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700">
+              <LuBookOpen size={48} className="mx-auto text-slate-300 mb-4" />
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Subjects Created</h3>
+              <p className="text-slate-500 dark:text-slate-400 mt-1">
+                {isReadOnly
+                  ? `No subjects were configured for ${selectedYear?.label}.`
+                  : 'Click the button above to add your first subject for this academic year.'}
+              </p>
+            </div>
+          )
         ) : visibleSubjects.length === 0 ? (
           <div className="col-span-full p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700">
             <LuSearch size={48} className="mx-auto text-slate-300 mb-4" />
@@ -657,12 +723,15 @@ export default function SubjectManagement() {
             <p className="text-slate-500 dark:text-slate-400 mt-1">
               {selectedStaff
                 ? `${getStaffDisplayName(selectedStaff)} has no matching subjects assigned.`
-                : 'No subjects match your search.'}
+                : 'No subjects match your current search or filter.'}
             </p>
           </div>
         ) : (
           visibleSubjects.map(subject => {
-            const assignedStaff = teachers.filter(t => getTeacherAssignedSubjectIds(t).includes(subject.id));
+            const assignedIds = getSubjectAssignedTeacherIds(subject);
+            const assignedStaff = Array.isArray(subject.assignedTeachers) && subject.assignedTeachers.length > 0
+              ? subject.assignedTeachers
+              : teachers.filter(t => assignedIds.includes(t.id));
 
             return (
               <div key={subject.id} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-6 shadow-sm hover:shadow-md transition-shadow relative group">
@@ -671,13 +740,13 @@ export default function SubjectManagement() {
                     <LuBookOpen size={24} />
                   </div>
                   <div className="flex gap-2">
-                    {hasEditPermission && (
+                    {effectiveCanEdit && (
                       <button onClick={() => handleOpenModal(subject)} className="p-2 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors" title="Edit Subject">
                         <LuPencil size={18} />
                       </button>
                     )}
-                    {hasDeletePermission && (
-                      <button onClick={() => handleDelete(subject.id)} className="p-2 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors" title="Delete Subject">
+                    {effectiveCanDelete && (
+                      <button onClick={() => handleDelete(subject.id)} className="p-2 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors" title={selectedYear?.isCurrent === false ? `Remove from ${selectedYear.label}` : 'Delete Subject'}>
                         <LuTrash2 size={18} />
                       </button>
                     )}
@@ -691,7 +760,7 @@ export default function SubjectManagement() {
                   <div className="flex flex-wrap gap-2">
                     {assignedStaff.length > 0 ? (
                       assignedStaff.map(teacher => {
-                        const name = teacher.name || `${teacher.firstName || ''} ${teacher.lastName || ''}`.trim();
+                        const name = getStaffDisplayName(teacher);
                         return (
                           <span key={teacher.id} className="px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700">
                             {name}
@@ -699,9 +768,26 @@ export default function SubjectManagement() {
                         );
                       })
                     ) : (
-                      <span className="text-sm text-slate-400 dark:text-slate-300 italic">No teachers assigned</span>
+                      <span className="px-2.5 py-1 bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300 text-xs font-bold rounded-lg border border-amber-200 dark:border-amber-800">
+                        Pending / Not Assigned
+                      </span>
                     )}
                   </div>
+                  {assignedStaff.length === 0 && subject.suggestedTeachers?.length > 0 && effectiveCanEdit && (
+                    <div className="mt-2.5 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-amber-800 dark:text-amber-300 flex items-center gap-1.5 truncate">
+                        <LuSparkles size={13} className="shrink-0" />
+                        Suggested: {subject.suggestedTeachers.map(t => getStaffDisplayName(t)).join(', ')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleUseSuggestedTeachers(subject)}
+                        className="font-bold text-primary-600 hover:text-primary-700 shrink-0"
+                      >
+                        Use Suggested
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -746,6 +832,20 @@ export default function SubjectManagement() {
 
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Assign to Teaching Staff</label>
+                {editingId && (formData.assignedTeacherIds || []).length === 0 && editingSubjectSuggestions.teachers?.length > 0 && (
+                  <div className="mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs">
+                    <span className="text-amber-800 dark:text-amber-300 truncate">
+                      Suggested from previous year: {editingSubjectSuggestions.teachers.map(t => getStaffDisplayName(t)).join(', ')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setFormData(prev => ({ ...prev, assignedTeacherIds: editingSubjectSuggestions.ids }))}
+                      className="font-bold text-primary-600 hover:text-primary-700 shrink-0"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                )}
                 <div className="space-y-2 border border-slate-200 dark:border-slate-700 rounded-xl p-4 max-h-60 overflow-y-auto custom-scrollbar bg-slate-50/50 dark:bg-slate-800/50">
                   {teachers.length === 0 ? (
                     <p className="text-sm text-slate-500 dark:text-slate-400 italic">No teaching staff found.</p>

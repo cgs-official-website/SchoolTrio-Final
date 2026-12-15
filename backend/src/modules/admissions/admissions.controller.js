@@ -1,6 +1,7 @@
 import * as admissionsService from './admissions.service.js';
 import { ApiResponse } from '../../utils/api-response.js';
 import { HTTP_STATUS } from '../../config/constants.js';
+import { resolveYearScopeFromRequest } from '../academic-years/year-setup.helper.js';
 
 /**
  * Admissions & Lead Management Controller Layer
@@ -171,11 +172,13 @@ export async function deleteApplication(req, res, next) {
 export async function enrollApplication(req, res, next) {
   try {
     const schoolId = getTenantId(req);
+    const targetYear = await resolveYearScopeFromRequest(req);
     const result = await admissionsService.enrollApplication(
       schoolId,
       req.params.id,
       req.body,
-      req.user || req.auth
+      req.user || req.auth,
+      targetYear
     );
     return ApiResponse.success(res, result, 'Application successfully enrolled as active student', HTTP_STATUS.CREATED);
   } catch (err) {

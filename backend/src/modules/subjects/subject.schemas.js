@@ -9,6 +9,8 @@ export const listSubjectsSchema = {
   query: z.object({
     search: z.string().trim().max(100).optional(),
     code: z.string().trim().max(50).optional(),
+    teacherId: z.string().regex(REGEX.UUID, 'Invalid teacher ID format').optional(),
+    unassigned: z.enum(['true', 'false']).optional(),
     page: z.coerce.number().int().min(1, 'Page must be at least 1').optional(),
     limit: z.coerce.number().int().min(1, 'Limit must be at least 1').max(500, 'Limit cannot exceed 500').optional(),
     sort: z.string().trim().max(50).optional(),
@@ -42,6 +44,9 @@ export const createSubjectSchema = {
       .min(0, 'Credits cannot be negative')
       .max(99.9, 'Credits cannot exceed 99.9')
       .nullable()
+      .optional(),
+    assignedTeacherIds: z
+      .array(z.string().regex(REGEX.UUID, 'Invalid teacher ID format'))
       .optional()
   })
 };
@@ -69,11 +74,14 @@ export const updateSubjectSchema = {
         .min(0, 'Credits cannot be negative')
         .max(99.9, 'Credits cannot exceed 99.9')
         .nullable()
+        .optional(),
+      assignedTeacherIds: z
+        .array(z.string().regex(REGEX.UUID, 'Invalid teacher ID format'))
         .optional()
     })
     .refine(
       data => Object.keys(data).length > 0,
-      'At least one field (name, code, or credits) must be provided for update'
+      'At least one field (name, code, credits, or assignedTeacherIds) must be provided for update'
     )
 };
 
@@ -86,5 +94,15 @@ export const bulkImportSubjectsSchema = {
       })
     ).min(1, 'At least one subject row is required for import')
   })
+};
+
+export const carryForwardSubjectsSchema = {
+  body: z
+    .object({
+      sourceAcademicYearId: z.string().regex(REGEX.UUID, 'Invalid source academic year ID format').optional(),
+      includeTeacherSuggestions: z.boolean().optional().default(true)
+    })
+    .optional()
+    .default({})
 };
 

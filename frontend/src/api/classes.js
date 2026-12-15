@@ -221,6 +221,37 @@ export async function bulkImportClasses(data) {
   });
 }
 
+/**
+ * Fetches academic-year setup status and carry-forward metadata for Class List.
+ * Calls GET /api/v1/classes/year-setup.
+ */
+export async function getClassYearSetup() {
+  return apiClient('/api/v1/classes/year-setup', {
+    method: 'GET'
+  });
+}
+
+/**
+ * Carries forward Classes, Sections, and Categories into the selected academic year.
+ * Calls POST /api/v1/classes/carry-forward.
+ */
+export async function carryForwardClasses(data = {}) {
+  return apiClient('/api/v1/classes/carry-forward', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+}
+
+/**
+ * Marks Class List setup as completed for the selected academic year after validation.
+ * Calls POST /api/v1/classes/complete-setup.
+ */
+export async function completeClassYearSetup() {
+  return apiClient('/api/v1/classes/complete-setup', {
+    method: 'POST'
+  });
+}
+
 export const classesApi = {
   listClasses,
   getClass,
@@ -234,7 +265,10 @@ export const classesApi = {
   listClassCategories,
   createClassCategory,
   deleteClassCategory,
-  bulkImportClasses
+  bulkImportClasses,
+  getClassYearSetup,
+  carryForwardClasses,
+  completeClassYearSetup
 };
 
 export default classesApi;

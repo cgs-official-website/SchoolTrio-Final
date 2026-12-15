@@ -33,49 +33,59 @@ model School {
   updatedAt         DateTime @updatedAt @map("updated_at")
   legacyFirestoreId String?  @map("legacy_firestore_id") @db.VarChar(128)
 
-  plan                   SubscriptionPlan?       @relation(fields: [planId], references: [id], onDelete: SetNull)
-  users                  User[]
-  settings               SchoolSetting[]
-  roles                  SchoolRole[]
-  classCategories        ClassCategory[]
-  classes                Class[]
-  subjects               Subject[]
-  timetableTemplate      TimetableTemplate?
-  academicCalendarEvents AcademicCalendarEvent[]
-  lessonPlans            LessonPlan[]
-  academicResources      AcademicResource[]
-  students               Student[]
-  parentProfiles         ParentProfile[]
-  staffProfiles          StaffProfile[]
-  examinations           Examination[]
-  feeCollectionPeriods   FeeCollectionPeriod[]
-  feeCategories          FeeCategory[]
-  banks                  Bank[]
-  concessionCategories   ConcessionCategory[]
-  libraryCategories      LibraryCategory[]
-  libraryBooks           LibraryBook[]
-  transportVehicles      TransportVehicle[]
-  transportRoutes        TransportRoute[]
-  busStops               BusStop[]
-  busFees                BusFee[]
-  inventoryCategories    InventoryCategory[]
-  inventoryItems         InventoryItem[]
-  broadcastChannels      BroadcastChannel[]
-  notices                Notice[]
-  sectionClassTeachers   SectionClassTeacher[]
-  notifications          Notification[]
-  leaveApplications      LeaveApplication[]
-  leaveApprovalRules     LeaveApprovalRule[]
-  complaints             Complaint[]
-  customModules          CustomModule[]
-  customFormSchemas      CustomFormSchema[]
-  admissionLeads         AdmissionLead[]
-  leadForms              LeadForm[]
-  admissionApplications  AdmissionApplication[]
-  auditLogs              AuditLog[]
-  reportCardTemplates    ReportCardTemplate[]
-  supportTickets         SupportTicket[]
-  academicYears          AcademicYear[]
+  plan                           SubscriptionPlan?               @relation(fields: [planId], references: [id], onDelete: SetNull)
+  users                          User[]
+  settings                       SchoolSetting[]
+  roles                          SchoolRole[]
+  classCategories                ClassCategory[]
+  classes                        Class[]
+  subjects                       Subject[]
+  timetableTemplate              TimetableTemplate?
+  academicCalendarEvents         AcademicCalendarEvent[]
+  lessonPlans                    LessonPlan[]
+  academicResources              AcademicResource[]
+  students                       Student[]
+  parentProfiles                 ParentProfile[]
+  staffProfiles                  StaffProfile[]
+  examinations                   Examination[]
+  feeCollectionPeriods           FeeCollectionPeriod[]
+  feeCategories                  FeeCategory[]
+  banks                          Bank[]
+  concessionCategories           ConcessionCategory[]
+  libraryCategories              LibraryCategory[]
+  libraryBooks                   LibraryBook[]
+  transportVehicles              TransportVehicle[]
+  transportRoutes                TransportRoute[]
+  busStops                       BusStop[]
+  busFees                        BusFee[]
+  inventoryCategories            InventoryCategory[]
+  inventoryItems                 InventoryItem[]
+  broadcastChannels              BroadcastChannel[]
+  notices                        Notice[]
+  sectionClassTeachers           SectionClassTeacher[]
+  notifications                  Notification[]
+  leaveApplications              LeaveApplication[]
+  leaveApprovalRules             LeaveApprovalRule[]
+  complaints                     Complaint[]
+  customModules                  CustomModule[]
+  customFormSchemas              CustomFormSchema[]
+  admissionLeads                 AdmissionLead[]
+  leadForms                      LeadForm[]
+  admissionApplications          AdmissionApplication[]
+  auditLogs                      AuditLog[]
+  reportCardTemplates            ReportCardTemplate[]
+  supportTickets                 SupportTicket[]
+  academicYears                  AcademicYear[]
+  academicYearClasses            AcademicYearClass[]
+  academicYearClassTeachers      AcademicYearClassTeacher[]
+  academicYearSections           AcademicYearSection[]
+  academicYearSecTeachers        AcademicYearSectionTeacher[]
+  academicYearSubjects           AcademicYearSubject[]
+  academicYearSubjTeachers       AcademicYearSubjectTeacher[]
+  academicYearModuleSetups       AcademicYearModuleSetup[]
+  staffAcademicYears             StaffAcademicYear[]
+  studentAcademicYearEnrollments StudentAcademicYearEnrollment[]
+  academicYearClassProgressions  AcademicYearClassProgression[]
 
   @@map("schools")
 }
@@ -131,7 +141,7 @@ model User {
   createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
   enteredGrades         AssessmentGrade[]      @relation("AssessmentGradeEnteredBy")
 
-  hiddenChatMessages    ChatMessageHidden[]
+  hiddenChatMessages ChatMessageHidden[]
 
   @@unique([schoolId, email])
   @@index([schoolId])
@@ -308,8 +318,9 @@ model ClassCategory {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
-  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  classes Class[]
+  school              School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classes             Class[]
+  academicYearClasses AcademicYearClass[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, name])
@@ -333,19 +344,25 @@ model Class {
   students      Student[]
   assignedStaff StaffProfile[] @relation("AssignedClassRelation")
 
-  timetablePeriods      TimetablePeriod[]
-  lessonPlans           LessonPlan[]
-  academicResources     AcademicResource[]
-  attendanceSessions    AttendanceSession[]
-  absenteeFlags         AbsenteeFlag[]
-  assessments           Assessment[]
-  homeworkAssignments   HomeworkAssignment[]
-  feeStructures         FeeStructure[]
-  notices               Notice[]
-  broadcastChannels     BroadcastChannel[]
-  notifications         Notification[]
-  ptmAppointments       PtmAppointment[]
-  admissionApplications AdmissionApplication[]
+  timetablePeriods          TimetablePeriod[]
+  lessonPlans               LessonPlan[]
+  academicResources         AcademicResource[]
+  attendanceSessions        AttendanceSession[]
+  absenteeFlags             AbsenteeFlag[]
+  assessments               Assessment[]
+  homeworkAssignments       HomeworkAssignment[]
+  feeStructures             FeeStructure[]
+  notices                   Notice[]
+  broadcastChannels         BroadcastChannel[]
+  notifications             Notification[]
+  ptmAppointments           PtmAppointment[]
+  admissionApplications     AdmissionApplication[]
+  academicYearClasses       AcademicYearClass[]
+  academicYearClassTeachers AcademicYearClassTeacher[]
+  academicYearSections      AcademicYearSection[]
+  yearStudentEnrollments    StudentAcademicYearEnrollment[]
+  progressionSources        AcademicYearClassProgression[]  @relation("ProgressionSourceClass")
+  progressionTargets        AcademicYearClassProgression[]  @relation("ProgressionTargetClass")
 
   @@unique([schoolId, id])
   @@unique([schoolId, name])
@@ -357,19 +374,23 @@ model Section {
   schoolId       String   @map("school_id") @db.Uuid
   classId        String   @map("class_id") @db.Uuid
   name           String   @db.VarChar(50)
+  capacity       Int?
   classTeacherId String?  @map("class_teacher_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
-  class               Class                 @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
-  classTeacher        StaffProfile?         @relation("SectionClassTeacherRelation", fields: [classTeacherId], references: [id], onDelete: SetNull)
-  classTeachers       SectionClassTeacher[]
-  students            Student[]
-  timetablePeriods    TimetablePeriod[]
-  attendanceSessions  AttendanceSession[]
-  homeworkAssignments HomeworkAssignment[]
-  academicResources   AcademicResource[]
-  notices             Notice[]
+  class                       Class                           @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  classTeacher                StaffProfile?                   @relation("SectionClassTeacherRelation", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  classTeachers               SectionClassTeacher[]
+  students                    Student[]
+  timetablePeriods            TimetablePeriod[]
+  attendanceSessions          AttendanceSession[]
+  homeworkAssignments         HomeworkAssignment[]
+  academicResources           AcademicResource[]
+  notices                     Notice[]
+  academicYearSections        AcademicYearSection[]
+  academicYearSectionTeachers AcademicYearSectionTeacher[]
+  yearStudentEnrollments      StudentAcademicYearEnrollment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, classId, name])
@@ -386,12 +407,14 @@ model Subject {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  school              School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  timetablePeriods    TimetablePeriod[]
-  lessonPlans         LessonPlan[]
-  academicResources   AcademicResource[]
-  assessments         Assessment[]
-  homeworkAssignments HomeworkAssignment[]
+  school                      School                       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  timetablePeriods            TimetablePeriod[]
+  lessonPlans                 LessonPlan[]
+  academicResources           AcademicResource[]
+  assessments                 Assessment[]
+  homeworkAssignments         HomeworkAssignment[]
+  academicYearSubjects        AcademicYearSubject[]
+  academicYearSubjectTeachers AcademicYearSubjectTeacher[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, code])
@@ -566,20 +589,21 @@ model Student {
   busStop        BusStop?            @relation(fields: [busStopId], references: [id], onDelete: SetNull)
   parents        ParentStudentLink[]
 
-  attendanceRecords   AttendanceRecord[]
-  attendanceStats     AttendanceStat[]
-  absenteeFlags       AbsenteeFlag[]
-  assessmentGrades    AssessmentGrade[]
-  reportCards         ReportCard[]
-  homeworkSubmissions HomeworkSubmission[]
-  invoices            Invoice[]
-  bookIssues          LibraryBookIssue[]
-  chatRooms           ChatRoom[]
-  ptmAppointments     PtmAppointment[]
-  canteenRequests     CanteenRequest[]
-  feeConcessions      FeeConcession[]
-  feeCancellations    FeeCancellation[]
-  feeDeletions        FeeDeletion[]
+  attendanceRecords       AttendanceRecord[]
+  attendanceStats         AttendanceStat[]
+  absenteeFlags           AbsenteeFlag[]
+  assessmentGrades        AssessmentGrade[]
+  reportCards             ReportCard[]
+  homeworkSubmissions     HomeworkSubmission[]
+  invoices                Invoice[]
+  bookIssues              LibraryBookIssue[]
+  chatRooms               ChatRoom[]
+  ptmAppointments         PtmAppointment[]
+  canteenRequests         CanteenRequest[]
+  feeConcessions          FeeConcession[]
+  feeCancellations        FeeCancellation[]
+  feeDeletions            FeeDeletion[]
+  academicYearEnrollments StudentAcademicYearEnrollment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, admissionNumber])
@@ -609,33 +633,42 @@ model ParentProfile {
 }
 
 model StaffProfile {
-  id              String   @id @default(uuid()) @db.Uuid
-  schoolId        String   @map("school_id") @db.Uuid
-  userId          String   @unique @map("user_id") @db.Uuid
-  employeeId      String?  @map("employee_id") @db.VarChar(100)
-  name            String   @db.VarChar(200)
-  staffType       String   @default("teaching") @map("staff_type") @db.VarChar(30)
-  designation     String?  @db.VarChar(100)
-  phone           String?  @db.VarChar(20)
-  email           String?  @db.VarChar(255)
-  assignedClassId String?  @map("assigned_class_id") @db.Uuid
-  baseSalary      Decimal? @default(0) @map("base_salary") @db.Decimal(10, 2)
-  status          String   @default("Active") @db.VarChar(30)
-  customData      Json?    @map("custom_data")
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
+  id                String   @id @default(uuid()) @db.Uuid
+  schoolId          String   @map("school_id") @db.Uuid
+  userId            String   @unique @map("user_id") @db.Uuid
+  employeeId        String?  @map("employee_id") @db.VarChar(100)
+  name              String   @db.VarChar(200)
+  staffType         String   @default("teaching") @map("staff_type") @db.VarChar(30)
+  designation       String?  @db.VarChar(100)
+  phone             String?  @db.VarChar(20)
+  email             String?  @db.VarChar(255)
+  assignedClassId   String?  @map("assigned_class_id") @db.Uuid
+  baseSalary        Decimal? @default(0) @map("base_salary") @db.Decimal(10, 2)
+  status            String   @default("Active") @db.VarChar(30)
+  employmentEndDate String?  @map("employment_end_date") @db.VarChar(10)
+  exitReason        String?  @map("exit_reason") @db.VarChar(255)
+  exitNotes         String?  @map("exit_notes") @db.Text
+  customData        Json?    @map("custom_data")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
-  school                   School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  user                     User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assignedClass            Class?                @relation("AssignedClassRelation", fields: [assignedClassId], references: [id], onDelete: SetNull)
-  headedClasses            Class[]               @relation("ClassTeacherRelation")
-  headedSections           Section[]             @relation("SectionClassTeacherRelation")
+  school                   School                       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user                     User                         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assignedClass            Class?                       @relation("AssignedClassRelation", fields: [assignedClassId], references: [id], onDelete: SetNull)
+  headedClasses            Class[]                      @relation("ClassTeacherRelation")
+  headedSections           Section[]                    @relation("SectionClassTeacherRelation")
   sectionClassTeacherLinks SectionClassTeacher[]
   payroll                  HRPayrollRecord[]
   lessonPlans              LessonPlan[]
   timetables               TimetablePeriod[]
   chatRooms                ChatRoom[]
   ptms                     PtmAppointment[]
+  yearHeadedClasses        AcademicYearClass[]          @relation("YearClassPrimaryTeacher")
+  yearClassTeacherLinks    AcademicYearClassTeacher[]
+  yearHeadedSections       AcademicYearSection[]        @relation("YearSectionPrimaryTeacher")
+  yearSectionTeacherLinks  AcademicYearSectionTeacher[]
+  yearSubjectTeacherLinks  AcademicYearSubjectTeacher[]
+  academicYears            StaffAcademicYear[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, employeeId])
@@ -643,41 +676,45 @@ model StaffProfile {
 }
 
 model SectionClassTeacher {
-  id        String   @id @default(uuid()) @db.Uuid
-  schoolId  String   @map("school_id") @db.Uuid
-  sectionId String   @map("section_id") @db.Uuid
-  staffId   String   @map("staff_id") @db.Uuid
-  createdAt DateTime @default(now()) @map("created_at")
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  sectionId      String   @map("section_id") @db.Uuid
+  staffId        String   @map("staff_id") @db.Uuid
+  academicYearId String?  @map("academic_year_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
 
-  school  School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  section Section      @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Cascade)
-  staff   StaffProfile @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+  school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  section      Section       @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Cascade)
+  staff        StaffProfile  @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+  academicYear AcademicYear? @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: NoAction)
 
   @@unique([sectionId, staffId])
   @@index([staffId])
   @@index([schoolId, sectionId])
+  @@index([schoolId, academicYearId, sectionId])
+  @@index([schoolId, academicYearId, staffId])
   @@map("section_class_teachers")
 }
 
 model HRPayrollRecord {
-  id            String    @id @default(uuid()) @db.Uuid
-  schoolId      String    @map("school_id") @db.Uuid
-  teacherId     String    @map("teacher_id") @db.Uuid
-  month         String    @db.VarChar(20)
-  baseSalary    Decimal   @map("base_salary") @db.Decimal(10, 2)
-  pfCalculated  Decimal?  @default(0) @map("pf_calculated") @db.Decimal(10, 2)
-  esiCalculated Decimal?  @default(0) @map("esi_calculated") @db.Decimal(10, 2)
-  deductions    Decimal?  @default(0) @db.Decimal(10, 2)
-  netPay        Decimal   @map("net_pay") @db.Decimal(10, 2)
-  status        String    @default("Pending") @db.VarChar(30)
-  paidAt        DateTime? @map("paid_at")
-  customData    Json?     @map("custom_data")
-  payPeriod       String?       @map("pay_period") @db.VarChar(7)
-  academicYearId  String?       @map("academic_year_id") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  id             String    @id @default(uuid()) @db.Uuid
+  schoolId       String    @map("school_id") @db.Uuid
+  teacherId      String    @map("teacher_id") @db.Uuid
+  month          String    @db.VarChar(20)
+  baseSalary     Decimal   @map("base_salary") @db.Decimal(10, 2)
+  pfCalculated   Decimal?  @default(0) @map("pf_calculated") @db.Decimal(10, 2)
+  esiCalculated  Decimal?  @default(0) @map("esi_calculated") @db.Decimal(10, 2)
+  deductions     Decimal?  @default(0) @db.Decimal(10, 2)
+  netPay         Decimal   @map("net_pay") @db.Decimal(10, 2)
+  status         String    @default("Pending") @db.VarChar(30)
+  paidAt         DateTime? @map("paid_at")
+  customData     Json?     @map("custom_data")
+  payPeriod      String?   @map("pay_period") @db.VarChar(7)
+  academicYearId String?   @map("academic_year_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  staffProfile StaffProfile @relation(fields: [schoolId, teacherId], references: [schoolId, id], onDelete: Cascade)
+  staffProfile    StaffProfile  @relation(fields: [schoolId, teacherId], references: [schoolId, id], onDelete: Cascade)
   academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
 
   @@unique([schoolId, id])
@@ -783,9 +820,10 @@ model Examination {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
-  school      School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  assessments Assessment[]
+  school          School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  assessments     Assessment[]
   academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+
   @@unique([schoolId, id])
   @@index([schoolId, academicYearId])
   @@map("examinations")
@@ -1614,26 +1652,30 @@ model LeadForm {
 }
 
 model AdmissionApplication {
-  id          String   @id @default(uuid()) @db.Uuid
-  schoolId    String   @map("school_id") @db.Uuid
-  classId     String?  @map("class_id") @db.Uuid
-  studentName String   @map("student_name") @db.VarChar(150)
-  dob         String   @db.VarChar(10)
-  gender      String   @db.VarChar(20)
-  parentName  String   @map("parent_name") @db.VarChar(150)
-  parentPhone String   @map("parent_phone") @db.VarChar(20)
-  parentEmail String?  @map("parent_email") @db.VarChar(255)
-  address     String?  @db.Text
-  photoUrl    String?  @map("photo_url") @db.Text
-  status      String   @default("Pending") @db.VarChar(30)
-  submittedAt DateTime @default(now()) @map("submitted_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String?  @map("academic_year_id") @db.Uuid
+  classId        String?  @map("class_id") @db.Uuid
+  sectionId      String?  @map("section_id") @db.Uuid
+  rollNumber     String?  @map("roll_number") @db.VarChar(50)
+  studentName    String   @map("student_name") @db.VarChar(150)
+  dob            String   @db.VarChar(10)
+  gender         String   @db.VarChar(20)
+  parentName     String   @map("parent_name") @db.VarChar(150)
+  parentPhone    String   @map("parent_phone") @db.VarChar(20)
+  parentEmail    String?  @map("parent_email") @db.VarChar(255)
+  address        String?  @db.Text
+  photoUrl       String?  @map("photo_url") @db.Text
+  status         String   @default("Pending") @db.VarChar(30)
+  submittedAt    DateTime @default(now()) @map("submitted_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   class  Class? @relation(fields: [classId], references: [id], onDelete: SetNull)
 
   @@unique([schoolId, id])
   @@index([schoolId, status])
+  @@index([schoolId, academicYearId])
   @@map("admission_applications")
 }
 
@@ -1813,12 +1855,282 @@ model AcademicYear {
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
-  school       School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  examinations Examination[]
-  hrPayrollRecords HRPayrollRecord[]
+  school               School                          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examinations         Examination[]
+  hrPayrollRecords     HRPayrollRecord[]
+  yearClasses          AcademicYearClass[]
+  yearClassTeachers    AcademicYearClassTeacher[]
+  yearSections         AcademicYearSection[]
+  yearSectionTeachers  AcademicYearSectionTeacher[]
+  yearSubjects         AcademicYearSubject[]
+  yearSubjectTeachers  AcademicYearSubjectTeacher[]
+  moduleSetups         AcademicYearModuleSetup[]
+  sectionClassTeachers SectionClassTeacher[]
+  staffRosters         StaffAcademicYear[]
+  studentEnrollments   StudentAcademicYearEnrollment[]
+  classProgressions    AcademicYearClassProgression[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, label])
   @@index([schoolId, isCurrent])
   @@map("academic_years")
+}
+
+model AcademicYearClass {
+  id                  String   @id @default(uuid()) @db.Uuid
+  schoolId            String   @map("school_id") @db.Uuid
+  academicYearId      String   @map("academic_year_id") @db.Uuid
+  classId             String   @map("class_id") @db.Uuid
+  name                String?  @db.VarChar(100)
+  categoryId          String?  @map("category_id") @db.Uuid
+  gradeLevel          Int?     @map("grade_level")
+  classTeacherId      String?  @map("class_teacher_id") @db.Uuid
+  suggestedTeacherIds String[] @default([]) @map("suggested_teacher_ids")
+  carriedFromYearId   String?  @map("carried_from_year_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  school        School                     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear  AcademicYear               @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  class         Class                      @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  category      ClassCategory?             @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  classTeacher  StaffProfile?              @relation("YearClassPrimaryTeacher", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  classTeachers AcademicYearClassTeacher[]
+  sections      AcademicYearSection[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, classId])
+  @@index([schoolId, academicYearId])
+  @@index([classId])
+  @@map("academic_year_classes")
+}
+
+model AcademicYearClassTeacher {
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String   @map("academic_year_id") @db.Uuid
+  yearClassId    String   @map("year_class_id") @db.Uuid
+  classId        String   @map("class_id") @db.Uuid
+  staffId        String   @map("staff_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  school       School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear      @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  yearClass    AcademicYearClass @relation(fields: [schoolId, yearClassId], references: [schoolId, id], onDelete: Cascade)
+  class        Class             @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  staff        StaffProfile      @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([yearClassId, staffId])
+  @@unique([schoolId, academicYearId, classId, staffId])
+  @@index([schoolId, academicYearId, staffId])
+  @@map("academic_year_class_teachers")
+}
+
+model AcademicYearSection {
+  id                  String   @id @default(uuid()) @db.Uuid
+  schoolId            String   @map("school_id") @db.Uuid
+  academicYearId      String   @map("academic_year_id") @db.Uuid
+  yearClassId         String   @map("year_class_id") @db.Uuid
+  classId             String   @map("class_id") @db.Uuid
+  sectionId           String   @map("section_id") @db.Uuid
+  name                String?  @db.VarChar(50)
+  capacity            Int?
+  classTeacherId      String?  @map("class_teacher_id") @db.Uuid
+  suggestedTeacherIds String[] @default([]) @map("suggested_teacher_ids")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  school        School                       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear  AcademicYear                 @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  yearClass     AcademicYearClass            @relation(fields: [schoolId, yearClassId], references: [schoolId, id], onDelete: Cascade)
+  class         Class                        @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  section       Section                      @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Cascade)
+  classTeacher  StaffProfile?                @relation("YearSectionPrimaryTeacher", fields: [classTeacherId], references: [id], onDelete: SetNull)
+  classTeachers AcademicYearSectionTeacher[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, sectionId])
+  @@index([schoolId, academicYearId, classId])
+  @@index([yearClassId])
+  @@map("academic_year_sections")
+}
+
+model AcademicYearSectionTeacher {
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String   @map("academic_year_id") @db.Uuid
+  yearSectionId  String   @map("year_section_id") @db.Uuid
+  sectionId      String   @map("section_id") @db.Uuid
+  staffId        String   @map("staff_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  school       School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear        @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  yearSection  AcademicYearSection @relation(fields: [schoolId, yearSectionId], references: [schoolId, id], onDelete: Cascade)
+  section      Section             @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: Cascade)
+  staff        StaffProfile        @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([yearSectionId, staffId])
+  @@unique([schoolId, academicYearId, sectionId, staffId])
+  @@index([schoolId, academicYearId, staffId])
+  @@map("academic_year_section_teachers")
+}
+
+model AcademicYearSubject {
+  id                  String   @id @default(uuid()) @db.Uuid
+  schoolId            String   @map("school_id") @db.Uuid
+  academicYearId      String   @map("academic_year_id") @db.Uuid
+  subjectId           String   @map("subject_id") @db.Uuid
+  name                String?  @db.VarChar(100)
+  code                String?  @db.VarChar(50)
+  credits             Decimal? @db.Decimal(3, 1)
+  suggestedTeacherIds String[] @default([]) @map("suggested_teacher_ids")
+  carriedFromYearId   String?  @map("carried_from_year_id") @db.Uuid
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  school       School                       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear                 @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  subject      Subject                      @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Cascade)
+  teachers     AcademicYearSubjectTeacher[]
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, subjectId])
+  @@index([schoolId, academicYearId])
+  @@map("academic_year_subjects")
+}
+
+model AcademicYearSubjectTeacher {
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String   @map("academic_year_id") @db.Uuid
+  yearSubjectId  String   @map("year_subject_id") @db.Uuid
+  subjectId      String   @map("subject_id") @db.Uuid
+  staffId        String   @map("staff_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  school       School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear        @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  yearSubject  AcademicYearSubject @relation(fields: [schoolId, yearSubjectId], references: [schoolId, id], onDelete: Cascade)
+  subject      Subject             @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Cascade)
+  staff        StaffProfile        @relation(fields: [schoolId, staffId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([yearSubjectId, staffId])
+  @@unique([schoolId, academicYearId, subjectId, staffId])
+  @@index([schoolId, academicYearId, staffId])
+  @@map("academic_year_subject_teachers")
+}
+
+model AcademicYearModuleSetup {
+  id                String    @id @default(uuid()) @db.Uuid
+  schoolId          String    @map("school_id") @db.Uuid
+  academicYearId    String    @map("academic_year_id") @db.Uuid
+  moduleKey         String    @map("module_key") @db.VarChar(40) // CLASSES | SUBJECTS
+  status            String    @default("NOT_CONFIGURED") @db.VarChar(30) // NOT_CONFIGURED | SETUP_REQUIRED | PARTIALLY_CONFIGURED | COMPLETED
+  carriedFromYearId String?   @map("carried_from_year_id") @db.Uuid
+  carriedAt         DateTime? @map("carried_at")
+  completedAt       DateTime? @map("completed_at")
+  completedById     String?   @map("completed_by_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([schoolId, academicYearId, moduleKey])
+  @@index([schoolId, academicYearId])
+  @@map("academic_year_module_setups")
+}
+
+model StaffAcademicYear {
+  id                String    @id @default(uuid()) @db.Uuid
+  schoolId          String    @map("school_id") @db.Uuid
+  academicYearId    String    @map("academic_year_id") @db.Uuid
+  staffProfileId    String    @map("staff_profile_id") @db.Uuid
+  rosterStatus      String    @default("PENDING") @map("roster_status") @db.VarChar(30) // PENDING | CONTINUING | NEW | NOT_CONTINUING
+  designation       String?   @db.VarChar(100)
+  roleName          String?   @map("role_name") @db.VarChar(100)
+  staffType         String?   @map("staff_type") @db.VarChar(30)
+  notes             String?   @db.Text
+  carriedFromYearId String?   @map("carried_from_year_id") @db.Uuid
+  decidedById       String?   @map("decided_by_id") @db.Uuid
+  decidedAt         DateTime? @map("decided_at")
+  confirmedAt       DateTime? @map("confirmed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  staffProfile StaffProfile @relation(fields: [schoolId, staffProfileId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, staffProfileId])
+  @@index([schoolId, academicYearId, rosterStatus])
+  @@index([schoolId, staffProfileId])
+  @@map("staff_academic_years")
+}
+
+model StudentAcademicYearEnrollment {
+  id                   String    @id @default(uuid()) @db.Uuid
+  schoolId             String    @map("school_id") @db.Uuid
+  academicYearId       String    @map("academic_year_id") @db.Uuid
+  studentId            String    @map("student_id") @db.Uuid
+  classId              String?   @map("class_id") @db.Uuid
+  sectionId            String?   @map("section_id") @db.Uuid
+  rollNumber           String?   @map("roll_number") @db.VarChar(50)
+  status               String    @default("ACTIVE") @db.VarChar(30) // ACTIVE | PROMOTED | RETAINED | TRANSFERRED | WITHDRAWN | GRADUATED | DRAFT
+  isDraft              Boolean   @default(false) @map("is_draft")
+  previousEnrollmentId String?   @map("previous_enrollment_id") @db.Uuid
+  sourceClassId        String?   @map("source_class_id") @db.Uuid
+  sourceSectionId      String?   @map("source_section_id") @db.Uuid
+  decision             String?   @db.VarChar(30) // PROMOTE | RETAIN | TRANSFER | WITHDRAW | GRADUATE | NEW_ADMISSION
+  decisionNotes        String?   @map("decision_notes") @db.Text
+  allocationStrategy   String?   @map("allocation_strategy") @db.VarChar(40) // BALANCED | MANUAL | RETAIN_SECTION | SHUFFLE | DIRECT
+  exceptionFlag        Boolean   @default(false) @map("exception_flag")
+  exceptionReason      String?   @map("exception_reason") @db.VarChar(255)
+  decidedById          String?   @map("decided_by_id") @db.Uuid
+  decidedAt            DateTime? @map("decided_at")
+  confirmedById        String?   @map("confirmed_by_id") @db.Uuid
+  confirmedAt          DateTime? @map("confirmed_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  school             School                          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear       AcademicYear                    @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  student            Student                         @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Cascade)
+  class              Class?                          @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: NoAction)
+  section            Section?                        @relation(fields: [schoolId, sectionId], references: [schoolId, id], onDelete: NoAction)
+  previousEnrollment StudentAcademicYearEnrollment?  @relation("EnrollmentProgressionChain", fields: [previousEnrollmentId], references: [id], onDelete: SetNull)
+  nextEnrollments    StudentAcademicYearEnrollment[] @relation("EnrollmentProgressionChain")
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, studentId])
+  @@index([schoolId, academicYearId, classId, sectionId], map: "idx_student_year_enrollments_class_sec")
+  @@index([schoolId, academicYearId, status], map: "idx_student_year_enrollments_status")
+  @@index([schoolId, studentId])
+  @@index([previousEnrollmentId])
+  @@map("student_academic_year_enrollments")
+}
+
+model AcademicYearClassProgression {
+  id             String   @id @default(uuid()) @db.Uuid
+  schoolId       String   @map("school_id") @db.Uuid
+  academicYearId String   @map("academic_year_id") @db.Uuid
+  sourceYearId   String   @map("source_year_id") @db.Uuid
+  sourceClassId  String   @map("source_class_id") @db.Uuid
+  targetClassId  String?  @map("target_class_id") @db.Uuid
+  isTerminal     Boolean  @default(false) @map("is_terminal")
+  updatedById    String?  @map("updated_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Cascade)
+  sourceClass  Class        @relation("ProgressionSourceClass", fields: [schoolId, sourceClassId], references: [schoolId, id], onDelete: Cascade)
+  targetClass  Class?       @relation("ProgressionTargetClass", fields: [schoolId, targetClassId], references: [schoolId, id], onDelete: NoAction)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, academicYearId, sourceClassId])
+  @@index([schoolId, academicYearId])
+  @@map("academic_year_class_progressions")
 }

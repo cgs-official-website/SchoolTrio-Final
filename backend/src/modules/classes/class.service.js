@@ -3,17 +3,31 @@ import { findCategories as findCategoriesRepo, createCategory as createCategoryR
 import { createAuditLog } from '../audit/audit.repository.js';
 import { prisma } from '../../database/prisma.client.js';
 import {
-  addSectionClassTeacher,
   setSectionClassTeachers,
   setSectionClassTeacher,
   syncStaffLegacyAssignments
 } from './section-teacher.js';
 import {
+  validateActiveYearStaffIds,
+  setYearSectionClassTeachers,
+  setYearClassTeachers
+} from './year-class.helper.js';
+import {
+  MODULE_KEYS,
+  SETUP_STATES,
+  assertAcademicYearWritable,
+  resolveServiceYearScope,
+  ensureCurrentYearClassesInitialized,
+  findSourceYearForModule,
+  syncClassModuleSetupState
+} from '../academic-years/year-setup.helper.js';
+import {
   NotFoundError,
   ConflictError,
   RelationshipConflictError,
   TenantAccessError,
-  ForbiddenError
+  ForbiddenError,
+  ValidationError
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
@@ -458,7 +472,7 @@ async function findClassLevelTeachers(schoolId, classes = []) {
  * @param {Object} [query={}] - Optional query filters
  * @returns {Promise<Array>}
  */
-export async function getMyTeacherClasses(schoolId, actor, query = {}) {
+export async function getMyTeacherClasses(schoolId, actor, query = {}, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve classes');
   }
@@ -470,8 +484,64 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
 
   // Non-teachers (e.g. Admins, SuperAdmins, Principals) see all classes
   if (!isTeacher) {
-    const { classes } = await listClasses(schoolId, query);
+    const { classes } = await listClasses(schoolId, query, explicitYear);
     return classes;
+  }
+
+  // When called for a non-current year via academic-year selector, use year-scoped teacher links
+  if (explicitYear?.id && !explicitYear.isCurrent && prisma.academicYearClass?.findMany) {
+    const actorUserId = actor?.id || actor?.userId;
+    const staffProfile = await prisma.staffProfile.findFirst({
+      where: { schoolId, userId: actorUserId },
+      select: { id: true }
+    });
+    if (!staffProfile) return [];
+
+    const [secLinks, clsLinks] = await Promise.all([
+      prisma.academicYearSectionTeacher.findMany({
+        where: { schoolId, academicYearId: explicitYear.id, staffId: staffProfile.id },
+        select: { sectionId: true, yearSection: { select: { classId: true } } }
+      }),
+      prisma.academicYearClassTeacher.findMany({
+        where: { schoolId, academicYearId: explicitYear.id, staffId: staffProfile.id },
+        select: { classId: true }
+      })
+    ]);
+
+    const mySecIds = new Set(secLinks.map((l) => l.sectionId));
+    const myWholeClassIds = new Set(clsLinks.map((l) => l.classId));
+    const myClassIds = Array.from(new Set([...myWholeClassIds, ...secLinks.map((l) => l.yearSection?.classId).filter(Boolean)]));
+    if (myClassIds.length === 0) return [];
+
+    const yearClasses = await classRepository.findYearClasses(
+      schoolId,
+      explicitYear.id,
+      {
+        search: query.search ? query.search.trim() : undefined,
+        categoryId: query.categoryId ? query.categoryId.trim() : undefined
+      },
+      false
+    );
+
+    return yearClasses
+      .filter((c) => myClassIds.includes(c.id))
+      .map((c) => {
+        const isWhole = myWholeClassIds.has(c.id);
+        const sections = (c.sections || [])
+          .filter((s) => isWhole || mySecIds.has(s.id))
+          .map((s) => ({
+            ...s,
+            isClassTeacher: isWhole || mySecIds.has(s.id),
+            canMarkAttendance: false // past/upcoming non-current years are view-only for attendance
+          }));
+        return {
+          ...c,
+          sections,
+          _count: { ...(c._count || {}), sections: sections.length },
+          isClassTeacher: isWhole || sections.some((s) => s.isClassTeacher),
+          canMarkAttendance: false
+        };
+      });
   }
 
   const actorUserId = actor?.id || actor?.userId;
@@ -622,17 +692,373 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}) {
     classRecord.canMarkAttendance = classRecord.isClassTeacher || isCoordinator;
   }
 
+  // Filter classes to those enabled in current academic year when year tables exist
+  if (explicitYear?.id && prisma.academicYearClass?.findMany) {
+    await ensureCurrentYearClassesInitialized(schoolId, explicitYear);
+    const yearClasses = await classRepository.findYearClasses(
+      schoolId,
+      explicitYear.id,
+      {
+        search: query.search ? query.search.trim() : undefined,
+        categoryId: query.categoryId ? query.categoryId.trim() : undefined
+      },
+      true
+    );
+    const yearMap = new Map(yearClasses.map((yc) => [yc.id, yc]));
+    const scoped = [];
+    for (const cls of classes) {
+      const yc = yearMap.get(cls.id);
+      if (!yc) continue;
+      const yearSecMap = new Map((yc.sections || []).map((ys) => [ys.id, ys]));
+      cls.name = yc.name;
+      cls.categoryId = yc.categoryId;
+      cls.category = yc.category;
+      cls.sections = (cls.sections || [])
+        .filter((s) => yearSecMap.has(s.id))
+        .map((s) => {
+          const ys = yearSecMap.get(s.id);
+          return {
+            ...s,
+            name: ys.name,
+            classTeachers: ys.classTeachers?.length ? ys.classTeachers : s.classTeachers,
+            classTeacher: ys.classTeacher || s.classTeacher
+          };
+        });
+      if (cls._count) cls._count.sections = cls.sections.length;
+      scoped.push(cls);
+    }
+    return scoped;
+  }
+
   return classes;
 }
 
 /**
- * Lists classes with pagination, searching, and filtering.
+ * Computes academic-year setup state, missing teacher counts, and carry-forward readiness for Class List.
+ */
+export async function getClassYearSetup(schoolId, explicitYear = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to retrieve class setup status');
+  }
+
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  if (!targetYear) {
+    throw new NotFoundError('AcademicYear');
+  }
+
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const [yearClasses, setupRow, sourceYear] = await Promise.all([
+    classRepository.findYearClasses(schoolId, targetYear.id, { take: 1000 }, Boolean(targetYear.isCurrent)),
+    prisma.academicYearModuleSetup.findFirst({
+      where: { schoolId, academicYearId: targetYear.id, moduleKey: MODULE_KEYS.CLASSES }
+    }),
+    findSourceYearForModule(schoolId, targetYear, MODULE_KEYS.CLASSES)
+  ]);
+
+  let totalUnits = 0;
+  let assignedUnits = 0;
+  let totalSections = 0;
+  const missingAssignments = [];
+
+  for (const cls of yearClasses) {
+    const secs = cls.sections || [];
+    if (secs.length > 0) {
+      totalSections += secs.length;
+      for (const sec of secs) {
+        totalUnits++;
+        const hasTeacher = (sec.classTeachers && sec.classTeachers.length > 0) || Boolean(sec.classTeacherId);
+        if (hasTeacher) {
+          assignedUnits++;
+        } else {
+          missingAssignments.push({
+            classId: cls.id,
+            className: cls.name,
+            sectionId: sec.id,
+            sectionName: sec.name,
+            suggestedTeacherIds: sec.suggestedTeacherIds || [],
+            suggestedTeachers: sec.suggestedTeachers || []
+          });
+        }
+      }
+    } else {
+      totalUnits++;
+      const hasTeacher = (cls.classTeachers && cls.classTeachers.length > 0) || Boolean(cls.classTeacherId);
+      if (hasTeacher) {
+        assignedUnits++;
+      } else {
+        missingAssignments.push({
+          classId: cls.id,
+          className: cls.name,
+          sectionId: null,
+          sectionName: null,
+          suggestedTeacherIds: cls.suggestedTeacherIds || [],
+          suggestedTeachers: cls.suggestedTeachers || []
+        });
+      }
+    }
+  }
+
+  const totalClasses = yearClasses.length;
+  const unassignedUnits = Math.max(totalUnits - assignedUnits, 0);
+
+  let status = SETUP_STATES.NOT_CONFIGURED;
+  if (totalClasses === 0) {
+    status = sourceYear ? SETUP_STATES.SETUP_REQUIRED : SETUP_STATES.NOT_CONFIGURED;
+  } else if (unassignedUnits > 0) {
+    status = SETUP_STATES.PARTIALLY_CONFIGURED;
+  } else if (setupRow?.status === SETUP_STATES.COMPLETED || targetYear.isCurrent) {
+    status = SETUP_STATES.COMPLETED;
+  } else {
+    status = SETUP_STATES.PARTIALLY_CONFIGURED;
+  }
+
+  return {
+    academicYear: targetYear,
+    setup: {
+      status,
+      totalClasses,
+      totalSections,
+      totalUnits,
+      assignedUnits,
+      unassignedUnits,
+      missingAssignments,
+      sourceYear,
+      carriedFromYearId: setupRow?.carriedFromYearId || null,
+      carriedAt: setupRow?.carriedAt || null,
+      completedAt: status === SETUP_STATES.COMPLETED ? (setupRow?.completedAt || null) : null,
+      canComplete: targetYear.status !== 'CLOSED' && totalClasses > 0 && unassignedUnits === 0 && status !== SETUP_STATES.COMPLETED,
+      isReadOnly: targetYear.status === 'CLOSED'
+    }
+  };
+}
+
+/**
+ * Carries forward Classes, Sections, and Categories from a previous/source academic year
+ * into an unconfigured target academic year without copying students or confirming teachers.
+ */
+export async function carryForwardClasses(schoolId, data = {}, actor = null, explicitYear = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to carry forward classes');
+  }
+
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  if (!targetYear) throw new NotFoundError('AcademicYear');
+  assertAcademicYearWritable(targetYear);
+
+  const includeSuggestions = data?.includeTeacherSuggestions !== false;
+
+  const summary = await prisma.$transaction(async (tx) => {
+    const existingCount = await tx.academicYearClass.count({
+      where: { schoolId, academicYearId: targetYear.id }
+    });
+    if (existingCount > 0) {
+      throw new ConflictError(`Classes and sections are already configured for academic year ${targetYear.label}`);
+    }
+
+    const sourceYear = await findSourceYearForModule(
+      schoolId,
+      targetYear,
+      MODULE_KEYS.CLASSES,
+      data?.sourceAcademicYearId || null,
+      tx
+    );
+    if (!sourceYear) {
+      throw new ValidationError('No source academic year with configured classes was found to carry forward');
+    }
+
+    const [sourceClasses, activeStaff] = await Promise.all([
+      tx.academicYearClass.findMany({
+        where: { schoolId, academicYearId: sourceYear.id },
+        include: {
+          class: { select: { id: true, name: true, gradeLevel: true } },
+          classTeachers: { select: { staffId: true }, orderBy: { createdAt: 'asc' } },
+          sections: {
+            include: {
+              section: { select: { id: true, name: true } },
+              classTeachers: { select: { staffId: true }, orderBy: { createdAt: 'asc' } }
+            }
+          }
+        }
+      }),
+      tx.staffProfile.findMany({
+        where: { schoolId, status: { equals: 'Active', mode: 'insensitive' } },
+        select: { id: true }
+      })
+    ]);
+
+    const activeStaffSet = new Set(activeStaff.map((s) => s.id));
+
+    for (const srcCls of sourceClasses) {
+      const clsSuggestions = includeSuggestions && srcCls.sections.length === 0
+        ? Array.from(new Set([
+          ...srcCls.classTeachers.map((t) => t.staffId),
+          ...(srcCls.classTeacherId ? [srcCls.classTeacherId] : [])
+        ])).filter((id) => activeStaffSet.has(id))
+        : [];
+
+      const createdYearClass = await tx.academicYearClass.create({
+        data: {
+          schoolId,
+          academicYearId: targetYear.id,
+          classId: srcCls.classId,
+          name: srcCls.name || srcCls.class?.name || null,
+          categoryId: srcCls.categoryId || null,
+          gradeLevel: srcCls.gradeLevel ?? srcCls.class?.gradeLevel ?? null,
+          classTeacherId: null,
+          suggestedTeacherIds: clsSuggestions,
+          carriedFromYearId: sourceYear.id
+        }
+      });
+
+      for (const srcSec of srcCls.sections) {
+        const secSuggestions = includeSuggestions
+          ? Array.from(new Set([
+            ...srcSec.classTeachers.map((t) => t.staffId),
+            ...(srcSec.classTeacherId ? [srcSec.classTeacherId] : [])
+          ])).filter((id) => activeStaffSet.has(id))
+          : [];
+
+        await tx.academicYearSection.create({
+          data: {
+            schoolId,
+            academicYearId: targetYear.id,
+            yearClassId: createdYearClass.id,
+            classId: srcCls.classId,
+            sectionId: srcSec.sectionId,
+            name: srcSec.name || srcSec.section?.name || null,
+            classTeacherId: null,
+            suggestedTeacherIds: secSuggestions
+          }
+        });
+      }
+    }
+
+    await tx.academicYearModuleSetup.upsert({
+      where: {
+        schoolId_academicYearId_moduleKey: {
+          schoolId,
+          academicYearId: targetYear.id,
+          moduleKey: MODULE_KEYS.CLASSES
+        }
+      },
+      create: {
+        schoolId,
+        academicYearId: targetYear.id,
+        moduleKey: MODULE_KEYS.CLASSES,
+        status: SETUP_STATES.PARTIALLY_CONFIGURED,
+        carriedFromYearId: sourceYear.id,
+        carriedAt: new Date()
+      },
+      update: {
+        status: SETUP_STATES.PARTIALLY_CONFIGURED,
+        carriedFromYearId: sourceYear.id,
+        carriedAt: new Date(),
+        completedAt: null,
+        completedById: null
+      }
+    });
+
+    return {
+      sourceYear,
+      carriedClasses: sourceClasses.length,
+      carriedSections: sourceClasses.reduce((sum, c) => sum + c.sections.length, 0)
+    };
+  }, { maxWait: 15000, timeout: 30000 });
+
+  await createAuditLog({
+    schoolId,
+    entityType: 'AcademicYear',
+    entityId: targetYear.id,
+    actionPerformed: `CARRY_FORWARD_CLASSES: ${summary.sourceYear.label} -> ${targetYear.label}`,
+    userName: actor?.email || actor?.userId || 'Administrator',
+    userRole: actor?.systemRole || null,
+    modifiedFields: {
+      sourceYearId: summary.sourceYear.id,
+      sourceYearLabel: summary.sourceYear.label,
+      targetYearId: targetYear.id,
+      targetYearLabel: targetYear.label,
+      carriedClasses: summary.carriedClasses,
+      carriedSections: summary.carriedSections
+    }
+  });
+
+  return getClassYearSetup(schoolId, targetYear);
+}
+
+/**
+ * Marks Class List setup for the selected academic year as COMPLETED after validation.
+ * Never activates the academic year automatically.
+ */
+export async function completeClassYearSetup(schoolId, actor = null, explicitYear = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to complete class setup');
+  }
+
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  if (!targetYear) throw new NotFoundError('AcademicYear');
+  assertAcademicYearWritable(targetYear);
+
+  const currentSummary = await getClassYearSetup(schoolId, targetYear);
+  const { totalClasses, unassignedUnits } = currentSummary.setup;
+
+  if (totalClasses === 0) {
+    throw new ValidationError('Add or carry forward at least one class before marking setup as completed.');
+  }
+  if (unassignedUnits > 0) {
+    throw new ConflictError(`Cannot mark Class List setup as completed while ${unassignedUnits} class/section(s) still need teacher assignments.`);
+  }
+
+  await prisma.academicYearModuleSetup.upsert({
+    where: {
+      schoolId_academicYearId_moduleKey: {
+        schoolId,
+        academicYearId: targetYear.id,
+        moduleKey: MODULE_KEYS.CLASSES
+      }
+    },
+    create: {
+      schoolId,
+      academicYearId: targetYear.id,
+      moduleKey: MODULE_KEYS.CLASSES,
+      status: SETUP_STATES.COMPLETED,
+      completedAt: new Date(),
+      completedById: actor?.id || actor?.userId || null
+    },
+    update: {
+      status: SETUP_STATES.COMPLETED,
+      completedAt: new Date(),
+      completedById: actor?.id || actor?.userId || null
+    }
+  });
+
+  await createAuditLog({
+    schoolId,
+    entityType: 'AcademicYear',
+    entityId: targetYear.id,
+    actionPerformed: `COMPLETE_CLASS_YEAR_SETUP: ${targetYear.label}`,
+    userName: actor?.email || actor?.userId || 'Administrator',
+    userRole: actor?.systemRole || null,
+    modifiedFields: {
+      academicYearId: targetYear.id,
+      label: targetYear.label,
+      totalClasses,
+      totalSections: currentSummary.setup.totalSections
+    }
+  });
+
+  return getClassYearSetup(schoolId, targetYear);
+}
+
+/**
+ * Lists classes with pagination, searching, and filtering for the selected academic year.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {Object} query - Express request query
+ * @param {Object|null} [explicitYear] - Resolved academic year scope
  * @returns {Promise<{ classes: Array, pagination: Object }>}
  */
-export async function listClasses(schoolId, query = {}) {
+export async function listClasses(schoolId, query = {}, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list classes');
   }
@@ -652,6 +1078,18 @@ export async function listClasses(schoolId, query = {}) {
     order: paginationParams.order
   };
 
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  if (targetYear?.id && prisma.academicYearClass?.findMany) {
+    await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+    const isCurrentYear = Boolean(targetYear.isCurrent);
+    const [classes, total] = await Promise.all([
+      classRepository.findYearClasses(schoolId, targetYear.id, options, isCurrentYear),
+      classRepository.countYearClasses(schoolId, targetYear.id, options)
+    ]);
+    const pagination = buildPaginationMetadata(total, paginationParams.page, paginationParams.limit);
+    return { classes, pagination };
+  }
+
   const [classes, total] = await Promise.all([
     classRepository.findClasses(schoolId, options),
     classRepository.countClasses(schoolId, options)
@@ -663,19 +1101,32 @@ export async function listClasses(schoolId, query = {}) {
 }
 
 /**
- * Retrieves a single class by ID within a tenant.
+ * Retrieves a single class by ID within a tenant and selected academic year.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} classId - Class UUID
  * @param {Object} [actor] - Context of requesting user
+ * @param {Object|null} [explicitYear] - Resolved academic year scope
  * @returns {Promise<Object>}
  */
-export async function getClassById(schoolId, classId, actor = null) {
+export async function getClassById(schoolId, classId, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve class');
   }
 
-  const classRecord = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  let classRecord = null;
+  if (targetYear?.id && prisma.academicYearClass?.findFirst) {
+    await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+    classRecord = await classRepository.findYearClassById(
+      schoolId,
+      targetYear.id,
+      classId,
+      Boolean(targetYear.isCurrent)
+    );
+  } else {
+    classRecord = await classRepository.findClassById(schoolId, classId);
+  }
   if (!classRecord) {
     throw new NotFoundError('Class');
   }
@@ -704,10 +1155,14 @@ export async function getClassById(schoolId, classId, actor = null) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>}
  */
-export async function createClass(schoolId, data, actor = null) {
+export async function createClass(schoolId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create class');
   }
+
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
 
   const className = data.name.trim();
 
@@ -724,56 +1179,108 @@ export async function createClass(schoolId, data, actor = null) {
     ? Array.from(new Set(data.classTeacherIds.filter(Boolean)))
     : (data.classTeacherId ? [data.classTeacherId] : []);
 
-  for (const teacherId of requestedTeacherIds) {
-    const staff = await classRepository.findStaffProfileById(schoolId, teacherId);
-    if (!staff) {
-      throw new RelationshipConflictError('Referenced staff profile does not exist in this institution');
-    }
-    if (staff.status && staff.status.toLowerCase() !== 'active') {
-      throw new ConflictError('Cannot assign an inactive staff member as class teacher');
-    }
+  await validateActiveYearStaffIds(prisma, schoolId, requestedTeacherIds);
+
+  // 3. Prevent duplicate class name within the selected academic year
+  const existingInYear = await classRepository.findYearClassByName(schoolId, targetYear.id, className);
+  if (existingInYear) {
+    throw new ConflictError(`Class "${className}" already exists in academic year ${targetYear.label}`);
   }
 
-  // 3. Prevent duplicate class name within tenant
-  const existingClass = await classRepository.findClassByName(schoolId, className);
-  if (existingClass) {
-    throw new ConflictError(`Class "${className}" already exists in this institution`);
-  }
-
-  // 4. Atomic creation with optional default section and class teacher sync
+  // 4. Atomic creation/reuse of master Class/Section + year-scoped configuration
   const hasDefaultSection = Boolean(data.defaultSection && data.defaultSection.trim());
+  const normalizedSection = hasDefaultSection ? data.defaultSection.trim().toUpperCase() : null;
   const primaryTeacherId = requestedTeacherIds[0] || null;
-  const created = await prisma.$transaction(async (tx) => {
-    const createdClass = await classRepository.createClass(
-      {
-        schoolId,
-        name: className,
-        categoryId: data.categoryId || null,
-        gradeLevel: data.gradeLevel !== undefined ? data.gradeLevel : null,
-        classTeacherId: hasDefaultSection ? null : primaryTeacherId
-      },
-      tx
-    );
+  const isCurrentYear = Boolean(targetYear.isCurrent);
 
-    if (hasDefaultSection) {
-      const normalizedSection = data.defaultSection.trim().toUpperCase();
-      const createdSection = await classRepository.createSection(
+  const created = await prisma.$transaction(async (tx) => {
+    let masterClass = await classRepository.findClassByName(schoolId, className, tx);
+    if (!masterClass) {
+      masterClass = await classRepository.createClass(
         {
           schoolId,
-          classId: createdClass.id,
-          name: normalizedSection
+          name: className,
+          categoryId: data.categoryId || null,
+          gradeLevel: data.gradeLevel !== undefined ? data.gradeLevel : null,
+          classTeacherId: isCurrentYear && !hasDefaultSection ? primaryTeacherId : null
         },
         tx
       );
-
-      if (requestedTeacherIds.length > 0) {
-        await setSectionClassTeachers(tx, schoolId, createdSection.id, requestedTeacherIds);
-      }
-    } else if (primaryTeacherId) {
-      await classRepository.updateStaffAssignedClass(schoolId, primaryTeacherId, createdClass.id, tx);
+    } else if (isCurrentYear) {
+      await classRepository.updateClass(
+        schoolId,
+        masterClass.id,
+        {
+          ...(data.categoryId !== undefined ? { categoryId: data.categoryId || null } : {}),
+          ...(data.gradeLevel !== undefined ? { gradeLevel: data.gradeLevel } : {})
+        },
+        tx
+      );
     }
 
-    return classRepository.findClassById(schoolId, createdClass.id, tx);
+    const yearClass = await tx.academicYearClass.create({
+      data: {
+        schoolId,
+        academicYearId: targetYear.id,
+        classId: masterClass.id,
+        name: className,
+        categoryId: data.categoryId || null,
+        gradeLevel: data.gradeLevel !== undefined ? data.gradeLevel : null,
+        classTeacherId: !hasDefaultSection ? primaryTeacherId : null
+      }
+    });
+
+    if (hasDefaultSection && normalizedSection) {
+      let masterSection = await classRepository.findSectionByName(schoolId, masterClass.id, normalizedSection, tx);
+      if (!masterSection) {
+        masterSection = await classRepository.createSection(
+          {
+            schoolId,
+            classId: masterClass.id,
+            name: normalizedSection
+          },
+          tx
+        );
+      }
+
+      const yearSection = await tx.academicYearSection.create({
+        data: {
+          schoolId,
+          academicYearId: targetYear.id,
+          yearClassId: yearClass.id,
+          classId: masterClass.id,
+          sectionId: masterSection.id,
+          name: normalizedSection,
+          classTeacherId: primaryTeacherId
+        }
+      });
+
+      if (requestedTeacherIds.length > 0) {
+        await setYearSectionClassTeachers(
+          tx,
+          schoolId,
+          targetYear.id,
+          yearSection.id,
+          masterSection.id,
+          masterClass.id,
+          requestedTeacherIds,
+          isCurrentYear
+        );
+      }
+    } else if (requestedTeacherIds.length > 0) {
+      await setYearClassTeachers(
+        tx,
+        schoolId,
+        targetYear.id,
+        yearClass.id,
+        masterClass.id,
+        requestedTeacherIds,
+        isCurrentYear
+      );
+    }
+
+    await syncClassModuleSetupState(schoolId, targetYear.id, tx);
+    return classRepository.findYearClassById(schoolId, targetYear.id, masterClass.id, isCurrentYear, tx);
   }, { maxWait: 15000, timeout: 30000 });
 
   // 5. Canonical AuditLog integration (non-blocking, post-transaction)
@@ -781,15 +1288,17 @@ export async function createClass(schoolId, data, actor = null) {
     schoolId,
     entityType: 'Class',
     entityId: created.id,
-    actionPerformed: `CREATE_CLASS: ${created.name}`,
+    actionPerformed: `CREATE_CLASS: ${created.name} (${targetYear.label})`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: targetYear.id,
+      academicYearLabel: targetYear.label,
       name: created.name,
       categoryId: created.categoryId || null,
       gradeLevel: created.gradeLevel !== null && created.gradeLevel !== undefined ? created.gradeLevel : null,
       classTeacherId: created.classTeacherId || null,
-      defaultSection: data.defaultSection ? data.defaultSection.trim().toUpperCase() : null
+      defaultSection: normalizedSection
     }
   });
 
@@ -797,38 +1306,44 @@ export async function createClass(schoolId, data, actor = null) {
 }
 
 /**
- * Updates a class within a tenant and synchronizes class teacher assignments.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} classId - Class UUID
- * @param {Object} data - Update payload
- * @param {Object} [actor] - Context of requesting user
- * @returns {Promise<Object>}
+ * Updates a class within a tenant and selected academic year, synchronizing teacher assignments.
  */
-export async function updateClass(schoolId, classId, data, actor = null) {
+export async function updateClass(schoolId, classId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update class');
   }
 
-  const existingClass = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const isCurrentYear = Boolean(targetYear.isCurrent);
+  const existingClass = await classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear);
   if (!existingClass) {
     throw new NotFoundError('Class');
   }
 
-  const updatePayload = {};
+  const yearUpdatePayload = {};
+  const masterUpdatePayload = {};
   const modifiedFields = {};
 
-  // 1. Name validation & duplicate check
+  // 1. Name validation & duplicate check within selected academic year
   if (data.name !== undefined) {
     const newName = data.name.trim();
     if (newName.toLowerCase() !== existingClass.name.toLowerCase()) {
-      const duplicate = await classRepository.findClassByName(schoolId, newName);
+      const duplicate = await classRepository.findYearClassByName(schoolId, targetYear.id, newName);
       if (duplicate && duplicate.id !== classId) {
-        throw new ConflictError(`Class "${newName}" already exists in this institution`);
+        throw new ConflictError(`Class "${newName}" already exists in academic year ${targetYear.label}`);
       }
       modifiedFields.name = { old: existingClass.name, new: newName };
     }
-    updatePayload.name = newName;
+    yearUpdatePayload.name = newName;
+    if (isCurrentYear) {
+      const masterDup = await classRepository.findClassByName(schoolId, newName);
+      if (!masterDup || masterDup.id === classId) {
+        masterUpdatePayload.name = newName;
+      }
+    }
   }
 
   // 2. Category validation
@@ -841,12 +1356,14 @@ export async function updateClass(schoolId, classId, data, actor = null) {
       if (data.categoryId !== existingClass.categoryId) {
         modifiedFields.categoryId = { old: existingClass.categoryId, new: data.categoryId };
       }
-      updatePayload.categoryId = data.categoryId;
+      yearUpdatePayload.categoryId = data.categoryId;
+      if (isCurrentYear) masterUpdatePayload.categoryId = data.categoryId;
     } else {
       if (existingClass.categoryId !== null) {
         modifiedFields.categoryId = { old: existingClass.categoryId, new: null };
       }
-      updatePayload.categoryId = null;
+      yearUpdatePayload.categoryId = null;
+      if (isCurrentYear) masterUpdatePayload.categoryId = null;
     }
   }
 
@@ -855,132 +1372,123 @@ export async function updateClass(schoolId, classId, data, actor = null) {
     if (data.gradeLevel !== existingClass.gradeLevel) {
       modifiedFields.gradeLevel = { old: existingClass.gradeLevel, new: data.gradeLevel };
     }
-    updatePayload.gradeLevel = data.gradeLevel;
+    yearUpdatePayload.gradeLevel = data.gradeLevel;
+    if (isCurrentYear) masterUpdatePayload.gradeLevel = data.gradeLevel;
   }
 
-  // 4. Class Teacher validation
-  //    When `sectionId` is supplied the teacher(s) are class teachers of THAT SECTION only
-  //    (V-A and V-B each have their own, and multiple teachers can share a section).
-  //    Without `sectionId`, the legacy whole-class assignment applies.
+  // 4. Class Teacher validation (per-section or sectionless class)
   let targetSection = null;
   if (data.sectionId) {
-    targetSection = await classRepository.findSectionById(schoolId, classId, data.sectionId);
+    targetSection = await classRepository.findYearSectionById(
+      schoolId,
+      targetYear.id,
+      classId,
+      data.sectionId,
+      isCurrentYear
+    );
     if (!targetSection) {
       throw new NotFoundError('Section');
     }
   }
+
   const hasTeacherUpdate = data.classTeacherIds !== undefined || data.classTeacherId !== undefined;
   const isSectionTeacherUpdate = Boolean(targetSection) && hasTeacherUpdate;
-  const requestedSectionTeacherIds = data.classTeacherIds !== undefined
+  const requestedTeacherIds = data.classTeacherIds !== undefined
     ? Array.from(new Set((data.classTeacherIds || []).filter(Boolean)))
-    : null;
+    : (data.classTeacherId !== undefined ? (data.classTeacherId ? [data.classTeacherId] : []) : null);
 
-  if (isSectionTeacherUpdate && requestedSectionTeacherIds !== null) {
-    for (const teacherId of requestedSectionTeacherIds) {
-      const staff = await classRepository.findStaffProfileById(schoolId, teacherId);
-      if (!staff) {
-        throw new RelationshipConflictError('Referenced staff profile does not exist in this institution');
-      }
-      if (staff.status && staff.status.toLowerCase() !== 'active') {
-        throw new ConflictError('Cannot assign an inactive staff member as class teacher');
-      }
-    }
-
-    const oldIds = Array.isArray(targetSection.classTeachers) && targetSection.classTeachers.length > 0
-      ? targetSection.classTeachers.map((t) => t.id)
-      : (targetSection.classTeacherId ? [targetSection.classTeacherId] : []);
-    const added = requestedSectionTeacherIds.filter((tid) => !oldIds.includes(tid));
-    const removed = oldIds.filter((tid) => !requestedSectionTeacherIds.includes(tid));
+  if (hasTeacherUpdate && requestedTeacherIds !== null) {
+    await validateActiveYearStaffIds(prisma, schoolId, requestedTeacherIds);
+    const oldIds = isSectionTeacherUpdate
+      ? (targetSection.classTeachers || []).map((t) => t.id)
+      : (existingClass.classTeachers || []).map((t) => t.id);
+    const added = requestedTeacherIds.filter((tid) => !oldIds.includes(tid));
+    const removed = oldIds.filter((tid) => !requestedTeacherIds.includes(tid));
     if (added.length > 0 || removed.length > 0) {
-      modifiedFields.classTeacherIds = { old: oldIds, new: requestedSectionTeacherIds, added, removed };
+      modifiedFields.classTeacherIds = { old: oldIds, new: requestedTeacherIds, added, removed };
       modifiedFields.teacherAction = added.length && removed.length ? 'REASSIGNED' : (added.length ? 'ASSIGNED' : 'REMOVED');
-    }
-  } else if (data.classTeacherId !== undefined) {
-    if (data.classTeacherId !== null) {
-      const staff = await classRepository.findStaffProfileById(schoolId, data.classTeacherId);
-      if (!staff) {
-        throw new RelationshipConflictError('Referenced staff profile does not exist in this institution');
-      }
-      if (staff.status && staff.status.toLowerCase() !== 'active') {
-        throw new ConflictError('Cannot assign an inactive staff member as class teacher');
-      }
-      if (!isSectionTeacherUpdate) updatePayload.classTeacherId = data.classTeacherId;
-    } else if (!isSectionTeacherUpdate) {
-      updatePayload.classTeacherId = null;
-    }
-
-    // Determine teacher audit diff
-    const oldTeacherId = isSectionTeacherUpdate ? (targetSection.classTeacherId || null) : existingClass.classTeacherId;
-    const newTeacherId = data.classTeacherId;
-    if (newTeacherId && !oldTeacherId) {
-      modifiedFields.classTeacherId = { old: null, new: newTeacherId };
-      modifiedFields.teacherAction = 'ASSIGNED';
-    } else if (!newTeacherId && oldTeacherId) {
-      modifiedFields.classTeacherId = { old: oldTeacherId, new: null };
-      modifiedFields.teacherAction = 'REMOVED';
-    } else if (newTeacherId && oldTeacherId && newTeacherId !== oldTeacherId) {
-      modifiedFields.classTeacherId = { old: oldTeacherId, new: newTeacherId };
-      modifiedFields.teacherAction = 'REASSIGNED';
     }
   }
 
-  // 5. Execute transactional update with teacher synchronization
+  // 5. Execute transactional update with year-isolated or current-year synchronization
   const updated = await prisma.$transaction(async (tx) => {
     if (isSectionTeacherUpdate) {
-      if (requestedSectionTeacherIds !== null) {
-        await setSectionClassTeachers(tx, schoolId, targetSection.id, requestedSectionTeacherIds);
+      if (data.classTeacherIds !== undefined) {
+        await setYearSectionClassTeachers(
+          tx,
+          schoolId,
+          targetYear.id,
+          targetSection.yearSectionId,
+          targetSection.id,
+          classId,
+          requestedTeacherIds,
+          isCurrentYear
+        );
       } else if (data.classTeacherId) {
-        await addSectionClassTeacher(tx, schoolId, targetSection.id, data.classTeacherId);
+        const currentIds = (targetSection.classTeachers || []).map((t) => t.id);
+        await setYearSectionClassTeachers(
+          tx,
+          schoolId,
+          targetYear.id,
+          targetSection.yearSectionId,
+          targetSection.id,
+          classId,
+          Array.from(new Set([...currentIds, data.classTeacherId])),
+          isCurrentYear
+        );
       } else {
-        await setSectionClassTeacher(tx, schoolId, targetSection.id, null);
+        await setYearSectionClassTeachers(
+          tx,
+          schoolId,
+          targetYear.id,
+          targetSection.yearSectionId,
+          targetSection.id,
+          classId,
+          [],
+          isCurrentYear
+        );
       }
-    } else if (data.classTeacherId !== undefined) {
-      const oldTeacherId = existingClass.classTeacherId;
-      const newTeacherId = data.classTeacherId;
-
-      if (newTeacherId && newTeacherId !== oldTeacherId) {
-        // 1. Fetch current staff state inside transaction (with lock)
-        const staff = await classRepository.findStaffProfileById(schoolId, newTeacherId, tx);
-
-        // 2. If staff was assigned to another class (via assignedClassId), clear that class
-        if (staff?.assignedClassId && staff.assignedClassId !== classId) {
-          await classRepository.clearClassTeacherOnClass(schoolId, staff.assignedClassId, tx);
-        }
-
-        // 3. Clear any other class that had this new teacher assigned via classTeacherId
-        const prevClassForNewTeacher = await classRepository.findClassByClassTeacherId(schoolId, newTeacherId, tx);
-        if (prevClassForNewTeacher && prevClassForNewTeacher.id !== classId) {
-          await classRepository.clearClassTeacherOnClass(schoolId, prevClassForNewTeacher.id, tx);
-        }
-
-        // 4. Clear previous teacher's assignedClassId if exists
-        if (oldTeacherId) {
-          await classRepository.updateStaffAssignedClass(schoolId, oldTeacherId, null, tx);
-        }
-
-        // 5. Assign new teacher
-        await classRepository.updateStaffAssignedClass(schoolId, newTeacherId, classId, tx);
-      } else if (newTeacherId === null && oldTeacherId) {
-        // Teacher unassignment
-        await classRepository.updateStaffAssignedClass(schoolId, oldTeacherId, null, tx);
-      }
+    } else if (hasTeacherUpdate && existingClass.sections.length === 0) {
+      await setYearClassTeachers(
+        tx,
+        schoolId,
+        targetYear.id,
+        existingClass.yearClassId,
+        classId,
+        requestedTeacherIds || [],
+        isCurrentYear
+      );
     }
 
-    await classRepository.updateClass(schoolId, classId, updatePayload, tx);
+    if (Object.keys(yearUpdatePayload).length > 0) {
+      await tx.academicYearClass.update({
+        where: { schoolId_academicYearId_classId: { schoolId, academicYearId: targetYear.id, classId } },
+        data: yearUpdatePayload
+      });
+    }
 
-    return classRepository.findClassById(schoolId, classId, tx);
+    if (isCurrentYear && Object.keys(masterUpdatePayload).length > 0) {
+      await classRepository.updateClass(schoolId, classId, masterUpdatePayload, tx);
+    }
+
+    await syncClassModuleSetupState(schoolId, targetYear.id, tx);
+    return classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear, tx);
   }, { maxWait: 15000, timeout: 30000 });
 
-  // 6. Canonical AuditLog integration (non-blocking, post-transaction)
+  // 6. Canonical AuditLog integration
   if (Object.keys(modifiedFields).length > 0) {
     await createAuditLog({
       schoolId,
       entityType: 'Class',
       entityId: classId,
-      actionPerformed: `UPDATE_CLASS: ${updated.name}`,
+      actionPerformed: `UPDATE_CLASS: ${updated.name} (${targetYear.label})`,
       userName: actor?.email || actor?.userId || 'Administrator',
       userRole: actor?.systemRole || null,
-      modifiedFields
+      modifiedFields: {
+        academicYearId: targetYear.id,
+        academicYearLabel: targetYear.label,
+        ...modifiedFields
+      }
     });
   }
 
@@ -995,148 +1503,132 @@ export async function updateClass(schoolId, classId, data, actor = null) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<void>}
  */
-export async function deleteClass(schoolId, classId, actor = null) {
+export async function deleteClass(schoolId, classId, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete class');
   }
 
-  const existingClass = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const isCurrentYear = Boolean(targetYear.isCurrent);
+  const existingClass = await classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear);
   if (!existingClass) {
     throw new NotFoundError('Class');
   }
 
-  // Safe transactional deletion with student unassignment and cascade cleanup
+  const otherYearCount = await prisma.academicYearClass.count({
+    where: { schoolId, classId, academicYearId: { not: targetYear.id } }
+  });
+
+  // Safe transactional deletion:
+  // If non-current year or referenced by other academic years, ONLY exclude from targetYear (preserving historical master & records).
   try {
     await prisma.$transaction(async (tx) => {
-      // 1. Unassign all students currently assigned to this class
-      if (tx.student?.updateMany) {
-        await tx.student.updateMany({
-          where: { schoolId, classId },
-          data: { classId: null, sectionId: null }
-        });
+      await tx.academicYearClass.delete({
+        where: { schoolId_academicYearId_classId: { schoolId, academicYearId: targetYear.id, classId } }
+      });
+
+      const deps = otherYearCount === 0
+        ? await classRepository.countClassDependencies(schoolId, classId, tx)
+        : null;
+      const hasAnyMasterDeps = deps && Object.values(deps).some((n) => n > 0);
+
+      if (otherYearCount === 0 && (isCurrentYear || !hasAnyMasterDeps)) {
+        // 1. Unassign all students currently assigned to this class
+        if (tx.student?.updateMany) {
+          await tx.student.updateMany({
+            where: { schoolId, classId },
+            data: { classId: null, sectionId: null }
+          });
+        }
+
+        // 2. Clear class teacher links on StaffProfile & SectionClassTeacher if any
+        const classSectionLinks = tx.sectionClassTeacher?.findMany
+          ? await tx.sectionClassTeacher.findMany({
+            where: { schoolId, section: { classId } },
+            select: { staffId: true }
+          })
+          : [];
+        const affectedStaffIds = Array.from(new Set(classSectionLinks.map((l) => l.staffId).filter(Boolean)));
+        if (tx.sectionClassTeacher?.deleteMany && affectedStaffIds.length > 0) {
+          await tx.sectionClassTeacher.deleteMany({
+            where: { schoolId, section: { classId } }
+          });
+        }
+
+        if (tx.staffProfile?.updateMany) {
+          await tx.staffProfile.updateMany({
+            where: { schoolId, assignedClassId: classId },
+            data: { assignedClassId: null }
+          });
+        }
+
+        if (existingClass.classTeacherId) {
+          await classRepository.updateStaffAssignedClass(schoolId, existingClass.classTeacherId, null, tx);
+        }
+
+        // 3. Clean up exam assessment grades & assessments for this class
+        if (tx.assessmentGrade?.deleteMany) {
+          await tx.assessmentGrade.deleteMany({
+            where: { schoolId, assessment: { classId } }
+          });
+        }
+        if (tx.assessment?.deleteMany) {
+          await tx.assessment.deleteMany({ where: { schoolId, classId } });
+        }
+
+        // 4. Clean up attendance records & attendance sessions for this class
+        if (tx.attendanceRecord?.deleteMany) {
+          await tx.attendanceRecord.deleteMany({
+            where: { schoolId, session: { classId } }
+          });
+        }
+        if (tx.attendanceSession?.deleteMany) {
+          await tx.attendanceSession.deleteMany({ where: { schoolId, classId } });
+        }
+
+        // 5. Clean up absentee flags, homework, timetable, lesson plans, academic resources
+        if (tx.absenteeFlag?.deleteMany) {
+          await tx.absenteeFlag.deleteMany({ where: { schoolId, classId } });
+        }
+        if (tx.homeworkSubmission?.deleteMany) {
+          await tx.homeworkSubmission.deleteMany({ where: { schoolId, homework: { classId } } });
+        }
+        if (tx.homeworkAssignment?.deleteMany) {
+          await tx.homeworkAssignment.deleteMany({ where: { schoolId, classId } });
+        }
+        if (tx.timetablePeriod?.deleteMany) {
+          await tx.timetablePeriod.deleteMany({ where: { schoolId, classId } });
+        }
+        if (tx.lessonPlan?.deleteMany) {
+          await tx.lessonPlan.deleteMany({ where: { schoolId, classId } });
+        }
+        if (tx.academicResource?.deleteMany) {
+          await tx.academicResource.deleteMany({ where: { schoolId, classId } });
+        }
+
+        // 6. Clean up invoices referencing fee structures for this class, then fee structures
+        if (tx.invoice?.deleteMany) {
+          await tx.invoice.deleteMany({ where: { schoolId, feeStructure: { classId } } });
+        }
+        if (tx.feeStructure?.deleteMany) {
+          await tx.feeStructure.deleteMany({ where: { schoolId, classId } });
+        }
+
+        // 7. Delete child sections
+        await classRepository.deleteSectionsByClassId(schoolId, classId, tx);
+
+        for (const sid of affectedStaffIds) {
+          await syncStaffLegacyAssignments(tx, schoolId, sid);
+        }
+
+        // 8. Delete master class
+        await classRepository.deleteClass(schoolId, classId, tx);
       }
 
-      // 2. Clear class teacher links on StaffProfile & SectionClassTeacher if any
-      const classSectionLinks = tx.sectionClassTeacher?.findMany
-        ? await tx.sectionClassTeacher.findMany({
-          where: { schoolId, section: { classId } },
-          select: { staffId: true }
-        })
-        : [];
-      const affectedStaffIds = Array.from(new Set(classSectionLinks.map((l) => l.staffId).filter(Boolean)));
-      if (tx.sectionClassTeacher?.deleteMany && affectedStaffIds.length > 0) {
-        await tx.sectionClassTeacher.deleteMany({
-          where: { schoolId, section: { classId } }
-        });
-      }
-
-      if (tx.staffProfile?.updateMany) {
-        await tx.staffProfile.updateMany({
-          where: { schoolId, assignedClassId: classId },
-          data: { assignedClassId: null }
-        });
-      }
-
-      if (existingClass.classTeacherId) {
-        await classRepository.updateStaffAssignedClass(schoolId, existingClass.classTeacherId, null, tx);
-      }
-
-      // 7. Delete child sections (will happen below), first note affectedStaffIds to re-sync after sections are gone
-      // Re-sync affected staff after deleting sections below
-
-      // 3. Clean up exam assessment grades & assessments for this class
-      if (tx.assessmentGrade?.deleteMany) {
-        await tx.assessmentGrade.deleteMany({
-          where: {
-            schoolId,
-            assessment: { classId }
-          }
-        });
-      }
-      if (tx.assessment?.deleteMany) {
-        await tx.assessment.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      // 4. Clean up attendance records & attendance sessions for this class
-      if (tx.attendanceRecord?.deleteMany) {
-        await tx.attendanceRecord.deleteMany({
-          where: {
-            schoolId,
-            session: { classId }
-          }
-        });
-      }
-      if (tx.attendanceSession?.deleteMany) {
-        await tx.attendanceSession.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      // 5. Clean up absentee flags, homework, timetable, lesson plans, academic resources
-      if (tx.absenteeFlag?.deleteMany) {
-        await tx.absenteeFlag.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      if (tx.homeworkSubmission?.deleteMany) {
-        await tx.homeworkSubmission.deleteMany({
-          where: {
-            schoolId,
-            homework: { classId }
-          }
-        });
-      }
-      if (tx.homeworkAssignment?.deleteMany) {
-        await tx.homeworkAssignment.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      if (tx.timetablePeriod?.deleteMany) {
-        await tx.timetablePeriod.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      if (tx.lessonPlan?.deleteMany) {
-        await tx.lessonPlan.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      if (tx.academicResource?.deleteMany) {
-        await tx.academicResource.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      // 6. Clean up invoices referencing fee structures for this class, then fee structures
-      if (tx.invoice?.deleteMany) {
-        await tx.invoice.deleteMany({
-          where: {
-            schoolId,
-            feeStructure: { classId }
-          }
-        });
-      }
-      if (tx.feeStructure?.deleteMany) {
-        await tx.feeStructure.deleteMany({
-          where: { schoolId, classId }
-        });
-      }
-
-      // 7. Delete child sections
-      await classRepository.deleteSectionsByClassId(schoolId, classId, tx);
-
-      for (const sid of affectedStaffIds) {
-        await syncStaffLegacyAssignments(tx, schoolId, sid);
-      }
-
-      // 8. Delete the class
-      await classRepository.deleteClass(schoolId, classId, tx);
+      await syncClassModuleSetupState(schoolId, targetYear.id, tx);
     }, { maxWait: 15000, timeout: 30000 });
   } catch (error) {
     if (error.code === 'P2003') {
@@ -1150,10 +1642,13 @@ export async function deleteClass(schoolId, classId, actor = null) {
     schoolId,
     entityType: 'Class',
     entityId: classId,
-    actionPerformed: `DELETE_CLASS: ${existingClass.name}`,
+    actionPerformed: `DELETE_CLASS: ${existingClass.name} (${targetYear.label})`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: targetYear.id,
+      academicYearLabel: targetYear.label,
+      excludedOnlyFromYear: !isCurrentYear || otherYearCount > 0,
       deletedClass: {
         id: existingClass.id,
         name: existingClass.name,
@@ -1167,55 +1662,85 @@ export async function deleteClass(schoolId, classId, actor = null) {
 }
 
 /**
- * Lists all sections for a class.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} classId - Class UUID
- * @returns {Promise<Array>}
+ * Lists all sections for a class in the selected academic year.
  */
-export async function listSections(schoolId, classId) {
+export async function listSections(schoolId, classId, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list sections');
   }
 
-  const classRecord = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const classRecord = await classRepository.findYearClassById(
+    schoolId,
+    targetYear.id,
+    classId,
+    Boolean(targetYear.isCurrent)
+  );
   if (!classRecord) {
     throw new NotFoundError('Class');
   }
 
-  return classRepository.findSectionsByClassId(schoolId, classId);
+  return classRepository.findYearSectionsByClassId(
+    schoolId,
+    targetYear.id,
+    classId,
+    Boolean(targetYear.isCurrent)
+  );
 }
 
 /**
- * Creates a section within a class.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} classId - Class UUID
- * @param {Object} data - Section creation payload
- * @param {Object} [actor] - Context of requesting user
- * @returns {Promise<Object>}
+ * Creates a section within a class for the selected academic year.
  */
-export async function createSection(schoolId, classId, data, actor = null) {
+export async function createSection(schoolId, classId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create section');
   }
 
-  const classRecord = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const isCurrentYear = Boolean(targetYear.isCurrent);
+  const classRecord = await classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear);
   if (!classRecord) {
     throw new NotFoundError('Class');
   }
 
   const sectionName = data.name.trim().toUpperCase();
 
-  const existingSection = await classRepository.findSectionByName(schoolId, classId, sectionName);
-  if (existingSection) {
-    throw new ConflictError(`Section "${sectionName}" already exists in this class`);
+  const existingInYear = await classRepository.findYearSectionByName(schoolId, targetYear.id, classId, sectionName);
+  if (existingInYear) {
+    throw new ConflictError(`Section "${sectionName}" already exists in ${classRecord.name} for ${targetYear.label}`);
   }
 
-  const createdSection = await classRepository.createSection({
-    schoolId,
-    classId,
-    name: sectionName
+  const createdSection = await prisma.$transaction(async (tx) => {
+    let masterSection = await classRepository.findSectionByName(schoolId, classId, sectionName, tx);
+    if (!masterSection) {
+      masterSection = await classRepository.createSection(
+        {
+          schoolId,
+          classId,
+          name: sectionName
+        },
+        tx
+      );
+    }
+
+    await tx.academicYearSection.create({
+      data: {
+        schoolId,
+        academicYearId: targetYear.id,
+        yearClassId: classRecord.yearClassId,
+        classId,
+        sectionId: masterSection.id,
+        name: sectionName
+      }
+    });
+
+    await syncClassModuleSetupState(schoolId, targetYear.id, tx);
+    return classRepository.findYearSectionById(schoolId, targetYear.id, classId, masterSection.id, isCurrentYear, tx);
   });
 
   // Canonical AuditLog integration (non-blocking, post-mutation)
@@ -1223,10 +1748,12 @@ export async function createSection(schoolId, classId, data, actor = null) {
     schoolId,
     entityType: 'Section',
     entityId: createdSection.id,
-    actionPerformed: `CREATE_SECTION: ${classRecord.name} - Section ${createdSection.name}`,
+    actionPerformed: `CREATE_SECTION: ${classRecord.name} - Section ${createdSection.name} (${targetYear.label})`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: targetYear.id,
+      academicYearLabel: targetYear.label,
       classId,
       className: classRecord.name,
       name: createdSection.name
@@ -1237,26 +1764,24 @@ export async function createSection(schoolId, classId, data, actor = null) {
 }
 
 /**
- * Updates a section within a class.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} classId - Class UUID
- * @param {string} sectionId - Section UUID
- * @param {Object} data - Update payload
- * @param {Object} [actor] - Context of requesting user
- * @returns {Promise<Object>}
+ * Updates a section within a class for the selected academic year.
  */
-export async function updateSection(schoolId, classId, sectionId, data, actor = null) {
+export async function updateSection(schoolId, classId, sectionId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update section');
   }
 
-  const classRecord = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const isCurrentYear = Boolean(targetYear.isCurrent);
+  const classRecord = await classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear);
   if (!classRecord) {
     throw new NotFoundError('Class');
   }
 
-  const section = await classRepository.findSectionById(schoolId, classId, sectionId);
+  const section = await classRepository.findYearSectionById(schoolId, targetYear.id, classId, sectionId, isCurrentYear);
   if (!section) {
     throw new NotFoundError('Section');
   }
@@ -1264,24 +1789,38 @@ export async function updateSection(schoolId, classId, sectionId, data, actor = 
   const newName = data.name.trim().toUpperCase();
   let nameChanged = false;
   if (newName !== section.name) {
-    const duplicate = await classRepository.findSectionByName(schoolId, classId, newName);
-    if (duplicate && duplicate.id !== sectionId) {
-      throw new ConflictError(`Section "${newName}" already exists in this class`);
+    const duplicate = await classRepository.findYearSectionByName(schoolId, targetYear.id, classId, newName);
+    if (duplicate && duplicate.sectionId !== sectionId) {
+      throw new ConflictError(`Section "${newName}" already exists in ${classRecord.name} for ${targetYear.label}`);
     }
     nameChanged = true;
   }
 
-  const updatedSection = await classRepository.updateSection(schoolId, sectionId, { name: newName });
+  const updatedSection = await prisma.$transaction(async (tx) => {
+    await tx.academicYearSection.update({
+      where: { schoolId_academicYearId_sectionId: { schoolId, academicYearId: targetYear.id, sectionId } },
+      data: { name: newName }
+    });
+    if (isCurrentYear) {
+      const masterDup = await classRepository.findSectionByName(schoolId, classId, newName, tx);
+      if (!masterDup || masterDup.id === sectionId) {
+        await classRepository.updateSection(schoolId, sectionId, { name: newName }, tx);
+      }
+    }
+    return classRepository.findYearSectionById(schoolId, targetYear.id, classId, sectionId, isCurrentYear, tx);
+  });
 
   if (nameChanged) {
     await createAuditLog({
       schoolId,
       entityType: 'Section',
       entityId: sectionId,
-      actionPerformed: `UPDATE_SECTION: ${classRecord.name} - Section ${newName}`,
+      actionPerformed: `UPDATE_SECTION: ${classRecord.name} - Section ${newName} (${targetYear.label})`,
       userName: actor?.email || actor?.userId || 'Administrator',
       userRole: actor?.systemRole || null,
       modifiedFields: {
+        academicYearId: targetYear.id,
+        academicYearLabel: targetYear.label,
         classId,
         className: classRecord.name,
         name: {
@@ -1296,88 +1835,79 @@ export async function updateSection(schoolId, classId, sectionId, data, actor = 
 }
 
 /**
- * Deletes a section within a class after verifying all blocking dependencies.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} classId - Class UUID
- * @param {string} sectionId - Section UUID
- * @param {Object} [actor] - Context of requesting user
- * @returns {Promise<void>}
+ * Deletes a section within a class for the selected academic year.
  */
-export async function deleteSection(schoolId, classId, sectionId, actor = null) {
+export async function deleteSection(schoolId, classId, sectionId, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete section');
   }
 
-  const classRecord = await classRepository.findClassById(schoolId, classId);
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
+  const isCurrentYear = Boolean(targetYear.isCurrent);
+  const classRecord = await classRepository.findYearClassById(schoolId, targetYear.id, classId, isCurrentYear);
   if (!classRecord) {
     throw new NotFoundError('Class');
   }
 
-  const section = await classRepository.findSectionById(schoolId, classId, sectionId);
+  const section = await classRepository.findYearSectionById(schoolId, targetYear.id, classId, sectionId, isCurrentYear);
   if (!section) {
     throw new NotFoundError('Section');
   }
 
+  const otherYearCount = await prisma.academicYearSection.count({
+    where: { schoolId, sectionId, academicYearId: { not: targetYear.id } }
+  });
+
   try {
     await prisma.$transaction(async (tx) => {
-      // 1. Unassign students from this section (retaining their classId)
-      if (tx.student?.updateMany) {
-        await tx.student.updateMany({
-          where: { schoolId, sectionId },
-          data: { sectionId: null }
-        });
+      await tx.academicYearSection.delete({
+        where: { schoolId_academicYearId_sectionId: { schoolId, academicYearId: targetYear.id, sectionId } }
+      });
+
+      const deps = otherYearCount === 0
+        ? await classRepository.countSectionDependencies(schoolId, sectionId, tx)
+        : null;
+      const hasAnyMasterDeps = deps && Object.values(deps).some((n) => n > 0);
+
+      if (otherYearCount === 0 && (isCurrentYear || !hasAnyMasterDeps)) {
+        if (tx.student?.updateMany) {
+          await tx.student.updateMany({
+            where: { schoolId, sectionId },
+            data: { sectionId: null }
+          });
+        }
+        if (tx.assessmentGrade?.deleteMany) {
+          await tx.assessmentGrade.deleteMany({ where: { schoolId, assessment: { sectionId } } });
+        }
+        if (tx.assessment?.deleteMany) {
+          await tx.assessment.deleteMany({ where: { schoolId, sectionId } });
+        }
+        if (tx.attendanceRecord?.deleteMany) {
+          await tx.attendanceRecord.deleteMany({ where: { schoolId, session: { sectionId } } });
+        }
+        if (tx.attendanceSession?.deleteMany) {
+          await tx.attendanceSession.deleteMany({ where: { schoolId, sectionId } });
+        }
+        if (tx.timetablePeriod?.deleteMany) {
+          await tx.timetablePeriod.deleteMany({ where: { schoolId, sectionId } });
+        }
+
+        const hasSectionLinks = Boolean(
+          section.classTeacherId || (Array.isArray(section.classTeachers) && section.classTeachers.length > 0)
+        );
+        if (hasSectionLinks && tx.sectionClassTeacher?.findMany) {
+          await setSectionClassTeachers(tx, schoolId, sectionId, []);
+        } else if (section.classTeacherId && tx.section?.findFirst) {
+          await setSectionClassTeacher(tx, schoolId, sectionId, null);
+        }
+
+        await classRepository.deleteSection(schoolId, sectionId, tx);
       }
 
-      // 2. Clean up assessment grades & assessments for this section
-      if (tx.assessmentGrade?.deleteMany) {
-        await tx.assessmentGrade.deleteMany({
-          where: {
-            schoolId,
-            assessment: { sectionId }
-          }
-        });
-      }
-      if (tx.assessment?.deleteMany) {
-        await tx.assessment.deleteMany({
-          where: { schoolId, sectionId }
-        });
-      }
-
-      // 3. Clean up attendance records & attendance sessions for this section
-      if (tx.attendanceRecord?.deleteMany) {
-        await tx.attendanceRecord.deleteMany({
-          where: {
-            schoolId,
-            session: { sectionId }
-          }
-        });
-      }
-      if (tx.attendanceSession?.deleteMany) {
-        await tx.attendanceSession.deleteMany({
-          where: { schoolId, sectionId }
-        });
-      }
-
-      // 4. Clean up timetable periods for this section
-      if (tx.timetablePeriod?.deleteMany) {
-        await tx.timetablePeriod.deleteMany({
-          where: { schoolId, sectionId }
-        });
-      }
-
-      // 5. Release all of the section's class teachers (re-syncs their legacy assignments + class head teacher)
-      const hasSectionLinks = Boolean(
-        section.classTeacherId || (Array.isArray(section.classTeachers) && section.classTeachers.length > 0)
-      );
-      if (hasSectionLinks && tx.sectionClassTeacher?.findMany) {
-        await setSectionClassTeachers(tx, schoolId, sectionId, []);
-      } else if (section.classTeacherId && tx.section?.findFirst) {
-        await setSectionClassTeacher(tx, schoolId, sectionId, null);
-      }
-
-      // 6. Delete the section
-      await classRepository.deleteSection(schoolId, sectionId, tx);
+      await syncClassModuleSetupState(schoolId, targetYear.id, tx);
     }, { maxWait: 15000, timeout: 30000 });
   } catch (error) {
     if (error.code === 'P2003') {
@@ -1386,15 +1916,18 @@ export async function deleteSection(schoolId, classId, sectionId, actor = null) 
     throw error;
   }
 
-  // Canonical AuditLog integration (non-blocking, post-mutation)
+  // Canonical AuditLog integration
   await createAuditLog({
     schoolId,
     entityType: 'Section',
     entityId: sectionId,
-    actionPerformed: `DELETE_SECTION: ${classRecord.name} - Section ${section.name}`,
+    actionPerformed: `DELETE_SECTION: ${classRecord.name} - Section ${section.name} (${targetYear.label})`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: targetYear.id,
+      academicYearLabel: targetYear.label,
+      excludedOnlyFromYear: !isCurrentYear || otherYearCount > 0,
       deletedSection: {
         id: section.id,
         classId: classRecord.id,
@@ -1405,40 +1938,46 @@ export async function deleteSection(schoolId, classId, sectionId, actor = null) 
 }
 
 /**
- * High-performance bulk import for classes, sections, and categories.
- * Executes all lookups and creations inside a single database transaction.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {Array<{ className: string, section: string, category?: string }>} rows
- * @param {Object} [actor] - Context of requesting user
- * @returns {Promise<{ addedCount: number, skippedCount: number, categoryCreationCount: number, failedCount: number, errors: Array }>}
+ * High-performance bulk import for classes, sections, and categories scoped to selected academic year.
  */
-export async function bulkImportClasses(schoolId, rows = [], actor = null) {
+export async function bulkImportClasses(schoolId, rows = [], actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required for bulk import');
   }
 
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+  await ensureCurrentYearClassesInitialized(schoolId, targetYear);
+
   let addedCount = 0;
   let skippedCount = 0;
   let categoryCreationCount = 0;
-  let failedCount = 0;
+  const failedCount = 0;
   const errors = [];
+  const isCurrentYear = Boolean(targetYear.isCurrent);
 
   await prisma.$transaction(
     async (tx) => {
-      // 1. Fetch existing categories
+      // 1. Existing categories
       const existingCategories = await findCategoriesRepo(schoolId, tx);
-      const categoryMap = new Map(existingCategories.map(c => [c.name.trim().toLowerCase(), c.id]));
+      const categoryMap = new Map(existingCategories.map((c) => [c.name.trim().toLowerCase(), c.id]));
 
-      // 2. Fetch existing classes with sections for tenant
-      const existingClasses = await classRepository.findClasses(schoolId, { take: 1000 }, tx);
-      const classMap = new Map();
-      for (const cls of existingClasses) {
-        classMap.set(cls.name.trim().toLowerCase(), {
-          id: cls.id,
-          name: cls.name,
-          categoryId: cls.categoryId,
-          sections: cls.sections ? cls.sections.map(s => s.name.trim().toUpperCase()) : []
+      // 2. Master classes/sections (for cross-year ID reuse)
+      const masterClasses = await classRepository.findClasses(schoolId, { take: 1000 }, tx);
+      const masterClassMap = new Map();
+      for (const mc of masterClasses) {
+        const secMap = new Map((mc.sections || []).map((s) => [s.name.trim().toUpperCase(), s.id]));
+        masterClassMap.set(mc.name.trim().toLowerCase(), { id: mc.id, sections: secMap });
+      }
+
+      // 3. Year-scoped classes/sections already configured in targetYear
+      const yearClasses = await classRepository.findYearClasses(schoolId, targetYear.id, { take: 1000 }, isCurrentYear, tx);
+      const yearClassMap = new Map();
+      for (const yc of yearClasses) {
+        yearClassMap.set(yc.name.trim().toLowerCase(), {
+          id: yc.id,
+          yearClassId: yc.yearClassId,
+          sections: new Set((yc.sections || []).map((s) => s.name.trim().toUpperCase()))
         });
       }
 
@@ -1467,40 +2006,63 @@ export async function bulkImportClasses(schoolId, rows = [], actor = null) {
         }
 
         const classKey = className.toLowerCase();
-        if (classMap.has(classKey)) {
-          const existingClass = classMap.get(classKey);
-          const secExists = existingClass.sections.includes(sectionName);
-          if (secExists) {
-            skippedCount++;
-          } else {
-            await classRepository.createSection({
-              schoolId,
-              classId: existingClass.id,
-              name: sectionName
-            }, tx);
-            existingClass.sections.push(sectionName);
-            addedCount++;
-          }
-        } else {
-          const newClass = await classRepository.createClass({
+        let masterInfo = masterClassMap.get(classKey);
+        if (!masterInfo) {
+          const newMasterClass = await classRepository.createClass({
             schoolId,
             name: className,
             categoryId
           }, tx);
-          await classRepository.createSection({
+          masterInfo = { id: newMasterClass.id, sections: new Map() };
+          masterClassMap.set(classKey, masterInfo);
+        }
+
+        let yearInfo = yearClassMap.get(classKey);
+        if (!yearInfo) {
+          const newYearClass = await tx.academicYearClass.create({
+            data: {
+              schoolId,
+              academicYearId: targetYear.id,
+              classId: masterInfo.id,
+              name: className,
+              categoryId
+            }
+          });
+          yearInfo = { id: masterInfo.id, yearClassId: newYearClass.id, sections: new Set() };
+          yearClassMap.set(classKey, yearInfo);
+        }
+
+        if (yearInfo.sections.has(sectionName)) {
+          skippedCount++;
+          continue;
+        }
+
+        let masterSectionId = masterInfo.sections.get(sectionName);
+        if (!masterSectionId) {
+          const newMasterSection = await classRepository.createSection({
             schoolId,
-            classId: newClass.id,
+            classId: masterInfo.id,
             name: sectionName
           }, tx);
-          classMap.set(classKey, {
-            id: newClass.id,
-            name: className,
-            categoryId,
-            sections: [sectionName]
-          });
-          addedCount++;
+          masterSectionId = newMasterSection.id;
+          masterInfo.sections.set(sectionName, masterSectionId);
         }
+
+        await tx.academicYearSection.create({
+          data: {
+            schoolId,
+            academicYearId: targetYear.id,
+            yearClassId: yearInfo.yearClassId,
+            classId: masterInfo.id,
+            sectionId: masterSectionId,
+            name: sectionName
+          }
+        });
+        yearInfo.sections.add(sectionName);
+        addedCount++;
       }
+
+      await syncClassModuleSetupState(schoolId, targetYear.id, tx);
     },
     {
       maxWait: 10000,
@@ -1512,16 +2074,18 @@ export async function bulkImportClasses(schoolId, rows = [], actor = null) {
     schoolId,
     entityType: 'Class',
     entityId: schoolId,
-    actionPerformed: `BULK_IMPORT_CLASSES: Imported ${addedCount} classes/sections`,
+    actionPerformed: `BULK_IMPORT_CLASSES: Imported ${addedCount} classes/sections (${targetYear.label})`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: targetYear.id,
+      academicYearLabel: targetYear.label,
       addedCount,
       skippedCount,
       categoryCreationCount,
       totalRows: rows.length
     }
-  }).catch(err => console.warn('AuditLog failed during class bulk import:', err));
+  }).catch((err) => console.warn('AuditLog failed during class bulk import:', err));
 
   return {
     addedCount,

@@ -290,3 +290,179 @@ export async function countSubjectDependencies(schoolId, subjectId, tx = prisma)
     academicResources
   };
 }
+
+// ============================================================
+// ACADEMIC YEAR SCOPED SUBJECT REPOSITORY HELPERS
+// ============================================================
+
+const SUBJECT_TEACHER_STAFF_SELECT = {
+  id: true,
+  name: true,
+  employeeId: true,
+  designation: true,
+  email: true,
+  phone: true
+};
+
+const YEAR_SUBJECT_INCLUDE_CONFIG = {
+  subject: {
+    select: SUBJECT_SELECT_CONFIG
+  },
+  teachers: {
+    select: {
+      staff: {
+        select: SUBJECT_TEACHER_STAFF_SELECT
+      }
+    },
+    orderBy: { createdAt: 'asc' }
+  }
+};
+
+export function formatYearSubjectRow(row, isCurrentYear = true, staffLookup = null) {
+  if (!row) return row;
+  const assignedTeachers = Array.isArray(row.teachers)
+    ? row.teachers.map((t) => t?.staff).filter(Boolean)
+    : [];
+  const suggestedTeacherIds = Array.isArray(row.suggestedTeacherIds) ? row.suggestedTeacherIds : [];
+  const suggestedTeachers = staffLookup
+    ? suggestedTeacherIds.map((id) => staffLookup.get(id)).filter(Boolean)
+    : [];
+
+  return {
+    id: row.subjectId,
+    yearSubjectId: row.id,
+    academicYearId: row.academicYearId,
+    schoolId: row.schoolId,
+    name: row.name || row.subject?.name || '',
+    code: row.code !== undefined ? row.code : (row.subject?.code ?? null),
+    credits: row.credits !== undefined ? row.credits : (row.subject?.credits ?? null),
+    assignedTeachers,
+    assignedTeacherIds: assignedTeachers.map((t) => t.id),
+    suggestedTeacherIds,
+    suggestedTeachers,
+    carriedFromYearId: row.carriedFromYearId || null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    _count: isCurrentYear && row.subject?._count
+      ? row.subject._count
+      : {
+          timetablePeriods: 0,
+          lessonPlans: 0,
+          academicResources: 0,
+          assessments: 0,
+          homeworkAssignments: 0
+        }
+  };
+}
+
+function buildYearSubjectWhere(schoolId, academicYearId, options = {}) {
+  const where = { schoolId, academicYearId };
+
+  if (options.search) {
+    const term = options.search;
+    where.OR = [
+      { name: { contains: term, mode: 'insensitive' } },
+      { code: { contains: term, mode: 'insensitive' } }
+    ];
+  }
+
+  if (options.code) {
+    where.code = { equals: options.code, mode: 'insensitive' };
+  }
+
+  if (options.teacherId) {
+    where.teachers = { some: { staffId: options.teacherId } };
+  } else if (options.unassigned === true) {
+    where.teachers = { none: {} };
+  } else if (options.unassigned === false) {
+    where.teachers = { some: {} };
+  }
+
+  return where;
+}
+
+async function buildSubjectSuggestedLookup(schoolId, rows = [], tx = prisma) {
+  const ids = new Set();
+  for (const r of rows) {
+    (r.suggestedTeacherIds || []).forEach((id) => ids.add(id));
+  }
+  if (ids.size === 0) return null;
+
+  const staff = await tx.staffProfile.findMany({
+    where: { schoolId, id: { in: Array.from(ids) } },
+    select: SUBJECT_TEACHER_STAFF_SELECT
+  });
+  return new Map(staff.map((s) => [s.id, s]));
+}
+
+export async function findYearSubjects(schoolId, academicYearId, options = {}, isCurrentYear = true, tx = prisma) {
+  const where = buildYearSubjectWhere(schoolId, academicYearId, options);
+  const orderBy = [];
+  if (options.sort === 'code') {
+    orderBy.push({ code: options.order || 'asc' });
+    orderBy.push({ name: 'asc' });
+  } else if (options.sort === 'credits') {
+    orderBy.push({ credits: options.order || 'asc' });
+    orderBy.push({ name: 'asc' });
+  } else if (options.sort === 'createdAt') {
+    orderBy.push({ createdAt: options.order || 'desc' });
+  } else {
+    orderBy.push({ name: options.order || 'asc' });
+  }
+
+  const rows = await tx.academicYearSubject.findMany({
+    where,
+    include: YEAR_SUBJECT_INCLUDE_CONFIG,
+    skip: options.skip,
+    take: options.take,
+    orderBy
+  });
+
+  const staffLookup = await buildSubjectSuggestedLookup(schoolId, rows, tx);
+  return rows.map((r) => formatYearSubjectRow(r, isCurrentYear, staffLookup));
+}
+
+export async function countYearSubjects(schoolId, academicYearId, options = {}, tx = prisma) {
+  const where = buildYearSubjectWhere(schoolId, academicYearId, options);
+  return tx.academicYearSubject.count({ where });
+}
+
+export async function findYearSubjectById(schoolId, academicYearId, subjectId, isCurrentYear = true, tx = prisma) {
+  const row = await tx.academicYearSubject.findFirst({
+    where: { schoolId, academicYearId, subjectId },
+    include: YEAR_SUBJECT_INCLUDE_CONFIG
+  });
+  if (!row) return null;
+  const staffLookup = await buildSubjectSuggestedLookup(schoolId, [row], tx);
+  return formatYearSubjectRow(row, isCurrentYear, staffLookup);
+}
+
+export async function findYearSubjectByName(schoolId, academicYearId, name, tx = prisma) {
+  const row = await tx.academicYearSubject.findFirst({
+    where: {
+      schoolId,
+      academicYearId,
+      OR: [
+        { name: { equals: name, mode: 'insensitive' } },
+        { name: null, subject: { name: { equals: name, mode: 'insensitive' } } }
+      ]
+    },
+    include: YEAR_SUBJECT_INCLUDE_CONFIG
+  });
+  return row ? formatYearSubjectRow(row, true) : null;
+}
+
+export async function findYearSubjectByCode(schoolId, academicYearId, code, tx = prisma) {
+  const row = await tx.academicYearSubject.findFirst({
+    where: {
+      schoolId,
+      academicYearId,
+      OR: [
+        { code: { equals: code, mode: 'insensitive' } },
+        { code: null, subject: { code: { equals: code, mode: 'insensitive' } } }
+      ]
+    },
+    include: YEAR_SUBJECT_INCLUDE_CONFIG
+  });
+  return row ? formatYearSubjectRow(row, true) : null;
+}
