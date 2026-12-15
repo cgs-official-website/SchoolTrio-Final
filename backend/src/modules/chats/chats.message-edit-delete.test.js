@@ -270,7 +270,7 @@ describe('Chat Message Edit & Delete (Backend Service & Schema)', () => {
       expect(res.deleted).toBe(true);
     });
 
-    it('allows admin to delete any message in their school for everyone', async () => {
+    it('blocks administrators from deleting parent-teacher messages (read-only audit mode)', async () => {
       chatsRepository.findMessageByIdInRoom.mockResolvedValue({
         id: messageId,
         schoolId,
@@ -281,15 +281,11 @@ describe('Chat Message Edit & Delete (Backend Service & Schema)', () => {
         deletedAt: null,
         createdAt: new Date()
       });
-      chatsRepository.softDeleteChatMessage.mockResolvedValue({
-        id: messageId,
-        deletedAt: new Date()
-      });
-      chatsRepository.findLatestMessageInRoom.mockResolvedValue({ id: 'other-newer-msg' });
 
-      const res = await chatsService.deleteMessage(schoolId, roomId, messageId, 'everyone', adminActor);
-      expect(res.deleted).toBe(true);
-      expect(chatsRepository.softDeleteChatMessage).toHaveBeenCalledTimes(1);
+      await expect(
+        chatsService.deleteMessage(schoolId, roomId, messageId, 'everyone', adminActor)
+      ).rejects.toThrow(ForbiddenError);
+      expect(chatsRepository.softDeleteChatMessage).not.toHaveBeenCalled();
     });
 
     it('returns 403 ForbiddenError when non-sender participant tries delete for everyone', async () => {

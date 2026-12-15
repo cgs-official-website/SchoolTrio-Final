@@ -10,6 +10,43 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
+
+async function notifyAbsentOrLateParents(schoolId, classId, date, records, actorUserId = null) {
+  const flagged = (records || []).filter((r) => r.status === 'Absent' || r.status === 'Late');
+  if (flagged.length === 0) return;
+
+  const flaggedIds = flagged.map((r) => r.studentId);
+  const [students, parentLookup] = await Promise.all([
+    prisma.student?.findMany
+      ? prisma.student.findMany({
+        where: { id: { in: flaggedIds }, schoolId },
+        select: { id: true, firstName: true, lastName: true }
+      })
+      : [],
+    parentUserIdsForStudents(schoolId, flaggedIds)
+  ]);
+
+  const nameMap = new Map(
+    (students || []).map((s) => [s.id, `${s.firstName || ''} ${s.lastName || ''}`.trim() || 'Student'])
+  );
+
+  for (const rec of flagged) {
+    const pUserIds = parentLookup.byStudent.get(rec.studentId) || [];
+    if (pUserIds.length > 0) {
+      const studentName = nameMap.get(rec.studentId) || 'Student';
+      await notifyUsers({
+        schoolId,
+        userIds: pUserIds,
+        actorUserId,
+        type: 'attendance',
+        classId: classId || null,
+        date: date || null,
+        message: `${studentName} was marked ${rec.status} on ${date}`
+      });
+    }
+  }
+}
 
 /**
  * Attendance & Daily Operations Service Layer
@@ -557,6 +594,8 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
     }
   });
 
+  await notifyAbsentOrLateParents(schoolId, classId, date, records, actor?.userId || actor?.id || null);
+
   return savedSession;
 }
 
@@ -647,6 +686,14 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
       recordsUpdated: { old: null, new: records.length }
     }
   });
+
+  await notifyAbsentOrLateParents(
+    schoolId,
+    existingSession.classId,
+    existingSession.date,
+    records,
+    actor?.userId || actor?.id || null
+  );
 
   return updatedSession;
 }

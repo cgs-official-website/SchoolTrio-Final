@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { clearAssessmentGrades, deleteAssessmentGrade } from './assessment-grade.service.js';
+import { clearAssessmentGrades, deleteAssessmentGrade, listStudentAssessmentGrades } from './assessment-grade.service.js';
 import * as assessmentGradeRepository from './assessment-grade.repository.js';
 import { prisma } from '../../database/prisma.client.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { realtimeService } from '../../services/realtime.service.js';
 import { ForbiddenError } from '../../utils/app-error.js';
 import { getTeacherScope, getAssessmentAccess } from '../../utils/teacher-scope.js';
+import { findParentByUserId, findParentStudentLink } from '../parents/parent.repository.js';
 
 vi.mock('./assessment-grade.repository.js', () => ({
   findAssessmentForGradeOperation: vi.fn(),
   findGrade: vi.fn(),
+  findGradesByStudent: vi.fn(),
   deleteGrade: vi.fn(),
   countGradesForAssessment: vi.fn(),
   deleteAllGradesForAssessment: vi.fn(),
@@ -174,5 +176,65 @@ describe('Assessment Grade Service - Clear All Marks & Status Reset', () => {
       expect.any(Object)
     );
     expect(res.status).toBe('PENDING');
+  });
+
+  it('lists student assessment grades in one batch for an authorized parent and filters published exams', async () => {
+    const parentActor = { id: 'user-parent-1', systemRole: 'PARENT' };
+    findParentByUserId.mockResolvedValue({ id: 'parent-1' });
+    findParentStudentLink.mockResolvedValue({ id: 'link-1' });
+    assessmentGradeRepository.findGradesByStudent.mockResolvedValue([
+      {
+        id: 'grade-1',
+        schoolId,
+        assessmentId,
+        studentId: 'student-1',
+        marksObtained: 88,
+        isAbsent: false,
+        isExempt: false,
+        remarks: null,
+        grade: 'A',
+        createdAt: new Date('2026-12-01'),
+        updatedAt: new Date('2026-12-01'),
+        assessment: {
+          id: assessmentId,
+          title: 'Unit Test 1',
+          totalMarks: 100,
+          passingMarks: 35,
+          date: '2026-12-01',
+          createdAt: new Date('2026-12-01'),
+          classId: 'class-1',
+          sectionId: 'sec-a',
+          subjectId: 'sub-eng',
+          examId: null
+        }
+      }
+    ]);
+
+    const res = await listStudentAssessmentGrades(schoolId, 'student-1', { classId: 'class-1', limit: 100 }, parentActor);
+
+    expect(findParentStudentLink).toHaveBeenCalledWith(schoolId, 'student-1', 'parent-1');
+    expect(assessmentGradeRepository.findGradesByStudent).toHaveBeenCalledWith(schoolId, 'student-1', {
+      classId: 'class-1',
+      publishedExamsOnly: true,
+      limit: 100
+    });
+    expect(res).toHaveLength(1);
+    expect(res[0]).toMatchObject({
+      assessmentId,
+      studentId: 'student-1',
+      marksObtained: 88,
+      assessment: expect.objectContaining({ id: assessmentId, title: 'Unit Test 1', totalMarks: 100 })
+    });
+  });
+
+  it('rejects parent access to unlinked student grades in listStudentAssessmentGrades', async () => {
+    const parentActor = { id: 'user-parent-1', systemRole: 'PARENT' };
+    findParentByUserId.mockResolvedValue({ id: 'parent-1' });
+    findParentStudentLink.mockResolvedValue(null);
+
+    await expect(
+      listStudentAssessmentGrades(schoolId, 'student-other', {}, parentActor)
+    ).rejects.toThrow(ForbiddenError);
+    expect(assessmentGradeRepository.findGradesByStudent).not.toHaveBeenCalled();
   });
 });

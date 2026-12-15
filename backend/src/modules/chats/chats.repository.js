@@ -326,7 +326,7 @@ export async function findTeacherRooms(schoolId, teacherId, options = {}, tx = p
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -380,7 +380,7 @@ export async function findParentRooms(schoolId, studentIds, options = {}, tx = p
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -464,10 +464,19 @@ async function resolveClassInchargeScopes(schoolId, classId, sectionId, tx = pri
  * class / section and their class incharge are returned.
  */
 async function buildAdminRoomsWhere(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, classId, sectionId, search, status } = options;
+  const { teacherId, studentId, classId, sectionId, search, status, includeEmpty = false } = options;
   const targetSchoolId = schoolId || options.schoolId || null;
 
   const and = [];
+
+  if (!includeEmpty) {
+    and.push({
+      OR: [
+        { lastMessageTime: { not: null } },
+        { messages: { some: {} } }
+      ]
+    });
+  }
 
   if (classId) {
     const scopes = await resolveClassInchargeScopes(targetSchoolId, classId, sectionId, tx);
@@ -647,7 +656,7 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -717,9 +726,10 @@ export async function findMessagesByRoom(schoolId, chatRoomId, options = {}, tx 
       chatRoomId,
       ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
     },
-    orderBy: {
-      [sort]: order
-    },
+    orderBy: [
+      { [sort]: order },
+      { id: order }
+    ],
     skip,
     take: limit
   });
@@ -1242,9 +1252,10 @@ export async function findChannelPosts(schoolId, channelId, options = {}, tx = p
       schoolId,
       channelId
     },
-    orderBy: {
-      [sort]: order
-    },
+    orderBy: [
+      { [sort]: order },
+      { id: order }
+    ],
     skip,
     take: limit
   });

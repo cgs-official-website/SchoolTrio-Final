@@ -18,6 +18,7 @@ import {
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { computeColumns, resolveColumns, resolveTotalConfig } from './column-roles.js';
+import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
 
 /**
  * Report Card Service
@@ -734,6 +735,19 @@ export async function publishReportCards(schoolId, input = {}, actor = null) {
     });
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record report card publish audit log', error: auditErr.message });
+  }
+
+  const publishedStudentIds = publishedRecords.map((r) => r.studentId).filter(Boolean);
+  if (publishedStudentIds.length > 0) {
+    const { allUserIds } = await parentUserIdsForStudents(schoolId, publishedStudentIds);
+    await notifyUsers({
+      schoolId,
+      userIds: allUserIds,
+      actorUserId: actor ? (actor.id || actor.userId || null) : null,
+      type: 'report_card',
+      classId: classId || null,
+      message: exam ? `Report card published for ${exam.name}` : `Report card published for ${targetClass.name}`
+    });
   }
 
   return {

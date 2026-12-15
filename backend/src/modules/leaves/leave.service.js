@@ -1,6 +1,14 @@
 import * as leaveRepository from './leave.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
+import { prisma } from '../../database/prisma.client.js';
+import {
+  notifyUsers,
+  parentUserIdsForStudent,
+  classTeacherUserIdsForSection
+} from '../notifications/notifications.helpers.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import {
   TenantAccessError,
   NotFoundError,
@@ -166,7 +174,7 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
     supportingDoc: data.supportingDoc || null
   });
 
-  // 4. Non-blocking post-commit audit logging
+  // 4. Non-blocking post-commit audit logging & school-wide admin notification
   createAuditLog({
     schoolId,
     entityType: 'LeaveApplication',
@@ -182,22 +190,79 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
     }
   });
 
+  try {
+    const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student';
+    const message = `New leave request from ${studentName} (${createdLeave.leaveType}: ${createdLeave.startDate} to ${createdLeave.endDate})`;
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      classId: student.classId || null,
+      type: 'leave_request',
+      message,
+      date: createdLeave.startDate || null
+    });
+
+    const teacherUserIds = await classTeacherUserIdsForSection(
+      schoolId,
+      student.sectionId || null,
+      student.classId || null
+    );
+    await notifyUsers({
+      schoolId,
+      userIds: teacherUserIds,
+      actorUserId: requester?.userId || requester?.id || null,
+      type: 'leave',
+      classId: student.classId || null,
+      date: createdLeave.startDate || null,
+      message
+    });
+  } catch {
+    // Non-blocking: notification failure must not break leave submission
+  }
+
   return formatLeave(createdLeave);
 }
 
 /**
  * Retrieves the count of pending leave applications within a tenant.
+ * Administrators receive the school-wide pending count; teachers receive only
+ * the pending student leaves for their own headed sections/classes.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<{ count: number }>}
  */
-export async function getPendingLeavesCount(schoolId, _actor = null) {
+export async function getPendingLeavesCount(schoolId, actor = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve pending leave count');
   }
 
-  const count = await leaveRepository.countPendingLeaves(schoolId);
+  const role = (actor?.systemRole || actor?.role || '').toUpperCase();
+  const isAdmin =
+    !actor ||
+    hasAdminPanelScope(actor) ||
+    [
+      SYSTEM_ROLES.SUPER_ADMIN,
+      SYSTEM_ROLES.SCHOOL_ADMIN,
+      SYSTEM_ROLES.ADMIN,
+      'SUPER_ADMIN',
+      'SCHOOL_ADMIN',
+      'TENANT_ADMIN',
+      'ADMIN',
+      'PRINCIPAL'
+    ].includes(role);
+
+  if (isAdmin) {
+    const count = await leaveRepository.countPendingLeaves(schoolId);
+    return { count };
+  }
+
+  const userId = actor?.id || actor?.userId;
+  const staffProfile = userId ? await leaveRepository.findStaffProfileByUserId(schoolId, userId) : null;
+  if (!staffProfile) {
+    return { count: 0 };
+  }
+  const scope = await leaveRepository.findClassTeacherScope(schoolId, staffProfile);
+  const count = await leaveRepository.countPendingLeavesForClassStudents(schoolId, scope);
   return { count };
 }
 
@@ -313,7 +378,40 @@ export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor) {
     }
   });
 
-  return formatTenantLeave(updatedLeave, applicantMap);
+  const formatted = formatTenantLeave(updatedLeave, applicantMap);
+  if (String(formatted?.applicantRole || '').toLowerCase() === 'student') {
+    const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: reviewerId,
+      type: 'leave',
+      date: updatedLeave.startDate || null,
+      message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
+    });
+  } else {
+    const applicantInfo = applicantMap.get(updatedLeave.applicantId);
+    let staffUserId = applicantInfo?.userId || null;
+    if (!staffUserId && prisma.staffProfile?.findFirst) {
+      const sp = await prisma.staffProfile.findFirst({
+        where: { schoolId, id: updatedLeave.applicantId },
+        select: { userId: true }
+      });
+      staffUserId = sp?.userId || null;
+    }
+    if (staffUserId) {
+      await notifyUsers({
+        schoolId,
+        userIds: [staffUserId],
+        actorUserId: reviewerId,
+        type: 'leave',
+        date: updatedLeave.startDate || null,
+        message: `Your leave request (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
+      });
+    }
+  }
+
+  return formatted;
 }
 
 /**
@@ -447,6 +545,18 @@ export async function createStaffLeave(schoolId, actor, data) {
       endDate: createdLeave.endDate
     }
   });
+
+  try {
+    const staffName = staffProfile.name || actor?.name || 'Staff Member';
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      type: 'leave_request',
+      message: `New staff leave request from ${staffName} (${createdLeave.leaveType}: ${createdLeave.startDate} to ${createdLeave.endDate})`,
+      date: createdLeave.startDate || null
+    });
+  } catch {
+    // Non-blocking: notification failure must not break staff leave submission
+  }
 
   const applicantMap = new Map();
   applicantMap.set(staffProfile.id, {
@@ -710,7 +820,20 @@ export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus
     }
   });
 
-  return formatTenantLeave(updatedLeave, applicantMap);
+  const formatted = formatTenantLeave(updatedLeave, applicantMap);
+  if (String(formatted?.applicantRole || '').toLowerCase() === 'student') {
+    const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: userId,
+      type: 'leave',
+      date: updatedLeave.startDate || null,
+      message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
+    });
+  }
+
+  return formatted;
 }
 
 // ============================================================

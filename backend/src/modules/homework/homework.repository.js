@@ -426,6 +426,7 @@ export async function createHomework(schoolId, data, tx = prisma) {
       classId: data.classId,
       sectionId: data.sectionId || null,
       subjectId: data.subjectId,
+      createdById: data.createdById || null,
       dueDate: data.dueDate,
       attachments: data.attachments || null
     },

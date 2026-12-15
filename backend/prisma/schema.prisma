@@ -129,6 +129,7 @@ model User {
   contactReplies        ContactMessageReply[]
   createdAssessments    Assessment[]           @relation("AssessmentCreatedBy")
   enteredGrades         AssessmentGrade[]      @relation("AssessmentGradeEnteredBy")
+  createdHomeworkAssignments HomeworkAssignment[] @relation("HomeworkCreatedBy")
 
   hiddenChatMessages    ChatMessageHidden[]
 
@@ -882,6 +883,7 @@ model HomeworkAssignment {
   classId     String   @map("class_id") @db.Uuid
   sectionId   String?  @map("section_id") @db.Uuid
   subjectId   String   @map("subject_id") @db.Uuid
+  createdById String?  @map("created_by_id") @db.Uuid
   dueDate     String   @map("due_date") @db.VarChar(10)
   attachments Json?
   createdAt   DateTime @default(now()) @map("created_at")
@@ -890,12 +892,14 @@ model HomeworkAssignment {
   class       Class                @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
   subject     Subject              @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Cascade)
   section     Section?             @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  createdBy   User?                @relation("HomeworkCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   submissions HomeworkSubmission[]
 
   @@unique([schoolId, id])
   @@index([schoolId, classId])
   @@index([schoolId, classId, createdAt])
   @@index([schoolId, classId, sectionId])
+  @@index([schoolId, createdById])
   @@map("homework_assignments")
 }
 

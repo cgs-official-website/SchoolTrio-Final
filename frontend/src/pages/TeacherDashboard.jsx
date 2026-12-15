@@ -198,7 +198,7 @@ export default function TeacherDashboard() {
                   <span>{item.name}</span>
                   {item.moduleKey && unreadCounts[item.moduleKey] > 0 && !isActive && (
                     <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto animate-pulse">
-                      {unreadCounts[item.moduleKey]}
+                      {unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]}
                     </span>
                   )}
                 </>

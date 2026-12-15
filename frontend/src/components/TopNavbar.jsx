@@ -62,6 +62,144 @@ export function resolveTopNavbarIdentity({ userProfile, activeChild = null, acti
   };
 }
 
+export function isAdminProfile(userProfile) {
+  if (!userProfile) return false;
+  const role = String(userProfile?.role || '').toLowerCase();
+  const sysRole = String(userProfile?.systemRole || '').toUpperCase();
+  if (
+    role === 'admin' ||
+    role === 'superadmin' ||
+    role === 'school_admin' ||
+    userProfile?.type === 'admin' ||
+    userProfile?.loginPanel === 'admin' ||
+    ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'TENANT_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(sysRole)
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(userProfile?.roleAssignments) &&
+    userProfile.roleAssignments.some((ra) => String(ra?.schoolRole?.loginPanel || '').toLowerCase() === 'admin')
+  ) {
+    return true;
+  }
+  return !['teacher', 'parent', 'student'].includes(role);
+}
+
+export function isNoticeUnread(notice, currentUserId) {
+  return !notice?.viewedBy?.some(
+    (v) => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId)
+  );
+}
+
+export function isPersonalNotificationUnread(notif) {
+  return !notif?.read && !notif?.isRead;
+}
+
+export function computeBellUnreadSummary({
+  notifications = [],
+  notices = [],
+  unreadCounts = {},
+  currentUserId = null,
+  isAdminUser = false
+} = {}) {
+  const unreadNoticesCount = notices.filter((n) => isNoticeUnread(n, currentUserId)).length;
+  const effectiveNotices = Math.max(unreadNoticesCount, unreadCounts?.noticeboard || 0);
+
+  const unreadPersonal = notifications.filter(isPersonalNotificationUnread);
+  const unreadLeaveNotifs = unreadPersonal.filter((n) => (n.sourceType || n.type) === 'leave_request').length;
+  const unreadComplaintNotifs = unreadPersonal.filter((n) => (n.sourceType || n.type) === 'complaint').length;
+  const unreadCanteenNotifs = unreadPersonal.filter((n) => (n.sourceType || n.type) === 'canteen_request').length;
+  const unreadOtherNotifs = unreadPersonal.length - unreadLeaveNotifs - unreadComplaintNotifs - unreadCanteenNotifs;
+
+  const extraServerNotifs = Math.max(0, (unreadCounts?.notifications || 0) - unreadPersonal.length);
+
+  const leavesPending = isAdminUser ? (unreadCounts?.leaves || 0) : 0;
+  const complaintsPending = isAdminUser ? (unreadCounts?.complaints || 0) : 0;
+  const canteenPending = isAdminUser ? (unreadCounts?.canteen || 0) : 0;
+
+  // Deduplicate school-wide workflow Notification rows against pending workflow module counts for admin
+  const effectiveLeaves = isAdminUser ? Math.max(unreadLeaveNotifs, leavesPending) : unreadLeaveNotifs;
+  const effectiveComplaints = isAdminUser ? Math.max(unreadComplaintNotifs, complaintsPending) : unreadComplaintNotifs;
+  const effectiveCanteen = isAdminUser ? Math.max(unreadCanteenNotifs, canteenPending) : unreadCanteenNotifs;
+  const effectiveChats = unreadCounts?.chats || 0;
+
+  const totalUnread =
+    effectiveNotices +
+    unreadOtherNotifs +
+    extraServerNotifs +
+    effectiveLeaves +
+    effectiveComplaints +
+    effectiveCanteen +
+    effectiveChats;
+
+  return {
+    totalUnread,
+    hasUnread: totalUnread > 0,
+    leavesPending,
+    complaintsPending,
+    canteenPending
+  };
+}
+
+export function buildPendingAdminItems({ isAdminUser = false, unreadCounts = {} } = {}) {
+  if (!isAdminUser) return [];
+  const items = [];
+  const leavesCount = unreadCounts?.leaves || 0;
+  const canteenCount = unreadCounts?.canteen || 0;
+  const complaintsCount = unreadCounts?.complaints || 0;
+
+  if (leavesCount > 0) {
+    items.push({
+      id: 'pending_leaves',
+      type: 'pending_leaves',
+      title: 'Pending Leave Requests',
+      description: `${leavesCount} pending leave ${leavesCount === 1 ? 'request' : 'requests'} awaiting review.`,
+      count: leavesCount,
+      path: '/admin/leaves',
+      priority: 'high'
+    });
+  }
+  if (canteenCount > 0) {
+    items.push({
+      id: 'pending_canteen',
+      type: 'pending_canteen',
+      title: 'Pending Canteen Requests',
+      description: `${canteenCount} pending canteen ${canteenCount === 1 ? 'request' : 'requests'} awaiting action.`,
+      count: canteenCount,
+      path: '/admin/canteen',
+      priority: 'normal'
+    });
+  }
+  if (complaintsCount > 0) {
+    items.push({
+      id: 'pending_complaints',
+      type: 'pending_complaints',
+      title: 'Pending Complaints',
+      description: `${complaintsCount} pending ${complaintsCount === 1 ? 'complaint' : 'complaints'} requiring attention.`,
+      count: complaintsCount,
+      path: '/admin',
+      priority: 'high'
+    });
+  }
+  return items;
+}
+
+export function getNotificationTargetPath(notice, userProfile) {
+  const isAdmin = isAdminProfile(userProfile);
+  const baseRoute = isAdmin ? 'admin' : (userProfile?.role?.toLowerCase() || 'admin');
+  const sourceType = notice?.sourceType || notice?.type;
+
+  if (sourceType === 'leave_request') return isAdmin ? '/admin/leaves' : `/${baseRoute}/leaves`;
+  if (sourceType === 'canteen_request') return isAdmin ? '/admin/canteen' : `/${baseRoute}/canteen`;
+  if (sourceType === 'complaint') return isAdmin ? '/admin' : `/${baseRoute}`;
+  if (sourceType === 'admission_application') return '/admin/students';
+  if (sourceType === 'transport') return '/parent/transport';
+  if (sourceType === 'resource') return `/${baseRoute}/resources`;
+  if (sourceType === 'attendance_pending') return `/${baseRoute}/attendance`;
+  if (notice?.type === 'chat') return isAdmin ? '/admin/chats' : `/${baseRoute}/chat`;
+  return null;
+}
+
 export default function TopNavbar({
   schoolName,
   schoolLogo,
@@ -71,7 +209,7 @@ export default function TopNavbar({
   activeChildLoading = false
 }) {
   const { userProfile } = useAuth();
-  const { unreadCounts, clearBadge } = useNotifications();
+  const { unreadCounts, clearBadge, decrementBadge } = useNotifications();
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -79,12 +217,23 @@ export default function TopNavbar({
   const dropdownRef = useRef(null);
   const [showTicketModal, setShowTicketModal] = useState(false);
 
-  const isAdminUser = userProfile?.role === 'admin' || userProfile?.role === 'superadmin' || userProfile?.role === 'school_admin' || userProfile?.type === 'admin' || (userProfile && !['teacher', 'parent', 'student'].includes(userProfile?.role));
+  const isAdminUser = isAdminProfile(userProfile);
 
   const [notices, setNotices] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [badgePulse, setBadgePulse] = useState(false);
   const notifRef = useRef(null);
+  const prevTotalUnreadRef = useRef(0);
+  const baseTitleRef = useRef(typeof document !== 'undefined' ? document.title.replace(/^\(\d+\)\s*/, '') : 'SchoolTrio');
+  // Unread chat count the user has already dismissed with "Mark all read"
+  const [dismissedChats, setDismissedChats] = useState(0);
+  const rawChatUnread = unreadCounts?.chats || 0;
+  useEffect(() => {
+    if (rawChatUnread < dismissedChats) setDismissedChats(rawChatUnread);
+  }, [rawChatUnread, dismissedChats]);
+  const noticeOnlyBell = ['teacher', 'parent'].includes(userProfile?.role?.toLowerCase());
+  const chatUnread = noticeOnlyBell ? 0 : (rawChatUnread > dismissedChats ? rawChatUnread : 0);
 
   // Theme State
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -106,10 +255,14 @@ export default function TopNavbar({
 
   const handleMarkNoticeAsRead = async (noticeId) => {
     if (!noticeId) return;
+    const wasUnread = notices.some((n) => n.id === noticeId && isNoticeUnread(n, currentUserId));
     try {
       await noticesApi.markNoticeViewed(noticeId);
     } catch (err) {
       console.error("Error marking notice viewed:", err);
+    }
+    if (wasUnread && typeof decrementBadge === 'function') {
+      decrementBadge('noticeboard', 1);
     }
     setNotices(prev => prev.map(n => {
       if (n.id === noticeId) {
@@ -125,18 +278,34 @@ export default function TopNavbar({
 
   const handleMarkPersonalNotificationAsRead = async (notifId) => {
     if (!notifId) return;
+    const target = notifications.find((n) => n.id === notifId);
+    const wasUnread = target ? isPersonalNotificationUnread(target) : true;
     try {
       await notificationsApi.markNotificationRead(notifId);
     } catch (err) {
       console.error("Error marking personal notification read:", err);
     }
-    clearBadge('notifications');
+    if (wasUnread && typeof decrementBadge === 'function') {
+      decrementBadge('notifications', 1);
+      const sType = target?.sourceType || target?.type;
+      if (isAdminUser && sType === 'leave_request') decrementBadge('leaves', 1);
+      if (isAdminUser && sType === 'complaint') decrementBadge('complaints', 1);
+      if (isAdminUser && sType === 'canteen_request') decrementBadge('canteen', 1);
+    } else if (!decrementBadge) {
+      clearBadge('notifications');
+    }
     setNotifications(prev => prev.map(n => n.id === notifId ? { ...n, read: true } : n));
   };
 
   const handleMarkAllAsRead = async () => {
+    setDismissedChats(rawChatUnread);
     clearBadge('notifications');
     clearBadge('noticeboard');
+    if (isAdminUser) {
+      clearBadge('leaves');
+      clearBadge('complaints');
+      clearBadge('canteen');
+    }
     const unreadNotices = notices.filter(n => !n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId)));
 
     // Mark unread notices on server
@@ -256,40 +425,79 @@ export default function TopNavbar({
       ...n,
       type: 'personal',
       sourceType: n.type,
-      title: n.title || (n.type === 'transport' ? 'Transport Fee' : n.type === 'attendance_pending' ? 'Attendance Alert' : (n.type ? n.type.replace(/_/g, ' ').toUpperCase() : 'Notification')),
+      title: n.title || (
+        n.type === 'transport' ? 'Transport Fee'
+          : n.type === 'attendance_pending' ? 'Attendance Alert'
+            : n.type === 'leave_request' ? 'Leave Request'
+              : n.type === 'complaint' ? 'New Complaint'
+                : n.type === 'canteen_request' ? 'Canteen Request'
+                  : n.type === 'admission_application' ? 'New Admission Application'
+                    : (n.type ? n.type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Notification')
+      ),
       description: n.description || n.message,
-      priority: n.priority || (n.type === 'attendance_pending' ? 'high' : 'normal'),
+      priority: n.priority || (['attendance_pending', 'leave_request', 'complaint'].includes(n.type) ? 'high' : 'normal'),
       createdAt: n.createdAt || new Date().toISOString()
     })),
     ...notices.map(n => ({ ...n, type: 'notice' }))
   ];
 
-  if (unreadCounts?.chats > 0) {
+  if (chatUnread > 0) {
     allNotifications.push({
       id: 'unread_chats',
       type: 'chat',
       title: 'New Messages',
-      description: `You have ${unreadCounts.chats} unread message(s).`,
+      description: `You have ${chatUnread} unread message(s).`,
       createdAt: new Date().toISOString()
     });
   }
 
+  // Only unread items are listed; read ones disappear (e.g. after "Mark all read")
+  const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
+  for (let i = allNotifications.length - 1; i >= 0; i--) {
+    const n = allNotifications[i];
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal')) {
+      allNotifications.splice(i, 1);
+    }
+  }
+
   allNotifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const unreadCount = allNotifications.filter(n => {
-    if (n.type === 'notice') {
-      return !n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
-    }
-    if (n.type === 'personal') {
-      return !n.read && !n.isRead;
-    }
-    return true; // chats are unread by definition if they exist here
-  }).length;
+  const pendingAdminItems = buildPendingAdminItems({ isAdminUser, unreadCounts });
 
-  const hasUnread = unreadCount > 0 ||
-    (unreadCounts?.notifications || 0) > 0 ||
-    (unreadCounts?.noticeboard || 0) > 0 ||
-    (unreadCounts?.chats || 0) > 0;
+  const { totalUnread, hasUnread } = computeBellUnreadSummary({
+    notifications: noticeOnlyBell ? [] : notifications,
+    notices,
+    unreadCounts: { ...unreadCounts, chats: chatUnread, ...(noticeOnlyBell ? { notifications: 0 } : {}) },
+    currentUserId,
+    isAdminUser
+  });
+
+  useEffect(() => {
+    if (totalUnread > prevTotalUnreadRef.current) {
+      setBadgePulse(true);
+      const timer = setTimeout(() => setBadgePulse(false), 2500);
+      prevTotalUnreadRef.current = totalUnread;
+      return () => clearTimeout(timer);
+    }
+    prevTotalUnreadRef.current = totalUnread;
+  }, [totalUnread]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const cleanCurrent = document.title.replace(/^\(\d+\)\s*/, '');
+    if (cleanCurrent) {
+      baseTitleRef.current = cleanCurrent;
+    }
+    document.title = totalUnread > 0 ? `(${totalUnread}) ${baseTitleRef.current}` : baseTitleRef.current;
+  }, [totalUnread]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.title = baseTitleRef.current;
+      }
+    };
+  }, []);
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -446,13 +654,22 @@ export default function TopNavbar({
 
         <div className="relative shrink-0" ref={notifRef}>
           <button
+            type="button"
             onClick={() => setShowNotifications(!showNotifications)}
             className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors relative"
             title="Notifications"
+            aria-label={hasUnread ? `${totalUnread} new notifications` : 'Notifications'}
+            data-testid="notification-bell-button"
           >
             <Bell size={20} />
             {hasUnread && (
-              <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white dark:border-slate-900"></span>
+              <span
+                data-testid="notification-bell-badge"
+                aria-label={`${totalUnread} new notifications`}
+                className={`absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-red-600 text-white text-[10px] font-bold leading-none rounded-full border-2 border-white dark:border-slate-900 flex items-center justify-center ${badgePulse ? 'animate-pulse' : ''}`}
+              >
+                {totalUnread > 99 ? '99+' : totalUnread}
+              </span>
             )}
           </button>
 
@@ -487,24 +704,51 @@ export default function TopNavbar({
                       Mark all read
                     </button>
                   )}
-                  <span className="text-xs font-medium bg-primary-100 text-primary-700 px-2 py-0.5 rounded-full">
-                    {Math.max(unreadCount, (unreadCounts?.notifications || 0) + (unreadCounts?.noticeboard || 0) + (unreadCounts?.chats || 0))} new
+                  <span data-testid="notification-header-count" className="text-xs font-medium bg-primary-100 text-primary-700 px-2 py-0.5 rounded-full">
+                    {totalUnread} new
                   </span>
                 </div>
               </div>
               <div className="max-h-[28rem] overflow-y-auto custom-scrollbar">
-                {allNotifications.length === 0 ? (
+                {pendingAdminItems.length === 0 && allNotifications.length === 0 ? (
                   <div className="p-8 text-center text-slate-500 dark:text-slate-400">
                     <Bell size={32} className="mx-auto mb-3 text-slate-300" />
                     <p className="text-sm font-medium">No new notifications</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {pendingAdminItems.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`pending-item-${item.type}`}
+                        onClick={() => {
+                          setShowNotifications(false);
+                          navigate(item.path);
+                        }}
+                        className="w-full text-left p-4 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer bg-amber-50/40 dark:bg-amber-950/20 flex items-start gap-3"
+                      >
+                        <div className={`shrink-0 mt-1 ${item.priority === 'high' ? 'text-red-500' : 'text-primary-500'}`}>
+                          {item.priority === 'high' ? <AlertTriangle size={16} /> : <Bell size={16} />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{item.title}</p>
+                            <span className="shrink-0 text-[10px] font-bold bg-red-600 text-white px-1.5 py-0.5 rounded-full">
+                              {item.count}
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-200 mt-1 line-clamp-2 leading-relaxed">
+                            {item.description}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
                     {allNotifications.map((notice) => {
                       const isUnread = notice.type === 'notice'
-                        ? !notice.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId))
+                        ? isNoticeUnread(notice, currentUserId)
                         : notice.type === 'personal'
-                          ? (!notice.read && !notice.isRead)
+                          ? isPersonalNotificationUnread(notice)
                           : true;
 
                       return (
@@ -516,14 +760,11 @@ export default function TopNavbar({
                             }
                             if (notice.type === 'personal') {
                               handleMarkPersonalNotificationAsRead(notice.id);
-                              if (notice.sourceType === 'transport') {
-                                setShowNotifications(false);
-                                navigate('/parent/transport');
-                              }
                             }
-                            if (notice.type === 'chat') {
+                            const targetPath = getNotificationTargetPath(notice, userProfile);
+                            if (targetPath && (notice.type === 'chat' || notice.type === 'personal')) {
                               setShowNotifications(false);
-                              navigate(`/${userProfile?.role?.toLowerCase() || 'admin'}/chat`);
+                              navigate(targetPath);
                             }
                           }}
                           className={`p-4 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer ${notice.priority === 'high' || notice.type !== 'notice' ? 'bg-red-50/10' : ''} ${isUnread ? 'bg-primary-50/30' : 'opacity-70'}`}

@@ -55,9 +55,9 @@ export const listMessagesSchema = {
   }),
   query: z.object({
     page: z.coerce.number().int().min(1).default(1),
-    limit: z.coerce.number().int().min(1).max(100).default(50),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
     sort: z.enum(['createdAt']).default('createdAt'),
-    order: z.enum(['asc', 'desc']).default('asc')
+    order: z.enum(['asc', 'desc']).optional()
   })
 };
 
@@ -143,6 +143,10 @@ export const adminListThreadsSchema = {
     sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
     search: z.string().trim().max(100).optional(),
     status: z.string().trim().optional(),
+    includeEmpty: z.preprocess(
+      (val) => (val === 'true' || val === true ? true : val === 'false' || val === false ? false : undefined),
+      z.boolean().optional()
+    ),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     sort: z.enum(['lastMessageTime', 'createdAt', 'updatedAt']).default('lastMessageTime'),

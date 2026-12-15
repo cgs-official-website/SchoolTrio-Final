@@ -30,6 +30,17 @@ export const requireExamsReadOrParent = (req, res, next) => {
  * All endpoints require authentication, tenant resolution, and authoritative RBAC permission.
  */
 
+// 0. List all recorded assessment grades for a single student
+// GET /api/v1/assessments/students/:studentId/grades
+router.get(
+  '/students/:studentId/grades',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireExamsReadOrParent,
+  validate(assessmentGradeSchemas.studentGradesSchema),
+  assessmentGradeController.listStudentGrades
+);
+
 // 1. List grades for an assessment
 // GET /api/v1/assessments/:assessmentId/grades
 // CRITICAL: Staff only. Parents must never receive all class grades.

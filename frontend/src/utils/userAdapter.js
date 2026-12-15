@@ -17,6 +17,12 @@ export const normalizeAuthUser = (backendUser) => {
 
   const rawRole = (backendUser.systemRole || '').toUpperCase();
 
+  // Extract role assignments and target loginPanel before resolving role fallback
+  const roleAssignments = Array.isArray(backendUser.roleAssignments) ? backendUser.roleAssignments : [];
+  const assignedRoles = roleAssignments.map(ra => ra.schoolRole?.name).filter(Boolean);
+  const primaryRoleAssignment = roleAssignments[0]?.schoolRole;
+  const assignedLoginPanel = roleAssignments.find(ra => ra.schoolRole?.loginPanel)?.schoolRole?.loginPanel || primaryRoleAssignment?.loginPanel;
+
   // Normalize systemRole to frontend role convention
   let role = 'staff';
   switch (rawRole) {
@@ -41,19 +47,16 @@ export const normalizeAuthUser = (backendUser) => {
     case 'STAFF':
     case 'TENANT_USER':
     default:
-      if (backendUser.staffProfile?.staffType === 'teaching') {
+      if (
+        String(backendUser.staffProfile?.staffType || '').toLowerCase() === 'teaching' ||
+        String(assignedLoginPanel || '').toLowerCase() === 'teacher'
+      ) {
         role = 'teacher';
       } else {
         role = 'staff';
       }
       break;
   }
-
-  // Extract role assignments and target loginPanel
-  const roleAssignments = Array.isArray(backendUser.roleAssignments) ? backendUser.roleAssignments : [];
-  const assignedRoles = roleAssignments.map(ra => ra.schoolRole?.name).filter(Boolean);
-  const primaryRoleAssignment = roleAssignments[0]?.schoolRole;
-  const assignedLoginPanel = roleAssignments.find(ra => ra.schoolRole?.loginPanel)?.schoolRole?.loginPanel || primaryRoleAssignment?.loginPanel;
 
   const isAdminSystemRole = ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'TENANT_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(rawRole);
 

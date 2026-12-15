@@ -8,6 +8,7 @@ export const PTM_STATUS = Object.freeze({
   SCHEDULED: 'Scheduled',
   CONFIRMED: 'Confirmed',
   PENDING: 'Pending',
+  RESCHEDULE_REQUESTED: 'Reschedule Requested',
   CANCELLED: 'Cancelled',
   COMPLETED: 'Completed'
 });
@@ -60,6 +61,7 @@ const statusNormalizer = (val) => {
   if (lower === 'pending') return PTM_STATUS.PENDING;
   if (lower === 'cancelled') return PTM_STATUS.CANCELLED;
   if (lower === 'completed') return PTM_STATUS.COMPLETED;
+  if (lower === 'reschedule requested' || lower === 'reschedule_requested') return PTM_STATUS.RESCHEDULE_REQUESTED;
   return val;
 };
 
@@ -113,6 +115,7 @@ export const updatePtmStatusSchema = {
           PTM_STATUS.SCHEDULED,
           PTM_STATUS.CONFIRMED,
           PTM_STATUS.PENDING,
+          PTM_STATUS.RESCHEDULE_REQUESTED,
           PTM_STATUS.CANCELLED,
           PTM_STATUS.COMPLETED
         ])
