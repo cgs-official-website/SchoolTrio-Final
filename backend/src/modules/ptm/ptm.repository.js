@@ -513,7 +513,9 @@ function buildTeacherWhereClause(schoolId, filters) {
   } else if (tab === 'past' && todayStr) {
     where.date = { lt: todayStr };
   }
-
+  if (filters.yearWhere) {
+    where.AND = [filters.yearWhere];
+  }
   return where;
 }
 
@@ -610,7 +612,11 @@ function buildStudentWhereClause(schoolId, filters) {
   } else if (tab === 'past' && todayStr) {
     where.date = { lt: todayStr };
   }
-
+  
+  if (filters.yearWhere) {
+    where.AND = [filters.yearWhere];
+  }
+  
   return where;
 }
 

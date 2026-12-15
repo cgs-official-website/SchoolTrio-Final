@@ -12,6 +12,7 @@ const ALLOWED_ACADEMIC_RESOURCE_QUERY_KEYS = [
   'subjectId',
   'type',
   'uploaderId',
+  'yearId',
   'search',
   'page',
   'limit'

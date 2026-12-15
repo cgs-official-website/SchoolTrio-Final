@@ -541,6 +541,8 @@ model AcademicResource {
   // One "send" = one batch (many class/section rows share the same batchId; UI shows them as ONE card)
   batchId     String?  @map("batch_id") @db.Uuid
   allClasses  Boolean  @default(false) @map("all_classes")
+  academicYearId  String?       @map("academic_year_id") @db.Uuid
+  academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
@@ -1855,20 +1857,21 @@ model AcademicYear {
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
 
-  school               School                          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  examinations         Examination[]
-  hrPayrollRecords     HRPayrollRecord[]
-  yearClasses          AcademicYearClass[]
-  yearClassTeachers    AcademicYearClassTeacher[]
-  yearSections         AcademicYearSection[]
-  yearSectionTeachers  AcademicYearSectionTeacher[]
-  yearSubjects         AcademicYearSubject[]
-  yearSubjectTeachers  AcademicYearSubjectTeacher[]
-  moduleSetups         AcademicYearModuleSetup[]
-  sectionClassTeachers SectionClassTeacher[]
-  staffRosters         StaffAcademicYear[]
-  studentEnrollments   StudentAcademicYearEnrollment[]
-  classProgressions    AcademicYearClassProgression[]
+  school                 School                         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  examinations           Examination[]
+  hrPayrollRecords       HRPayrollRecord[]
+  academicResources      AcademicResource[]
+  sectionClassTeachers   SectionClassTeacher[]
+  yearClasses            AcademicYearClass[]
+  yearClassTeachers      AcademicYearClassTeacher[]
+  yearSections           AcademicYearSection[]
+  yearSectionTeachers    AcademicYearSectionTeacher[]
+  yearSubjects           AcademicYearSubject[]
+  yearSubjectTeachers    AcademicYearSubjectTeacher[]
+  moduleSetups           AcademicYearModuleSetup[]
+  staffAcademicYears     StaffAcademicYear[]
+  studentEnrollments     StudentAcademicYearEnrollment[]
+  classProgressions      AcademicYearClassProgression[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, label])

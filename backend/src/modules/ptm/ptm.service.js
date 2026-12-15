@@ -13,6 +13,7 @@ import {
 import { PTM_STATUS, PTM_TYPES } from './ptm.schema.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
 
 function getTeacherHeadedScope(teacherProfile) {
   const sectionIds = new Set();
@@ -140,7 +141,7 @@ async function resolveTeacherProfile(schoolId, actor, tx = prisma) {
  * @param {Object} actor - Authenticated teacher context
  * @returns {Promise<{ data: Array, pagination: Object }>}
  */
-export async function listTeacherPtms(schoolId, query = {}, actor) {
+export async function listTeacherPtms(schoolId, query = {}, actor, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -199,6 +200,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const todayStr = new Date().toISOString().split('T')[0];
 
   const filterOptions = {
+    yearWhere: await ptmYearWhere(schoolId, yearScope, todayStr),
     teacherId,
     classId: targetClassId,
     sectionId: targetSectionId,
@@ -245,7 +247,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
  * @param {Object} actor - Authenticated parent/staff context
  * @returns {Promise<{ data: Array, pagination: Object }>}
  */
-export async function listStudentPtms(schoolId, studentId, query = {}, actor) {
+export async function listStudentPtms(schoolId, studentId, query = {}, actor, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -273,6 +275,7 @@ export async function listStudentPtms(schoolId, studentId, query = {}, actor) {
   const todayStr = new Date().toISOString().split('T')[0];
 
   const filterOptions = {
+    yearWhere: await ptmYearWhere(schoolId, yearScope, todayStr),
     studentId,
     tab: query.tab,
     status: query.status,
@@ -357,6 +360,7 @@ export async function createPtm(schoolId, inputData, actor) {
 
   // Execute entire booking sequence in an isolated database transaction
   const created = await prisma.$transaction(async (tx) => {
+    await assertPtmDateOpen(schoolId, inputData.date, tx);
     // 1. Verify student exists in tenant
     const student = await ptmRepository.findStudentById(schoolId, inputData.studentId, tx);
     if (!student) {
@@ -511,6 +515,8 @@ export async function updatePtmStatus(schoolId, id, inputData, actor) {
       }
     }
 
+    await assertPtmDateOpen(schoolId, appointment.date, tx);
+
     // 2. Status Transition Validation
     if (currentStatus === newStatus) {
       // No-op status change
@@ -610,6 +616,8 @@ export async function deletePtm(schoolId, id, actor) {
       throw new ForbiddenError('You are not authorized to delete this appointment');
     }
   }
+
+  await assertPtmDateOpen(schoolId, appointment.date);
 
   const deleted = await ptmRepository.deleteAppointment(schoolId, id);
   if (!deleted) {
