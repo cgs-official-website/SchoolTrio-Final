@@ -177,4 +177,57 @@ export async function getFeeCategories() {
   return apiClient('/api/v1/invoices/categories', { method: 'GET' });
 }
 
+/**
+ * Searches students with pending previous-year dues (including Transferred / Graduated / Inactive students).
+ * Calls GET /api/v1/invoices/previous-dues/students.
+ */
+export async function getPreviousDuesStudents(query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/invoices/previous-dues/students${qs}`, {
+    method: 'GET'
+  });
+}
+
+export async function previewYearCarryForward(query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/fee-year-carry-forward/preview${qs}`, {
+    method: 'GET'
+  });
+}
+
+export async function getYearCarryForwardReconciliation(academicYearId) {
+  const qs = buildQueryString({ academicYearId });
+  return apiClient(`/api/v1/fee-year-carry-forward/reconciliation${qs}`, {
+    method: 'GET'
+  });
+}
+
+export async function listYearCarryForwardBatches(query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/fee-year-carry-forward${qs}`, {
+    method: 'GET'
+  });
+}
+
+export async function applyYearCarryForward(payload) {
+  return apiClient('/api/v1/fee-year-carry-forward/apply', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function reverseYearCarryForwardBatch(batchId, payload = {}) {
+  return apiClient(`/api/v1/fee-year-carry-forward/${encodeURIComponent(batchId)}/reverse`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function reverseFeeWriteOff(id, payload = {}) {
+  return apiClient(`/api/v1/fee-year-carry-forward/write-offs/${encodeURIComponent(id)}/reverse`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
 export default invoicesApi;

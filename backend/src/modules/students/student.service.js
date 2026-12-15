@@ -12,6 +12,7 @@ import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../classes/class.service.js';
 import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
+import { currentYearBillingWhere, resolveCurrentYear } from '../fees/fee-year.helper.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
 import {
@@ -886,10 +887,18 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
         admissionNumber: { in: admissionNumbers, mode: 'insensitive' }
       }
     }),
-    uniqueClassIds.length > 0
-      ? prisma.feeStructure.findMany({
-        where: { schoolId, classId: { in: uniqueClassIds } }
-      })
+    uniqueClassIds.length > 0 && isCurrentYearTarget
+      ? (async () => {
+          const currentYear = targetYear || (await resolveCurrentYear(schoolId));
+          return prisma.feeStructure.findMany({
+            where: {
+              AND: [
+                { schoolId, classId: { in: uniqueClassIds } },
+                currentYearBillingWhere(currentYear?.id)
+              ]
+            }
+          });
+        })()
       : Promise.resolve([])
   ]);
 

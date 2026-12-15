@@ -1,5 +1,7 @@
 import React from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { LuLock as Lock } from 'react-icons/lu';
+import { useAcademicYear } from '../../../context/AcademicYearContext';
 import FeeEntryTab from './FeeEntry/FeeEntryTab';
 import FeeConcessionTab from './FeeConcession/FeeConcessionTab';
 import FeeCancellationTab from './FeeCancellation/FeeCancellationTab';
@@ -14,6 +16,8 @@ const SUB_TABS = [
 
 export default function FeeTransactionTabs() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { selected } = useAcademicYear();
+  const nonCurrent = Boolean(selected && !selected.isCurrent);
   const requested = searchParams.get('sub');
   const active = SUB_TABS.find((t) => t.key === requested) || SUB_TABS[0];
   const ActiveComponent = active.Component;
@@ -26,6 +30,14 @@ export default function FeeTransactionTabs() {
 
   return (
     <div>
+      {nonCurrent && (
+        <div className="mb-4 flex items-center gap-2.5 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/70 dark:bg-amber-950/20 text-xs font-semibold text-amber-900 dark:text-amber-200">
+          <Lock size={15} className="shrink-0" />
+          {selected.status === 'CLOSED'
+            ? `Academic year ${selected.label} is closed (read-only).`
+            : `Invoices for ${selected.label} can be generated and modified only after ${selected.label} is made the current academic year. Use Year Fee Setup above to configure drafts and publish.`}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2 p-3 mb-6 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50">
         {SUB_TABS.map(({ key, label }) => (
           <button

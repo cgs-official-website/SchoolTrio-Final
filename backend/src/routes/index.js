@@ -10,6 +10,8 @@ import parentRoutes from '../modules/parents/parent.routes.js';
 import staffRoutes from '../modules/staff/staff.routes.js';
 import attendanceRoutes from '../modules/attendance/attendance.routes.js';
 import { feeCollectionPeriodRoutes, feeStructureRoutes } from '../modules/fees/fee.routes.js';
+import feeYearSetupRoutes from '../modules/fee-year-setup/fee-year-setup.routes.js';
+import feeYearCarryForwardRoutes from '../modules/fee-year-carry-forward/fee-year-carry-forward.routes.js';
 import feeCategoryRoutes from '../modules/fee-categories/fee-category.routes.js';
 import bankRoutes from '../modules/banks/bank.routes.js';
 import concessionCategoryRoutes from '../modules/concession-categories/concession-category.routes.js';
@@ -144,6 +146,9 @@ router.use('/fee-collection-periods', feeCollectionPeriodRoutes);
  * Fee Structure Endpoints mounted under /api/v1/fee-structures
  */
 router.use('/fee-structures', feeStructureRoutes);
+
+router.use('/fee-year-setup', feeYearSetupRoutes);
+router.use('/fee-year-carry-forward', feeYearCarryForwardRoutes);
 
 /**
  * Fee Master: Fee Category Endpoints mounted under /api/v1/fee-categories

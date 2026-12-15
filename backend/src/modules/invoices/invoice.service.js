@@ -9,8 +9,17 @@ import {
   ConflictError,
   TenantAccessError
 } from '../../utils/app-error.js';
-import { getStudentLedger } from '../fee-reports/fee-report.service.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { getAuthoritativeTodayString } from '../fees/fee.schemas.js';
+import { assertAcademicYearWritable } from '../academic-years/year-setup.helper.js';
+import {
+  invoiceYearWhere,
+  earlierYearsWhere,
+  loadSchoolYearMeta,
+  resolveEffectiveInvoiceYear,
+  countUnresolvedInvoices,
+  isCarryForwardInvoice
+} from './invoice-year.helper.js';
 
 /**
  * Invoice Domain Business Service Layer (Phase 4C.6-B1)
@@ -33,7 +42,7 @@ import { SYSTEM_ROLES } from '../../config/constants.js';
  */
 const toPaise = (v) => Math.round(Number(v || 0) * 100);
 
-export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 10)) {
+export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 10), yearMeta = null, referenceYear = null) {
   if (!inv) return null;
 
   // `amount` is always the original (gross) fee. Concessions reduce what is payable: netAmount = amount - concessionAmount.
@@ -50,12 +59,20 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
   const concessionPaise = concessions.reduce((sum, c) => sum + toPaise(c.amount), 0);
   const netPaise = Math.max(grossPaise - concessionPaise, 0);
   const isPaid = inv.status === 'Paid';
+  const isPending = inv.status === 'Pending';
 
-  // A fee with nothing left to pay (fully concessed) is never overdue
+  // A fee with nothing left to pay (fully concessed) or non-Pending status is never overdue
   const isOverdue =
-    inv.status === 'Pending' && typeof inv.dueDate === 'string' && inv.dueDate < todayStr && netPaise > 0;
+    isPending && typeof inv.dueDate === 'string' && inv.dueDate < todayStr && netPaise > 0;
 
   const lateFee = Math.max(Number(inv.customData?.lateFee) || 0, 0);
+
+  // Resolve effective academic year: COALESCE(inv.academicYearId, inv.feeStructure?.academicYearId)
+  const fallbackById = new Map();
+  if (inv.academicYear?.id) fallbackById.set(inv.academicYear.id, inv.academicYear);
+  if (inv.feeStructure?.academicYear?.id) fallbackById.set(inv.feeStructure.academicYear.id, inv.feeStructure.academicYear);
+  const effectiveYearMeta = yearMeta || { byId: fallbackById, currentYear: null };
+  const yearInfo = resolveEffectiveInvoiceYear(inv, effectiveYearMeta, referenceYear);
 
   return {
     id: inv.id,
@@ -63,13 +80,22 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
     studentId: inv.studentId || null,
     feeStructureId: inv.feeStructureId,
     collectionPeriodId: inv.collectionPeriodId || null,
+    academicYearId: yearInfo.academicYearId,
+    academicYearName: yearInfo.academicYearName,
+    academicYearStatus: yearInfo.academicYearStatus,
+    academicYearIsCurrent: yearInfo.academicYearIsCurrent,
+    yearResolution: yearInfo.yearResolution,
+    isPreviousDue: yearInfo.isPreviousDue,
+    carriedFromInvoiceId: inv.carriedFromInvoiceId || null,
+    carryForwardBatchId: inv.carryForwardBatchId || null,
+    isCarryForward: isCarryForwardInvoice(inv),
     feeName: inv.feeName,
     feeCategory: inv.feeStructure?.feeCategory?.name ?? null,
     feeCategoryId: inv.feeStructure?.feeCategoryId ?? null,
     amount: inv.amount !== null && inv.amount !== undefined ? Number(inv.amount) : 0,
     concessionAmount: concessionPaise / 100,
     netAmount: netPaise / 100,
-    balance: isPaid ? 0 : netPaise / 100,
+    balance: isPending ? netPaise / 100 : 0,
     paidAmount: isPaid ? netPaise / 100 : 0,
     lateFee,
     concessions,
@@ -123,7 +149,7 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
  * @param {Object} requester - Authenticated user context
  * @returns {Promise<{ invoices: Array, pagination: Object }>}
  */
-export async function listInvoices(schoolId, query = {}, requester = null) {
+export async function listInvoices(schoolId, query = {}, requester = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list invoices');
   }
@@ -131,6 +157,42 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const isParent = requester?.systemRole === SYSTEM_ROLES.PARENT || requester?.role === SYSTEM_ROLES.PARENT;
+
+  const [yearMeta, unresolvedYearCount] = await Promise.all([
+    loadSchoolYearMeta(schoolId),
+    countUnresolvedInvoices(schoolId)
+  ]);
+
+  let targetYear = null;
+  if (query.academicYearId) {
+    targetYear = yearMeta.byId.get(query.academicYearId) || null;
+    if (!targetYear) throw new NotFoundError('AcademicYear');
+  } else if (yearOptions?.yearScope) {
+    targetYear = yearMeta.byId.get(yearOptions.yearScope.id) || yearOptions.yearScope;
+  } else {
+    targetYear = yearMeta.currentYear;
+  }
+
+  const effectiveYearOpts = {
+    scopingEnabled: query.academicYearId ? true : yearOptions?.scopingEnabled !== false,
+    rawHeader: query.academicYearId || yearOptions?.rawHeader || null
+  };
+
+  let yearWhere = {};
+  if (targetYear && (effectiveYearOpts.scopingEnabled || effectiveYearOpts.rawHeader)) {
+    const baseWhere = invoiceYearWhere(targetYear, effectiveYearOpts);
+    const earlierIds = yearMeta.earlierYearsFor(targetYear).map((y) => y.id);
+    if (query.includePreviousDues && targetYear.isCurrent && earlierIds.length > 0 && baseWhere && Object.keys(baseWhere).length > 0) {
+      yearWhere = {
+        OR: [
+          baseWhere,
+          { AND: [{ status: 'Pending' }, earlierYearsWhere(earlierIds)] }
+        ]
+      };
+    } else {
+      yearWhere = baseWhere;
+    }
+  }
 
   const options = {
     page,
@@ -143,7 +205,8 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
     excludeCancelled: isParent,
     overdue: query.overdue,
     search: query.search ? query.search.trim() : undefined,
-    order: query.order || 'desc'
+    order: query.order || 'desc',
+    yearWhere
   };
 
   // Parent Child-Scope Authorization
@@ -161,7 +224,8 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
           totalPages: 1,
           hasNextPage: false,
           hasPrevPage: false
-        }
+        },
+        meta: { academicYear: targetYear, unresolvedYearCount }
       };
     }
 
@@ -176,7 +240,8 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
             totalPages: 1,
             hasNextPage: false,
             hasPrevPage: false
-          }
+          },
+          meta: { academicYear: targetYear, unresolvedYearCount }
         };
       }
       options.studentId = query.studentId;
@@ -195,7 +260,7 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
   const todayStr = new Date().toISOString().slice(0, 10);
 
   return {
-    invoices: invoices.map(inv => formatInvoice(inv, todayStr)),
+    invoices: invoices.map(inv => formatInvoice(inv, todayStr, yearMeta, targetYear)),
     pagination: {
       page,
       limit,
@@ -203,6 +268,10 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
       totalPages,
       hasNextPage: page * limit < total,
       hasPrevPage: page > 1
+    },
+    meta: {
+      academicYear: targetYear,
+      unresolvedYearCount
     }
   };
 }
@@ -215,12 +284,15 @@ export async function listInvoices(schoolId, query = {}, requester = null) {
  * @param {Object} requester - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function getInvoiceById(schoolId, id, requester = null) {
+export async function getInvoiceById(schoolId, id, requester = null, _yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve invoice');
   }
 
-  const invoice = await invoiceRepository.findInvoiceById(schoolId, id);
+  const [invoice, yearMeta] = await Promise.all([
+    invoiceRepository.findInvoiceById(schoolId, id),
+    loadSchoolYearMeta(schoolId)
+  ]);
   if (!invoice) {
     throw new NotFoundError('Invoice');
   }
@@ -243,7 +315,7 @@ export async function getInvoiceById(schoolId, id, requester = null) {
   }
 
   const todayStr = new Date().toISOString().slice(0, 10);
-  return formatInvoice(invoice, todayStr);
+  return formatInvoice(invoice, todayStr, yearMeta, yearMeta.currentYear);
 }
 
 /**
@@ -254,7 +326,7 @@ export async function getInvoiceById(schoolId, id, requester = null) {
  * @param {Object} requester - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function getInvoiceStats(schoolId, query = {}, requester = null) {
+export async function getInvoiceStats(schoolId, query = {}, requester = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve invoice stats');
   }
@@ -264,11 +336,27 @@ export async function getInvoiceStats(schoolId, query = {}, requester = null) {
     throw new ForbiddenError('Parents and students are not authorized to view institutional financial statistics');
   }
 
+  const yearMeta = await loadSchoolYearMeta(schoolId);
+  const targetYear = query.academicYearId
+    ? yearMeta.byId.get(query.academicYearId) || null
+    : yearOptions?.yearScope || null;
+  if (query.academicYearId && !targetYear) {
+    throw new NotFoundError('AcademicYear');
+  }
+
+  const scopingActive = Boolean(query.academicYearId || (yearOptions?.scopingEnabled !== false) || yearOptions?.rawHeader);
+
   const filters = {
     classId: query.classId,
     studentId: query.studentId,
     feeStructureId: query.feeStructureId,
-    collectionPeriodId: query.collectionPeriodId
+    collectionPeriodId: query.collectionPeriodId,
+    ...(scopingActive && targetYear
+      ? {
+          academicYearId: targetYear.id,
+          treatUnresolvedAsCurrent: Boolean(targetYear.isCurrent)
+        }
+      : {})
   };
 
   return invoiceRepository.aggregateInvoiceStats(schoolId, filters);
@@ -350,7 +438,7 @@ export async function getMonthlyRevenueReports(schoolId, query = {}, requester =
  * @param {Object} requester - Authenticated user context
  * @returns {Promise<{ invoices: Array, pagination: Object, summary: Object }>}
  */
-export async function getStudentInvoices(schoolId, studentId, query = {}, requester = null) {
+export async function getStudentInvoices(schoolId, studentId, query = {}, requester = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve student invoices');
   }
@@ -372,6 +460,50 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
     }
   }
 
+  const [yearMeta, unresolvedYearCount] = await Promise.all([
+    loadSchoolYearMeta(schoolId),
+    countUnresolvedInvoices(schoolId)
+  ]);
+
+  let targetYear = null;
+  if (query.academicYearId) {
+    targetYear = yearMeta.byId.get(query.academicYearId) || null;
+    if (!targetYear) throw new NotFoundError('AcademicYear');
+  } else if (yearOptions?.yearScope) {
+    targetYear = yearMeta.byId.get(yearOptions.yearScope.id) || yearOptions.yearScope;
+  } else {
+    targetYear = yearMeta.currentYear;
+  }
+
+  const scopingActive = Boolean(query.academicYearId || (yearOptions?.scopingEnabled !== false) || yearOptions?.rawHeader);
+  const earlierYears = targetYear ? yearMeta.earlierYearsFor(targetYear) : [];
+  const earlierYearIds = earlierYears.map((y) => y.id);
+
+  // Current year (or parent view) includes Pending previous-year dues by default unless explicitly opted out.
+  // Non-current past or upcoming views are scoped strictly to that year unless includePreviousDues=true.
+  const includePreviousDues =
+    query.includePreviousDues !== undefined
+      ? Boolean(query.includePreviousDues)
+      : Boolean(!targetYear || targetYear.isCurrent || isParent);
+
+  let yearWhere = {};
+  if (!query.includeHistorical && scopingActive && targetYear) {
+    const baseWhere = invoiceYearWhere(targetYear, {
+      scopingEnabled: true,
+      rawHeader: query.academicYearId || yearOptions?.rawHeader || null
+    });
+    if (includePreviousDues && earlierYearIds.length > 0 && targetYear.isCurrent) {
+      yearWhere = {
+        OR: [
+          baseWhere,
+          { AND: [{ status: 'Pending' }, earlierYearsWhere(earlierYearIds)] }
+        ]
+      };
+    } else {
+      yearWhere = baseWhere;
+    }
+  }
+
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
@@ -380,19 +512,25 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
     limit,
     status: isParent && query.status === 'Cancelled' ? undefined : query.status,
     excludeCancelled: isParent,
-    order: query.order || 'desc'
+    order: query.order || 'desc',
+    yearWhere
   };
 
   const [invoicesResult, summary] = await Promise.all([
     invoiceRepository.findStudentInvoices(schoolId, studentId, options),
-    invoiceRepository.aggregateStudentInvoiceStats(schoolId, studentId)
+    invoiceRepository.aggregateStudentInvoiceStats(schoolId, studentId, {
+      earlierYearIds,
+      targetYearId: targetYear?.id || null,
+      isCurrentYear: targetYear ? Boolean(targetYear.isCurrent) : true,
+      scopingEnabled: query.includeHistorical ? false : scopingActive
+    })
   ]);
 
   const totalPages = Math.ceil(invoicesResult.total / limit) || 1;
   const todayStr = new Date().toISOString().slice(0, 10);
 
   return {
-    invoices: invoicesResult.invoices.map(inv => formatInvoice(inv, todayStr)),
+    invoices: invoicesResult.invoices.map(inv => formatInvoice(inv, todayStr, yearMeta, targetYear || yearMeta.currentYear)),
     pagination: {
       page,
       limit,
@@ -401,7 +539,128 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
       hasNextPage: page * limit < invoicesResult.total,
       hasPrevPage: page > 1
     },
-    summary
+    summary: {
+      ...summary,
+      unresolvedYearCount
+    },
+    meta: {
+      academicYear: targetYear,
+      currentYear: yearMeta.currentYear,
+      isUpcomingReadOnly: Boolean(targetYear && targetYear.status === 'UPCOMING' && !targetYear.isCurrent),
+      isPastReadOnly: Boolean(targetYear && !targetYear.isCurrent && targetYear.status !== 'UPCOMING'),
+      unresolvedYearCount
+    }
+  };
+}
+
+/**
+ * Searches all students in a tenant (including Transferred / Graduated / Inactive students)
+ * who have Pending invoices in earlier academic years.
+ */
+export async function getPreviousDuesStudents(schoolId, query = {}, requester = null, yearOptions = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to search previous dues students');
+  }
+
+  const role = requester?.systemRole || requester?.role;
+  if (role === SYSTEM_ROLES.PARENT || role === SYSTEM_ROLES.STUDENT) {
+    throw new ForbiddenError('Only institutional staff can search students with previous dues');
+  }
+
+  const yearMeta = await loadSchoolYearMeta(schoolId);
+  let referenceYear = yearMeta.currentYear;
+  if (query.academicYearId) {
+    referenceYear = yearMeta.byId.get(query.academicYearId) || null;
+    if (!referenceYear) throw new NotFoundError('AcademicYear');
+  } else if (!referenceYear && yearOptions?.yearScope) {
+    referenceYear = yearOptions.yearScope;
+  }
+
+  const earlierYears = referenceYear ? yearMeta.earlierYearsFor(referenceYear) : [];
+  const earlierYearIds = earlierYears.map((y) => y.id);
+
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+
+  const { rows, total } = await invoiceRepository.findStudentsWithPreviousDues(schoolId, earlierYearIds, {
+    page,
+    limit,
+    search: query.search,
+    classId: query.classId,
+    status: query.status
+  });
+
+  const students = rows.map((st) => {
+    let duesPaise = 0;
+    const yearLabels = [];
+    const seenYears = new Set();
+
+    for (const inv of st.invoices || []) {
+      const concPaise = (inv.concessions || []).reduce((s, c) => s + toPaise(c.amount), 0);
+      duesPaise += Math.max(0, toPaise(inv.amount) - concPaise);
+      const yrId = inv.academicYearId || inv.feeStructure?.academicYearId || null;
+      const yr = yrId ? yearMeta.byId.get(yrId) : null;
+      if (yr?.label && !seenYears.has(yr.label)) {
+        seenYears.add(yr.label);
+        yearLabels.push(yr);
+      }
+    }
+
+    yearLabels.sort((a, b) => String(a.startDate || a.label).localeCompare(String(b.startDate || b.label)));
+    const latestEnroll = (st.academicYearEnrollments || [])[0] || null;
+    const lastEnrollment = latestEnroll
+      ? {
+          academicYearId: latestEnroll.academicYearId,
+          academicYearLabel: latestEnroll.academicYear?.label || null,
+          className: latestEnroll.class?.name || st.class?.name || null,
+          sectionName: latestEnroll.section?.name || st.section?.name || null,
+          status: latestEnroll.status
+        }
+      : st.class
+        ? {
+            academicYearId: null,
+            academicYearLabel: null,
+            className: st.class.name,
+            sectionName: st.section?.name || null,
+            status: st.status
+          }
+        : null;
+
+    return {
+      id: st.id,
+      admissionNumber: st.admissionNumber,
+      firstName: st.firstName,
+      lastName: st.lastName,
+      status: st.status,
+      photoUrl: st.photoUrl || null,
+      customData: st.customData || null,
+      transportRouteId: st.transportRouteId || null,
+      busStopId: st.busStopId || null,
+      pickupStopId: st.pickupStopId || null,
+      class: st.class || (latestEnroll?.class ? { id: latestEnroll.class.id, name: latestEnroll.class.name } : null),
+      section: st.section || (latestEnroll?.section ? { id: latestEnroll.section.id, name: latestEnroll.section.name } : null),
+      previousDuesCount: (st.invoices || []).length,
+      previousDuesAmount: duesPaise / 100,
+      previousDueYears: yearLabels.map((y) => y.label),
+      lastEnrollment
+    };
+  });
+
+  const totalPages = Math.ceil(total / limit) || 1;
+  return {
+    students,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+      hasNextPage: page * limit < total,
+      hasPrevPage: page > 1
+    },
+    meta: {
+      referenceYear,
+      earlierYears
+    }
   };
 }
 
@@ -422,9 +681,16 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<Object>} Formatted cancelled invoice
  */
-export async function cancelInvoice(schoolId, id, data = {}, actor = null) {
+export async function cancelInvoice(schoolId, id, data = {}, actor = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to cancel invoice');
+  }
+
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+    if (!yearOptions.yearScope.isCurrent) {
+      throw new ConflictError(`Cannot modify invoices outside the current academic year (${yearOptions.yearScope.label})`);
+    }
   }
 
   let cancelledInvoice = null;
@@ -436,6 +702,23 @@ export async function cancelInvoice(schoolId, id, data = {}, actor = null) {
       throw new NotFoundError('Invoice');
     }
 
+    // Closed-year write guard
+    const effYearId = existing.academicYearId || (
+      await tx.feeStructure.findFirst({
+        where: { schoolId, id: existing.feeStructureId },
+        select: { academicYearId: true }
+      })
+    )?.academicYearId || null;
+    if (effYearId && tx.academicYear?.findFirst) {
+      const invYear = await tx.academicYear.findFirst({
+        where: { schoolId, id: effYearId },
+        select: { id: true, label: true, status: true, isCurrent: true }
+      });
+      if (invYear) {
+        assertAcademicYearWritable(invYear);
+      }
+    }
+
     // 2. State machine guards
     if (existing.status === 'Paid') {
       throw new ConflictError('Cannot cancel invoice because it has already been paid');
@@ -443,6 +726,14 @@ export async function cancelInvoice(schoolId, id, data = {}, actor = null) {
 
     if (existing.status === 'Cancelled') {
       throw new ConflictError('Invoice is already cancelled');
+    }
+
+    if (existing.status === 'CarriedForward') {
+      throw new ConflictError('Cannot cancel an invoice that has been carried forward');
+    }
+
+    if (existing.status === 'WrittenOff') {
+      throw new ConflictError('Cannot cancel an invoice that has been written off');
     }
 
     if (existing.status !== 'Pending') {
@@ -516,9 +807,15 @@ export function generateReceiptNumber() {
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<Object>} Formatted paid invoice
  */
-export async function payInvoice(schoolId, id, data = {}, actor = null) {
+export async function payInvoice(schoolId, id, data = {}, actor = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to record payment');
+  }
+
+  if (yearOptions?.yearScope && yearOptions.yearScope.status === 'UPCOMING' && !yearOptions.yearScope.isCurrent) {
+    throw new ConflictError(
+      `Invoices for ${yearOptions.yearScope.label} are generated after this year becomes current.`
+    );
   }
 
   const isParent = actor?.systemRole === SYSTEM_ROLES.PARENT || actor?.role === SYSTEM_ROLES.PARENT;
@@ -556,9 +853,37 @@ export async function payInvoice(schoolId, id, data = {}, actor = null) {
       }
     }
 
+    // 2b. Resolve invoice's effective year inside the transaction (upcoming year invoices cannot be paid).
+    // Note: Pending invoices in CLOSED / earlier years ARE allowed to be paid (arrears payment, audited).
+    const fsRow = await tx.feeStructure?.findFirst?.({
+      where: { schoolId, id: existing.feeStructureId },
+      select: { academicYearId: true }
+    });
+    const effYearId = existing.academicYearId || fsRow?.academicYearId || null;
+    let invoiceYear = null;
+    if (effYearId && tx.academicYear?.findFirst) {
+      invoiceYear = await tx.academicYear.findFirst({
+        where: { schoolId, id: effYearId },
+        select: { id: true, label: true, status: true, isCurrent: true }
+      });
+      if (invoiceYear && invoiceYear.status === 'UPCOMING' && !invoiceYear.isCurrent) {
+        throw new ConflictError(
+          `Invoices for ${invoiceYear.label} are generated after this year becomes current.`
+        );
+      }
+    }
+
     // 3. Status guards & Idempotency check
     if (existing.status === 'Cancelled') {
       throw new ConflictError('Cannot pay a cancelled invoice');
+    }
+
+    if (existing.status === 'CarriedForward') {
+      throw new ConflictError('Cannot pay an invoice that has been carried forward to another academic year');
+    }
+
+    if (existing.status === 'WrittenOff') {
+      throw new ConflictError('Cannot pay an invoice that has been written off');
     }
 
     if (existing.status === 'Paid') {
@@ -657,7 +982,10 @@ export async function payInvoice(schoolId, id, data = {}, actor = null) {
       paidAt,
       paymentMode,
       transactionReference,
-      receiptNumber
+      receiptNumber,
+      academicYearId: invoiceYear?.id || effYearId || null,
+      academicYearLabel: invoiceYear?.label || null,
+      isArrearsPayment: Boolean(invoiceYear && !invoiceYear.isCurrent)
     };
   }, { maxWait: 15000, timeout: 30000 }); // default 5s is too short on a remote DB
 
@@ -683,7 +1011,10 @@ export async function payInvoice(schoolId, id, data = {}, actor = null) {
           paidAt: auditMetadata.paidAt,
           paymentMode: auditMetadata.paymentMode,
           transactionReference: auditMetadata.transactionReference,
-          receiptNumber: auditMetadata.receiptNumber
+          receiptNumber: auditMetadata.receiptNumber,
+          ...(auditMetadata.academicYearId ? { academicYearId: auditMetadata.academicYearId } : {}),
+          ...(auditMetadata.academicYearLabel ? { academicYearLabel: auditMetadata.academicYearLabel } : {}),
+          ...(auditMetadata.isArrearsPayment ? { isArrearsPayment: true } : {})
         }
       });
     } catch (err) {
@@ -692,19 +1023,63 @@ export async function payInvoice(schoolId, id, data = {}, actor = null) {
   }
 
   const todayStr = new Date().toISOString().slice(0, 10);
-  return formatInvoice(settledInvoice, todayStr);
+  const yearMeta = await loadSchoolYearMeta(schoolId);
+  return formatInvoice(settledInvoice, todayStr, yearMeta, yearMeta.currentYear);
 }
 
 /**
  * The same ledger the office prints, for one student.
  * Staff need the fees permission (checked on the route); parents can only read their own linked children.
  */
-export async function getStudentFeeLedger(schoolId, studentId, query = {}, requester = null) {
+const fromPaise = (p) => p / 100;
+const normKey = (k) => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+const LEDGER_PARENT_KEYS = [
+  'parentname', 'parentsname', 'guardianname', 'guardiansname',
+  'fathername', 'fathersname', 'mothername', 'mothersname',
+  'father', 'mother', 'parent', 'guardian'
+];
+const LEDGER_MOBILE_KEYS = [
+  'mobile', 'mobileno', 'mobilenumber', 'phone', 'phoneno', 'phonenumber',
+  'fathermobile', 'parentmobile', 'parentphone', 'contactnumber'
+];
+
+function extractCustomField(data, wanted) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const byKey = new Map();
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    const text = String(value).trim();
+    if (text) byKey.set(normKey(key), text);
+  }
+  for (const w of wanted) {
+    if (byKey.has(w)) return byKey.get(w);
+  }
+  return null;
+}
+
+function dateKeyInZone(date, timeZone) {
+  if (!date) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: timeZone || 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date(date));
+}
+
+const toDdMmYyyy = (key) => (key ? key.split('-').reverse().join('-') : '');
+
+/**
+ * Year-grouped fee ledger of one student (used by Fee Collection, exports, and Parent portal).
+ * Keeps existing top-level shape (`dues`, `received`, `totals`) intact while adding `yearGroups`,
+ * per-year subtotals, `previousBalance`, `grandTotalOutstanding`, and non-Pending terminal status awareness.
+ */
+export async function getStudentFeeLedger(schoolId, studentId, query = {}, requester = null, yearOptions = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve the student ledger');
   }
 
-  const student = await invoiceRepository.findStudentInTenant(schoolId, studentId);
+  const student = await invoiceRepository.findStudentForFeeLedger(schoolId, studentId);
   if (!student) {
     throw new NotFoundError('Student');
   }
@@ -719,7 +1094,242 @@ export async function getStudentFeeLedger(schoolId, studentId, query = {}, reque
     }
   }
 
-  return getStudentLedger(schoolId, studentId, { asOn: query.asOn });
+  const [school, invoices, yearMeta] = await Promise.all([
+    invoiceRepository.findSchoolForFeeLedger(schoolId),
+    invoiceRepository.findInvoicesForFeeLedger(schoolId, studentId),
+    loadSchoolYearMeta(schoolId)
+  ]);
+
+  const timeZone = school?.timezone || 'Asia/Kolkata';
+  const asOn = query.asOn || getAuthoritativeTodayString(timeZone);
+  const referenceYear = yearOptions?.yearScope || yearMeta.currentYear;
+
+  const dueRows = [];
+  const receipts = new Map();
+  const yearBuckets = new Map();
+
+  let grandDuePaise = 0;
+  let grandConcessionPaise = 0;
+  let grandReceivedPaise = 0;
+  let grandOutstandingPaise = 0;
+  let previousBalancePaise = 0;
+  let totalCarriedForwardPaise = 0;
+  let totalWrittenOffPaise = 0;
+
+  const getBucket = (yearInfo) => {
+    const key = yearInfo.academicYearId || 'unassigned';
+    if (!yearBuckets.has(key)) {
+      yearBuckets.set(key, {
+        academicYearId: yearInfo.academicYearId || null,
+        academicYearName: yearInfo.academicYearName || 'Current / Unassigned',
+        academicYearStatus: yearInfo.academicYearStatus || null,
+        academicYearStartDate: yearInfo.academicYearStartDate || '9999-12-31',
+        isCurrent: yearInfo.academicYearIsCurrent,
+        isEarlier: Boolean(
+          yearInfo.academicYearId &&
+            referenceYear &&
+            yearInfo.academicYearId !== referenceYear.id &&
+            ((yearInfo.academicYearStartDate && referenceYear.startDate && yearInfo.academicYearStartDate < referenceYear.startDate) ||
+              String(yearInfo.academicYearName || '') < String(referenceYear.label || ''))
+        ),
+        dues: [],
+        receipts: new Map(),
+        duePaise: 0,
+        concessionPaise: 0,
+        receivedPaise: 0,
+        carriedForwardPaise: 0,
+        writtenOffPaise: 0,
+        pendingPaise: 0
+      });
+    }
+    return yearBuckets.get(key);
+  };
+
+  for (const inv of invoices) {
+    const yearInfo = resolveEffectiveInvoiceYear(inv, yearMeta, referenceYear);
+    const bucket = getBucket(yearInfo);
+
+    const grossPaise = toPaise(inv.amount);
+    const invConcessionPaise = (inv.concessions || [])
+      .filter((c) => !c.createdAt || dateKeyInZone(c.createdAt, timeZone) <= asOn)
+      .reduce((sum, c) => sum + toPaise(c.amount), 0);
+    const netPaise = Math.max(0, grossPaise - invConcessionPaise);
+
+    const isPaid = String(inv.status).toLowerCase() === 'paid';
+    const isPending = inv.status === 'Pending';
+    const isCarriedForward = inv.status === 'CarriedForward';
+    const isWrittenOff = inv.status === 'WrittenOff';
+    const isOpeningCF = isCarryForwardInvoice(inv);
+
+    // Per-year bucket tracks every non-Cancelled invoice of that year cleanly
+    bucket.duePaise += grossPaise;
+    bucket.concessionPaise += invConcessionPaise;
+    if (isCarriedForward) {
+      bucket.carriedForwardPaise += netPaise;
+      totalCarriedForwardPaise += netPaise;
+    } else if (isWrittenOff) {
+      bucket.writtenOffPaise += netPaise;
+      totalWrittenOffPaise += netPaise;
+    } else if (isPending) {
+      bucket.pendingPaise += netPaise;
+      grandOutstandingPaise += netPaise;
+      if (bucket.isEarlier) {
+        previousBalancePaise += netPaise;
+      }
+    }
+
+    // Grand totals count carried balances once (do not double-count historical CarriedForward gross alongside target-year opening balance)
+    if (!isCarriedForward) {
+      grandDuePaise += grossPaise;
+      grandConcessionPaise += invConcessionPaise;
+    }
+
+    const category = inv.feeStructure?.feeCategory;
+    const dueItem = {
+      order: category?.paymentOrder ?? 0,
+      dueDate: inv.dueDate || '',
+      particulars: inv.feeName || category?.name || 'Fee',
+      grossPaise,
+      concessionPaise: invConcessionPaise,
+      netPaise,
+      status: inv.status,
+      isCarriedForward,
+      isWrittenOff,
+      isOpeningCarryForward: isOpeningCF,
+      academicYearId: yearInfo.academicYearId,
+      academicYearName: yearInfo.academicYearName || 'Current / Unassigned',
+      academicYearStartDate: yearInfo.academicYearStartDate || '9999-12-31'
+    };
+    dueRows.push(dueItem);
+    bucket.dues.push(dueItem);
+
+    if (!isPaid || !inv.paidAt) continue;
+    const paidKey = dateKeyInZone(inv.paidAt, timeZone);
+    if (paidKey > asOn) continue;
+
+    const lateFeePaise = toPaise(inv.customData?.lateFee || 0);
+    const totalPaidOnInvPaise = netPaise + (lateFeePaise > 0 ? lateFeePaise : 0);
+
+    grandReceivedPaise += netPaise;
+    bucket.receivedPaise += netPaise;
+
+    const mode = String(inv.paymentMode || '').trim() || 'Unknown';
+    const groupKey = [inv.receiptNumber || inv.id, mode.toLowerCase(), paidKey].join('|');
+
+    const recordIntoReceiptMap = (map) => {
+      const existing = map.get(groupKey);
+      if (existing) {
+        existing.paise += totalPaidOnInvPaise;
+        if (inv.transactionReference) existing.cheques.add(inv.transactionReference);
+        if (yearInfo.academicYearName) existing.years.add(yearInfo.academicYearName);
+      } else {
+        map.set(groupKey, {
+          receiptNumber: inv.receiptNumber || '',
+          paymentType: mode,
+          dateKey: paidKey,
+          cheques: new Set(inv.transactionReference ? [inv.transactionReference] : []),
+          years: new Set(yearInfo.academicYearName ? [yearInfo.academicYearName] : []),
+          paise: totalPaidOnInvPaise
+        });
+      }
+    };
+    recordIntoReceiptMap(receipts);
+    recordIntoReceiptMap(bucket.receipts);
+  }
+
+  const sortDues = (list) =>
+    list
+      .sort(
+        (a, b) =>
+          String(a.academicYearStartDate).localeCompare(String(b.academicYearStartDate)) ||
+          a.order - b.order ||
+          a.dueDate.localeCompare(b.dueDate) ||
+          a.particulars.localeCompare(b.particulars, undefined, { numeric: true })
+      )
+      .map((r) => ({
+        particulars: r.particulars,
+        dueDate: toDdMmYyyy(r.dueDate),
+        amount: fromPaise(r.grossPaise),
+        concession: fromPaise(r.concessionPaise),
+        netAmount: fromPaise(r.netPaise),
+        status: r.status,
+        isCarriedForward: r.isCarriedForward,
+        isWrittenOff: r.isWrittenOff,
+        isOpeningCarryForward: r.isOpeningCarryForward,
+        academicYearId: r.academicYearId,
+        academicYearName: r.academicYearName
+      }));
+
+  const formatReceipts = (map) =>
+    [...map.values()]
+      .sort((a, b) => a.dateKey.localeCompare(b.dateKey) || a.paymentType.localeCompare(b.paymentType))
+      .map((r) => ({
+        receiptNumber: r.receiptNumber,
+        paymentType: r.paymentType,
+        chequeNo: [...r.cheques].join(', '),
+        date: toDdMmYyyy(r.dateKey),
+        academicYearNames: [...r.years],
+        academicYearName: [...r.years].join(', '),
+        amount: fromPaise(r.paise)
+      }));
+
+  const yearGroups = [...yearBuckets.values()]
+    .sort((a, b) => String(a.academicYearStartDate).localeCompare(String(b.academicYearStartDate)))
+    .map((b) => ({
+      academicYearId: b.academicYearId,
+      academicYearName: b.academicYearName,
+      academicYearStatus: b.academicYearStatus,
+      isCurrent: b.isCurrent,
+      isEarlier: b.isEarlier,
+      dues: sortDues(b.dues),
+      received: formatReceipts(b.receipts),
+      subtotals: {
+        due: fromPaise(b.duePaise),
+        concession: fromPaise(b.concessionPaise),
+        netDue: fromPaise(b.duePaise - b.concessionPaise),
+        received: fromPaise(b.receivedPaise),
+        carriedForward: fromPaise(b.carriedForwardPaise),
+        writtenOff: fromPaise(b.writtenOffPaise),
+        balance: fromPaise(b.pendingPaise)
+      }
+    }));
+
+  const links = student.parents || [];
+  const netDuePaise = grandDuePaise - grandConcessionPaise;
+
+  return {
+    asOn,
+    generatedAt: new Date().toISOString(),
+    school: {
+      name: school?.name ?? '',
+      address: school?.address ?? '',
+      phone: school?.phone ?? ''
+    },
+    student: {
+      id: student.id,
+      name: `${student.firstName}${student.lastName ? ` ${student.lastName}` : ''}`,
+      admissionNumber: student.admissionNumber,
+      status: student.status || 'Active',
+      className: student.class?.name ?? '',
+      sectionName: student.section?.name ?? '',
+      parentName: extractCustomField(student.customData, LEDGER_PARENT_KEYS) ?? links[0]?.parent?.name ?? '',
+      mobile: extractCustomField(student.customData, LEDGER_MOBILE_KEYS) ?? links[0]?.parent?.phone ?? ''
+    },
+    dues: sortDues(dueRows),
+    received: formatReceipts(receipts),
+    yearGroups,
+    totals: {
+      due: fromPaise(grandDuePaise),
+      concession: fromPaise(grandConcessionPaise),
+      netDue: fromPaise(netDuePaise),
+      received: fromPaise(grandReceivedPaise),
+      balance: fromPaise(grandOutstandingPaise),
+      previousBalance: fromPaise(previousBalancePaise),
+      grandTotalOutstanding: fromPaise(grandOutstandingPaise),
+      carriedForward: fromPaise(totalCarriedForwardPaise),
+      writtenOff: fromPaise(totalWrittenOffPaise)
+    }
+  };
 }
 
 /**

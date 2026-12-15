@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma.client.js';
+import { earlierYearsWhere } from './invoice-year.helper.js';
 
 /**
  * Invoice Data Access Repository Layer (Phase 4C.6-B1)
@@ -17,6 +18,9 @@ export const INVOICE_SELECT_CONFIG = {
   studentId: true,
   feeStructureId: true,
   collectionPeriodId: true,
+  academicYearId: true,
+  carriedFromInvoiceId: true,
+  carryForwardBatchId: true,
   feeName: true,
   amount: true,
   dueDate: true,
@@ -28,6 +32,15 @@ export const INVOICE_SELECT_CONFIG = {
   customData: true,
   createdAt: true,
   updatedAt: true,
+  academicYear: {
+    select: {
+      id: true,
+      label: true,
+      status: true,
+      isCurrent: true,
+      startDate: true
+    }
+  },
   student: {
     select: {
       id: true,
@@ -58,7 +71,19 @@ export const INVOICE_SELECT_CONFIG = {
       classId: true,
       collectionPeriodId: true,
       feeCategoryId: true,
-      feeCategory: { select: { id: true, name: true } }
+      academicYearId: true,
+      targetType: true,
+      customData: true,
+      feeCategory: { select: { id: true, name: true, categoryType: true } },
+      academicYear: {
+        select: {
+          id: true,
+          label: true,
+          status: true,
+          isCurrent: true,
+          startDate: true
+        }
+      }
     }
   },
   collectionPeriod: {
@@ -139,6 +164,10 @@ export async function findInvoices(schoolId, options = {}, tx = prisma) {
     where.status = { not: 'Cancelled' };
   }
 
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    where.AND = [...(where.AND || []), options.yearWhere];
+  }
+
   // Overdue filter
   const todayStr = options.currentDate || new Date().toISOString().slice(0, 10);
   if (options.overdue === true) {
@@ -180,6 +209,10 @@ export async function findInvoices(schoolId, options = {}, tx = prisma) {
 
   if (classFilter) {
     where.AND = [...(where.AND || []), classFilter];
+  }
+
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    where.AND = [...(where.AND || []), options.yearWhere];
   }
 
   const sortOrder = options.order === 'asc' ? 'asc' : 'desc';
@@ -231,6 +264,9 @@ export async function findInvoiceByIdForUpdate(schoolId, id, tx = prisma) {
   const rows = await tx.$queryRaw`
     SELECT id, school_id AS "schoolId", student_id AS "studentId",
            fee_structure_id AS "feeStructureId", collection_period_id AS "collectionPeriodId",
+           academic_year_id AS "academicYearId",
+           carried_from_invoice_id AS "carriedFromInvoiceId",
+           carry_forward_batch_id AS "carryForwardBatchId",
            fee_name AS "feeName", amount, due_date AS "dueDate", status,
            paid_at AS "paidAt", payment_mode AS "paymentMode",
            transaction_reference AS "transactionReference", receipt_number AS "receiptNumber",
@@ -331,6 +367,10 @@ export async function findStudentInvoices(schoolId, studentId, options = {}, tx 
     where.status = { not: 'Cancelled' };
   }
 
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    where.AND = [...(where.AND || []), options.yearWhere];
+  }
+
   const sortOrder = options.order === 'asc' ? 'asc' : 'desc';
 
   const [total, invoices] = await Promise.all([
@@ -359,45 +399,57 @@ export async function findStudentInvoices(schoolId, studentId, options = {}, tx 
  * @returns {Promise<Object>}
  */
 export async function aggregateInvoiceStats(schoolId, filters = {}, tx = prisma) {
-  const conditions = [Prisma.sql`"school_id" = ${schoolId}::uuid`];
+  const conditions = [Prisma.sql`inv."school_id" = ${schoolId}::uuid`];
 
   if (filters.studentId) {
-    conditions.push(Prisma.sql`"student_id" = ${filters.studentId}::uuid`);
+    conditions.push(Prisma.sql`inv."student_id" = ${filters.studentId}::uuid`);
   }
 
   if (filters.feeStructureId) {
-    conditions.push(Prisma.sql`"fee_structure_id" = ${filters.feeStructureId}::uuid`);
+    conditions.push(Prisma.sql`inv."fee_structure_id" = ${filters.feeStructureId}::uuid`);
   }
 
   if (filters.collectionPeriodId) {
-    conditions.push(Prisma.sql`"collection_period_id" = ${filters.collectionPeriodId}::uuid`);
+    conditions.push(Prisma.sql`inv."collection_period_id" = ${filters.collectionPeriodId}::uuid`);
   }
 
   if (filters.classId) {
     conditions.push(Prisma.sql`(
-      "fee_structure_id" IN (SELECT id FROM "fee_structures" WHERE "school_id" = ${schoolId}::uuid AND "class_id" = ${filters.classId}::uuid)
+      inv."fee_structure_id" IN (SELECT id FROM "fee_structures" WHERE "school_id" = ${schoolId}::uuid AND "class_id" = ${filters.classId}::uuid)
       OR (
-        "fee_structure_id" IN (SELECT id FROM "fee_structures" WHERE "school_id" = ${schoolId}::uuid AND "class_id" IS NULL)
-        AND "student_id" IN (SELECT id FROM "students" WHERE "school_id" = ${schoolId}::uuid AND "class_id" = ${filters.classId}::uuid)
+        inv."fee_structure_id" IN (SELECT id FROM "fee_structures" WHERE "school_id" = ${schoolId}::uuid AND "class_id" IS NULL)
+        AND inv."student_id" IN (SELECT id FROM "students" WHERE "school_id" = ${schoolId}::uuid AND "class_id" = ${filters.classId}::uuid)
       )
     )`);
+  }
+
+  if (filters.academicYearId) {
+    if (filters.treatUnresolvedAsCurrent) {
+      conditions.push(Prisma.sql`(
+        COALESCE(inv."academic_year_id", fs_yr."academic_year_id") = ${filters.academicYearId}::uuid
+        OR COALESCE(inv."academic_year_id", fs_yr."academic_year_id") IS NULL
+      )`);
+    } else {
+      conditions.push(Prisma.sql`COALESCE(inv."academic_year_id", fs_yr."academic_year_id") = ${filters.academicYearId}::uuid`);
+    }
   }
 
   const whereClause = Prisma.sql`WHERE ${Prisma.join(conditions, ' AND ')}`;
 
   const rows = await tx.$queryRaw`
     SELECT
-      COALESCE(SUM(CASE WHEN status != 'Cancelled' THEN amount ELSE 0 END), 0)::text AS "totalExpected",
-      COALESCE(SUM(CASE WHEN status = 'Paid' THEN amount ELSE 0 END), 0)::text AS "collectedAmount",
-      COALESCE(SUM(CASE WHEN status = 'Pending' THEN amount ELSE 0 END), 0)::text AS "outstandingAmount",
-      COALESCE(SUM(CASE WHEN status = 'Pending' AND due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN amount ELSE 0 END), 0)::text AS "overdueAmount",
-      COUNT(CASE WHEN status = 'Paid' THEN 1 END)::int AS "paidCount",
-      COUNT(CASE WHEN status = 'Pending' THEN 1 END)::int AS "unpaidCount",
-      COUNT(CASE WHEN status = 'Pending' AND due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN 1 END)::int AS "overdueCount",
-      COUNT(CASE WHEN status = 'Cancelled' THEN 1 END)::int AS "cancelledCount",
-      COUNT(DISTINCT CASE WHEN status = 'Pending' AND student_id IS NOT NULL THEN student_id END)::int AS "unpaidStudentsCount",
-      COUNT(DISTINCT CASE WHEN status = 'Pending' AND due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') AND student_id IS NOT NULL THEN student_id END)::int AS "overdueStudentsCount"
-    FROM "invoices"
+      COALESCE(SUM(CASE WHEN inv.status != 'Cancelled' THEN inv.amount ELSE 0 END), 0)::text AS "totalExpected",
+      COALESCE(SUM(CASE WHEN inv.status = 'Paid' THEN inv.amount ELSE 0 END), 0)::text AS "collectedAmount",
+      COALESCE(SUM(CASE WHEN inv.status = 'Pending' THEN inv.amount ELSE 0 END), 0)::text AS "outstandingAmount",
+      COALESCE(SUM(CASE WHEN inv.status = 'Pending' AND inv.due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN inv.amount ELSE 0 END), 0)::text AS "overdueAmount",
+      COUNT(CASE WHEN inv.status = 'Paid' THEN 1 END)::int AS "paidCount",
+      COUNT(CASE WHEN inv.status = 'Pending' THEN 1 END)::int AS "unpaidCount",
+      COUNT(CASE WHEN inv.status = 'Pending' AND inv.due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN 1 END)::int AS "overdueCount",
+      COUNT(CASE WHEN inv.status = 'Cancelled' THEN 1 END)::int AS "cancelledCount",
+      COUNT(DISTINCT CASE WHEN inv.status = 'Pending' AND inv.student_id IS NOT NULL THEN inv.student_id END)::int AS "unpaidStudentsCount",
+      COUNT(DISTINCT CASE WHEN inv.status = 'Pending' AND inv.due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') AND inv.student_id IS NOT NULL THEN inv.student_id END)::int AS "overdueStudentsCount"
+    FROM "invoices" inv
+    LEFT JOIN "fee_structures" fs_yr ON (inv."fee_structure_id" = fs_yr."id" AND fs_yr."school_id" = ${schoolId}::uuid)
     ${whereClause}
   `;
 
@@ -573,8 +625,36 @@ export async function aggregateMonthlyRevenueReports(schoolId, months = 7, tx = 
  * @param {Object} [tx=prisma]
  * @returns {Promise<Object>}
  */
-export async function aggregateStudentInvoiceStats(schoolId, studentId, tx = prisma) {
-  const rows = await tx.$queryRaw`
+export async function aggregateStudentInvoiceStats(schoolId, studentId, options = {}, tx = prisma) {
+  const { earlierYearIds = [], targetYearId = null, isCurrentYear = true, scopingEnabled = true } =
+    options && typeof options.executeRaw === 'undefined' && typeof options.$queryRaw === 'undefined'
+      ? options
+      : {};
+  const actualTx =
+    options && typeof options.$queryRaw === 'function' ? options : tx;
+
+  const yearCondition =
+    targetYearId && scopingEnabled !== false
+      ? isCurrentYear
+        ? earlierYearIds.length > 0
+          ? Prisma.sql`AND (
+              COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid
+              OR COALESCE(i."academic_year_id", fs."academic_year_id") IS NULL
+              OR (i.status = 'Pending' AND COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))}))
+            )`
+          : Prisma.sql`AND (
+              COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid
+              OR COALESCE(i."academic_year_id", fs."academic_year_id") IS NULL
+            )`
+        : Prisma.sql`AND COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid`
+      : Prisma.empty;
+
+  const prevDueCase =
+    earlierYearIds.length > 0
+      ? Prisma.sql`COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))})`
+      : Prisma.sql`FALSE`;
+
+  const rows = await actualTx.$queryRaw`
     WITH given AS (
       SELECT invoice_id, SUM(amount) AS total
       FROM "fee_concessions"
@@ -589,34 +669,48 @@ export async function aggregateStudentInvoiceStats(schoolId, studentId, tx = pri
         i.due_date AS due_date,
         i.amount AS gross,
         COALESCE(g.total, 0) AS conc,
-        GREATEST(i.amount - COALESCE(g.total, 0), 0) AS net
+        GREATEST(i.amount - COALESCE(g.total, 0), 0) AS net,
+        (${prevDueCase}) AS is_earlier
       FROM "invoices" i
+      LEFT JOIN "fee_structures" fs ON (i."fee_structure_id" = fs."id" AND fs."school_id" = ${schoolId}::uuid)
       LEFT JOIN given g ON g.invoice_id = i.id
       WHERE i."school_id" = ${schoolId}::uuid
         AND i."student_id" = ${studentId}::uuid
         AND i.status != 'Cancelled'
+        ${yearCondition}
     )
     SELECT
-      COALESCE(SUM(gross), 0)::text AS "totalInvoiced",
-      COALESCE(SUM(conc), 0)::text AS "concessionAmount",
+      COALESCE(SUM(CASE WHEN status NOT IN ('CarriedForward', 'WrittenOff') THEN gross ELSE 0 END), 0)::text AS "totalInvoiced",
+      COALESCE(SUM(CASE WHEN status NOT IN ('CarriedForward', 'WrittenOff') THEN conc ELSE 0 END), 0)::text AS "concessionAmount",
       COALESCE(SUM(CASE WHEN status = 'Paid' THEN net ELSE 0 END), 0)::text AS "paidAmount",
       COALESCE(SUM(CASE WHEN status = 'Pending' THEN net ELSE 0 END), 0)::text AS "outstandingAmount",
       COALESCE(SUM(CASE WHEN status = 'Pending' AND due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN net ELSE 0 END), 0)::text AS "overdueAmount",
       COUNT(CASE WHEN status = 'Pending' AND net > 0 AND due_date < TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') THEN 1 END)::int AS "overdueCount",
-      COUNT(CASE WHEN status = 'Pending' AND net > 0 THEN 1 END)::int AS "unpaidCount"
+      COUNT(CASE WHEN status = 'Pending' AND net > 0 THEN 1 END)::int AS "unpaidCount",
+      COALESCE(SUM(CASE WHEN status = 'Pending' AND is_earlier THEN net ELSE 0 END), 0)::text AS "previousDuesAmount",
+      COUNT(CASE WHEN status = 'Pending' AND net > 0 AND is_earlier THEN 1 END)::int AS "previousDuesCount",
+      COALESCE(SUM(CASE WHEN status = 'CarriedForward' THEN net ELSE 0 END), 0)::text AS "carriedForwardAmount",
+      COALESCE(SUM(CASE WHEN status = 'WrittenOff' THEN net ELSE 0 END), 0)::text AS "writtenOffAmount"
     FROM fees
   `;
 
   const summary = rows[0] || {};
+  const outstandingAmount = Number(summary.outstandingAmount || 0);
+  const previousDuesAmount = Number(summary.previousDuesAmount || 0);
 
   return {
     totalInvoiced: Number(summary.totalInvoiced || 0),
     concessionAmount: Number(summary.concessionAmount || 0),
     paidAmount: Number(summary.paidAmount || 0),
-    outstandingAmount: Number(summary.outstandingAmount || 0),
+    outstandingAmount,
     overdueAmount: Number(summary.overdueAmount || 0),
     overdueCount: Number(summary.overdueCount || 0),
-    unpaidCount: Number(summary.unpaidCount || 0)
+    unpaidCount: Number(summary.unpaidCount || 0),
+    previousDuesAmount,
+    previousDuesCount: Number(summary.previousDuesCount || 0),
+    currentYearOutstanding: Math.max(0, (Math.round(outstandingAmount * 100) - Math.round(previousDuesAmount * 100)) / 100),
+    carriedForwardAmount: Number(summary.carriedForwardAmount || 0),
+    writtenOffAmount: Number(summary.writtenOffAmount || 0)
   };
 }
 
@@ -718,5 +812,167 @@ export async function findFeeCategories(schoolId, tx = prisma) {
     where: { schoolId },
     orderBy: [{ paymentOrder: 'asc' }, { name: 'asc' }],
     select: { id: true, name: true }
+  });
+}
+
+/**
+ * Searches all students in a tenant (INCLUDING Transferred, Graduated, Alumni, Inactive)
+ * who still have Pending invoices in earlier academic years.
+ */
+export async function findStudentsWithPreviousDues(schoolId, earlierYearIds = [], options = {}, tx = prisma) {
+  if (!Array.isArray(earlierYearIds) || earlierYearIds.length === 0) {
+    return { rows: [], total: 0 };
+  }
+
+  const page = Math.max(1, Number(options.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
+  const skip = (page - 1) * limit;
+  const dueFilter = {
+    schoolId,
+    status: 'Pending',
+    ...earlierYearsWhere(earlierYearIds)
+  };
+
+  const and = [
+    { schoolId },
+    { invoices: { some: dueFilter } }
+  ];
+
+  if (options.status) {
+    and.push({ status: options.status });
+  }
+
+  if (options.classId) {
+    and.push({
+      OR: [
+        { classId: options.classId },
+        { academicYearEnrollments: { some: { schoolId, classId: options.classId, isDraft: false } } }
+      ]
+    });
+  }
+
+  if (options.search && typeof options.search === 'string' && options.search.trim()) {
+    const term = options.search.trim();
+    and.push({
+      OR: [
+        { firstName: { contains: term, mode: 'insensitive' } },
+        { lastName: { contains: term, mode: 'insensitive' } },
+        { admissionNumber: { contains: term, mode: 'insensitive' } }
+      ]
+    });
+  }
+
+  const where = { AND: and };
+
+  const [total, rows] = await Promise.all([
+    tx.student.count({ where }),
+    tx.student.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        admissionNumber: true,
+        firstName: true,
+        lastName: true,
+        status: true,
+        photoUrl: true,
+        customData: true,
+        transportRouteId: true,
+        busStopId: true,
+        pickupStopId: true,
+        class: { select: { id: true, name: true } },
+        section: { select: { id: true, name: true } },
+        academicYearEnrollments: {
+          where: { schoolId, isDraft: false },
+          orderBy: [{ academicYear: { startDate: 'desc' } }, { createdAt: 'desc' }],
+          take: 1,
+          select: {
+            academicYearId: true,
+            status: true,
+            class: { select: { id: true, name: true } },
+            section: { select: { id: true, name: true } },
+            academicYear: { select: { id: true, label: true, startDate: true } }
+          }
+        },
+        invoices: {
+          where: dueFilter,
+          select: {
+            id: true,
+            amount: true,
+            dueDate: true,
+            academicYearId: true,
+            feeStructure: { select: { academicYearId: true } },
+            concessions: { where: { status: 'Active' }, select: { amount: true } }
+          }
+        }
+      }
+    })
+  ]);
+
+  return { rows, total };
+}
+
+export async function findSchoolForFeeLedger(schoolId, tx = prisma) {
+  if (!tx?.school?.findFirst) return null;
+  return tx.school.findFirst({
+    where: { id: schoolId },
+    select: { name: true, address: true, phone: true, timezone: true }
+  });
+}
+
+export async function findStudentForFeeLedger(schoolId, studentId, tx = prisma) {
+  return tx.student.findFirst({
+    where: { schoolId, id: studentId },
+    select: {
+      id: true,
+      admissionNumber: true,
+      firstName: true,
+      lastName: true,
+      status: true,
+      customData: true,
+      class: { select: { id: true, name: true } },
+      section: { select: { id: true, name: true } },
+      parents: {
+        select: {
+          relationship: true,
+          parent: { select: { name: true, phone: true } }
+        }
+      }
+    }
+  });
+}
+
+export async function findInvoicesForFeeLedger(schoolId, studentId, tx = prisma) {
+  return tx.invoice.findMany({
+    where: { schoolId, studentId, status: { not: 'Cancelled' } },
+    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      feeName: true,
+      amount: true,
+      dueDate: true,
+      status: true,
+      paidAt: true,
+      paymentMode: true,
+      transactionReference: true,
+      receiptNumber: true,
+      academicYearId: true,
+      carriedFromInvoiceId: true,
+      carryForwardBatchId: true,
+      customData: true,
+      academicYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } },
+      feeStructure: {
+        select: {
+          id: true,
+          academicYearId: true,
+          customData: true,
+          academicYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } },
+          feeCategory: { select: { id: true, name: true, paymentOrder: true, categoryType: true } }
+        }
+      },
+      concessions: { where: { status: 'Active' }, select: { amount: true, createdAt: true } }
+    }
   });
 }

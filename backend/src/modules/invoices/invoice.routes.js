@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 
 /**
@@ -47,6 +48,7 @@ invoiceRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireFeesReadOrParent,
+  academicYearContext,
   validate(invoiceSchemas.listInvoicesSchema),
   invoiceController.listInvoices
 );
@@ -62,8 +64,24 @@ invoiceRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('fees', 'read'),
+  academicYearContext,
   validate(invoiceSchemas.invoiceStatsSchema),
   invoiceController.getInvoiceStats
+);
+
+/**
+ * Search students having pending previous-year dues (including Transferred / Graduated / Inactive students)
+ * GET /api/v1/invoices/previous-dues/students
+ * CRITICAL: Must be registered BEFORE /:id to prevent Express route shadowing.
+ */
+invoiceRouter.get(
+  '/previous-dues/students',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('fees', 'read'),
+  academicYearContext,
+  validate(invoiceSchemas.previousDuesStudentsSchema),
+  invoiceController.getPreviousDuesStudents
 );
 
 /**
@@ -134,6 +152,7 @@ invoiceRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireFeesReadOrParent,
+  academicYearContext,
   validate(invoiceSchemas.invoiceParamsSchema),
   invoiceController.getInvoice
 );
@@ -149,6 +168,7 @@ invoiceRouter.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('fees', 'edit'),
+  academicYearContext,
   validate(invoiceSchemas.cancelInvoiceSchema),
   invoiceController.cancelInvoice
 );
@@ -164,6 +184,7 @@ invoiceRouter.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireFeesEditOrParent,
+  academicYearContext,
   validate(invoiceSchemas.payInvoiceSchema),
   invoiceController.payInvoice
 );
@@ -183,6 +204,7 @@ studentInvoiceRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireFeesReadOrParent,
+  academicYearContext,
   validate(invoiceSchemas.studentInvoiceParamsSchema),
   invoiceController.getStudentInvoices
 );
@@ -197,6 +219,7 @@ studentInvoiceRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireFeesReadOrParent,
+  academicYearContext,
   validate(invoiceSchemas.studentLedgerSchema),
   invoiceController.getStudentFeeLedger
 );

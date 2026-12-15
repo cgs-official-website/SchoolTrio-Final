@@ -3,6 +3,7 @@ import * as repo from './fee-deletion.repository.js';
 import { findInvoiceForUpdate } from '../fee-entries/fee-entry.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { NotFoundError, ConflictError, RelationshipConflictError } from '../../utils/app-error.js';
+import { yearStructureWhere } from '../fees/fee-year.helper.js';
 
 const actorName = (actor) => actor?.email || actor?.name || 'Administrator';
 const actorRole = (actor) => actor?.systemRole || actor?.role || null;
@@ -42,8 +43,9 @@ export function formatFeeDeletion(d) {
   };
 }
 
-export async function listFeeDeletions(schoolId, query = {}) {
-  const { deletions, total } = await repo.findFeeDeletions(schoolId, query);
+export async function listFeeDeletions(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { deletions, total } = await repo.findFeeDeletions(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
@@ -64,8 +66,9 @@ export async function listFeeDeletions(schoolId, query = {}) {
  * All fees of one student for the Add form.
  * A paid fee shows paid = amount - concession and balance 0; a pending fee shows paid 0.
  */
-export async function getStudentFees(schoolId, studentId) {
-  const invoices = await repo.findInvoicesForStudent(schoolId, studentId);
+export async function getStudentFees(schoolId, studentId, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const invoices = await repo.findInvoicesForStudent(schoolId, studentId, undefined, yearWhere);
   return invoices.map((inv) => {
     const grossPaise = toPaise(inv.amount);
     const concessionPaise = inv.concessions.reduce((sum, c) => sum + toPaise(c.amount), 0);

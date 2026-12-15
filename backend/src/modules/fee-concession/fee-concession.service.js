@@ -2,6 +2,7 @@ import { prisma } from '../../database/prisma.client.js';
 import * as repo from './fee-concession.repository.js';
 import { findInvoiceForUpdate } from '../fee-entries/fee-entry.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
+import { yearStructureWhere } from '../fees/fee-year.helper.js';
 import {
   NotFoundError,
   ConflictError,
@@ -53,8 +54,9 @@ export function formatFeeConcession(c) {
   };
 }
 
-export async function listFeeConcessions(schoolId, query = {}) {
-  const { concessions, total } = await repo.findFeeConcessions(schoolId, query);
+export async function listFeeConcessions(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { concessions, total } = await repo.findFeeConcessions(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
@@ -72,8 +74,9 @@ export async function listFeeConcessions(schoolId, query = {}) {
 }
 
 /** Pending fees the Add Fee Concession table shows for one student. */
-export async function getStudentFees(schoolId, studentId) {
-  const invoices = await repo.findPendingInvoicesForStudent(schoolId, studentId);
+export async function getStudentFees(schoolId, studentId, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const invoices = await repo.findPendingInvoicesForStudent(schoolId, studentId, undefined, yearWhere);
   return invoices.map((inv) => {
     const grossPaise = toPaise(inv.amount);
     const givenPaise = inv.concessions.reduce((sum, c) => sum + toPaise(c.amount), 0);

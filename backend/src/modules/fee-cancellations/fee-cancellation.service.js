@@ -3,6 +3,7 @@ import * as repo from './fee-cancellation.repository.js';
 import { findInvoiceForUpdate } from '../fee-entries/fee-entry.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { NotFoundError, ConflictError } from '../../utils/app-error.js';
+import { yearStructureWhere } from '../fees/fee-year.helper.js';
 
 const actorName = (actor) => actor?.email || actor?.name || 'Administrator';
 const actorRole = (actor) => actor?.systemRole || actor?.role || null;
@@ -28,8 +29,9 @@ export function formatFeeCancellation(c) {
   };
 }
 
-export async function listFeeCancellations(schoolId, query = {}) {
-  const { cancellations, total } = await repo.findFeeCancellations(schoolId, query);
+export async function listFeeCancellations(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { cancellations, total } = await repo.findFeeCancellations(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
@@ -47,8 +49,9 @@ export async function listFeeCancellations(schoolId, query = {}) {
 }
 
 /** Paid fees the Add Fee Cancellation table shows for one student. */
-export async function getStudentPayments(schoolId, studentId) {
-  const invoices = await repo.findPaidInvoicesForStudent(schoolId, studentId);
+export async function getStudentPayments(schoolId, studentId, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const invoices = await repo.findPaidInvoicesForStudent(schoolId, studentId, undefined, yearWhere);
   return invoices.map((inv) => ({
     id: inv.id,
     feeCategory: inv.feeStructure?.feeCategory?.name ?? inv.feeName,
