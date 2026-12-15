@@ -196,6 +196,22 @@ export async function createStudentLeave(studentId, payload = {}) {
 }
 
 /**
+ * Edits a PENDING leave application for a specific student.
+ * Calls PATCH /api/v1/students/:studentId/leaves/:id.
+ *
+ * @param {string} studentId - PostgreSQL Student UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} payload - { leaveType, startDate, endDate, reason, supportingDoc? }
+ * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
+ */
+export async function updateStudentLeave(studentId, leaveId, payload = {}) {
+  return apiClient(`/api/v1/students/${encodeURIComponent(studentId)}/leaves/${encodeURIComponent(leaveId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+/**
  * Retrieves the count of pending leave applications for administrative backlog.
  * Calls GET /api/v1/leaves/pending-count.
  *
@@ -278,6 +294,7 @@ export const leavesApi = {
   updateClassStudentLeaveStatus,
   getStudentLeaves,
   createStudentLeave,
+  updateStudentLeave,
   getPendingLeavesCount,
   listLeaveApprovalRules,
   createLeaveApprovalRule,

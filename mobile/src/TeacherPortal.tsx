@@ -805,6 +805,7 @@ export default function TeacherPortal({
   const [ud, xd] = useState('');
   const [leaveClassInfo, setLeaveClassInfo] = useState<any[]>([]);
   const [leaveClassFilter, setLeaveClassFilter] = useState<string>('ALL');
+  const [leaveActiveTab, setLeaveActiveTab] = useState<'history' | 'student'>('history');
   const [editingLeave, setEditingLeave] = useState<any>(null);
   const [customLeaveType, setCustomLeaveType] = useState<string>('');
   const [deletingLeaveId, setDeletingLeaveId] = useState<string | null>(null);
@@ -5231,6 +5232,73 @@ export default function TeacherPortal({
     }
   }, [q, apiFetch, toArr]);
   const LEAVE_TYPES_LIST = ['Annual Leave', 'Sick Leave', 'Maternity Leave', 'Paternity Leave', 'Casual Leave', 'Others'];
+  const openLeaveSupportingDoc = async (doc: any) => {
+    try {
+      const rawUrl =
+        typeof doc === 'string'
+          ? doc
+          : String(doc?.url || doc?.fileUrl || doc?.uri || doc?.downloadUrl || doc?.path || '').trim();
+      const docName =
+        typeof doc === 'object' && doc ? String(doc?.name || doc?.fileName || 'Supporting_Document') : 'Supporting_Document';
+      if (!rawUrl || rawUrl === '#') {
+        showToast('Document URL is not available.');
+        return;
+      }
+      let target = rawUrl.trim();
+      if (!target.startsWith('data:')) {
+        const localMatch = target.match(/^https?:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.2)(?::\d+)?(\/.*)$/i);
+        if (localMatch) {
+          target = `${BASE_URL}${localMatch[1]}`;
+        } else if (/^\/?api\/v1\/uploads\//i.test(target)) {
+          target = `${BASE_URL}${target.replace(/^\/?api\/v1/i, '')}`;
+        } else if (target.startsWith('/')) {
+          target = `${BASE_URL}${target}`;
+        } else if (!/^https?:\/\//i.test(target)) {
+          target = target.startsWith('uploads/') ? `${BASE_URL}/${target}` : `${BASE_URL}/uploads/${target}`;
+        }
+        try {
+          target = encodeURI(decodeURI(target));
+        } catch {
+          target = target.replace(/ /g, '%20');
+        }
+      } else {
+        const commaIdx = target.indexOf(',');
+        const header = commaIdx > -1 ? target.slice(5, commaIdx) : '';
+        const mimeType = (header.split(';')[0] || 'application/octet-stream').trim();
+        const b64 = commaIdx > -1 ? target.slice(commaIdx + 1) : '';
+        const ext = mimeType.includes('pdf') ? 'pdf' : (mimeType.split('/')[1] || 'bin');
+        const safeBase = docName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const fname = safeBase.includes('.') ? safeBase : `${safeBase}.${ext}`;
+        const zfp = NativeModules.ZunaFilePicker;
+        if (Platform.OS === 'android' && zfp && typeof zfp.downloadFile === 'function' && b64) {
+          await zfp.downloadFile(fname, mimeType, b64);
+          showToast(`Saved to Downloads: ${fname}`);
+          return;
+        }
+      }
+      if (target.startsWith(`${BASE_URL}/`)) {
+        try {
+          const probe = await fetch(target, { method: 'HEAD' });
+          if (probe.status === 404) {
+            Alert.alert('Document Not Found', 'This attachment is no longer available on the server.');
+            return;
+          }
+        } catch {
+          // Proceed externally if HEAD check is blocked
+        }
+      }
+      const zfp = NativeModules.ZunaFilePicker;
+      if (zfp && typeof zfp.openUrl === 'function') {
+        await zfp.openUrl(target);
+      } else {
+        await Linking.openURL(target);
+      }
+    } catch {
+      Linking.openURL(String(doc?.url || doc || '')).catch(() => {
+        showToast('Could not open document.');
+      });
+    }
+  };
   const handleOpenEditLeave = (leave: any) => {
     setEditingLeave(leave);
     const rawType = leave.leaveType || 'Annual Leave';
@@ -12184,6 +12252,77 @@ export default function TeacherPortal({
                             <Text style={Tl.requestLeaveTopBtnText}>Request Leave</Text>
                           </TouchableOpacity>
                         </View>
+
+                        {/* Two Selectable Tabs: Leave History | My Class Student Leave Requests */}
+                        <View
+                          style={{
+                            borderRadius: 16,
+                            borderWidth: 1,
+                            borderColor: fl ? '#1E293B' : '#E2E8F0',
+                            backgroundColor: fl ? '#0F172A' : '#F8FAFC',
+                            overflow: 'hidden',
+                            marginBottom: 14,
+                          }}
+                        >
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                            <View style={{ flexDirection: 'row' }}>
+                              <TouchableOpacity
+                                style={[
+                                  Tl.ptmTabBtn,
+                                  leaveActiveTab === 'history' && [
+                                    Tl.ptmTabBtnActive,
+                                    fl && { backgroundColor: '#1E293B', borderBottomColor: '#C084B8' },
+                                  ],
+                                ]}
+                                activeOpacity={0.8}
+                                onPress={() => setLeaveActiveTab('history')}
+                              >
+                                <O
+                                  name="person-outline"
+                                  size={16}
+                                  color={leaveActiveTab === 'history' ? '#8C5E85' : '#64748B'}
+                                />
+                                <Text
+                                  style={[
+                                    Tl.ptmTabBtnText,
+                                    leaveActiveTab === 'history' && Tl.ptmTabBtnTextActive,
+                                    fl && leaveActiveTab !== 'history' && { color: '#94A3B8' },
+                                  ]}
+                                >
+                                  {`Leave History (${ad.length})`}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  Tl.ptmTabBtn,
+                                  leaveActiveTab === 'student' && [
+                                    Tl.ptmTabBtnActive,
+                                    fl && { backgroundColor: '#1E293B', borderBottomColor: '#C084B8' },
+                                  ],
+                                ]}
+                                activeOpacity={0.8}
+                                onPress={() => setLeaveActiveTab('student')}
+                              >
+                                <O
+                                  name="people-outline"
+                                  size={16}
+                                  color={leaveActiveTab === 'student' ? '#8C5E85' : '#64748B'}
+                                />
+                                <Text
+                                  style={[
+                                    Tl.ptmTabBtnText,
+                                    leaveActiveTab === 'student' && Tl.ptmTabBtnTextActive,
+                                    fl && leaveActiveTab !== 'student' && { color: '#94A3B8' },
+                                  ]}
+                                >
+                                  {`My Class Student Leave Requests (${sd.length})`}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          </ScrollView>
+                        </View>
+
+                        {leaveActiveTab === 'history' && (
                         <View style={Tl.leaveHistoryCardContainer}>
                           <View style={Tl.leaveHistoryCardHeader}>
                             <Text style={Tl.leaveHistoryCardTitle}>Leave History</Text>
@@ -12274,12 +12413,19 @@ export default function TeacherPortal({
                                       "{e.reason}"
                                     </Text>
                                     {e.supportingDoc && (
-                                      <View style={Tl.leaveItemDocRow}>
+                                      <TouchableOpacity
+                                        style={Tl.leaveItemDocRow}
+                                        activeOpacity={0.75}
+                                        onPress={() => openLeaveSupportingDoc(e.supportingDoc)}
+                                      >
                                         <O name="attach-outline" size={14} color="#B07FA8" />
-                                        <Text style={Tl.leaveItemDocText} numberOfLines={1}>
-                                          {e.supportingDoc.name || 'Supporting Document'}
+                                        <Text style={[Tl.leaveItemDocText, { flex: 1 }]} numberOfLines={1}>
+                                          {typeof e.supportingDoc === 'string'
+                                            ? 'Supporting Document'
+                                            : e.supportingDoc.name || e.supportingDoc.fileName || 'Supporting Document'}
                                         </Text>
-                                      </View>
+                                        <O name="open-outline" size={14} color="#B07FA8" />
+                                      </TouchableOpacity>
                                     )}
                                     {'Pending' === r && (
                                       <View
@@ -12348,7 +12494,8 @@ export default function TeacherPortal({
                             </View>
                           )}
                         </View>
-                        {(() => {
+                        )}
+                        {leaveActiveTab === 'student' && (() => {
                           const leaveClassKeyOf = (c: any) => `${c?.id || c?.classId || ''}:${c?.sectionId || ''}`;
                           const matchesLeaveClass = (lv: any, key: string) => {
                             if ('ALL' === key) return true;
@@ -12370,9 +12517,6 @@ export default function TeacherPortal({
                                 fl && {
                                   backgroundColor: '#0F172A',
                                   borderColor: '#1E293B',
-                                },
-                                {
-                                  marginTop: 20,
                                 },
                               ]}
                             >
@@ -12712,19 +12856,24 @@ export default function TeacherPortal({
                                           </View>
                                         )}
                                         {e.supportingDoc && (
-                                          <View
+                                          <TouchableOpacity
                                             style={[
                                               Tl.leaveItemDocRow,
                                               fl && {
                                                 borderTopColor: '#334155',
                                               },
                                             ]}
+                                            activeOpacity={0.75}
+                                            onPress={() => openLeaveSupportingDoc(e.supportingDoc)}
                                           >
                                             <O name="attach-outline" size={14} color="#B07FA8" />
-                                            <Text style={Tl.leaveItemDocText} numberOfLines={1}>
-                                              {e.supportingDoc.name || 'Supporting Document'}
+                                            <Text style={[Tl.leaveItemDocText, { flex: 1 }]} numberOfLines={1}>
+                                              {typeof e.supportingDoc === 'string'
+                                                ? 'Supporting Document'
+                                                : e.supportingDoc.name || e.supportingDoc.fileName || 'Supporting Document'}
                                             </Text>
-                                          </View>
+                                            <O name="open-outline" size={14} color="#B07FA8" />
+                                          </TouchableOpacity>
                                         )}
                                       </View>
                                     );

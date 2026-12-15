@@ -33,6 +33,19 @@ export const requireLeavesCreateOrParent = (req, res, next) => {
   return requirePermission('leaves', 'create')(req, res, next);
 };
 
+/**
+ * Custom Authorization Gate for Editing Student Leaves:
+ * Allows institutional staff with 'leaves.edit' OR authenticated parents (child-scoped in service).
+ */
+export const requireLeavesEditOrParent = (req, res, next) => {
+  const user = req.auth || req.user;
+  const role = user?.systemRole || user?.role;
+  if (role === SYSTEM_ROLES.PARENT) {
+    return next();
+  }
+  return requirePermission('leaves', 'edit')(req, res, next);
+};
+
 // ============================================================
 // STUDENT LEAVE ROUTES (Mounted under /api/v1/students)
 // ============================================================
@@ -62,6 +75,19 @@ studentLeaveRouter.post(
   requireLeavesCreateOrParent,
   validate(leaveSchemas.createStudentLeaveSchema),
   leaveController.createStudentLeave
+);
+
+/**
+ * Edit Pending Student Leave Application
+ * PATCH /api/v1/students/:studentId/leaves/:id
+ */
+studentLeaveRouter.patch(
+  '/:studentId/leaves/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireLeavesEditOrParent,
+  validate(leaveSchemas.updateStudentLeaveSchema),
+  leaveController.updateStudentLeave
 );
 
 // ============================================================

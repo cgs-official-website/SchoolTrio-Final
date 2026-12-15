@@ -110,4 +110,62 @@ describe('Leave Status Decision Notifications', () => {
       ]
     });
   });
+
+  it('allows an authorized parent to edit a Pending student leave and blocks non-Pending edits', async () => {
+    const studentId = '55555555-5555-5555-5555-555555555555';
+    const parentActor = { id: 'parent-user-1', userId: 'parent-user-1', systemRole: 'PARENT', role: 'PARENT', email: 'parent@school.org' };
+
+    leaveRepository.findStudentInTenant.mockResolvedValue({ id: studentId, schoolId, firstName: 'Aarav', lastName: 'K' });
+    leaveRepository.findAuthorizedStudentIdsForParent.mockResolvedValue([studentId]);
+    leaveRepository.findLeaveById.mockResolvedValue({
+      id: leaveId,
+      schoolId,
+      applicantId: studentId,
+      leaveType: 'Sick Leave',
+      startDate: '2026-12-15',
+      endDate: '2026-12-15',
+      reason: 'Fever',
+      status: 'Pending',
+      customData: { applicantRole: 'student' }
+    });
+    leaveRepository.updateStudentLeave.mockResolvedValue({
+      id: leaveId,
+      schoolId,
+      applicantId: studentId,
+      leaveType: 'Casual Leave',
+      startDate: '2026-12-15',
+      endDate: '2026-12-16',
+      reason: 'Family trip',
+      status: 'Pending',
+      customData: { applicantRole: 'student' },
+      createdAt: new Date(),
+      updatedAt: new Date()
+    });
+
+    const updated = await leaveService.updateStudentLeave(
+      schoolId,
+      studentId,
+      leaveId,
+      { leaveType: 'Casual Leave', startDate: '2026-12-15', endDate: '2026-12-16', reason: 'Family trip' },
+      parentActor
+    );
+    expect(updated.leaveType).toBe('Casual Leave');
+    expect(updated.reason).toBe('Family trip');
+
+    leaveRepository.findLeaveById.mockResolvedValue({
+      id: leaveId,
+      schoolId,
+      applicantId: studentId,
+      status: 'Approved'
+    });
+    await expect(
+      leaveService.updateStudentLeave(
+        schoolId,
+        studentId,
+        leaveId,
+        { leaveType: 'Casual Leave', startDate: '2026-12-15', endDate: '2026-12-16', reason: 'Family trip' },
+        parentActor
+      )
+    ).rejects.toThrow(/Only pending leave requests can be edited/);
+  });
 });

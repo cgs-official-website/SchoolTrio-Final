@@ -464,6 +464,38 @@ export async function findStaffLeaveById(schoolId, staffProfileId, leaveId, tx =
   });
 }
 
+async function updatePendingLeaveRecord(schoolId, applicantId, leaveId, data, existing, defaultRole = null, tx = prisma) {
+  const prevCustom = existing?.customData && typeof existing.customData === 'object' ? { ...existing.customData } : {};
+  if (defaultRole && !prevCustom.applicantRole) {
+    prevCustom.applicantRole = defaultRole;
+  }
+  if (data.supportingDoc === null) {
+    delete prevCustom.supportingDoc;
+  } else if (data.supportingDoc) {
+    prevCustom.supportingDoc = data.supportingDoc;
+  }
+
+  const result = await tx.leaveApplication.updateMany({
+    where: { id: leaveId, schoolId, applicantId, status: 'Pending' },
+    data: {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      customData: prevCustom
+    }
+  });
+  if (result.count === 0) return null;
+  return tx.leaveApplication.findFirst({ where: { id: leaveId, schoolId } });
+}
+
+/**
+ * Updates a PENDING student leave application owned by the student.
+ */
+export async function updateStudentLeave(schoolId, studentId, leaveId, data, existing, tx = prisma) {
+  return updatePendingLeaveRecord(schoolId, studentId, leaveId, data, existing, 'student', tx);
+}
+
 /**
  * Updates a PENDING staff leave application owned by the staff profile.
  * Returns the updated record, or null when it is no longer pending / not owned.
@@ -477,25 +509,7 @@ export async function findStaffLeaveById(schoolId, staffProfileId, leaveId, tx =
  * @returns {Promise<Object|null>}
  */
 export async function updateStaffLeave(schoolId, staffProfileId, leaveId, data, existing, tx = prisma) {
-  const prevCustom = existing?.customData && typeof existing.customData === 'object' ? { ...existing.customData } : {};
-  if (data.supportingDoc === null) {
-    delete prevCustom.supportingDoc;
-  } else if (data.supportingDoc) {
-    prevCustom.supportingDoc = data.supportingDoc;
-  }
-
-  const result = await tx.leaveApplication.updateMany({
-    where: { id: leaveId, schoolId, applicantId: staffProfileId, status: 'Pending' },
-    data: {
-      leaveType: data.leaveType,
-      startDate: data.startDate,
-      endDate: data.endDate,
-      reason: data.reason,
-      customData: prevCustom
-    }
-  });
-  if (result.count === 0) return null;
-  return tx.leaveApplication.findFirst({ where: { id: leaveId, schoolId } });
+  return updatePendingLeaveRecord(schoolId, staffProfileId, leaveId, data, existing, null, tx);
 }
 
 /**

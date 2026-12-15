@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { LuPlus, LuCalendar, LuClock, LuCircleCheck, LuCircleX, LuFolderDown, LuX, LuDownload } from 'react-icons/lu';
+import { LuPlus, LuCalendar, LuClock, LuCircleCheck, LuCircleX, LuFolderDown, LuX, LuDownload, LuPencil } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
-import { getStudentLeaves, createStudentLeave } from '../../api/leaves';
+import { getStudentLeaves, createStudentLeave, updateStudentLeave } from '../../api/leaves';
 import { uploadFileToCloudinaryOrFirebase } from '../../utils/cloudinary';
 import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
@@ -25,6 +25,7 @@ export default function LeaveRequests() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [editingLeave, setEditingLeave] = useState(null);
 
   // Form Fields
   const [selectedFile, setSelectedFile] = useState(null);
@@ -82,12 +83,29 @@ export default function LeaveRequests() {
   useLiveDataRefresh(() => fetchLeaves(studentId), [studentId], ['leaves', 'leave']);
 
   const handleOpenModal = () => {
+    setEditingLeave(null);
     setFormData({
       leaveType: 'sick',
       customType: '',
       startDate: '',
       endDate: '',
       reason: ''
+    });
+    setSelectedFile(null);
+    setShowModal(true);
+  };
+
+  const handleOpenEdit = (leave) => {
+    if (!leave || String(leave.status || 'Pending').toLowerCase() !== 'pending') return;
+    const rawType = String(leave.leaveType || '').trim();
+    const isSick = rawType.toLowerCase() === 'sick leave' || rawType.toLowerCase() === 'sick';
+    setEditingLeave(leave);
+    setFormData({
+      leaveType: isSick ? 'sick' : 'others',
+      customType: isSick ? '' : rawType,
+      startDate: String(leave.startDate || '').slice(0, 10),
+      endDate: String(leave.endDate || '').slice(0, 10),
+      reason: leave.reason || ''
     });
     setSelectedFile(null);
     setShowModal(true);
@@ -143,10 +161,16 @@ export default function LeaveRequests() {
         supportingDoc: docInfo
       };
 
-      await createStudentLeave(studentId, payload);
+      if (editingLeave?.id) {
+        if (!docInfo) delete payload.supportingDoc;
+        await updateStudentLeave(studentId, editingLeave.id, payload);
+      } else {
+        await createStudentLeave(studentId, payload);
+      }
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
-      toast.success('Leave request submitted successfully!');
+      toast.success(editingLeave ? 'Leave request updated successfully!' : 'Leave request submitted successfully!');
+      setEditingLeave(null);
       setShowModal(false);
       await fetchLeaves(studentId);
     } catch (error) {
@@ -241,6 +265,18 @@ export default function LeaveRequests() {
                       </a>
                     </div>
                   )}
+
+                  {String(leave.status || 'Pending').toLowerCase() === 'pending' && (
+                    <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(leave)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-primary-700 bg-primary-50 hover:bg-primary-100 transition-colors"
+                      >
+                        <LuPencil size={13} /> Edit
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -263,10 +299,15 @@ export default function LeaveRequests() {
             className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden transform transition-all flex flex-col max-h-[90vh]"
           >
             <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-xl font-bold text-slate-900 dark:text-white">Request Leave on Behalf of Student</h3>
+              <h3 className="text-xl font-bold text-slate-900 dark:text-white">
+                {editingLeave ? 'Edit Student Leave Request' : 'Request Leave on Behalf of Student'}
+              </h3>
               <button 
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setEditingLeave(null);
+                }}
                 className="p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl transition-colors"
               >
                 <LuX size={20} />
@@ -337,6 +378,11 @@ export default function LeaveRequests() {
 
               <div>
                 <label className="block text-sm font-bold text-slate-700 dark:text-slate-200 mb-2">Supporting Document (Optional)</label>
+                {editingLeave?.supportingDoc && !selectedFile && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                    Current attachment: {editingLeave.supportingDoc.name || 'Uploaded document'} (upload a new file to replace)
+                  </p>
+                )}
                 <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-slate-200 dark:border-slate-700 border-dashed rounded-2xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer relative group">
                   <div className="space-y-1 text-center">
                     <LuFolderDown className="mx-auto h-12 w-12 text-slate-400 dark:text-slate-300 group-hover:text-primary-500 transition-colors" />
@@ -375,7 +421,10 @@ export default function LeaveRequests() {
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex items-center justify-end gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setEditingLeave(null);
+                }}
                 className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 transition-colors"
               >
                 Cancel
@@ -385,7 +434,7 @@ export default function LeaveRequests() {
                 disabled={submitting}
                 className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
               >
-                {submitting ? 'Submitting...' : 'Submit Request'}
+                {submitting ? (editingLeave ? 'Saving...' : 'Submitting...') : (editingLeave ? 'Save Changes' : 'Submit Request')}
               </button>
             </div>
           </form>
