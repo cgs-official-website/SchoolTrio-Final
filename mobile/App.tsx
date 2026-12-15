@@ -6309,6 +6309,17 @@ function App() {
                 setSchoolDisplayName(sessionData.schoolName);
                 setSetupSchoolName(sessionData.schoolName);
               }
+              if (sessionData.user && typeof sessionData.user === 'object') {
+                setCurrentUser(sessionData.user);
+              } else if (sessionData.uid || sessionData.email) {
+                setCurrentUser({
+                  id: sessionData.uid || '',
+                  email: sessionData.email || '',
+                  role: restoredRole,
+                  schoolId: sessionData.schoolId || '',
+                  schoolName: sessionData.schoolName || '',
+                } as any);
+              }
               setIsLoggedIn(true);
               if (restoredRole === 'Teacher') {
                 setActiveStaffTab('Dashboard');
@@ -11382,7 +11393,7 @@ function App() {
           <TeacherPortal
             currentUser={currentUser}
             userEmail={loginEmail}
-            userId={(currentUser as any)?.id || auth?.currentUser?.uid || ''}
+            userId={(currentUser as any)?.id || (currentUser as any)?.userId || auth?.currentUser?.uid || ''}
             onLogout={handleLogout}
             schoolId={adminSchoolId || 'school1'}
             schoolName={schoolDisplayName || 'School Portal'}

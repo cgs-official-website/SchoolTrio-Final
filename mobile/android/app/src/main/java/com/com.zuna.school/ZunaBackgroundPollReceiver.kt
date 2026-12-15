@@ -107,11 +107,22 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
                         val id = n.optStr("id")
                         if (id.isBlank()) continue
                         val type = n.optStr("type").ifBlank { "announcement" }
+                        val lowerType = type.lowercase(Locale.US)
+                        val msg = n.optStr("message")
                         // Academic resource alerts have a dedicated direct poller with Resources route
-                        if (role == "Student" && studentId.isNotBlank() && type.lowercase(Locale.US).contains("resource")) {
+                        if (role == "Student" && studentId.isNotBlank() && lowerType.contains("resource")) {
                             continue
                         }
-                        val msg = n.optStr("message")
+                        if (lowerType.contains("leave") && !leavesEnabled) {
+                            continue
+                        }
+                        if (role == "Teacher" && leavesEnabled && lowerType == "leave" &&
+                            (msg.contains("leave approved", ignoreCase = true) || msg.contains("leave rejected", ignoreCase = true) || msg.contains("was approved", ignoreCase = true) || msg.contains("was rejected", ignoreCase = true))) {
+                            continue
+                        }
+                        if (role == "Teacher" && payrollEnabled && (lowerType == "payslip_released" || lowerType.contains("payslip"))) {
+                            continue
+                        }
                         val className = n.optStr("className")
                         val key = "notif_$id"
 
@@ -345,7 +356,7 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
                             }
                         }
 
-                        val myLvRes = authorizedGet("/api/v1/leaves/my-leaves")
+                        val myLvRes = authorizedGet("/api/v1/staff/me/leaves?limit=30")
                         if (myLvRes.json != null) {
                             val myLeaves = extractArray(myLvRes.json)
                             for (i in 0 until myLeaves.length()) {
@@ -581,6 +592,8 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
                             val ptm = ptms.optJSONObject(i) ?: continue
                             val id = ptm.optStr("id")
                             if (id.isBlank()) continue
+                            val ptmStatus = ptm.optStr("status").lowercase(Locale.US)
+                            if (ptmStatus.contains("reschedule")) continue
                             val key = "st_ptm_$id"
                             if (!seeded && !isRecentIso(ptm.optStr("createdAt"), nowMs, RECENT_WINDOW_MS)) {
                                 keysToSeed.add(key)
@@ -905,11 +918,22 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
             lowerType.contains("homework") -> "From Teacher • Homework" to "Homework"
             lowerType.contains("resource") -> "From Teacher • Study Resource" to "Resources"
             lowerType.contains("report") -> "From Admin • Report Card Published" to "Report Card"
+            lowerType.contains("exam") -> "From Admin • Exam Published" to "Grades & Exams"
             lowerType.contains("grade") || lowerType.contains("assess") || lowerType.contains("performance") -> "From Teacher • Exam & Performance" to "Performance"
             lowerType.contains("attendance") -> "From Teacher • Attendance" to "Attendance"
             lowerType.contains("absentee") -> "From School • Attendance Alert" to "Attendance"
             lowerType.contains("fee") -> "From Admin • Fee Reminder" to "Fees & Payments"
-            lowerType.contains("ptm") -> "From Teacher • PTM Meeting" to "PTM Meetings"
+            lowerType.contains("ptm") || lowerMsg.contains("ptm") -> {
+                when {
+                    recipientRole == "Teacher" || lowerMsg.contains("parent requested") || lowerMsg.contains("reschedule request") ->
+                        "From Parent • PTM Reschedule Request" to "PTM Scheduler"
+                    lowerMsg.contains("cancelled") ->
+                        "From Teacher • PTM Cancelled" to "PTM Meetings"
+                    lowerMsg.contains("confirmed") || lowerMsg.contains("rescheduled") ->
+                        "From Teacher • PTM Update" to "PTM Meetings"
+                    else -> "From Teacher • PTM Meeting" to "PTM Meetings"
+                }
+            }
             lowerType.contains("payroll") || lowerType.contains("salary") || lowerType.contains("payslip") -> "From Admin • Payslip Released" to "My Salary"
             lowerType.contains("leave") -> {
                 if (lowerType.contains("approved") || lowerType.contains("rejected") || lowerMsg.contains("approved") || lowerMsg.contains("rejected")) {

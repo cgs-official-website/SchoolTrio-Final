@@ -1559,6 +1559,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [settingsActiveTab, setSettingsActiveTab] = useState<'Appearance' | 'Notifications'>('Appearance');
   const [showNotificationCenterModal, setShowNotificationCenterModal] = useState<boolean>(false);
   const [readNoticeIds, setReadNoticeIds] = useState<string[]>([]);
+  const [notifReadAllAt, setNotifReadAllAt] = useState<number>(0);
+  const [backendNotifs, setBackendNotifs] = useState<any[]>([]);
+  const [moduleSeenAt, setModuleSeenAt] = useState<Record<string, number>>({});
   const [notifPreferences, setNotifPreferences] = useState({
     push: true,
     email: true,
@@ -1611,36 +1614,60 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   const toggleThemeMode = () => toggleDarkMode();
 
+  const notifUserKey = String(currentUserId || currentUser?.email || userEmail || 'default').trim();
+  const readStorageKey = `@zuna_student_read_notices_${notifUserKey}`;
+  const readAtStorageKey = `@zuna_student_notif_read_at_${notifUserKey}`;
+
   useEffect(() => {
-    if (!currentUserId) return;
-    AsyncStorage.getItem(`@zuna_student_read_notices_${currentUserId}`)
-      .then(val => {
-        if (val) {
+    let alive = true;
+    Promise.all([
+      AsyncStorage.getItem(readStorageKey),
+      AsyncStorage.getItem(readAtStorageKey),
+    ])
+      .then(([idsVal, atVal]) => {
+        if (!alive) return;
+        if (idsVal) {
           try {
-            setReadNoticeIds(JSON.parse(val));
-          } catch (e) { }
+            const parsed = JSON.parse(idsVal);
+            if (Array.isArray(parsed)) {
+              setReadNoticeIds(prev => Array.from(new Set([...prev, ...parsed])));
+            }
+          } catch { }
+        }
+        if (atVal) {
+          const parsedAt = Number(atVal);
+          if (Number.isFinite(parsedAt) && parsedAt > 0) {
+            setNotifReadAllAt(prev => Math.max(prev, parsedAt));
+          }
         }
       })
       .catch(() => { });
-  }, [currentUserId]);
+    return () => { alive = false; };
+  }, [readStorageKey, readAtStorageKey]);
 
-  const markNoticeAsRead = (id: string) => {
-    if (!id || readNoticeIds.includes(id)) return;
-    const next = [...readNoticeIds, id];
-    setReadNoticeIds(next);
-    if (currentUserId) {
-      AsyncStorage.setItem(`@zuna_student_read_notices_${currentUserId}`, JSON.stringify(next)).catch(() => { });
-    }
-  };
+  const fetchBackendNotifications = useCallback(async () => {
+    try {
+      const res: any = await apiFetch('/api/v1/notifications?unread=true&limit=40');
+      const rows = toArr(res);
+      setBackendNotifs(rows);
+    } catch { }
+  }, []);
 
-  const markAllNoticesAsRead = () => {
-    const allIds = noticesList.map((n: any) => n.id || n._id).filter(Boolean);
-    const merged = Array.from(new Set([...readNoticeIds, ...allIds]));
-    setReadNoticeIds(merged);
-    if (currentUserId) {
-      AsyncStorage.setItem(`@zuna_student_read_notices_${currentUserId}`, JSON.stringify(merged)).catch(() => { });
+  const markNoticeAsRead = (id: string, isDbNotif = false) => {
+    if (id) {
+      setReadNoticeIds(prev => {
+        if (prev.includes(id)) return prev;
+        const next = [...prev, id];
+        AsyncStorage.setItem(readStorageKey, JSON.stringify(next)).catch(() => { });
+        return next;
+      });
     }
-    showToast('All notifications marked as read');
+    if (isDbNotif && id) {
+      setBackendNotifs(prev => prev.filter((n: any) => String(n.id) !== String(id)));
+      apiFetch(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }).catch(() => { });
+    } else if (id) {
+      apiFetch(`/api/v1/notices/${encodeURIComponent(id)}/view`, { method: 'POST' }).catch(() => { });
+    }
   };
 
   // Two-Step Authentication & Verification State
@@ -1861,6 +1888,12 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     notes: '',
   });
   const [isSubmittingPtm, setIsSubmittingPtm] = useState<boolean>(false);
+  const [rescheduleModal, setRescheduleModal] = useState<{ isOpen: boolean; meetingId: string | null }>({
+    isOpen: false,
+    meetingId: null,
+  });
+  const [rescheduleReason, setRescheduleReason] = useState<string>('');
+  const [isSubmittingReschedule, setIsSubmittingReschedule] = useState<boolean>(false);
 
   // Library State (Web Source of Truth: src/pages/Parent/ParentLibrary.jsx)
   const [libraryIssues, setLibraryIssues] = useState<any[]>([]);
@@ -1881,12 +1914,46 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [noticeTab, setNoticeTab] = useState<'global' | 'class'>('global');
   const [studentNoticeImageErrors, setStudentNoticeImageErrors] = useState<Record<string, boolean>>({});
 
-  const unreadNoticesCount = useMemo(() => {
-    return noticesList.filter((n: any) => {
-      const id = n.id || n._id;
-      return id && !readNoticeIds.includes(id);
-    }).length;
-  }, [noticesList, readNoticeIds]);
+  const myViewerIds = useMemo(
+    () =>
+      [currentUserId, (currentUser as any)?.id, (currentUser as any)?.userId, (currentUser as any)?.uid, userProfile?.id, userProfile?.userId]
+        .filter(Boolean)
+        .map(v => String(v)),
+    [currentUserId, currentUser, userProfile]
+  );
+
+  const isAlertAlreadyRead = useCallback(
+    (item: any) => {
+      const id = String(item?.id || item?._id || '');
+      if (!id) return true;
+      if (readNoticeIds.includes(id)) return true;
+      if (item?._source !== 'notification' && Array.isArray(item?.viewedBy)) {
+        const viewed = item.viewedBy.some((v: any) => {
+          const vid = String(v?.uid || v?.userId || v?.id || v || '');
+          return vid && myViewerIds.includes(vid);
+        });
+        if (viewed) return true;
+      }
+      const rawTs = item?.updatedAt || item?.createdAt || item?.timestamp || item?.date;
+      const ts = rawTs ? new Date(rawTs).getTime() : 0;
+      if (notifReadAllAt > 0 && (!ts || ts <= notifReadAllAt)) {
+        return true;
+      }
+      return false;
+    },
+    [readNoticeIds, myViewerIds, notifReadAllAt]
+  );
+
+  const unreadNoticesOnlyCount = useMemo(
+    () =>
+      noticesList.filter((n: any) => {
+        if (!n?.id && !n?._id) return false;
+        const aud = String(n.audience || 'all').toLowerCase();
+        if (aud === 'teachers') return false;
+        return !isAlertAlreadyRead(n);
+      }).length,
+    [noticesList, isAlertAlreadyRead]
+  );
 
   // Invoices & Fees State
   const [invoicesList, setInvoicesList] = useState<any[]>([]);
@@ -2173,6 +2240,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     showNotificationCenterModal: false,
     showApplyLeaveModal: false,
     showBookPtmModal: false,
+    hasRescheduleModal: false,
     isLinkAnotherModalOpen: false,
     isAddOrLinkModalOpen: false,
     hasDatePickerTarget: false,
@@ -2199,6 +2267,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     showNotificationCenterModal,
     showApplyLeaveModal,
     showBookPtmModal,
+    hasRescheduleModal: rescheduleModal.isOpen,
     isLinkAnotherModalOpen,
     isAddOrLinkModalOpen,
     hasDatePickerTarget: !!datePickerTarget,
@@ -2232,6 +2301,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       if (s.showNotificationCenterModal) { setShowNotificationCenterModal(false); return true; }
       if (s.showApplyLeaveModal) { setShowApplyLeaveModal(false); return true; }
       if (s.showBookPtmModal) { setShowBookPtmModal(false); return true; }
+      if (s.hasRescheduleModal) { setRescheduleModal({ isOpen: false, meetingId: null }); setRescheduleReason(''); return true; }
       if (s.hasSelectedInvoiceToPay) { setSelectedInvoiceToPay(null); return true; }
       if (s.isLinkAnotherModalOpen) { setIsLinkAnotherModalOpen(false); setLinkChildError(''); return true; }
       if (s.isAddOrLinkModalOpen) { setIsAddOrLinkModalOpen(false); setLinkChildError(''); setEditingSiblingId(null); return true; }
@@ -3140,14 +3210,26 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             `/api/v1/canteen/requests?limit=100&studentId=${encodeURIComponent(validUuidTarget)}${bustQ}`
           );
         } catch (scopedErr: any) {
-          if (scopedErr?.status === 400 || scopedErr?.status === 403 || scopedErr?.status === 404) {
-            res = await fetchWithTimeout(`/api/v1/canteen/requests?limit=100${bustQ}`);
+          if (scopedErr?.status >= 500) {
+            res = await fetchWithTimeout(
+              `/api/v1/canteen/requests?studentId=${encodeURIComponent(validUuidTarget)}${bustQ}`
+            );
+          } else if (scopedErr?.status === 400 || scopedErr?.status === 403 || scopedErr?.status === 404) {
+            res = await fetchWithTimeout(`/api/v1/canteen/requests${isManualRefresh ? `?_t=${Date.now()}` : ''}`);
           } else {
             throw scopedErr;
           }
         }
       } else {
-        res = await fetchWithTimeout(`/api/v1/canteen/requests?limit=100${bustQ}`);
+        try {
+          res = await fetchWithTimeout(`/api/v1/canteen/requests?limit=100${bustQ}`);
+        } catch (listErr: any) {
+          if (listErr?.status >= 500) {
+            res = await fetchWithTimeout(`/api/v1/canteen/requests${isManualRefresh ? `?_t=${Date.now()}` : ''}`);
+          } else {
+            throw listErr;
+          }
+        }
       }
 
       if (reqSeq !== canteenReqSeqRef.current) return;
@@ -4330,17 +4412,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Action: Request Canteen Meal (Web Source: src/pages/Parent/Canteen.jsx)
   const handleRequestMealSubmit = async (mealType: 'Breakfast' | 'Lunch' | 'Snacks') => {
-    if (!activeStudent?.id) {
+    const canteenStudentId =
+      [activeStudent?.id, activeStudent?.studentId]
+        .filter(Boolean)
+        .map(v => String(v).trim())
+        .find(id => isUuidSP(id)) || activeStudent?.id;
+    if (!canteenStudentId) {
       Alert.alert('No Student Linked', 'Please link a student to your account first.');
       return;
     }
     if (isRequestingMeal) return;
     const todayStr = localDateStr();
     const alreadyRequested = canteenRequests.some(
-      r =>
-        ymd(r.date || r.requestDate) === todayStr &&
-        String(r.mealType || '').toLowerCase() === mealType.toLowerCase() &&
-        String(r.status || '').toLowerCase() !== 'cancelled',
+      r => {
+        const st = String(r.status || '').trim().toLowerCase();
+        return (
+          ymd(r.date || r.requestDate) === todayStr &&
+          String(r.mealType || '').toLowerCase() === mealType.toLowerCase() &&
+          st !== 'cancelled' &&
+          st !== 'rejected'
+        );
+      },
     );
     if (alreadyRequested) {
       showToast(`${mealType} is already requested for today`);
@@ -4352,7 +4444,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       const res: any = await apiFetch('/api/v1/canteen/requests', {
         method: 'POST',
         body: JSON.stringify({
-          studentId: activeStudent.id,
+          studentId: canteenStudentId,
           mealType,
           date: todayStr,
         }),
@@ -4917,17 +5009,70 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     }
   };
 
-  const handleOpenDocument = async (url: string, _fileName?: string) => {
+  const resolveDocumentTargetUrl = (rawUrl: string): string => {
+    let target = String(rawUrl || '').trim();
+    if (!target) return '';
+    if (target.startsWith('data:')) return target;
+    // Rewrite local/emulator dev origins containing /uploads/ to the active API BASE_URL
+    const localUploadMatch = target.match(/^https?:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.2)(?::\d+)?(\/.*)$/i);
+    if (localUploadMatch) {
+      target = `${BASE_URL}${localUploadMatch[1]}`;
+    } else if (/^\/?api\/v1\/uploads\//i.test(target)) {
+      const stripped = target.replace(/^\/?api\/v1/i, '');
+      target = `${BASE_URL}${stripped}`;
+    } else if (target.startsWith(`${BASE_URL}/api/v1/uploads/`)) {
+      target = target.replace(`${BASE_URL}/api/v1/uploads/`, `${BASE_URL}/uploads/`);
+    } else if (target.startsWith('/')) {
+      target = `${BASE_URL}${target}`;
+    } else if (!/^https?:\/\//i.test(target)) {
+      target = target.startsWith('uploads/') ? `${BASE_URL}/${target}` : `${BASE_URL}/uploads/${target}`;
+    }
     try {
-      let target = String(url || '').trim();
+      target = encodeURI(decodeURI(target));
+    } catch {
+      target = target.replace(/ /g, '%20');
+    }
+    return target;
+  };
+
+  const handleOpenDocument = async (url: string, fileName?: string) => {
+    try {
+      const target = resolveDocumentTargetUrl(url);
       if (!target) return;
-      if (target.startsWith('/')) target = `${BASE_URL}${target}`;
+      if (target.startsWith('data:')) {
+        const commaIdx = target.indexOf(',');
+        const header = commaIdx > -1 ? target.slice(5, commaIdx) : '';
+        const mimeType = (header.split(';')[0] || 'application/octet-stream').trim();
+        const b64 = commaIdx > -1 ? target.slice(commaIdx + 1) : '';
+        const ext = mimeType.includes('pdf') ? 'pdf' : (mimeType.split('/')[1] || 'bin');
+        const safeBase = String(fileName || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const fname = safeBase.includes('.') ? safeBase : `${safeBase}.${ext}`;
+        if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.downloadFile === 'function' && b64) {
+          await ZunaFilePicker.downloadFile(fname, mimeType, b64);
+          showToast(`Saved to Downloads: ${fname}`);
+          return;
+        }
+      }
+      if (target.startsWith(`${BASE_URL}/`)) {
+        try {
+          const probe = await fetch(target, { method: 'HEAD' });
+          if (probe.status === 404) {
+            Alert.alert(
+              'Document Not Found',
+              'This attachment is no longer available on the server. Please ask the teacher to re-upload the document.'
+            );
+            return;
+          }
+        } catch {
+          // Proceed to open externally if HEAD is blocked or times out
+        }
+      }
       if (ZunaFilePicker && typeof ZunaFilePicker.openUrl === 'function') {
         await ZunaFilePicker.openUrl(target);
       } else if (Linking && typeof Linking.openURL === 'function') {
         await Linking.openURL(target);
       }
-    } catch (err: any) {
+    } catch {
       showToast('Could not open document.');
     }
   };
@@ -5057,6 +5202,257 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       }, 100);
     }
   };
+
+  useEffect(() => {
+    fetchBackendNotifications();
+    const timer = setInterval(fetchBackendNotifications, 20000);
+    return () => clearInterval(timer);
+  }, [fetchBackendNotifications, refreshTick]);
+
+  const modSeenStorageKey = `@zuna_student_mod_seen_${notifUserKey}_${String(activeStudent?.id || activeStudent?.studentId || 'all')}`;
+
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(modSeenStorageKey)
+      .then(val => {
+        if (!alive) return;
+        if (val) {
+          try {
+            const parsed = JSON.parse(val);
+            if (parsed && typeof parsed === 'object') {
+              setModuleSeenAt(parsed);
+              return;
+            }
+          } catch { }
+        }
+        setModuleSeenAt({});
+      })
+      .catch(() => { });
+    return () => { alive = false; };
+  }, [modSeenStorageKey]);
+
+  const mapNotifTypeToParentModule = useCallback((rawType: any, msg: any): string => {
+    const t = String(rawType || '').toLowerCase();
+    const m = String(msg || '').toLowerCase();
+    if (t.includes('homework') || m.includes('homework')) return 'Homework';
+    if (t.includes('attendance') || m.includes('attendance')) return 'Attendance';
+    if (t.includes('ptm') || m.includes('ptm')) return 'PTM Meetings';
+    if (t.includes('leave') || m.includes('leave')) return 'Leave Requests';
+    if (t.includes('fee') || t.includes('invoice') || t.includes('payment')) return 'Fees & Payments';
+    if (t.includes('report') || m.includes('report card')) return 'Report Card';
+    if (t.includes('resource') || t.includes('academic')) return 'Resources';
+    if (t.includes('library') || m.includes('library')) return 'Library';
+    if (t.includes('transport') || m.includes('bus') || m.includes('transport')) return 'Transport';
+    if (t.includes('canteen') || m.includes('canteen')) return 'Canteen';
+    if (t.includes('calendar') || t.includes('event')) return 'Calendar';
+    if (t.includes('timetable') || t.includes('schedule')) return 'Timetable';
+    if (t.includes('assess') || t.includes('exam') || t.includes('grade') || t.includes('perf')) return 'Performance';
+    if (t.includes('chat') || t.includes('message')) return 'Messages';
+    return 'Noticeboard';
+  }, []);
+
+  const markModuleSeen = useCallback(
+    (modName: string) => {
+      if (!modName) return;
+      const now = Date.now();
+      setModuleSeenAt(prev => {
+        const next = { ...prev, [modName]: now };
+        AsyncStorage.setItem(modSeenStorageKey, JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+      const matchingNotifs = backendNotifs.filter(
+        (n: any) => n?.id && mapNotifTypeToParentModule(n.type, n.message) === modName
+      );
+      if (matchingNotifs.length > 0) {
+        const ids = matchingNotifs.map((n: any) => String(n.id));
+        setBackendNotifs(prev => prev.filter((n: any) => !ids.includes(String(n.id))));
+        setReadNoticeIds(prev => {
+          const next = Array.from(new Set([...prev, ...ids]));
+          AsyncStorage.setItem(readStorageKey, JSON.stringify(next)).catch(() => { });
+          return next;
+        });
+        matchingNotifs.forEach((n: any) => {
+          apiFetch(`/api/v1/notifications/${encodeURIComponent(String(n.id))}/read`, { method: 'PATCH' }).catch(() => { });
+        });
+      }
+    },
+    [modSeenStorageKey, backendNotifs, mapNotifTypeToParentModule, readStorageKey]
+  );
+
+  useEffect(() => {
+    if (activeAllModule) {
+      markModuleSeen(activeAllModule);
+    } else if (activeBottomTab === 'Attendance' || activeBottomTab === 'Homework' || activeBottomTab === 'Messages') {
+      markModuleSeen(activeBottomTab);
+    }
+  }, [activeAllModule, activeBottomTab, markModuleSeen]);
+
+  const parentBellItems = useMemo(() => {
+    const noticeRows = noticesList
+      .filter((n: any) => {
+        const aud = String(n.audience || 'all').toLowerCase();
+        return aud !== 'teachers';
+      })
+      .map((n: any) => ({ ...n, _source: 'notice', _targetModule: 'Noticeboard' }));
+
+    const dbRows = backendNotifs
+      .filter((n: any) => {
+        const t = String(n?.type || '').toLowerCase();
+        return !t.includes('notice') && !t.includes('announcement');
+      })
+      .map((n: any) => {
+        const targetMod = mapNotifTypeToParentModule(n.type, n.message);
+        const title =
+          targetMod === 'Attendance'
+            ? 'Attendance Update'
+            : targetMod === 'Homework'
+              ? 'Homework Update'
+              : targetMod === 'Leave Requests'
+                ? 'Leave Update'
+                : `${targetMod} Alert`;
+        return {
+          ...n,
+          _source: 'notification',
+          _targetModule: targetMod,
+          title,
+          content: n.message || 'New school alert',
+        };
+      });
+
+    const dmRoomAlerts = conversations
+      .filter((c: any) => Number(c.unreadCount) > 0 && c.roomId)
+      .map((c: any) => ({
+        id: `dm_room_${c.roomId}_${c.lastMessageTime || c.unreadCount}`,
+        _source: 'dm',
+        _targetModule: 'Messages',
+        title: `New Message • ${c.teacherName || c.name || 'Teacher'}`,
+        content: `${c.lastMessage || 'Unread message'} (${c.unreadCount} unread)`,
+        createdAt: c.lastMessageTime || new Date().toISOString(),
+      }));
+
+    const combined = [...dbRows, ...dmRoomAlerts, ...noticeRows];
+    combined.sort((a: any, b: any) => {
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+    return combined;
+  }, [noticesList, backendNotifs, conversations, mapNotifTypeToParentModule]);
+
+  const unreadNoticesCount = useMemo(
+    () => parentBellItems.filter((item: any) => !isAlertAlreadyRead(item)).length,
+    [parentBellItems, isAlertAlreadyRead]
+  );
+
+  const markAllNoticesAsRead = () => {
+    const allIds = parentBellItems.map((n: any) => String(n.id || n._id || '')).filter(Boolean);
+    const merged = Array.from(new Set([...readNoticeIds, ...allIds]));
+    const now = Date.now();
+    setReadNoticeIds(merged);
+    setNotifReadAllAt(now);
+    setBackendNotifs([]);
+    AsyncStorage.setItem(readStorageKey, JSON.stringify(merged)).catch(() => { });
+    AsyncStorage.setItem(readAtStorageKey, String(now)).catch(() => { });
+    apiFetch('/api/v1/notifications/read-all', { method: 'PATCH' }).catch(() => { });
+    parentBellItems
+      .filter((n: any) => n._source === 'notice' && !isAlertAlreadyRead(n))
+      .slice(0, 20)
+      .forEach((n: any) => {
+        const nid = String(n.id || n._id || '');
+        if (nid) apiFetch(`/api/v1/notices/${encodeURIComponent(nid)}/view`, { method: 'POST' }).catch(() => { });
+      });
+    showToast('All notifications marked as read');
+  };
+
+  const parentModuleBadges = useMemo(() => {
+    const defaultWindowStart = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const cutoffOf = (mod: string) => (moduleSeenAt[mod] > 0 ? moduleSeenAt[mod] : defaultWindowStart);
+    const itemTs = (raw: any) => {
+      if (!raw) return 0;
+      const ms = new Date(raw).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const dbCountFor = (mod: string) =>
+      backendNotifs.filter(
+        (n: any) => !isAlertAlreadyRead({ ...n, _source: 'notification' }) && mapNotifTypeToParentModule(n.type, n.message) === mod
+      ).length;
+
+    const unreadDmTotal = conversations.reduce((sum: number, c: any) => sum + (Number(c.unreadCount) || 0), 0);
+    const unseenHw = homeworkList.filter((hw: any) => {
+      const hwStatus = String(hw?.submission?.status || hw?.status || 'Not Started').trim().toLowerCase();
+      return itemTs(hw.createdAt || hw.assignedDate) > cutoffOf('Homework') && (hwStatus === 'not started' || !hwStatus);
+    }).length;
+    const unseenPerf = assessmentsList.filter(
+      (a: any) => itemTs(a.updatedAt || a.createdAt) > cutoffOf('Performance')
+    ).length;
+    const unseenPtm = ptmList.filter(
+      (p: any) => itemTs(p.updatedAt || p.createdAt) > cutoffOf('PTM Meetings')
+    ).length;
+    const unseenCal = calendarEvents.filter(
+      (ev: any) => itemTs(ev.createdAt || ev.updatedAt) > cutoffOf('Calendar')
+    ).length;
+    const unseenLib = libraryIssues.filter(
+      (b: any) => itemTs(b.updatedAt || b.createdAt || b.issueDate) > cutoffOf('Library')
+    ).length;
+    const unseenCanteen = canteenRequests.filter(
+      (r: any) => String(r.status || '').toLowerCase() !== 'pending' && itemTs(r.updatedAt || r.createdAt) > cutoffOf('Canteen')
+    ).length;
+    const unseenResources = studentResources.filter(
+      (r: any) => itemTs(r.createdAt || r.updatedAt) > cutoffOf('Resources')
+    ).length;
+    const unseenReportCards = reportCards.filter(
+      (rc: any) => itemTs(rc.publishedAt || rc.updatedAt || rc.createdAt) > cutoffOf('Report Card')
+    ).length;
+    const unseenFees = invoicesList.filter((inv: any) => {
+      const st = String(inv.status || '').toLowerCase();
+      return st !== 'paid' && st !== 'cancelled' && itemTs(inv.updatedAt || inv.createdAt) > cutoffOf('Fees & Payments');
+    }).length;
+    const unseenLeaves = leavesList.filter(
+      (lv: any) => String(lv.status || '').toLowerCase() !== 'pending' && itemTs(lv.updatedAt || lv.createdAt) > cutoffOf('Leave Requests')
+    ).length;
+
+    return {
+      'My Children': dbCountFor('My Children'),
+      Performance: Math.max(dbCountFor('Performance'), unseenPerf),
+      'PTM Meetings': Math.max(dbCountFor('PTM Meetings'), unseenPtm),
+      Noticeboard: Math.max(dbCountFor('Noticeboard'), unreadNoticesOnlyCount),
+      Calendar: Math.max(dbCountFor('Calendar'), unseenCal),
+      Timetable: dbCountFor('Timetable'),
+      Library: Math.max(dbCountFor('Library'), unseenLib),
+      Transport: dbCountFor('Transport'),
+      Canteen: Math.max(dbCountFor('Canteen'), unseenCanteen),
+      Resources: Math.max(dbCountFor('Resources'), unseenResources),
+      'Report Card': Math.max(dbCountFor('Report Card'), unseenReportCards),
+      'Fees & Payments': Math.max(dbCountFor('Fees & Payments'), unseenFees),
+      'Leave Requests': Math.max(dbCountFor('Leave Requests'), unseenLeaves),
+      Settings: 0,
+      Attendance: dbCountFor('Attendance'),
+      Homework: Math.max(dbCountFor('Homework'), unseenHw),
+      Messages: unreadDmTotal,
+    } as Record<string, number>;
+  }, [
+    moduleSeenAt,
+    backendNotifs,
+    isAlertAlreadyRead,
+    mapNotifTypeToParentModule,
+    conversations,
+    homeworkList,
+    assessmentsList,
+    ptmList,
+    calendarEvents,
+    libraryIssues,
+    canteenRequests,
+    studentResources,
+    reportCards,
+    invoicesList,
+    leavesList,
+    unreadNoticesOnlyCount,
+  ]);
+
+  const allTabBadgeCount = useMemo(
+    () => allModulesList.reduce((sum, mod) => sum + (parentModuleBadges[mod.name] || 0), 0),
+    [allModulesList, parentModuleBadges]
+  );
 
   // =========================================================================
   // RENDER: LOADING STATE
@@ -5221,16 +5617,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
               {/* Notifications List */}
               <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
-                {noticesList.length === 0 ? (
+                {parentBellItems.length === 0 ? (
                   <View style={styles.notifEmptyBox}>
                     <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
                     <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No Notifications</Text>
                     <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
                   </View>
                 ) : (
-                  noticesList.slice(0, 15).map((item: any, idx: number) => {
+                  parentBellItems.slice(0, 20).map((item: any, idx: number) => {
                     const id = item.id || item._id;
-                    const isUnread = id && !readNoticeIds.includes(id);
+                    const isUnread = !isAlertAlreadyRead(item);
                     const dateStr = item.createdAt
                       ? new Date(item.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
                       : 'Recent';
@@ -5245,10 +5641,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         ]}
                         activeOpacity={0.7}
                         onPress={() => {
-                          if (id) markNoticeAsRead(id);
+                          if (id) markNoticeAsRead(String(id), item._source === 'notification');
                           setShowNotificationCenterModal(false);
-                          setActiveBottomTab('All');
-                          setActiveAllModule('Noticeboard');
+                          const targetMod = item._targetModule || 'Noticeboard';
+                          if (targetMod === 'Messages' || targetMod === 'Attendance' || targetMod === 'Homework') {
+                            setActiveAllModule(null);
+                            setActiveBottomTab(targetMod as BottomTab);
+                          } else {
+                            setActiveBottomTab('All');
+                            setActiveAllModule(targetMod as AllModuleType);
+                          }
                         }}>
                         <View style={[styles.notifDot, isUnread ? styles.notifDotUnread : styles.notifDotRead]} />
                         <View style={{ flex: 1 }}>
@@ -5571,33 +5973,100 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
           <Text style={[styles.overviewSectionTitle, isDarkMode && styles.textWhite]}>Attendance Summary</Text>
         </View>
 
-        {/* Circular Donut Indicator */}
+        {/* Circular Donut Indicator (Proportional Arc matching Web) */}
         <View style={styles.attendanceDonutWrapper}>
-          <View style={[
-            styles.attendanceDonutRing,
-            isDarkMode && styles.attendanceDonutRingDark,
-            attendanceStats.total > 0 && {
-              borderColor: attendanceStats.percentage >= 90
+          {(() => {
+            const pct = attendanceStats.total === 0
+              ? 0
+              : Math.max(0, Math.min(100, Number(attendanceStats.percentage) || 0));
+            const ringColor = attendanceStats.total === 0
+              ? (isDarkMode ? '#334155' : '#E2E8F0')
+              : pct >= 90
                 ? '#16A34A'
-                : attendanceStats.percentage >= 75
+                : pct >= 75
                   ? '#CA8A04'
-                  : '#DC2626',
-            },
-          ]}>
-            <Text style={[
-              styles.attendanceDonutText,
-              isDarkMode && styles.textWhite,
-              attendanceStats.total > 0 && {
-                color: attendanceStats.percentage >= 90
-                  ? (isDarkMode ? '#4ADE80' : '#16A34A')
-                  : attendanceStats.percentage >= 75
-                    ? (isDarkMode ? '#FACC15' : '#CA8A04')
-                    : (isDarkMode ? '#F87171' : '#DC2626'),
-              },
-            ]}>
-              {attendanceStats.total === 0 ? '--' : `${attendanceStats.percentage}%`}
-            </Text>
-          </View>
+                  : '#DC2626';
+            const trackColor = isDarkMode ? '#1E293B' : '#E2E8F0';
+            const innerBg = isDarkMode ? '#0F172A' : '#FFFFFF';
+            const rightDeg = -135 + (Math.min(pct, 50) / 50) * 180;
+            const leftDeg = -135 + (Math.max(0, pct - 50) / 50) * 180;
+            return (
+              <View style={{ width: 96, height: 96, justifyContent: 'center', alignItems: 'center', position: 'relative' }}>
+                {/* Track Ring */}
+                <View style={{ position: 'absolute', width: 96, height: 96, borderRadius: 48, borderWidth: 9, borderColor: trackColor }} />
+                {pct >= 100 ? (
+                  <View style={{ position: 'absolute', width: 96, height: 96, borderRadius: 48, borderWidth: 9, borderColor: ringColor }} />
+                ) : (
+                  <>
+                    {/* Right 0-50% Half */}
+                    <View style={{ position: 'absolute', top: 0, right: 0, width: 48, height: 96, overflow: 'hidden' }}>
+                      <View
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: -48,
+                          width: 96,
+                          height: 96,
+                          borderRadius: 48,
+                          borderWidth: 9,
+                          borderColor: 'transparent',
+                          borderTopColor: ringColor,
+                          borderRightColor: ringColor,
+                          transform: [{ rotate: `${rightDeg}deg` }],
+                        }}
+                      />
+                    </View>
+                    {/* Left 50-100% Half */}
+                    {pct > 50 && (
+                      <View style={{ position: 'absolute', top: 0, left: 0, width: 48, height: 96, overflow: 'hidden' }}>
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            left: 0,
+                            width: 96,
+                            height: 96,
+                            borderRadius: 48,
+                            borderWidth: 9,
+                            borderColor: 'transparent',
+                            borderBottomColor: ringColor,
+                            borderLeftColor: ringColor,
+                            transform: [{ rotate: `${leftDeg}deg` }],
+                          }}
+                        />
+                      </View>
+                    )}
+                  </>
+                )}
+                {/* Inner Cutout */}
+                <View
+                  style={{
+                    width: 78,
+                    height: 78,
+                    borderRadius: 39,
+                    backgroundColor: innerBg,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                  }}>
+                  <Text
+                    style={[
+                      styles.attendanceDonutText,
+                      isDarkMode && styles.textWhite,
+                      attendanceStats.total > 0 && {
+                        color:
+                          pct >= 90
+                            ? isDarkMode ? '#4ADE80' : '#16A34A'
+                            : pct >= 75
+                              ? isDarkMode ? '#FACC15' : '#CA8A04'
+                              : isDarkMode ? '#F87171' : '#DC2626',
+                      },
+                    ]}>
+                    {attendanceStats.total === 0 ? '--' : `${attendanceStats.percentage}%`}
+                  </Text>
+                </View>
+              </View>
+            );
+          })()}
         </View>
 
         {/* Triple Count Boxes: Present, Late, Absent */}
@@ -6074,7 +6543,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 (hw.dueDate && String(hw.dueDate).slice(0, 10) < todayStr && currentStatus !== 'Completed' && currentStatus !== 'Submitted')
               );
               const subjectLabel = hw.subjectName || hw.subjectCode || hw.subject || 'General';
-              const attachments = Array.isArray(hw.attachments) ? hw.attachments : [];
+              const rawAttList = Array.isArray(hw.attachments)
+                ? hw.attachments
+                : Array.isArray(hw.attachments?.files)
+                  ? hw.attachments.files
+                  : hw.attachmentUrl
+                    ? [{ name: hw.attachmentName || 'Attachment', url: hw.attachmentUrl }]
+                    : [];
+              const attachments = rawAttList
+                .map((att: any) => {
+                  if (typeof att === 'string') {
+                    return { name: att.split('/').pop() || 'Attachment', url: att };
+                  }
+                  const u = att?.url || att?.fileUrl || att?.uri || '';
+                  return u ? { ...att, url: u, name: att?.name || att?.fileName || att?.originalName || 'Attachment' } : null;
+                })
+                .filter(Boolean);
               const isDropdownOpen = openHwDropdownId === String(hw.id);
               const isUpdating = updatingHwId === String(hw.id);
 
@@ -7114,25 +7598,47 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       {/* 2-Column Responsive Grid matching Admin Exactly */}
       {paginatedModules.length > 0 ? (
         <View style={styles.modulesGridContainer}>
-          {paginatedModules.map(mod => (
-            <TouchableOpacity
-              key={mod.name}
-              style={styles.moduleGridCard}
-              onPress={() => {
-                setActiveAllModule(mod.name);
-              }}
-              activeOpacity={0.75}>
-              <View style={styles.moduleCardTopRow}>
-                <View style={[styles.moduleIconBoxCircle, { backgroundColor: isDarkMode ? `${mod.color}25` : `${mod.color}15` }]}>
-                  <IconComp name={mod.icon} size={20} color={mod.color} />
+          {paginatedModules.map(mod => {
+            const modCount = parentModuleBadges[mod.name] || 0;
+            return (
+              <TouchableOpacity
+                key={mod.name}
+                style={styles.moduleGridCard}
+                onPress={() => {
+                  markModuleSeen(mod.name);
+                  setActiveAllModule(mod.name);
+                }}
+                activeOpacity={0.75}>
+                <View style={styles.moduleCardTopRow}>
+                  <View style={[styles.moduleIconBoxCircle, { backgroundColor: isDarkMode ? `${mod.color}25` : `${mod.color}15` }]}>
+                    <IconComp name={mod.icon} size={20} color={mod.color} />
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {modCount > 0 && (
+                      <View
+                        style={{
+                          minWidth: 20,
+                          height: 20,
+                          paddingHorizontal: 6,
+                          borderRadius: 10,
+                          backgroundColor: '#EF4444',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}>
+                        <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                          {modCount > 99 ? '99+' : modCount}
+                        </Text>
+                      </View>
+                    )}
+                    <IconComp name="chevron-forward-outline" size={14} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
+                  </View>
                 </View>
-                <IconComp name="chevron-forward-outline" size={14} color={isDarkMode ? '#64748B' : '#CBD5E1'} />
-              </View>
-              <Text style={styles.moduleGridTitleText} numberOfLines={2}>
-                {mod.name}
-              </Text>
-            </TouchableOpacity>
-          ))}
+                <Text style={styles.moduleGridTitleText} numberOfLines={2}>
+                  {mod.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       ) : (
         <View style={styles.emptyModuleCardContainer}>
@@ -8430,41 +8936,17 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return String(dStr);
     };
 
-    const handleCancelMeeting = (meetingId: string) => {
-      Alert.alert(
-        'Cancel Meeting',
-        'Are you sure you want to cancel this meeting?',
-        [
-          { text: 'Go Back', style: 'cancel' },
-          {
-            text: 'Cancel Meeting',
-            style: 'destructive',
-            onPress: async () => {
-              try {
-                await apiFetch(`/api/v1/ptm/${meetingId}/status`, {
-                  method: 'PATCH',
-                  body: JSON.stringify({ status: 'Cancelled' }),
-                });
-                showToast('Meeting cancelled');
-                if (activeStudent?.id) {
-                  const res: any = await apiFetch(`/api/v1/ptm/student/${activeStudent.id}`);
-                  const rows = res?.data || (Array.isArray(res) ? res : []);
-                  rows.sort((a: any, b: any) => (b.date > a.date ? 1 : -1));
-                  setPtmList(rows);
-                }
-              } catch (err: any) {
-                Alert.alert('Error', err?.message || 'Failed to cancel meeting.');
-              }
-            },
-          },
-        ]
-      );
+    const openRescheduleModal = (meetingId: string) => {
+      setRescheduleReason('');
+      setRescheduleModal({ isOpen: true, meetingId });
     };
 
     const renderMeetingCard = (m: any, isPast: boolean = false) => {
       const s = String(m.status || 'pending').toLowerCase();
       const isCancelled = s === 'cancelled';
       const isConfirmed = s === 'confirmed';
+      const isCompleted = s === 'completed';
+      const isRescheduleRequested = s === 'reschedule requested' || s === 'reschedule_requested';
 
       return (
         <View
@@ -8502,15 +8984,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 styles.ptmStatusBadge,
                 isConfirmed
                   ? (isDarkMode ? { backgroundColor: 'rgba(22, 163, 74, 0.2)' } : { backgroundColor: '#DCFCE7' })
-                  : isCancelled
-                    ? (isDarkMode ? { backgroundColor: 'rgba(220, 38, 38, 0.2)' } : { backgroundColor: '#FEE2E2' })
-                    : (isDarkMode ? { backgroundColor: 'rgba(217, 119, 6, 0.2)' } : { backgroundColor: '#FEF3C7' }),
+                  : isRescheduleRequested
+                    ? (isDarkMode ? { backgroundColor: 'rgba(59, 130, 246, 0.2)' } : { backgroundColor: '#DBEAFE' })
+                    : isCancelled
+                      ? (isDarkMode ? { backgroundColor: 'rgba(220, 38, 38, 0.2)' } : { backgroundColor: '#FEE2E2' })
+                      : (isDarkMode ? { backgroundColor: 'rgba(217, 119, 6, 0.2)' } : { backgroundColor: '#FEF3C7' }),
               ]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <IconComp
-                  name={isConfirmed ? 'checkmark-circle-outline' : isCancelled ? 'close-circle-outline' : 'time-outline'}
+                  name={
+                    isConfirmed
+                      ? 'checkmark-circle-outline'
+                      : isRescheduleRequested
+                        ? 'calendar-outline'
+                        : isCancelled
+                          ? 'close-circle-outline'
+                          : 'time-outline'
+                  }
                   size={12}
-                  color={isConfirmed ? (isDarkMode ? '#4ADE80' : '#15803D') : isCancelled ? (isDarkMode ? '#F87171' : '#DC2626') : (isDarkMode ? '#FBBF24' : '#B45309')}
+                  color={
+                    isConfirmed
+                      ? (isDarkMode ? '#4ADE80' : '#15803D')
+                      : isRescheduleRequested
+                        ? (isDarkMode ? '#93C5FD' : '#1D4ED8')
+                        : isCancelled
+                          ? (isDarkMode ? '#F87171' : '#DC2626')
+                          : (isDarkMode ? '#FBBF24' : '#B45309')
+                  }
                 />
                 <Text
                   style={[
@@ -8518,12 +9018,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     {
                       color: isConfirmed
                         ? (isDarkMode ? '#4ADE80' : '#15803D')
-                        : isCancelled
-                          ? (isDarkMode ? '#F87171' : '#DC2626')
-                          : (isDarkMode ? '#FBBF24' : '#B45309'),
+                        : isRescheduleRequested
+                          ? (isDarkMode ? '#93C5FD' : '#1D4ED8')
+                          : isCancelled
+                            ? (isDarkMode ? '#F87171' : '#DC2626')
+                            : (isDarkMode ? '#FBBF24' : '#B45309'),
                     },
                   ]}>
-                  {String(m.status || 'pending').toUpperCase()}
+                  {isRescheduleRequested ? 'RESCHEDULE REQUESTED' : String(m.status || 'pending').toUpperCase()}
                 </Text>
               </View>
             </View>
@@ -8560,8 +9062,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             </View>
           </View>
 
-          {/* Card Footer: Upcoming pill and Cancel action button (Matching Web lines 177-183) */}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: isDarkMode ? '#334155' : '#F1F5F9' }}>
+          {/* Card Footer: Upcoming pill + Request Reschedule / Request sent status (Matching Web PTM.jsx) */}
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: isDarkMode ? '#334155' : '#F1F5F9', gap: 8 }}>
             <View
               style={[
                 styles.ptmUpcomingPill,
@@ -8574,13 +9076,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
 
-            {!isPast && !isCancelled && (
+            {!isPast && isRescheduleRequested ? (
+              <Text style={{ fontSize: 12, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                Request sent to the teacher
+              </Text>
+            ) : !isPast && !isCancelled && !isCompleted ? (
               <TouchableOpacity
-                onPress={() => handleCancelMeeting(m.id)}
+                onPress={() => openRescheduleModal(m.id)}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <Text style={styles.ptmCancelActionBtnText}>Cancel</Text>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#9C5C93' }}>
+                  Request Reschedule
+                </Text>
               </TouchableOpacity>
-            )}
+            ) : null}
           </View>
         </View>
       );
@@ -12033,11 +12541,43 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       }
                     }}
                     activeOpacity={0.8}>
-                    <IconComp
-                      name={iconMap[tab]}
-                      size={18}
-                      color={isActive ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#94A3B8' : '#64748B')}
-                    />
+                    <View style={{ position: 'relative' }}>
+                      <IconComp
+                        name={iconMap[tab]}
+                        size={18}
+                        color={isActive ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#94A3B8' : '#64748B')}
+                      />
+                      {(() => {
+                        const tabCount =
+                          tab === 'All'
+                            ? allTabBadgeCount
+                            : tab === 'Dashboard'
+                              ? 0
+                              : (parentModuleBadges[tab] || 0);
+                        if (tabCount <= 0) return null;
+                        return (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              top: -5,
+                              right: -10,
+                              minWidth: 16,
+                              height: 16,
+                              paddingHorizontal: 4,
+                              borderRadius: 8,
+                              backgroundColor: '#EF4444',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              borderWidth: 1.5,
+                              borderColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                            }}>
+                            <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
+                              {tabCount > 99 ? '99+' : tabCount}
+                            </Text>
+                          </View>
+                        );
+                      })()}
+                    </View>
                     <Text
                       style={[
                         styles.floatingTabLabelText,
@@ -12431,6 +12971,128 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   </TouchableOpacity>
                 </View>
               </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* PTM Request Reschedule Modal (Matching Web Parent/PTM.jsx) */}
+        <Modal
+          visible={rescheduleModal.isOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            if (!isSubmittingReschedule) {
+              setRescheduleModal({ isOpen: false, meetingId: null });
+              setRescheduleReason('');
+            }
+          }}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, padding: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <IconComp name="calendar-outline" size={20} color="#B07FA8" />
+                  <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                    Request Reschedule
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (!isSubmittingReschedule) {
+                      setRescheduleModal({ isOpen: false, meetingId: null });
+                      setRescheduleReason('');
+                    }
+                  }}
+                  disabled={isSubmittingReschedule}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 8 }}>
+                Reason for reschedule <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+              <RNTextInput
+                style={[
+                  styles.modalFieldTextInput,
+                  isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' },
+                  { minHeight: 96, textAlignVertical: 'top' },
+                ]}
+                multiline
+                numberOfLines={4}
+                value={rescheduleReason}
+                onChangeText={setRescheduleReason}
+                placeholder="Share why you need to reschedule and any preferred date or time..."
+                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                editable={!isSubmittingReschedule}
+              />
+
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+                <TouchableOpacity
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                  }}
+                  disabled={isSubmittingReschedule}
+                  onPress={() => {
+                    setRescheduleModal({ isOpen: false, meetingId: null });
+                    setRescheduleReason('');
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                    Go Back
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.primaryActionBtn,
+                    (isSubmittingReschedule || rescheduleReason.trim().length < 3) && { opacity: 0.55 },
+                  ]}
+                  disabled={isSubmittingReschedule || rescheduleReason.trim().length < 3}
+                  onPress={() => {
+                    const { meetingId } = rescheduleModal;
+                    const reason = rescheduleReason.trim();
+                    if (!meetingId || reason.length < 3) return;
+                    setIsSubmittingReschedule(true);
+                    apiFetch(`/api/v1/ptm/${encodeURIComponent(meetingId)}/status`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        status: 'Reschedule Requested',
+                        notes: reason,
+                      }),
+                    })
+                      .then(async () => {
+                        showToast('Reschedule request sent to the teacher');
+                        setRescheduleModal({ isOpen: false, meetingId: null });
+                        setRescheduleReason('');
+                        if (activeStudent?.id) {
+                          const res: any = await apiFetch(`/api/v1/ptm/student/${encodeURIComponent(activeStudent.id)}`);
+                          const rows = res?.data || (Array.isArray(res) ? res : []);
+                          rows.sort((a: any, b: any) => (String(b.date || '') > String(a.date || '') ? 1 : -1));
+                          setPtmList(rows);
+                        } else {
+                          setPtmList(prev =>
+                            prev.map((m: any) =>
+                              m.id === meetingId ? { ...m, status: 'Reschedule Requested' } : m
+                            )
+                          );
+                        }
+                      })
+                      .catch((err: any) => {
+                        Alert.alert('Request Failed', err?.message || 'Failed to send reschedule request.');
+                      })
+                      .finally(() => {
+                        setIsSubmittingReschedule(false);
+                      });
+                  }}>
+                  {isSubmittingReschedule ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryActionBtnText}>Send Request</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
             </View>
           </KeyboardSafeView>
         </Modal>

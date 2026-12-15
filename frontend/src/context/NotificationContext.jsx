@@ -9,8 +9,10 @@ import { canteenApi } from '../api/canteen';
 import { complaintsApi } from '../api/complaints';
 import { LIVE_DATA_EVENT, LIVE_DATA_CHANNEL, LIVE_DATA_STORAGE_KEY, notifyDataChanged } from '../utils/liveData';
 
-// Same type string the backend stores for "new resource shared" alerts (academic-resource.notify.js)
+// Same type strings the backend stores for module-specific notification alerts
 const RESOURCE_NOTIFICATION_TYPE = 'resource';
+const EXAM_PUBLISHED_NOTIFICATION_TYPE = 'exam_published';
+const PAYSLIP_RELEASED_NOTIFICATION_TYPE = 'payslip_released';
 
 const EMPTY_UNREAD_COUNTS = {
   noticeboard: 0,
@@ -25,7 +27,9 @@ const EMPTY_UNREAD_COUNTS = {
   ptm: 0,
   attendance: 0,
   performance: 0,
-  report_card: 0
+  report_card: 0,
+  exams: 0,
+  salary: 0
 };
 
 /**
@@ -117,6 +121,22 @@ export const NotificationProvider = ({ children }) => {
         });
       }).catch(() => { });
       return;
+    }
+
+    // Opening Grades & Exams = teacher has seen newly published exams
+    if (moduleKey === 'exams') {
+      notificationsApi
+        .markAllNotificationsRead({ type: EXAM_PUBLISHED_NOTIFICATION_TYPE })
+        .then(() => notifyDataChanged('notifications'))
+        .catch(() => { });
+    }
+
+    // Opening My Salary = staff member has seen newly released payslip alerts
+    if (moduleKey === 'salary') {
+      notificationsApi
+        .markAllNotificationsRead({ type: PAYSLIP_RELEASED_NOTIFICATION_TYPE })
+        .then(() => notifyDataChanged('notifications'))
+        .catch(() => { });
     }
 
     // Auto-mark personal notifications as read when notifications panel is opened
@@ -276,6 +296,30 @@ export const NotificationProvider = ({ children }) => {
     const fetchPerformanceUnread = () => fetchTypedNotification('performance', 'performance', isParentUser);
     const fetchReportCardUnread = () => fetchTypedNotification('report_card', 'report_card', isParentUser);
 
+    // 10. Exam published alerts (teachers/staff): unread notifications of type 'exam_published'
+    const fetchExamUnread = async () => {
+      if (isAdminAccount || isParentUser || (!isTeacherPortalUser && role !== 'teacher' && role !== 'staff')) return;
+      try {
+        const res = await notificationsApi.getUnreadNotificationCount({ type: EXAM_PUBLISHED_NOTIFICATION_TYPE });
+        if (!isMounted) return;
+        setUnreadCounts(prev => ({ ...prev, exams: readCount(res) }));
+      } catch (err) {
+        console.error("Error fetching exam unread count from REST:", err);
+      }
+    };
+
+    // 11. Payslip released alerts (teachers/staff): unread notifications of type 'payslip_released'
+    const fetchSalaryUnread = async () => {
+      if (isAdminAccount || isParentUser || (!isTeacherPortalUser && role !== 'teacher' && role !== 'staff')) return;
+      try {
+        const res = await notificationsApi.getUnreadNotificationCount({ type: PAYSLIP_RELEASED_NOTIFICATION_TYPE });
+        if (!isMounted) return;
+        setUnreadCounts(prev => ({ ...prev, salary: readCount(res) }));
+      } catch (err) {
+        console.error("Error fetching salary unread count from REST:", err);
+      }
+    };
+
     const refreshAll = () => {
       fetchNoticeUnread();
       fetchChatUnread();
@@ -290,6 +334,8 @@ export const NotificationProvider = ({ children }) => {
       fetchAttendanceUnread();
       fetchPerformanceUnread();
       fetchReportCardUnread();
+      fetchExamUnread();
+      fetchSalaryUnread();
     };
 
     refreshAll();
@@ -308,7 +354,11 @@ export const NotificationProvider = ({ children }) => {
       if (entity === 'ptm' || entity === 'notifications' || entity === 'all') fetchPtmUnread();
       if (entity === 'attendance' || entity === 'notifications' || entity === 'all') fetchAttendanceUnread();
       if (entity === 'performance' || entity === 'notifications' || entity === 'all') fetchPerformanceUnread();
-      if (entity === 'exams' || entity === 'marks' || entity === 'report_card' || entity === 'notifications' || entity === 'all') fetchReportCardUnread();
+      if (entity === 'exams' || entity === 'marks' || entity === 'report_card' || entity === 'notifications' || entity === 'all') {
+        fetchReportCardUnread();
+        fetchExamUnread();
+      }
+      if (entity === 'payroll' || entity === 'salary' || entity === 'notifications' || entity === 'all') fetchSalaryUnread();
     };
 
     const handleCustomEvent = (event) => {

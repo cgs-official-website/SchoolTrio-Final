@@ -496,6 +496,13 @@ export default function TeacherPortal({
   var Tl = fl ? $ : styles;
   const [jl, Cl] = useState('Appearance');
   const [vl, Al] = useState([]);
+  const [teacherReadAllAt, setTeacherReadAllAt] = useState<number>(0);
+  const [teacherBackendNotifs, setTeacherBackendNotifs] = useState<any[]>([]);
+  const [teacherModuleSeenAt, setTeacherModuleSeenAt] = useState<Record<string, number>>({});
+  const teacherNotifUserKey = String(userId || (currentUser as any)?.id || (currentUser as any)?.userId || userEmail || 'default').trim();
+  const teacherReadIdsKey = `@zuna_teacher_read_notices_${teacherNotifUserKey}`;
+  const teacherReadAtKey = `@zuna_teacher_notif_read_at_${teacherNotifUserKey}`;
+  const teacherModSeenKey = `@zuna_teacher_mod_seen_${teacherNotifUserKey}`;
   const [Dl, Ml] = useState({
     push: true,
     notices: true,
@@ -511,13 +518,36 @@ export default function TeacherPortal({
         bl('dark' === r || ('light' !== r && 'dark' === Appearance.getColorScheme()));
       })
       .catch(() => { }),
-      AsyncStorage.getItem('@zuna_read_notices')
-        .then((e) => {
-          if (e)
+      Promise.all([
+        AsyncStorage.getItem(teacherReadIdsKey),
+        AsyncStorage.getItem('@zuna_read_notices'),
+        AsyncStorage.getItem(teacherReadAtKey),
+        AsyncStorage.getItem(teacherModSeenKey),
+      ])
+        .then(([scopedIds, legacyIds, readAtStr, modSeenStr]) => {
+          const mergedIds: string[] = [];
+          [scopedIds, legacyIds].forEach((raw) => {
+            if (!raw) return;
             try {
-              var t = JSON.parse(e);
-              Array.isArray(t) && Al(t);
-            } catch (e) { }
+              const arr = JSON.parse(raw);
+              if (Array.isArray(arr)) mergedIds.push(...arr.map(String));
+            } catch { }
+          });
+          if (mergedIds.length > 0) {
+            Al((prev: any[]) => Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...mergedIds])));
+          }
+          if (readAtStr) {
+            const parsedAt = Number(readAtStr);
+            if (Number.isFinite(parsedAt) && parsedAt > 0) {
+              setTeacherReadAllAt((prev) => Math.max(prev, parsedAt));
+            }
+          }
+          if (modSeenStr) {
+            try {
+              const parsedMod = JSON.parse(modSeenStr);
+              if (parsedMod && typeof parsedMod === 'object') setTeacherModuleSeenAt(parsedMod);
+            } catch { }
+          }
         })
         .catch(() => { }),
       AsyncStorage.getItem('@zuna_notif_preferences')
@@ -542,45 +572,38 @@ export default function TeacherPortal({
     AsyncStorage.setItem('@zuna_theme_mode', r).catch(() => { }),
       AsyncStorage.setItem('@theme_mode', r).catch(() => { });
   };
-  var Vl = (function () {
-    var e = async () => {
-      var e = [...gi, ...Ti].map((e) => e.id || e._id).filter(Boolean);
-      Al(e), await AsyncStorage.setItem('@zuna_read_notices', JSON.stringify(e)).catch(() => { });
+  const fetchTeacherBackendNotifs = useCallback(async () => {
+    try {
+      const res: any = await apiFetch('/api/v1/notifications?unread=true&limit=40');
+      setTeacherBackendNotifs(toArr(res));
+    } catch { }
+  }, []);
+  useEffect(() => {
+    fetchTeacherBackendNotifs();
+    const timer = setInterval(fetchTeacherBackendNotifs, 20000);
+    return () => clearInterval(timer);
+  }, [fetchTeacherBackendNotifs]);
+  var El = async (id: string, isDbNotif = false) => {
+    if (id) {
+      Al((prev: any[]) => {
+        if (prev.includes(id)) return prev;
+        const next = [...prev, id];
+        AsyncStorage.setItem(teacherReadIdsKey, JSON.stringify(next)).catch(() => { });
+        AsyncStorage.setItem('@zuna_read_notices', JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+    }
+    if (isDbNotif && id) {
+      setTeacherBackendNotifs((prev: any[]) => prev.filter((n: any) => String(n.id) !== String(id)));
+      apiFetch(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }).catch(() => { });
+    } else if (id) {
       try {
-        await apiFetch('/api/v1/notifications/mark-all-read', {
+        await apiFetch(`/api/v1/notices/${id}/view`, {
           method: 'POST',
         });
-      } catch (e) { }
-      Alert.alert('Notifications', 'All notifications marked as read.');
-    };
-    return function () {
-      return e.apply(this, arguments);
-    };
-  })();
-  var El = (function () {
-    var e = async (e) => {
-      if (e && !vl.includes(e)) {
-        var r = [...vl, e];
-        Al(r), await AsyncStorage.setItem('@zuna_read_notices', JSON.stringify(r)).catch(() => { });
-        try {
-          await apiFetch(`/api/v1/notices/${e}/view`, {
-            method: 'POST',
-          });
-        } catch (e) { }
-      }
-    };
-    return function (t) {
-      return e.apply(this, arguments);
-    };
-  })();
-  var zl = useMemo(
-    () =>
-      [...gi, ...Ti].filter((e) => {
-        var t = e.id || e._id;
-        return !!t && !vl.includes(t);
-      }).length,
-    [gi, Ti, vl]
-  );
+      } catch { }
+    }
+  };
 
   // ==========================================================================
   // ACADEMIC CALENDAR & LESSON PLANS - STATE
@@ -1355,8 +1378,38 @@ export default function TeacherPortal({
     }
     return opts;
   }, [myUnitsAll, de, ie]);
-  const isActualChatSender = (msg: any) =>
-    msg?.senderId ? msg.senderId === userId : 'Teacher' === msg?.sender;
+  const teacherActorIdSet = useMemo(
+    () =>
+      new Set(
+        [userId, currentUser?.id, (currentUser as any)?.userId, (currentUser as any)?.uid, te?.userId]
+          .filter(Boolean)
+          .map((idVal: any) => String(idVal).trim().toLowerCase())
+      ),
+    [userId, currentUser?.id, (currentUser as any)?.userId, (currentUser as any)?.uid, te?.userId]
+  );
+  const resolvedTeacherActorId =
+    te?.userId || (currentUser as any)?.userId || currentUser?.id || userId || '';
+  const hasUuidActorId = useMemo(
+    () =>
+      Array.from(teacherActorIdSet).some((v) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+      ),
+    [teacherActorIdSet]
+  );
+  const isActualChatSender = (msg: any) => {
+    if (!msg) return false;
+    if (isTeacherAdminRole) return true;
+    const sid = msg?.senderId ? String(msg.senderId).trim().toLowerCase() : '';
+    if (sid) {
+      if (teacherActorIdSet.has(sid)) return true;
+      // Only fall back to role/sender flag when no DB UUID has loaded yet (e.g. cold session restore or Firebase UID)
+      if (!hasUuidActorId) {
+        return 'Teacher' === msg?.sender || 'teacher' === msg?.senderRole;
+      }
+      return false;
+    }
+    return 'Teacher' === msg?.sender || 'teacher' === msg?.senderRole;
+  };
   const canEditChatMsg = (msg: any) => {
     if (!msg || msg.deleted || msg.isDeletedForEveryone) return false;
     if (!isActualChatSender(msg)) return false;
@@ -1453,9 +1506,9 @@ export default function TeacherPortal({
         } else if (t.includes('resource')) {
           U('All Modules');
           K('Resources');
-        } else if (t.includes('performance') || t.includes('grade') || t.includes('assess')) {
+        } else if (t.includes('exam') || t.includes('performance') || t.includes('grade') || t.includes('assess')) {
           U('All Modules');
-          K('Grades & Assessments');
+          K('Grades & Exams');
         } else {
           ml(true);
         }
@@ -1862,7 +1915,7 @@ export default function TeacherPortal({
           apiFetch('/api/v1/calendar/events?limit=200'),
           apiFetch('/api/v1/homework?limit=100'),
           apiFetch('/api/v1/lesson-plans?limit=100'),
-          apiFetch('/api/v1/leaves/my-leaves'),
+          apiFetch('/api/v1/staff/me/leaves?limit=100'),
           apiFetch('/api/v1/staff/me/class-leaves?limit=500'),
           apiFetch('/api/v1/academic-resources?limit=100'),
           apiFetch('/api/v1/ptm/teacher?limit=100'),
@@ -2673,7 +2726,7 @@ export default function TeacherPortal({
         const lbl = u.label || u.displayName || (sName ? `${cName} - Section ${sName}` : cName);
         const matchTarget = Array.isArray(resAllowedTargets)
           ? resAllowedTargets.find((t: any) => t.classId === cId && (t.sectionId || null) === sId) ||
-            resAllowedTargets.find((t: any) => t.classId === cId && !t.sectionId)
+          resAllowedTargets.find((t: any) => t.classId === cId && !t.sectionId)
           : null;
         const scUnit: any = scopeUnits.find((su: any) => su.classId === cId && (su.sectionId || null) === sId);
         if (Array.isArray(resAllowedTargets) && !matchTarget) return null;
@@ -3654,7 +3707,7 @@ export default function TeacherPortal({
                   late: 0,
                   total: 0,
                 },
-                  r = 0 === t.total ? 100 : Math.round(((t.present + t.late) / t.total) * 100),
+                  r = 0 === t.total ? null : Math.round(((t.present + t.late) / t.total) * 100),
                   o = {};
                 return (
                   Mt.admissionNo &&
@@ -3664,7 +3717,7 @@ export default function TeacherPortal({
                   Mt.present && (o.Present = t.present),
                   Mt.absent && (o.Absent = t.absent),
                   Mt.late && (o.Late = t.late),
-                  Mt.percentage && (o['Attendance %'] = `${r}%`),
+                  Mt.percentage && (o['Attendance %'] = null === r ? 'N/A' : `${r}%`),
                   o
                 );
               }));
@@ -5284,24 +5337,48 @@ export default function TeacherPortal({
         }
         Sd(true);
         try {
+          const normStart = F(Vd.startDate);
+          const normEnd = F(Vd.endDate);
+          if (normEnd < normStart) {
+            Alert.alert('Invalid Dates', 'End date must be on or after the start date.');
+            Sd(false);
+            return;
+          }
+          const resolvedLeaveType = (
+            'Others' === Vd.leaveType
+              ? (customLeaveType.trim() || Vd.reason.trim() || 'Others')
+              : String(Vd.leaveType || 'Annual Leave').trim()
+          ).slice(0, 50);
           var payload: any = {
-            leaveType: Vd.leaveType,
-            customLeaveType: 'Others' === Vd.leaveType ? (customLeaveType.trim() || Vd.reason.trim()) : undefined,
-            startDate: F(Vd.startDate),
-            endDate: F(Vd.endDate),
+            leaveType: resolvedLeaveType,
+            startDate: normStart,
+            endDate: normEnd,
             reason: Vd.reason.trim(),
           };
           if (kd) {
-            let docUrl = kd.uri || '';
-            if (docUrl && !String(docUrl).startsWith('http')) {
+            let docUrl = String(kd.uri || '').trim();
+            if (docUrl && !/^https?:\/\//i.test(docUrl)) {
               try {
                 const up = await uploadFile({ uri: docUrl, name: kd.name, type: kd.type });
-                docUrl = up?.url || up?.fileUrl || docUrl;
-              } catch { }
+                docUrl = String(up?.url || (up as any)?.fileUrl || '').trim();
+              } catch (upErr: any) {
+                Alert.alert('Upload Failed', upErr?.message || 'Could not upload supporting document.');
+                Sd(false);
+                return;
+              }
             }
+            if (!/^https?:\/\//i.test(docUrl)) {
+              Alert.alert('Upload Failed', 'Supporting document did not return a valid URL.');
+              Sd(false);
+              return;
+            }
+            const formattedSize =
+              typeof kd.size === 'number' && Number.isFinite(kd.size)
+                ? (kd.size >= 1024 * 1024 ? `${(kd.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(0.1, kd.size / 1024).toFixed(1)} KB`)
+                : String(kd.size || '1.0 MB').slice(0, 50);
             payload.supportingDoc = {
-              name: kd.name,
-              size: kd.size || '1.0 MB',
+              name: String(kd.name || 'Document').slice(0, 255),
+              size: formattedSize.slice(0, 50),
               url: docUrl,
             };
           }
@@ -5317,19 +5394,11 @@ export default function TeacherPortal({
             showToast('Leave request updated successfully!');
           } else {
             var savedLeave: any = null;
-            try {
-              var o = await apiFetch('/api/v1/staff/me/leaves', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-              });
-              savedLeave = o?.data ?? o;
-            } catch {
-              var a = await apiFetch('/api/v1/leaves', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-              });
-              savedLeave = a?.data ?? a;
-            }
+            var o = await apiFetch('/api/v1/staff/me/leaves', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+            savedLeave = o?.data ?? o;
             if (savedLeave) {
               id((e: any[]) => [savedLeave, ...e]);
             }
@@ -5950,6 +6019,26 @@ export default function TeacherPortal({
               <Text style={Tl.ptmStatusBadgeTextPending}>PENDING</Text>
             </View>
           );
+        case 'reschedule requested':
+        case 'reschedule_requested':
+          return (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: fl ? 'rgba(59, 130, 246, 0.2)' : '#DBEAFE',
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 8,
+              }}
+            >
+              <O name="calendar-outline" size={13} color={fl ? '#93C5FD' : '#1D4ED8'} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: fl ? '#93C5FD' : '#1D4ED8' }}>
+                RESCHEDULE REQUESTED
+              </Text>
+            </View>
+          );
         case 'cancelled':
           return (
             <View style={Tl.ptmStatusBadgeCancelled}>
@@ -6173,8 +6262,9 @@ export default function TeacherPortal({
                   return {
                     id: mItem.id,
                     senderId: mItem.senderId || null,
+                    senderRole: mItem.senderRole || null,
                     sender:
-                      mItem.senderId === userId ||
+                      teacherActorIdSet.has(String(mItem.senderId || '').trim().toLowerCase()) ||
                         'teacher' === mItem.senderRole ||
                         'Teacher' === mItem.sender
                         ? 'Teacher'
@@ -6259,7 +6349,8 @@ export default function TeacherPortal({
             return {
               id: m.id,
               senderId: m.senderId || null,
-              sender: m.senderId === userId || 'teacher' === m.senderRole || 'Teacher' === m.sender ? 'Teacher' : 'Parent',
+              senderRole: m.senderRole || null,
+              sender: teacherActorIdSet.has(String(m.senderId || '').trim().toLowerCase()) || 'teacher' === m.senderRole || 'Teacher' === m.sender ? 'Teacher' : 'Parent',
               text: isDeleted ? '' : (m.text || m.content || ''),
               editedAt: m.editedAt || null,
               deleted: isDeleted,
@@ -6383,17 +6474,18 @@ export default function TeacherPortal({
         await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages/${targetId}?scope=${scope}`, {
           method: 'DELETE',
         });
-        Au((t: any) => ({
-          ...t,
-          [ju.id]:
+        Au((t: any) => {
+          const updatedList =
             scope === 'everyone'
               ? (t[ju.id] || []).map((m: any) =>
                 m.id === targetId
                   ? { ...m, text: '', mediaUrl: null, mediaType: null, deleted: true, isDeletedForEveryone: true }
                   : m
               )
-              : (t[ju.id] || []).filter((m: any) => m.id !== targetId),
-        }));
+              : (t[ju.id] || []).filter((m: any) => m.id !== targetId);
+          teacherRoomCacheRef.current[ju.id] = updatedList;
+          return { ...t, [ju.id]: updatedList };
+        });
         setChatDeleteModalMsg(null);
         vx(null);
         showToast(scope === 'everyone' ? 'Message deleted for everyone' : 'Message deleted for you');
@@ -6649,6 +6741,8 @@ export default function TeacherPortal({
             var m = ju.id,
               g = {
                 id: `msg_${Date.now()}`,
+                senderId: resolvedTeacherActorId || null,
+                senderRole: 'teacher',
                 sender: 'Teacher',
                 text: i || ('audio' === n ? '' : h || 'Attachment'),
                 mediaType: n,
@@ -6715,7 +6809,8 @@ export default function TeacherPortal({
                         ? {
                           ...item,
                           id: savedMsg.id,
-                          senderId: savedMsg.senderId || userId,
+                          senderId: savedMsg.senderId || resolvedTeacherActorId || userId,
+                          senderRole: savedMsg.senderRole || item.senderRole || 'teacher',
                           mediaUrl: savedMsg.mediaUrl || finalDmMediaUrl || item.mediaUrl,
                           createdAt: savedMsg.createdAt || item.createdAt,
                         }
@@ -6993,22 +7088,22 @@ export default function TeacherPortal({
                 var t = Jr.trim() || defaultBase,
                   r = t.toLowerCase().endsWith('.xlsx') ? t : `${t}.xlsx`;
                 const savedTt = await P(r, 'Weekly Timetable', e, [15, 20, 25, 20, 20, 20]);
-                  if (savedTt) {
-                    Gr(false);
-                    Alert.alert(
-                      'Downloaded to Phone Storage',
-                      `${savedTt} has been saved to your Downloads folder.`,
-                      [
-                        { text: 'OK' },
-                        {
-                          text: 'Open File',
-                          onPress: () => {
-                            f && 'function' == typeof f.openFile && f.openFile(savedTt, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-                          },
+                if (savedTt) {
+                  Gr(false);
+                  Alert.alert(
+                    'Downloaded to Phone Storage',
+                    `${savedTt} has been saved to your Downloads folder.`,
+                    [
+                      { text: 'OK' },
+                      {
+                        text: 'Open File',
+                        onPress: () => {
+                          f && 'function' == typeof f.openFile && f.openFile(savedTt, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
                         },
-                      ]
-                    );
-                  }
+                      },
+                    ]
+                  );
+                }
               } else
                 Alert.alert('Selection Required', 'Please select at least one column to export.');
             } else Alert.alert('No Data', 'No timetable data available to export.');
@@ -7545,10 +7640,10 @@ export default function TeacherPortal({
             list.map((st: any) =>
               st.id === e
                 ? {
-                    ...st,
-                    performanceStatus: nextStatus,
-                    customData: { ...(st.customData || {}), performanceStatus: nextStatus },
-                  }
+                  ...st,
+                  performanceStatus: nextStatus,
+                  customData: { ...(st.customData || {}), performanceStatus: nextStatus },
+                }
                 : st
             )
           );
@@ -7628,6 +7723,235 @@ export default function TeacherPortal({
         return e.apply(this, arguments);
       };
     })();
+  const mapNotifTypeToTeacherModule = useCallback((rawType: any, msg: any): string => {
+    const t = String(rawType || '').toLowerCase();
+    const m = String(msg || '').toLowerCase();
+    if (t.includes('leave') || m.includes('leave')) return 'Leave Requests';
+    if (t.includes('payroll') || t.includes('salary') || t.includes('payslip') || m.includes('payslip')) return 'My Salary';
+    if (t.includes('ptm') || m.includes('ptm')) return 'PTM Scheduler';
+    if (t.includes('homework') || m.includes('homework')) return 'Homework';
+    if (t.includes('attendance') || m.includes('attendance')) return 'Attendance';
+    if (t.includes('lesson') || m.includes('lesson plan')) return 'Lesson Plans';
+    if (t.includes('resource') || t.includes('academic')) return 'Resources';
+    if (t.includes('exam') || t.includes('grade') || t.includes('assess')) return 'Grades & Exams';
+    if (t.includes('perf')) return 'Performance';
+    if (t.includes('calendar') || t.includes('event')) return 'Academic Calendar';
+    if (t.includes('timetable') || t.includes('schedule')) return 'Timetable';
+    if (t.includes('transport') || m.includes('bus') || m.includes('transport')) return 'Transport';
+    if (t.includes('chat') || t.includes('message')) return 'Messages';
+    return 'Noticeboard';
+  }, []);
+
+  const markTeacherModuleSeen = useCallback(
+    (modName: string) => {
+      if (!modName) return;
+      const now = Date.now();
+      setTeacherModuleSeenAt((prev) => {
+        const next = { ...prev, [modName]: now };
+        AsyncStorage.setItem(teacherModSeenKey, JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+      const matchingNotifs = teacherBackendNotifs.filter(
+        (n: any) => n?.id && mapNotifTypeToTeacherModule(n.type, n.message) === modName
+      );
+      if (matchingNotifs.length > 0) {
+        const ids = matchingNotifs.map((n: any) => String(n.id));
+        setTeacherBackendNotifs((prev: any[]) => prev.filter((n: any) => !ids.includes(String(n.id))));
+        Al((prev: any[]) => {
+          const next = Array.from(new Set([...(Array.isArray(prev) ? prev : []), ...ids]));
+          AsyncStorage.setItem(teacherReadIdsKey, JSON.stringify(next)).catch(() => { });
+          AsyncStorage.setItem('@zuna_read_notices', JSON.stringify(next)).catch(() => { });
+          return next;
+        });
+        matchingNotifs.forEach((n: any) => {
+          apiFetch(`/api/v1/notifications/${encodeURIComponent(String(n.id))}/read`, { method: 'PATCH' }).catch(() => { });
+        });
+      }
+    },
+    [teacherModSeenKey, teacherBackendNotifs, mapNotifTypeToTeacherModule, teacherReadIdsKey]
+  );
+
+  useEffect(() => {
+    if (q) {
+      markTeacherModuleSeen(q);
+    } else if (H === 'Timetable' || H === 'Attendance' || H === 'Homework') {
+      markTeacherModuleSeen(H);
+    }
+  }, [q, H]);
+
+  const teacherViewerIds = useMemo(
+    () => [userId, currentUser?.id, (currentUser as any)?.userId, (currentUser as any)?.uid, te?.userId].filter(Boolean).map(String),
+    [userId, currentUser?.id, (currentUser as any)?.userId, (currentUser as any)?.uid, te?.userId]
+  );
+
+  const isTeacherAlertRead = useCallback(
+    (item: any) => {
+      const id = String(item?.id || item?._id || '');
+      if (!id) return true;
+      if (vl.includes(id)) return true;
+      if (item?._source !== 'notification' && Array.isArray(item?.viewedBy)) {
+        const viewed = item.viewedBy.some((v: any) => {
+          const vid = String(v?.uid || v?.userId || v?.id || v || '');
+          return vid && teacherViewerIds.includes(vid);
+        });
+        if (viewed) return true;
+      }
+      const rawTs = item?.updatedAt || item?.createdAt || item?.timestamp || item?.date;
+      const ts = rawTs ? new Date(rawTs).getTime() : 0;
+      if (teacherReadAllAt > 0 && (!ts || ts <= teacherReadAllAt)) {
+        return true;
+      }
+      return false;
+    },
+    [vl, teacherViewerIds, teacherReadAllAt]
+  );
+
+  const teacherBellItems = useMemo(() => {
+    const noticeRows = [...gi, ...Ti].map((n: any) => ({ ...n, _source: 'notice', _targetModule: 'Noticeboard' }));
+    const dbRows = teacherBackendNotifs
+      .filter((n: any) => {
+        const t = String(n?.type || '').toLowerCase();
+        return !t.includes('notice') && !t.includes('announcement');
+      })
+      .map((n: any) => {
+        const targetMod = mapNotifTypeToTeacherModule(n.type, n.message);
+        return {
+          ...n,
+          _source: 'notification',
+          _targetModule: targetMod,
+          title: `${targetMod} Alert`,
+          content: n.message || 'New school notification',
+        };
+      });
+    const dmAlerts = $u
+      .filter((r: any) => Number(r.unreadCount) > 0 && r.roomId)
+      .map((r: any) => ({
+        id: `t_dm_room_${r.roomId}_${r.lastMessageTime || r.unreadCount}`,
+        _source: 'dm',
+        _targetModule: 'Messages',
+        title: `New Message • ${r.parentName || r.name || 'Parent'}`,
+        content: `${r.name || 'Student'} (${r.unreadCount} unread message${Number(r.unreadCount) === 1 ? '' : 's'})`,
+        createdAt: r.lastMessageTime || new Date().toISOString(),
+      }));
+    const combined = [...dbRows, ...dmAlerts, ...noticeRows];
+    combined.sort((a: any, b: any) => {
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+    return combined;
+  }, [gi, Ti, teacherBackendNotifs, $u, mapNotifTypeToTeacherModule]);
+
+  var zl = useMemo(
+    () => teacherBellItems.filter((item: any) => !isTeacherAlertRead(item)).length,
+    [teacherBellItems, isTeacherAlertRead]
+  );
+
+  var Vl = async () => {
+    const ids = teacherBellItems.map((e: any) => String(e.id || e._id || '')).filter(Boolean);
+    const merged = Array.from(new Set([...(Array.isArray(vl) ? vl : []), ...ids]));
+    const now = Date.now();
+    Al(merged);
+    setTeacherReadAllAt(now);
+    setTeacherBackendNotifs([]);
+    await Promise.all([
+      AsyncStorage.setItem(teacherReadIdsKey, JSON.stringify(merged)).catch(() => { }),
+      AsyncStorage.setItem('@zuna_read_notices', JSON.stringify(merged)).catch(() => { }),
+      AsyncStorage.setItem(teacherReadAtKey, String(now)).catch(() => { }),
+    ]);
+    try {
+      await apiFetch('/api/v1/notifications/read-all', { method: 'PATCH' });
+    } catch { }
+    teacherBellItems
+      .filter((e: any) => e._source === 'notice' && !isTeacherAlertRead(e))
+      .slice(0, 20)
+      .forEach((e: any) => {
+        const nid = String(e.id || e._id || '');
+        if (nid) apiFetch(`/api/v1/notices/${encodeURIComponent(nid)}/view`, { method: 'POST' }).catch(() => { });
+      });
+    showToast('All notifications marked as read');
+  };
+
+  const teacherModuleBadges = useMemo(() => {
+    const defaultWindowStart = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const cutoffOf = (mod: string) => (teacherModuleSeenAt[mod] > 0 ? teacherModuleSeenAt[mod] : defaultWindowStart);
+    const itemTs = (raw: any) => {
+      if (!raw) return 0;
+      const ms = new Date(raw).getTime();
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    const safeArr = (val: any): any[] => (Array.isArray(val) ? val : []);
+    const dbCountFor = (mod: string) =>
+      safeArr(teacherBackendNotifs).filter(
+        (n: any) => !isTeacherAlertRead({ ...n, _source: 'notification' }) && mapNotifTypeToTeacherModule(n.type, n.message) === mod
+      ).length;
+
+    const unreadNoticesCount = [...safeArr(gi), ...safeArr(Ti)].filter((n: any) => !isTeacherAlertRead(n)).length;
+    const unreadDmTotal = safeArr($u).reduce((sum: number, r: any) => sum + (Number(r?.unreadCount) || 0), 0);
+    const pendingClassLeaves = safeArr(sd).filter((lv: any) => String(lv?.status || 'pending').toLowerCase() === 'pending').length;
+    const decidedOwnLeaves = safeArr(ad).filter(
+      (lv: any) => String(lv?.status || 'pending').toLowerCase() !== 'pending' && itemTs(lv?.updatedAt || lv?.createdAt) > cutoffOf('Leave Requests')
+    ).length;
+    const unseenPayslips = safeArr(sp).filter(
+      (p: any) => itemTs(p?.paidAt || p?.updatedAt || p?.createdAt) > cutoffOf('My Salary')
+    ).length;
+    const unseenPtms = safeArr(Dh).filter(
+      (p: any) => itemTs(p?.updatedAt || p?.createdAt) > cutoffOf('PTM Scheduler')
+    ).length;
+    const unseenCal = safeArr(ql).filter(
+      (ev: any) => itemTs(ev?.createdAt || ev?.updatedAt) > cutoffOf('Academic Calendar')
+    ).length;
+    const unseenRes = safeArr(Hc).filter(
+      (r: any) => itemTs(r?.createdAt || r?.updatedAt) > cutoffOf('Resources')
+    ).length;
+    const unseenExams = safeArr(Yn).filter(
+      (ex: any) => itemTs(ex?.updatedAt || ex?.createdAt) > cutoffOf('Grades & Exams')
+    ).length;
+
+    return {
+      Noticeboard: Math.max(dbCountFor('Noticeboard'), unreadNoticesCount),
+      'Academic Calendar': Math.max(dbCountFor('Academic Calendar'), unseenCal),
+      'Lesson Plans': dbCountFor('Lesson Plans'),
+      Resources: Math.max(dbCountFor('Resources'), unseenRes),
+      Performance: dbCountFor('Performance'),
+      'PTM Scheduler': Math.max(dbCountFor('PTM Scheduler'), unseenPtms),
+      Transport: dbCountFor('Transport'),
+      'Grades & Exams': Math.max(dbCountFor('Grades & Exams'), unseenExams),
+      Messages: unreadDmTotal,
+      'My Salary': Math.max(dbCountFor('My Salary'), unseenPayslips),
+      'Leave Requests': Math.max(dbCountFor('Leave Requests'), pendingClassLeaves + decidedOwnLeaves),
+      Profile: 0,
+      Attendance: dbCountFor('Attendance'),
+      Homework: dbCountFor('Homework'),
+      Timetable: dbCountFor('Timetable'),
+      Settings: 0,
+    } as Record<string, number>;
+  }, [
+    teacherModuleSeenAt,
+    teacherBackendNotifs,
+    isTeacherAlertRead,
+    mapNotifTypeToTeacherModule,
+    gi,
+    Ti,
+    $u,
+    sd,
+    ad,
+    sp,
+    Dh,
+    ql,
+    Hc,
+    Yn,
+  ]);
+
+  const teacherAllModulesBadgeCount = useMemo(
+    () =>
+      Am.filter((m: any) => m.name !== "Timetable" && m.name !== "Attendance" && m.name !== "Homework").reduce(
+        (sum: number, m: any) => sum + (teacherModuleBadges[m.name] || 0),
+        0
+      ),
+    [Am, teacherModuleBadges]
+  );
+
   // ==========================================================================
   // RENDER: ROOT LAYOUT, TOP HEADER, NOTIFICATIONS MODAL & MAIN CONTENT
   // ==========================================================================
@@ -7784,7 +8108,7 @@ export default function TeacherPortal({
               showsVerticalScrollIndicator={false}
             >
               {
-                ((vy = [...gi, ...Ti]),
+                ((vy = teacherBellItems),
                   0 === vy.length ? (
                     <View style={Tl.notifEmptyBox}>
                       <O name="notifications-off-outline" size={38} color="#94A3B8" />
@@ -7794,9 +8118,9 @@ export default function TeacherPortal({
                       </Text>
                     </View>
                   ) : (
-                    vy.slice(0, 15).map((e, t) => {
+                    vy.slice(0, 20).map((e, t) => {
                       var r = e.id || e._id,
-                        o = r && !vl.includes(r),
+                        o = !isTeacherAlertRead(e),
                         a = e.createdAt
                           ? new Date(e.createdAt).toLocaleDateString('en-GB', {
                             day: 'numeric',
@@ -7813,7 +8137,16 @@ export default function TeacherPortal({
                           ]}
                           activeOpacity={0.7}
                           onPress={() => {
-                            r && El(r), ml(false), U('All Modules'), K('Noticeboard');
+                            r && El(String(r), e._source === 'notification');
+                            ml(false);
+                            const tgt = e._targetModule || 'Noticeboard';
+                            if (tgt === 'Attendance' || tgt === 'Homework' || tgt === 'Timetable') {
+                              K(null);
+                              U(tgt);
+                            } else {
+                              U('All Modules');
+                              K(tgt);
+                            }
                           }}
                         >
                           <View style={[Tl.notifDot, o ? Tl.notifDotUnread : Tl.notifDotRead]} />
@@ -9539,7 +9872,7 @@ export default function TeacherPortal({
                           },
                             r =
                               0 === t.total
-                                ? 100
+                                ? null
                                 : Math.round(((t.present + t.late) / t.total) * 100),
                             o = (
                               e.name ||
@@ -9633,8 +9966,10 @@ export default function TeacherPortal({
                                   justifyContent: 'center',
                                 }}
                               >
-                                <View style={Tl.attPercentPill}>
-                                  <Text style={Tl.attPercentPillText}>{r}%</Text>
+                                <View style={[Tl.attPercentPill, null === r && { backgroundColor: fl ? '#1E293B' : '#F1F5F9' }]}>
+                                  <Text style={[Tl.attPercentPillText, null === r && { color: fl ? '#94A3B8' : '#64748B' }]}>
+                                    {null === r ? 'N/A' : `${r}%`}
+                                  </Text>
                                 </View>
                               </View>
                             </View>
@@ -10051,7 +10386,26 @@ export default function TeacherPortal({
                       >
                         <O name={e.icon} size={20} color={e.color} />
                       </View>
-                      <O name="chevron-forward-outline" size={14} color="#CBD5E1" />
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {(teacherModuleBadges[e.name] || 0) > 0 && (
+                          <View
+                            style={{
+                              minWidth: 20,
+                              height: 20,
+                              paddingHorizontal: 6,
+                              borderRadius: 10,
+                              backgroundColor: '#EF4444',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                              {teacherModuleBadges[e.name] > 99 ? '99+' : teacherModuleBadges[e.name]}
+                            </Text>
+                          </View>
+                        )}
+                        <O name="chevron-forward-outline" size={14} color="#CBD5E1" />
+                      </View>
                     </View>
                     <Text style={Tl.moduleGridCardTitle}>{e.name}</Text>
                   </TouchableOpacity>
@@ -10081,19 +10435,52 @@ export default function TeacherPortal({
                   activeOpacity={0.8}
                   onPress={() => U(e)}
                 >
-                  <O
-                    name={
-                      {
-                        Dashboard: 'grid-outline',
-                        Timetable: 'time-outline',
-                        Attendance: 'calendar-outline',
-                        Homework: 'book-outline',
-                        'All Modules': 'apps-outline',
-                      }[e]
-                    }
-                    size={18}
-                    color={t ? (fl ? '#D8B4D2' : '#B07FA8') : fl ? '#94A3B8' : '#64748B'}
-                  />
+                  <View style={{ position: 'relative' }}>
+                    <O
+                      name={
+                        {
+                          Dashboard: 'grid-outline',
+                          Timetable: 'time-outline',
+                          Attendance: 'calendar-outline',
+                          Homework: 'book-outline',
+                          'All Modules': 'apps-outline',
+                        }[e]
+                      }
+                      size={18}
+                      color={t ? (fl ? '#D8B4D2' : '#B07FA8') : fl ? '#94A3B8' : '#64748B'}
+                    />
+                    {(() => {
+                      const tabCount =
+                        e === 'All Modules'
+                          ? teacherAllModulesBadgeCount
+                          : e === 'Dashboard'
+                            ? 0
+                            : (teacherModuleBadges[e] || 0);
+                      if (tabCount <= 0) return null;
+                      return (
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: -5,
+                            right: -10,
+                            minWidth: 16,
+                            height: 16,
+                            paddingHorizontal: 4,
+                            borderRadius: 8,
+                            backgroundColor: '#EF4444',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderWidth: 1.5,
+                            borderColor: fl ? '#0F172A' : '#FFFFFF',
+                          }}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
+                            {tabCount > 99 ? '99+' : tabCount}
+                          </Text>
+                        </View>
+                      );
+                    })()}
+                  </View>
                   <Text
                     style={[Tl.bottomNavItemText, t && Tl.bottomNavItemTextActive]}
                     numberOfLines={1}
@@ -13720,35 +14107,35 @@ export default function TeacherPortal({
                                             .filter(Boolean)
                                             .map(String)
                                             .includes(String(e.uploaderId))) && (
-                                          <TouchableOpacity
-                                            style={[
-                                              Tl.resCardActionBtn,
-                                              {
-                                                flexDirection: 'row',
-                                                alignItems: 'center',
-                                                gap: 4,
-                                                paddingHorizontal: 10,
-                                                paddingVertical: 6,
-                                                borderRadius: 8,
-                                                borderWidth: 1,
-                                                borderColor: fl ? 'rgba(239,68,68,0.4)' : '#FECACA',
-                                                backgroundColor: fl ? 'rgba(239,68,68,0.16)' : '#FEF2F2',
-                                              },
-                                            ]}
-                                            onPress={() => Ng(e.id, e.title)}
-                                            hitSlop={{
-                                              top: 8,
-                                              bottom: 8,
-                                              left: 8,
-                                              right: 8,
-                                            }}
-                                          >
-                                            <O name="trash-outline" size={15} color="#EF4444" />
-                                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#EF4444' }}>
-                                              Delete
-                                            </Text>
-                                          </TouchableOpacity>
-                                        )}
+                                            <TouchableOpacity
+                                              style={[
+                                                Tl.resCardActionBtn,
+                                                {
+                                                  flexDirection: 'row',
+                                                  alignItems: 'center',
+                                                  gap: 4,
+                                                  paddingHorizontal: 10,
+                                                  paddingVertical: 6,
+                                                  borderRadius: 8,
+                                                  borderWidth: 1,
+                                                  borderColor: fl ? 'rgba(239,68,68,0.4)' : '#FECACA',
+                                                  backgroundColor: fl ? 'rgba(239,68,68,0.16)' : '#FEF2F2',
+                                                },
+                                              ]}
+                                              onPress={() => Ng(e.id, e.title)}
+                                              hitSlop={{
+                                                top: 8,
+                                                bottom: 8,
+                                                left: 8,
+                                                right: 8,
+                                              }}
+                                            >
+                                              <O name="trash-outline" size={15} color="#EF4444" />
+                                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#EF4444' }}>
+                                                Delete
+                                              </Text>
+                                            </TouchableOpacity>
+                                          )}
                                         <TouchableOpacity
                                           style={Tl.resCardActionBtn}
                                           onPress={() => {
@@ -14384,12 +14771,19 @@ export default function TeacherPortal({
                                         </View>
                                       </View>
                                     </View>
-                                    <View style={Tl.ptmItemCardFooter}>
-                                      <View style={Tl.ptmClassPill}>
-                                        <Text style={Tl.ptmClassPillText}>
-                                          {e.className ? `${e.className} PTM` : 'Class PTM'}
-                                          {e.canManage === false && e.teacherName ? ` · ${e.teacherName}` : ''}
-                                        </Text>
+                                    <View style={[Tl.ptmItemCardFooter, { flexWrap: 'wrap', gap: 8 }]}>
+                                      <View style={{ width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                                        <View style={Tl.ptmClassPill}>
+                                          <Text style={Tl.ptmClassPillText}>
+                                            {e.className ? `${e.className} PTM` : 'Class PTM'}
+                                            {e.canManage === false && e.teacherName ? ` · ${e.teacherName}` : ''}
+                                          </Text>
+                                        </View>
+                                        {String(e.status || '').toLowerCase().includes('reschedule') && (
+                                          <Text style={{ fontSize: 12, fontWeight: '700', color: fl ? '#60A5FA' : '#2563EB' }}>
+                                            Parent requested a reschedule
+                                          </Text>
+                                        )}
                                       </View>
                                       {e.canManage !== false && 'pending' === (e.status || '').toLowerCase() ? (
                                         <View
@@ -14409,6 +14803,34 @@ export default function TeacherPortal({
                                             onPress={() => Wg(e.id, 'confirmed')}
                                           >
                                             <Text style={Tl.ptmApproveBtnText}>Approve</Text>
+                                          </TouchableOpacity>
+                                        </View>
+                                      ) : e.canManage !== false && String(e.status || '').toLowerCase().includes('reschedule') ? (
+                                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                                          <TouchableOpacity
+                                            style={Tl.ptmApproveBtn}
+                                            onPress={() => Wg(e.id, 'confirmed')}
+                                          >
+                                            <Text style={Tl.ptmApproveBtnText}>Keep Original</Text>
+                                          </TouchableOpacity>
+                                          <TouchableOpacity
+                                            style={{
+                                              paddingHorizontal: 10,
+                                              paddingVertical: 6,
+                                              borderRadius: 8,
+                                              backgroundColor: fl ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2',
+                                            }}
+                                            onPress={() => Wg(e.id, 'cancelled')}
+                                          >
+                                            <Text style={{ fontSize: 12, fontWeight: '700', color: fl ? '#FCA5A5' : '#DC2626' }}>
+                                              Cancel Meeting
+                                            </Text>
+                                          </TouchableOpacity>
+                                          <TouchableOpacity
+                                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                            onPress={() => setPtmDetail(e)}
+                                          >
+                                            <Text style={Tl.ptmViewDetailsLinkText}>View Details →</Text>
                                           </TouchableOpacity>
                                         </View>
                                       ) : e.canManage !== false &&
@@ -22467,80 +22889,112 @@ var w = (e) =>
     var n = l('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'),
       s = l('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>'),
       d = [];
-    r.forEach((r) => {
-      var i = '';
-      (i += '0.06 0.09 0.16 rg\n'),
-        (i += 'BT /F2 20 Tf 190 790 Td (Student Progress Report) Tj ET\n'),
-        (i += '0.4 0.45 0.55 rg\n'),
-        (i += 'BT /F1 11 Tf 225 770 Td (' + E(e || 'School Portal') + ' - ' + E(t) + ') Tj ET\n'),
-        (i += '0.95 0.96 0.98 rg 40 690 515 65 re f\n'),
-        (i += '0.85 0.88 0.92 RG 1 w 40 690 515 65 re S\n');
-      var c = r.name || `${r.firstName || ''} ${r.lastName || ''}`.trim() || 'Student',
-        h = r.admissionNo || r.admissionNumber || '--';
-      (i += '0.06 0.09 0.16 rg\n'),
-        (i += 'BT /F2 13 Tf 55 732 Td (Student: ' + E(c) + ') Tj ET\n'),
-        (i += '0.4 0.45 0.55 rg\n'),
-        (i += 'BT /F1 10 Tf 55 708 Td (Admission No: ' + E(h) + ') Tj ET\n'),
-        (i += 'BT /F1 10 Tf 350 708 Td (Class: ' + E(t) + ') Tj ET\n');
-      (i += '0.23 0.51 0.96 rg 40 626 515 24 re f\n'),
-        (i += '1 1 1 rg\n'),
-        (i += 'BT /F2 10 Tf 50 634 Td (Assessment) Tj ET\n'),
-        (i += 'BT /F2 10 Tf 220 634 Td (Date) Tj ET\n'),
-        (i += 'BT /F2 10 Tf 310 634 Td (Marks Achieved) Tj ET\n'),
-        (i += 'BT /F2 10 Tf 410 634 Td (Total Marks) Tj ET\n'),
-        (i += 'BT /F2 10 Tf 490 634 Td (Percentage) Tj ET\n');
-      var u = 626,
-        x = 0,
-        p = 0;
-      o.forEach((e, t) => {
-        var o = undefined !== a[e.id]?.[r.id] ? a[e.id][r.id] : e.grades?.[r.id],
-          l = undefined !== o && '' !== o && null !== o && !isNaN(Number(o)),
-          n = l ? Number(o) : 0,
-          s = Number(e.totalMarks) || 100;
-        l && ((x += n), (p += s));
-        var d = l ? ((n / s) * 100).toFixed(1) + '%' : 'N/A',
-          c = l ? String(n) : 'Not Graded';
-        t % 2 == 1 && (i += '0.97 0.98 0.99 rg 40 ' + (u - 22) + ' 515 22 re f\n'),
-          (i += '0.9 0.92 0.94 RG 0.5 w 40 ' + (u - 22) + ' m 555 ' + (u - 22) + ' l S\n'),
-          (i += '0.15 0.2 0.25 rg\n'),
-          (i += 'BT /F1 9 Tf 50 ' + (u - 15) + ' Td (' + E(e.title || 'Assessment') + ') Tj ET\n'),
-          (i += 'BT /F1 9 Tf 220 ' + (u - 15) + ' Td (' + E(e.date || '--') + ') Tj ET\n'),
-          (i += 'BT /F1 9 Tf 330 ' + (u - 15) + ' Td (' + E(c) + ') Tj ET\n'),
-          (i += 'BT /F1 9 Tf 430 ' + (u - 15) + ' Td (' + E(String(s)) + ') Tj ET\n'),
-          (i += 'BT /F2 9 Tf 500 ' + (u - 15) + ' Td (' + E(d) + ') Tj ET\n'),
-          (u -= 22);
-      }),
-        (i += '0.85 0.88 0.92 RG 1 w 40 ' + u + ' 515 ' + (650 - u) + ' re S\n'),
-        (u -= 30);
-      var m = p > 0 ? ((x / p) * 100).toFixed(1) + '%' : 'N/A';
-      (i += '0.95 0.97 1 rg 40 ' + (u - 28) + ' 515 28 re f\n'),
-        (i += '0.23 0.51 0.96 RG 1 w 40 ' + (u - 28) + ' 515 28 re S\n'),
-        (i += '0.06 0.09 0.16 rg\n'),
-        (i += 'BT /F2 12 Tf 55 ' + (u - 19) + ' Td (Overall Performance: ' + E(m) + ') Tj ET\n'),
-        p > 0 &&
-        (i += 'BT /F1 10 Tf 350 ' + (u - 19) + ' Td (Total: ' + x + ' / ' + p + ') Tj ET\n');
-      (i += '0.4 0.45 0.55 RG 1 w\n'),
-        (i += '50 160 m 220 160 l S\n'),
-        (i += '375 160 m 545 160 l S\n'),
-        (i += '0.4 0.45 0.55 rg\n'),
-        (i += 'BT /F1 10 Tf 65 140 Td (Class Teacher Signature) Tj ET\n');
-      var g = l(
-        '<< /Length ' +
-        (i += 'BT /F1 10 Tf 410 140 Td (Principal Signature) Tj ET\n').length +
-        ' >>\nstream\n' +
-        i +
-        '\nendstream'
-      ),
-        y = l(
-          '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents ' +
+    var truncTitle = (rawTitle) => {
+      var str = String(rawTitle || 'Assessment');
+      return str.length > 32 ? str.slice(0, 30) + '..' : str;
+    };
+    var drawTableHeader = (topY) => {
+      var hdrY = topY - 24;
+      var s = '';
+      s += '0.23 0.51 0.96 rg 40 ' + hdrY + ' 515 24 re f\n';
+      s += '1 1 1 rg\n';
+      s += 'BT /F2 10 Tf 50 ' + (hdrY + 8) + ' Td (Assessment) Tj ET\n';
+      s += 'BT /F2 10 Tf 222 ' + (hdrY + 8) + ' Td (Date) Tj ET\n';
+      s += 'BT /F2 10 Tf 310 ' + (hdrY + 8) + ' Td (Marks Achieved) Tj ET\n';
+      s += 'BT /F2 10 Tf 410 ' + (hdrY + 8) + ' Td (Total Marks) Tj ET\n';
+      s += 'BT /F2 10 Tf 490 ' + (hdrY + 8) + ' Td (Percentage) Tj ET\n';
+      return { stream: s, nextY: hdrY };
+    };
+    var commitPage = (streamStr) => {
+      var g = l('<< /Length ' + streamStr.length + ' >>\nstream\n' + streamStr + '\nendstream');
+      var y = l(
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents ' +
           g +
           ' 0 R /Resources << /Font << /F1 ' +
           n +
           ' 0 R /F2 ' +
           s +
           ' 0 R >> >> >>'
-        );
+      );
       d.push(y);
+    };
+    r.forEach((r) => {
+      var st = '';
+      var c = r.name || `${r.firstName || ''} ${r.lastName || ''}`.trim() || 'Student',
+        h = r.admissionNo || r.admissionNumber || '--';
+      st += '0.06 0.09 0.16 rg\n';
+      st += 'BT /F2 20 Tf 190 790 Td (Student Progress Report) Tj ET\n';
+      st += '0.4 0.45 0.55 rg\n';
+      st += 'BT /F1 11 Tf 225 770 Td (' + E(e || 'School Portal') + ' - ' + E(t) + ') Tj ET\n';
+      st += '0.95 0.96 0.98 rg 40 690 515 65 re f\n';
+      st += '0.85 0.88 0.92 RG 1 w 40 690 515 65 re S\n';
+      st += '0.06 0.09 0.16 rg\n';
+      st += 'BT /F2 13 Tf 55 732 Td (Student: ' + E(c) + ') Tj ET\n';
+      st += '0.4 0.45 0.55 rg\n';
+      st += 'BT /F1 10 Tf 55 708 Td (Admission No: ' + E(h) + ') Tj ET\n';
+      st += 'BT /F1 10 Tf 350 708 Td (Class: ' + E(t) + ') Tj ET\n';
+      var tableTop = 650;
+      var hdr = drawTableHeader(tableTop);
+      st += hdr.stream;
+      var u = hdr.nextY,
+        x = 0,
+        p = 0;
+      o.forEach((ex, idx) => {
+        if (u - 22 < 80) {
+          st += '0.85 0.88 0.92 RG 1 w 40 ' + u + ' 515 ' + (tableTop - u) + ' re S\n';
+          commitPage(st);
+          st = '';
+          st += '0.06 0.09 0.16 rg\n';
+          st += 'BT /F2 13 Tf 40 794 Td (' + E(c) + ' - Progress Report (Continued)) Tj ET\n';
+          st += '0.4 0.45 0.55 rg\n';
+          st += 'BT /F1 9 Tf 40 778 Td (' + E(e || 'School Portal') + ' | Class: ' + E(t) + ' | Admission No: ' + E(h) + ') Tj ET\n';
+          tableTop = 764;
+          var contHdr = drawTableHeader(tableTop);
+          st += contHdr.stream;
+          u = contHdr.nextY;
+        }
+        var rawMark = undefined !== a[ex.id]?.[r.id] ? a[ex.id][r.id] : ex.grades?.[r.id],
+          hasMark = undefined !== rawMark && '' !== rawMark && null !== rawMark && !isNaN(Number(rawMark)),
+          markNum = hasMark ? Number(rawMark) : 0,
+          totalNum = Number(ex.totalMarks) || 100;
+        hasMark && ((x += markNum), (p += totalNum));
+        var pctStr = hasMark ? ((markNum / totalNum) * 100).toFixed(1) + '%' : 'N/A',
+          markStr = hasMark ? String(markNum) : 'Not Graded';
+        idx % 2 == 1 && (st += '0.97 0.98 0.99 rg 40 ' + (u - 22) + ' 515 22 re f\n');
+        st += '0.9 0.92 0.94 RG 0.5 w 40 ' + (u - 22) + ' m 555 ' + (u - 22) + ' l S\n';
+        st += '0.15 0.2 0.25 rg\n';
+        st += 'BT /F1 9 Tf 50 ' + (u - 15) + ' Td (' + E(truncTitle(ex.title || 'Assessment')) + ') Tj ET\n';
+        st += 'BT /F1 9 Tf 222 ' + (u - 15) + ' Td (' + E(ex.date || '--') + ') Tj ET\n';
+        st += 'BT /F1 9 Tf 330 ' + (u - 15) + ' Td (' + E(markStr) + ') Tj ET\n';
+        st += 'BT /F1 9 Tf 430 ' + (u - 15) + ' Td (' + E(String(totalNum)) + ') Tj ET\n';
+        st += 'BT /F2 9 Tf 500 ' + (u - 15) + ' Td (' + E(pctStr) + ') Tj ET\n';
+        u -= 22;
+      });
+      st += '0.85 0.88 0.92 RG 1 w 40 ' + u + ' 515 ' + (tableTop - u) + ' re S\n';
+      u -= 24;
+      if (u < 145) {
+        commitPage(st);
+        st = '';
+        st += '0.06 0.09 0.16 rg\n';
+        st += 'BT /F2 13 Tf 40 794 Td (' + E(c) + ' - Summary & Signatures) Tj ET\n';
+        u = 760;
+      }
+      var m = p > 0 ? ((x / p) * 100).toFixed(1) + '%' : 'N/A';
+      st += '0.95 0.97 1 rg 40 ' + (u - 28) + ' 515 28 re f\n';
+      st += '0.23 0.51 0.96 RG 1 w 40 ' + (u - 28) + ' 515 28 re S\n';
+      st += '0.06 0.09 0.16 rg\n';
+      st += 'BT /F2 12 Tf 55 ' + (u - 19) + ' Td (Overall Performance: ' + E(m) + ') Tj ET\n';
+      p > 0 &&
+        (st += 'BT /F1 10 Tf 350 ' + (u - 19) + ' Td (Total: ' + x + ' / ' + p + ') Tj ET\n');
+      var sigLineY = u - 88;
+      var sigLabelY = sigLineY - 18;
+      st += '0.4 0.45 0.55 RG 1 w\n';
+      st += '50 ' + sigLineY + ' m 220 ' + sigLineY + ' l S\n';
+      st += '375 ' + sigLineY + ' m 545 ' + sigLineY + ' l S\n';
+      st += '0.4 0.45 0.55 rg\n';
+      st += 'BT /F1 10 Tf 65 ' + sigLabelY + ' Td (Class Teacher Signature) Tj ET\n';
+      st += 'BT /F1 10 Tf 410 ' + sigLabelY + ' Td (Principal Signature) Tj ET\n';
+      commitPage(st);
     });
     var c = d.map((e) => e + ' 0 R').join(' ');
     i[1] = '<< /Type /Pages /Kids [' + c + '] /Count ' + d.length + ' >>';
