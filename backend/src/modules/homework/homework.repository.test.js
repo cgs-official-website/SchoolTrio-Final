@@ -55,4 +55,41 @@ describe('Homework Repository P2022 created_by_id resilience', () => {
     expect(createArg.data.createdById).toBeUndefined();
     expect(createArg.select.createdById).toBeUndefined();
   });
+
+  it('findHomeworkById and createHomework recover gracefully if stale Prisma client rejects createdById', async () => {
+    vi.resetModules();
+    const freshRepo = await import('./homework.repository.js');
+
+    const unknownFieldError = new Error(
+      "Invalid `prisma.homeworkAssignment.findFirst()` invocation:\n\nUnknown field `createdById` for select statement on model `HomeworkAssignment`."
+    );
+    const unknownArgError = new Error(
+      "Invalid `prisma.homeworkAssignment.create()` invocation:\n\nUnknown argument `createdById`. Available options are marked with ?."
+    );
+
+    txMock.homeworkAssignment.findFirst
+      .mockRejectedValueOnce(unknownFieldError)
+      .mockResolvedValueOnce({ id: homeworkId, title: 'HW 1' });
+
+    const found = await freshRepo.findHomeworkById(schoolId, homeworkId, txMock);
+    expect(found).toEqual({ id: homeworkId, title: 'HW 1' });
+
+    // Test fresh instance for createHomework hitting Unknown argument `createdById` directly
+    vi.resetModules();
+    const freshRepo2 = await import('./homework.repository.js');
+    txMock.homeworkAssignment.create
+      .mockRejectedValueOnce(unknownArgError)
+      .mockResolvedValueOnce({ id: homeworkId, title: 'HW 2' });
+
+    const created = await freshRepo2.createHomework(
+      schoolId,
+      { title: 'HW 2', classId, subjectId, createdById: '55555555-5555-4555-8555-555555555555', dueDate: '2026-12-20' },
+      txMock
+    );
+    expect(created).toEqual({ id: homeworkId, title: 'HW 2' });
+    expect(txMock.homeworkAssignment.create).toHaveBeenCalledTimes(2);
+    const fallbackArg = txMock.homeworkAssignment.create.mock.calls[1][0];
+    expect(fallbackArg.data.createdById).toBeUndefined();
+    expect(fallbackArg.select.createdById).toBeUndefined();
+  });
 });

@@ -23,7 +23,7 @@ const HOMEWORK_RELATIONS_SELECT = {
 let skipCreatedByColumn = false;
 
 function isMissingCreatedByError(err) {
-  return err?.code === 'P2022' || /created_by_id/i.test(err?.message || '');
+  return err?.code === 'P2022' || /(created_by_id|createdById)/i.test(err?.message || '');
 }
 
 /**
