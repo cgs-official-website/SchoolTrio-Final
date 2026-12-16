@@ -15,6 +15,9 @@ import { assertAcademicYearWritable } from '../academic-years/year-setup.helper.
 import {
   invoiceYearWhere,
   earlierYearsWhere,
+  carryForwardInvoiceWhere,
+  classifyAcademicYear,
+  isUpcomingAcademicYear,
   loadSchoolYearMeta,
   resolveEffectiveInvoiceYear,
   countUnresolvedInvoices,
@@ -86,6 +89,8 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
     academicYearIsCurrent: yearInfo.academicYearIsCurrent,
     yearResolution: yearInfo.yearResolution,
     isPreviousDue: yearInfo.isPreviousDue,
+    carriedFromYearId: yearInfo.carriedFromYearId || null,
+    carriedFromYearLabel: yearInfo.carriedFromYearLabel || null,
     carriedFromInvoiceId: inv.carriedFromInvoiceId || null,
     carryForwardBatchId: inv.carryForwardBatchId || null,
     isCarryForward: isCarryForwardInvoice(inv),
@@ -182,13 +187,12 @@ export async function listInvoices(schoolId, query = {}, requester = null, yearO
   if (targetYear && (effectiveYearOpts.scopingEnabled || effectiveYearOpts.rawHeader)) {
     const baseWhere = invoiceYearWhere(targetYear, effectiveYearOpts);
     const earlierIds = yearMeta.earlierYearsFor(targetYear).map((y) => y.id);
-    if (query.includePreviousDues && targetYear.isCurrent && earlierIds.length > 0 && baseWhere && Object.keys(baseWhere).length > 0) {
-      yearWhere = {
-        OR: [
-          baseWhere,
-          { AND: [{ status: 'Pending' }, earlierYearsWhere(earlierIds)] }
-        ]
-      };
+    if (query.includePreviousDues && (targetYear.isCurrent || isParent) && baseWhere && Object.keys(baseWhere).length > 0) {
+      const branches = [baseWhere, { AND: [{ status: 'Pending' }, carryForwardInvoiceWhere()] }];
+      if (earlierIds.length > 0) {
+        branches.push({ AND: [{ status: 'Pending' }, earlierYearsWhere(earlierIds)] });
+      }
+      yearWhere = { OR: branches };
     } else {
       yearWhere = baseWhere;
     }
@@ -492,13 +496,22 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
       scopingEnabled: true,
       rawHeader: query.academicYearId || yearOptions?.rawHeader || null
     });
-    if (includePreviousDues && earlierYearIds.length > 0 && targetYear.isCurrent) {
-      yearWhere = {
-        OR: [
-          baseWhere,
-          { AND: [{ status: 'Pending' }, earlierYearsWhere(earlierYearIds)] }
-        ]
-      };
+    if (includePreviousDues && (targetYear.isCurrent || isParent)) {
+      const branches = [
+        baseWhere,
+        { AND: [{ status: 'Pending' }, carryForwardInvoiceWhere()] },
+        {
+          AND: [
+            { status: 'Paid' },
+            carryForwardInvoiceWhere(),
+            { customData: { path: ['carriedFromYearId'], equals: targetYear.id } }
+          ]
+        }
+      ];
+      if (earlierYearIds.length > 0) {
+        branches.push({ AND: [{ status: 'Pending' }, earlierYearsWhere(earlierYearIds)] });
+      }
+      yearWhere = { OR: branches };
     } else {
       yearWhere = baseWhere;
     }
@@ -546,8 +559,9 @@ export async function getStudentInvoices(schoolId, studentId, query = {}, reques
     meta: {
       academicYear: targetYear,
       currentYear: yearMeta.currentYear,
-      isUpcomingReadOnly: Boolean(targetYear && targetYear.status === 'UPCOMING' && !targetYear.isCurrent),
-      isPastReadOnly: Boolean(targetYear && !targetYear.isCurrent && targetYear.status !== 'UPCOMING'),
+      yearClassification: classifyAcademicYear(targetYear, yearMeta.currentYear),
+      isUpcomingReadOnly: classifyAcademicYear(targetYear, yearMeta.currentYear) === 'UPCOMING',
+      isPastReadOnly: ['PAST', 'CLOSED'].includes(classifyAcademicYear(targetYear, yearMeta.currentYear)),
       unresolvedYearCount
     }
   };
@@ -598,11 +612,23 @@ export async function getPreviousDuesStudents(schoolId, query = {}, requester = 
     for (const inv of st.invoices || []) {
       const concPaise = (inv.concessions || []).reduce((s, c) => s + toPaise(c.amount), 0);
       duesPaise += Math.max(0, toPaise(inv.amount) - concPaise);
-      const yrId = inv.academicYearId || inv.feeStructure?.academicYearId || null;
-      const yr = yrId ? yearMeta.byId.get(yrId) : null;
-      if (yr?.label && !seenYears.has(yr.label)) {
-        seenYears.add(yr.label);
-        yearLabels.push(yr);
+      const isCF = isCarryForwardInvoice(inv);
+      const cfFromId = inv.customData?.carriedFromYearId || null;
+      const cfFromLabel = inv.customData?.carriedFromYearLabel || (cfFromId ? yearMeta.byId.get(cfFromId)?.label : null);
+      if (isCF && cfFromLabel) {
+        const labelText = `${cfFromLabel} (Opening Balance)`;
+        if (!seenYears.has(labelText)) {
+          seenYears.add(labelText);
+          const cfYr = cfFromId ? yearMeta.byId.get(cfFromId) : null;
+          yearLabels.push({ label: labelText, startDate: cfYr?.startDate || labelText });
+        }
+      } else {
+        const yrId = inv.academicYearId || inv.feeStructure?.academicYearId || null;
+        const yr = yrId ? yearMeta.byId.get(yrId) : null;
+        if (yr?.label && !seenYears.has(yr.label)) {
+          seenYears.add(yr.label);
+          yearLabels.push(yr);
+        }
       }
     }
 
@@ -812,12 +838,6 @@ export async function payInvoice(schoolId, id, data = {}, actor = null, yearOpti
     throw new TenantAccessError('Tenant context required to record payment');
   }
 
-  if (yearOptions?.yearScope && yearOptions.yearScope.status === 'UPCOMING' && !yearOptions.yearScope.isCurrent) {
-    throw new ConflictError(
-      `Invoices for ${yearOptions.yearScope.label} are generated after this year becomes current.`
-    );
-  }
-
   const isParent = actor?.systemRole === SYSTEM_ROLES.PARENT || actor?.role === SYSTEM_ROLES.PARENT;
 
   // Parent child-scope authorization preliminary check
@@ -853,20 +873,39 @@ export async function payInvoice(schoolId, id, data = {}, actor = null, yearOpti
       }
     }
 
-    // 2b. Resolve invoice's effective year inside the transaction (upcoming year invoices cannot be paid).
-    // Note: Pending invoices in CLOSED / earlier years ARE allowed to be paid (arrears payment, audited).
+    // 2b. Resolve invoice's effective year & carry-forward flag inside the transaction.
+    // Rule: Upcoming-year invoices cannot be paid EXCEPT carry-forward opening-balance invoices,
+    // which are arrears by nature and payable even while their target year is UPCOMING.
     const fsRow = await tx.feeStructure?.findFirst?.({
       where: { schoolId, id: existing.feeStructureId },
-      select: { academicYearId: true }
+      select: {
+        academicYearId: true,
+        customData: true,
+        feeCategory: { select: { name: true, categoryType: true } }
+      }
     });
+    const isCarried = isCarryForwardInvoice({ ...existing, feeStructure: fsRow });
+    const currentYear = tx.academicYear?.findFirst
+      ? await tx.academicYear.findFirst({
+          where: { schoolId, isCurrent: true },
+          select: { id: true, label: true, status: true, isCurrent: true, startDate: true }
+        })
+      : null;
+
+    if (!isCarried && yearOptions?.yearScope && isUpcomingAcademicYear(yearOptions.yearScope, currentYear)) {
+      throw new ConflictError(
+        `Invoices for ${yearOptions.yearScope.label} are generated after this year becomes current.`
+      );
+    }
+
     const effYearId = existing.academicYearId || fsRow?.academicYearId || null;
     let invoiceYear = null;
     if (effYearId && tx.academicYear?.findFirst) {
       invoiceYear = await tx.academicYear.findFirst({
         where: { schoolId, id: effYearId },
-        select: { id: true, label: true, status: true, isCurrent: true }
+        select: { id: true, label: true, status: true, isCurrent: true, startDate: true }
       });
-      if (invoiceYear && invoiceYear.status === 'UPCOMING' && !invoiceYear.isCurrent) {
+      if (!isCarried && invoiceYear && isUpcomingAcademicYear(invoiceYear, currentYear)) {
         throw new ConflictError(
           `Invoices for ${invoiceYear.label} are generated after this year becomes current.`
         );
@@ -985,7 +1024,8 @@ export async function payInvoice(schoolId, id, data = {}, actor = null, yearOpti
       receiptNumber,
       academicYearId: invoiceYear?.id || effYearId || null,
       academicYearLabel: invoiceYear?.label || null,
-      isArrearsPayment: Boolean(invoiceYear && !invoiceYear.isCurrent)
+      isArrearsPayment: Boolean(isCarried || (invoiceYear && !invoiceYear.isCurrent)),
+      ...(isCarried ? { isCarryForward: true } : {})
     };
   }, { maxWait: 15000, timeout: 30000 }); // default 5s is too short on a remote DB
 
@@ -1014,7 +1054,8 @@ export async function payInvoice(schoolId, id, data = {}, actor = null, yearOpti
           receiptNumber: auditMetadata.receiptNumber,
           ...(auditMetadata.academicYearId ? { academicYearId: auditMetadata.academicYearId } : {}),
           ...(auditMetadata.academicYearLabel ? { academicYearLabel: auditMetadata.academicYearLabel } : {}),
-          ...(auditMetadata.isArrearsPayment ? { isArrearsPayment: true } : {})
+          ...(auditMetadata.isArrearsPayment ? { isArrearsPayment: true } : {}),
+          ...(auditMetadata.isCarryForward ? { isCarryForward: true } : {})
         }
       });
     } catch (err) {

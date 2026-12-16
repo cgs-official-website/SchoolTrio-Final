@@ -64,10 +64,33 @@ function hydrateInv(inv) {
   const fs = state.feeStructures.find((f) => f.id === inv.feeStructureId) || null;
   const cat = fs ? state.categories.find((c) => c.id === fs.feeCategoryId) || null : null;
   const st = state.students.find((s) => s.id === inv.studentId) || null;
+  const yr = state.years.find((y) => y.id === inv.academicYearId) || null;
+  const origRaw = inv.carriedFromInvoiceId ? state.invoices.find((x) => x.id === inv.carriedFromInvoiceId) || null : null;
+  const origFs = origRaw ? state.feeStructures.find((f) => f.id === origRaw.feeStructureId) || null : null;
+  const origCat = origFs ? state.categories.find((c) => c.id === origFs.feeCategoryId) || null : null;
+  const origYr = origRaw ? state.years.find((y) => y.id === origRaw.academicYearId) || null : null;
   return {
     ...inv,
-    student: st,
-    feeStructure: fs ? { ...fs, feeCategory: cat } : null,
+    academicYear: yr,
+    student: st
+      ? {
+          ...st,
+          academicYearEnrollments: state.enrollments.filter((e) => e.schoolId === st.schoolId && e.studentId === st.id)
+        }
+      : null,
+    feeStructure: fs
+      ? { ...fs, feeCategory: cat, academicYear: state.years.find((y) => y.id === fs.academicYearId) || null }
+      : null,
+    carriedFromInvoice: origRaw
+      ? {
+          ...origRaw,
+          academicYear: origYr,
+          feeStructure: origFs
+            ? { ...origFs, feeCategory: origCat, academicYear: state.years.find((y) => y.id === origFs.academicYearId) || null }
+            : null,
+          concessions: state.concessions.filter((c) => c.invoiceId === origRaw.id && c.status === 'Active')
+        }
+      : null,
     carriedToInvoices: state.invoices.filter((x) => x.carriedFromInvoiceId === inv.id),
     concessions: state.concessions.filter((c) => c.invoiceId === inv.id && c.status === 'Active')
   };
@@ -127,6 +150,9 @@ Object.assign(mockPrisma, {
   feeConcession: {
     count: vi.fn(async ({ where }) =>
       state.concessions.filter((c) => c.schoolId === where.schoolId && c.status === where.status && where.invoiceId.in.includes(c.invoiceId)).length
+    ),
+    findMany: vi.fn(async ({ where }) =>
+      state.concessions.filter((c) => c.schoolId === where.schoolId && c.status === where.status && where.invoiceId.in.includes(c.invoiceId))
     )
   },
   invoice: {
@@ -167,7 +193,15 @@ Object.assign(mockPrisma, {
       state.batches.push(row);
       return row;
     }),
-    findFirst: vi.fn(async ({ where }) => state.batches.find((b) => b.schoolId === where.schoolId && b.id === where.id) || null),
+    findFirst: vi.fn(async ({ where }) => {
+      const b = state.batches.find((x) => x.schoolId === where.schoolId && x.id === where.id);
+      if (!b) return null;
+      return {
+        ...b,
+        fromYear: state.years.find((y) => y.id === b.fromYearId) || null,
+        toYear: state.years.find((y) => y.id === b.toYearId) || null
+      };
+    }),
     update: vi.fn(async ({ where, data }) => {
       const idx = state.batches.findIndex((b) => b.id === where.schoolId_id.id && b.schoolId === where.schoolId_id.schoolId);
       state.batches[idx] = { ...state.batches[idx], ...data };
@@ -203,12 +237,23 @@ Object.assign(mockPrisma, {
       return { count: 1 };
     }),
     findMany: vi.fn(async ({ where }) =>
-      state.writeOffs.filter((w) => w.schoolId === where.schoolId).map((w) => ({
-        ...w,
-        student: state.students.find((s) => s.id === w.studentId),
-        invoice: state.invoices.find((i) => i.id === w.invoiceId),
-        academicYear: state.years.find((y) => y.id === w.academicYearId)
-      }))
+      state.writeOffs
+        .filter((w) => w.schoolId === where.schoolId && (!where.batchId || w.batchId === where.batchId))
+        .map((w) => {
+          const st = state.students.find((s) => s.id === w.studentId);
+          const orig = state.invoices.find((i) => i.id === w.invoiceId);
+          return {
+            ...w,
+            student: st
+              ? {
+                  ...st,
+                  academicYearEnrollments: state.enrollments.filter((e) => e.schoolId === st.schoolId && e.studentId === st.id)
+                }
+              : null,
+            invoice: orig ? hydrateInv(orig) : null,
+            academicYear: state.years.find((y) => y.id === w.academicYearId)
+          };
+        })
     )
   },
   $queryRaw: vi.fn(async (_strings, schoolId, id) => {
@@ -417,5 +462,83 @@ describe('Phase 3 — Year-end Dues Carry Forward, Write-Off & Financial Reconci
         admin
       )
     ).rejects.toThrow(/reconciliation/i);
+  });
+
+  it('batch detail returns carried & written-off students/invoices, enforces tenant isolation & parent denial, and blocks reverse once a carried invoice is paid', async () => {
+    const applied = await cfService.applyCarryForward(
+      SCHOOL_A,
+      {
+        fromYearId: YEAR_2526,
+        toYearId: YEAR_2627,
+        targetDueDate: '2026-07-01',
+        items: [
+          { studentId: STU_1, action: 'CARRY_FORWARD' },
+          { studentId: STU_2, action: 'WRITE_OFF', reason: 'Left school permanently' }
+        ]
+      },
+      admin
+    );
+
+    const detail = await cfService.getCarryForwardBatchDetail(SCHOOL_A, applied.batch.id, {}, admin);
+    expect(detail.batch.canReverse).toBe(true);
+    expect(detail.reconciliation.totalCarriedExpected).toBe(4000);
+    expect(detail.reconciliation.totalPending).toBe(4000);
+    expect(detail.reconciliation.totalCollected).toBe(0);
+    expect(detail.reconciliation.totalWrittenOff).toBe(4000);
+    expect(detail.items).toHaveLength(2);
+
+    const carriedRow = detail.items.find((i) => i.entryType === 'CARRIED_FORWARD');
+    expect(carriedRow.studentName).toBe('Riya S');
+    expect(carriedRow.admissionNumber).toBe('A001');
+    expect(carriedRow.classSection).toBe('V - A');
+    expect(carriedRow.originalInvoice.feeName).toBe('Term II');
+    expect(carriedRow.originalInvoice.netAmount).toBe(4000);
+    expect(carriedRow.carriedInvoice.status).toBe('Pending');
+    expect(carriedRow.carriedInvoice.dueDate).toBe('2026-07-01');
+
+    const woRow = detail.items.find((i) => i.entryType === 'WRITE_OFF');
+    expect(woRow.studentName).toBe('Karan M');
+    expect(woRow.writeOff.reason).toBe('Left school permanently');
+
+    // Filter & search
+    const paidFiltered = await cfService.getCarryForwardBatchDetail(SCHOOL_A, applied.batch.id, { filter: 'PAID' }, admin);
+    expect(paidFiltered.items).toHaveLength(0);
+    const searchFiltered = await cfService.getCarryForwardBatchDetail(SCHOOL_A, applied.batch.id, { search: 'Riya' }, admin);
+    expect(searchFiltered.items).toHaveLength(1);
+
+    // Tenant isolation & parent denial
+    await expect(
+      cfService.getCarryForwardBatchDetail(SCHOOL_B, applied.batch.id, {}, admin)
+    ).rejects.toThrow(/not found/i);
+    await expect(
+      cfService.getCarryForwardBatchDetail(SCHOOL_A, applied.batch.id, {}, { id: 'p1', systemRole: 'PARENT' })
+    ).rejects.toThrow(/cannot access/i);
+
+    // Simulate paying the carried invoice -> batch detail + list show Paid, reversal is blocked, reconciliation stays balanced
+    const carriedInv = state.invoices.find((i) => i.carriedFromInvoiceId === '10000000-0000-0000-0000-000000000002');
+    carriedInv.status = 'Paid';
+    carriedInv.paidAt = new Date('2026-07-05T10:00:00Z');
+    carriedInv.receiptNumber = 'REC-CF-01';
+
+    const detailAfterPay = await cfService.getCarryForwardBatchDetail(SCHOOL_A, applied.batch.id, {}, admin);
+    expect(detailAfterPay.reconciliation.totalCollected).toBe(4000);
+    expect(detailAfterPay.reconciliation.totalPending).toBe(0);
+    expect(detailAfterPay.batch.canReverse).toBe(false);
+    expect(detailAfterPay.batch.reverseBlockReason).toMatch(/already been paid/i);
+
+    const batchList = await cfService.listCarryForwardBatches(SCHOOL_A, { fromYearId: YEAR_2526 }, admin);
+    expect(batchList.batches[0].canReverse).toBe(false);
+    expect(batchList.batches[0].paidCarriedCount).toBe(1);
+
+    await expect(
+      cfService.reverseCarryForwardBatch(SCHOOL_A, applied.batch.id, { reason: 'Undo after payment' }, admin)
+    ).rejects.toThrow(/already been paid/i);
+
+    const reconTo = await cfService.getYearReconciliation(SCHOOL_A, YEAR_2627, admin);
+    expect(reconTo.balanced).toBe(true);
+    expect(reconTo.expected).toBe(0); // Opening balance excluded from target year's own fee income
+    expect(reconTo.openingBalance.expected).toBe(4000);
+    expect(reconTo.openingBalance.collected).toBe(4000);
+    expect(reconTo.openingBalance.pending).toBe(0);
   });
 });

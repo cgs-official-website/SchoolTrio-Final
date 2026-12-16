@@ -38,6 +38,16 @@ export const listBatchesSchema = {
   })
 };
 
+export const batchDetailSchema = {
+  params: z.object({
+    batchId: uuid('Batch ID')
+  }),
+  query: z.object({
+    filter: z.enum(['ALL', 'CARRIED', 'WRITTEN_OFF', 'PENDING', 'PAID']).optional().default('ALL'),
+    search: z.string().trim().max(100).optional()
+  })
+};
+
 export const applyCarryForwardSchema = {
   body: z.object({
     fromYearId: uuid('Source academic year ID'),

@@ -242,9 +242,16 @@ function matchesWhere(inv, where = {}) {
       })) return false;
     } else if (v && typeof v === 'object') {
       if ('in' in v && !v.in.includes(h[k])) return false;
-      if ('not' in v && h[k] === v.not) return false;
+      if ('not' in v && (h[k] ?? null) === v.not) return false;
       if ('lt' in v && !(h[k] < v.lt)) return false;
       if ('gte' in v && !(h[k] >= v.gte)) return false;
+      if ('path' in v && 'equals' in v) {
+        let cur = h[k];
+        for (const key of v.path) {
+          cur = cur && typeof cur === 'object' ? cur[key] : undefined;
+        }
+        if (cur !== v.equals) return false;
+      }
     } else if (h[k] !== v) {
       return false;
     }
@@ -378,7 +385,8 @@ vi.mock('../fee-reports/fee-report.service.js', () => ({ getStudentLedger: vi.fn
 import {
   invoiceYearWhere,
   resolveEffectiveInvoiceYear,
-  earlierYearsWhere
+  earlierYearsWhere,
+  classifyAcademicYear
 } from './invoice-year.helper.js';
 import * as invoiceService from './invoice.service.js';
 
@@ -572,5 +580,118 @@ describe('Phase 1 — Academic-Year-wise Fee Collection', () => {
     await expect(
       invoiceService.getStudentInvoices(SCHOOL_A, STU_LEFT, {}, parentActor, { yearScope: state.years[1], scopingEnabled: true })
     ).rejects.toThrow(/Student/i);
+  });
+
+  it('carried invoice in an upcoming year (including ACTIVE upcoming) is payable, appears in both years as Opening balance, and finds student in previous-dues search', async () => {
+    // Simulate 2027-2028 having status='ACTIVE' in DB while 2026-2027 is current
+    state.years[2].status = 'ACTIVE';
+    expect(classifyAcademicYear(state.years[2], state.years[1])).toBe('UPCOMING');
+
+    const STU_CF_ONLY = 'aaaaaaaa-0000-0000-0000-000000000003';
+    state.students.push({
+      id: STU_CF_ONLY,
+      schoolId: SCHOOL_A,
+      admissionNumber: 'ADM003',
+      firstName: 'Kavya',
+      lastName: 'N',
+      status: 'Active',
+      classId: 'c1',
+      sectionId: 's1',
+      class: { id: 'c1', name: 'Grade 5' },
+      section: { id: 's1', name: 'A' },
+      customData: {}
+    });
+    state.invoices.push({
+      id: 'inv-2728-carried',
+      schoolId: SCHOOL_A,
+      studentId: STU_CF_ONLY,
+      feeStructureId: FS_2728,
+      academicYearId: YEAR_2728,
+      carriedFromInvoiceId: 'inv-orig-2627',
+      carryForwardBatchId: 'batch-1',
+      feeName: 'Previous Dues - 2026-2027 - Tuition 26-27',
+      amount: 12000,
+      dueDate: '2027-07-01',
+      status: 'Pending',
+      paidAt: null,
+      paymentMode: null,
+      transactionReference: null,
+      receiptNumber: null,
+      customData: {
+        source: 'CARRY_FORWARD',
+        carriedFromYearId: YEAR_2627,
+        carriedFromYearLabel: '2026-2027'
+      },
+      createdAt: new Date('2026-12-16'),
+      updatedAt: new Date('2026-12-16')
+    });
+
+    // 1. Previous-dues search finds student whose ONLY due is a carried invoice in upcoming year
+    const prevSearch = await invoiceService.getPreviousDuesStudents(
+      SCHOOL_A,
+      { search: 'Kavya' },
+      { systemRole: 'SCHOOL_ADMIN' },
+      { yearScope: state.years[1], scopingEnabled: true }
+    );
+    const foundStudent = prevSearch.students.find((s) => s.id === STU_CF_ONLY);
+    expect(foundStudent).toBeDefined();
+    expect(foundStudent.previousDuesAmount).toBe(12000);
+    expect(foundStudent.previousDueYears).toContain('2026-2027 (Opening Balance)');
+
+    // 2. Carried invoice appears in BOTH current year (2026-2027) and target year (2027-2028) as PreviousDue / Opening Balance
+    for (const scope of [state.years[1], state.years[2]]) {
+      const list = await invoiceService.getStudentInvoices(
+        SCHOOL_A,
+        STU_CF_ONLY,
+        {},
+        { systemRole: 'SCHOOL_ADMIN' },
+        { yearScope: scope, scopingEnabled: true, rawHeader: scope.id }
+      );
+      const item = list.invoices.find((i) => i.id === 'inv-2728-carried');
+      expect(item).toBeDefined();
+      expect(item.isCarryForward).toBe(true);
+      expect(item.isPreviousDue).toBe(true);
+      expect(item.carriedFromYearLabel).toBe('2026-2027');
+    }
+
+    // 3. Parent child-scoped view also returns carried invoice for linked child
+    state.parentLinks = [
+      { id: 'pl-cf', schoolId: SCHOOL_A, parentProfileId: 'pp-1', userId: 'parent-user-cf', studentId: STU_CF_ONLY }
+    ];
+    const parentList = await invoiceService.getStudentInvoices(
+      SCHOOL_A,
+      STU_CF_ONLY,
+      {},
+      { userId: 'parent-user-cf', systemRole: 'PARENT' },
+      { yearScope: state.years[1], scopingEnabled: true }
+    );
+    expect(parentList.invoices.some((i) => i.id === 'inv-2728-carried')).toBe(true);
+
+    // 4. Ordinary upcoming invoice still CANNOT be paid, even when status='ACTIVE' and startDate > current
+    await expect(
+      invoiceService.payInvoice(
+        SCHOOL_A,
+        'inv-2728-upcoming',
+        { paymentMode: 'Cash', amount: 7000 },
+        { id: 'u1', email: 'admin@test', systemRole: 'SCHOOL_ADMIN' },
+        { yearScope: state.years[2], scopingEnabled: true, rawHeader: YEAR_2728 }
+      )
+    ).rejects.toThrow(/generated after this year becomes current/i);
+
+    // 5. Carried invoice CAN be paid even while 2027-2028 (upcoming) is selected: settles same invoice, keeps YEAR_2728, creates no new invoice
+    const beforeCount = state.invoices.length;
+    const paidCF = await invoiceService.payInvoice(
+      SCHOOL_A,
+      'inv-2728-carried',
+      { paymentMode: 'Cash', amount: 12000 },
+      { id: 'u1', email: 'clerk@test', systemRole: 'SCHOOL_ADMIN' },
+      { yearScope: state.years[2], scopingEnabled: true, rawHeader: YEAR_2728 }
+    );
+    expect(state.invoices.length).toBe(beforeCount);
+    expect(paidCF.status).toBe('Paid');
+    expect(paidCF.academicYearId).toBe(YEAR_2728);
+    expect(paidCF.dueDate).toBe('2027-07-01');
+    expect(state.auditLogs.at(-1).actionPerformed).toBe('RECORD_PAYMENT');
+    expect(state.auditLogs.at(-1).modifiedFields.isCarryForward).toBe(true);
   });
 });

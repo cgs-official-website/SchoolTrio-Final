@@ -80,12 +80,47 @@ const safeFile = (v) => String(v || 'student').replace(/[^a-z0-9-_]+/gi, '_');
 // ---------------------------------------------------------------- model
 
 /**
- * @param {{ schoolName?: string, schoolAddress?: string, student: object, invoices: object[], now?: Date }} input
+ * @param {{ schoolName?: string, schoolAddress?: string, student: object, invoices: object[], now?: Date, academicYear?: object|null, includePreviousPaid?: boolean }} input
  */
-export function buildLedgerStatement({ schoolName, schoolAddress, student, invoices, now = new Date() }) {
-    const active = (invoices || []).filter((i) => i.status !== 'Cancelled');
+export function buildLedgerStatement({
+    schoolName,
+    schoolAddress,
+    student,
+    invoices,
+    now = new Date(),
+    academicYear = null,
+    includePreviousPaid = false
+}) {
     const yearLabelOf = (i) => i?.academicYearName || 'Current Year';
     const yearStartOf = (i) => i?.academicYearStartDate || yearLabelOf(i);
+    const targetStart = academicYear?.startDate || null;
+    const paidKeyOf = (paidAt) => {
+        if (!paidAt) return '';
+        const s = String(paidAt);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const d = new Date(s);
+        return Number.isNaN(d.getTime()) ? '' : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+
+    const active = (invoices || []).filter((i) => {
+        if (i.status === 'Cancelled') return false;
+        if (!academicYear) return true;
+        const invYearId = i.academicYearId || null;
+        const isTargetYear = (invYearId && academicYear.id && invYearId === academicYear.id) || Boolean(i.isCarryForward);
+        const invStart = i.academicYearStartDate || null;
+        const isStrictlyFuture = !isTargetYear && targetStart && invStart && invStart > targetStart;
+        if (isStrictlyFuture) return false;
+        const isEarlier = !isTargetYear && ((invStart && targetStart && invStart < targetStart) || Boolean(i.isPreviousDue));
+        if (!isEarlier) return true;
+        if (i.status === 'Pending') return true;
+        if (i.status === 'Paid') {
+            const pk = paidKeyOf(i.paidAt);
+            if (!targetStart || !pk || pk >= targetStart) return true;
+            return Boolean(includePreviousPaid);
+        }
+        // Earlier-year CarriedForward or WrittenOff belongs to its own historical year ledger
+        return false;
+    });
 
     // ---- Over All Total Due Amount: grouped by (academicYear, feeName), oldest year & due date first
     const byFee = new Map();
@@ -211,11 +246,11 @@ export function buildLedgerStatement({ schoolName, schoolAddress, student, invoi
             amount: g.amount
         }));
 
-    // ---- Totals (exclude historical CarriedForward rows from grand totalDue so carried balances are counted once)
-    const nonCarriedActive = active.filter((i) => i.status !== 'CarriedForward');
-    const totalDue = nonCarriedActive.reduce((s, i) => s + Number(i.amount || 0), 0) + lateFeeTotal;
+    // ---- Totals (exclude historical CarriedForward and WrittenOff rows from active due total)
+    const activeCollectible = active.filter((i) => i.status !== 'CarriedForward' && i.status !== 'WrittenOff');
+    const totalDue = activeCollectible.reduce((s, i) => s + Number(i.amount || 0), 0) + lateFeeTotal;
     const totalReceived = receivedRows.reduce((s, r) => s + r.amount, 0);
-    const concession = nonCarriedActive.reduce((s, i) => s + concessionOf(i), 0);
+    const concession = activeCollectible.reduce((s, i) => s + concessionOf(i), 0);
     const pendingInvoices = active.filter((i) => i.status === 'Pending');
     const grandTotalOutstanding = pendingInvoices.reduce((s, i) => s + netOf(i), 0);
     const previousBalance = pendingInvoices
@@ -226,7 +261,7 @@ export function buildLedgerStatement({ schoolName, schoolAddress, student, invoi
     return {
         schoolName: schoolName || '',
         schoolAddress: schoolAddress || '',
-        title: `Student Ledger As On (${longDate(now)})`,
+        title: `Student Ledger As On (${longDate(now)})${academicYear?.label ? ` - ${academicYear.label}` : ''}`,
         details: {
             name: fullName(student),
             classSection: classSection(student),

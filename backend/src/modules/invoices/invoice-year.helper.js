@@ -141,6 +141,39 @@ export function earlierYearsWhere(earlierYearIds = []) {
   };
 }
 
+export function carryForwardInvoiceWhere() {
+  return {
+    OR: [
+      { carriedFromInvoiceId: { not: null } },
+      { customData: { path: ['source'], equals: CARRY_FORWARD_SOURCE } }
+    ]
+  };
+}
+
+/**
+ * Classifies an AcademicYear using its real status AND dates relative to `currentYear`
+ * (never list order), so an upcoming year whose status happens to be ACTIVE is still UPCOMING.
+ */
+export function classifyAcademicYear(year, currentYear = null, todayStr = new Date().toISOString().slice(0, 10)) {
+  if (!year) return 'CURRENT';
+  if (year.isCurrent) return 'CURRENT';
+  if (year.status === 'CLOSED') return 'CLOSED';
+  if (year.status === 'UPCOMING') return 'UPCOMING';
+  if (currentYear) {
+    if (year.startDate && currentYear.startDate && year.startDate !== currentYear.startDate) {
+      return year.startDate > currentYear.startDate ? 'UPCOMING' : 'PAST';
+    }
+    const cmp = String(year.label || '').localeCompare(String(currentYear.label || ''));
+    if (cmp !== 0) return cmp > 0 ? 'UPCOMING' : 'PAST';
+  }
+  if (year.startDate && year.startDate > todayStr) return 'UPCOMING';
+  return 'PAST';
+}
+
+export function isUpcomingAcademicYear(year, currentYear = null) {
+  return classifyAcademicYear(year, currentYear) === 'UPCOMING';
+}
+
 /**
  * Resolves the effective academic year of a single invoice record:
  * COALESCE(inv.academicYearId, inv.feeStructure?.academicYearId),
@@ -172,6 +205,14 @@ export function resolveEffectiveInvoiceYear(inv, yearMeta = {}, referenceYear = 
               String(resolvedYear.label || '') < String(compareTarget.label || ''))
         );
 
+  const isCF = isCarryForwardInvoice(inv);
+  const carriedFromYearId = inv?.customData?.carriedFromYearId || inv?.carriedFromInvoice?.academicYearId || null;
+  const carriedFromYearLabel =
+    inv?.customData?.carriedFromYearLabel ||
+    (carriedFromYearId ? byId.get(carriedFromYearId)?.label : null) ||
+    inv?.feeStructure?.customData?.fromYearLabel ||
+    null;
+
   return {
     academicYearId: resolvedYear?.id || effectiveId || null,
     academicYearName: resolvedYear?.label || null,
@@ -179,7 +220,9 @@ export function resolveEffectiveInvoiceYear(inv, yearMeta = {}, referenceYear = 
     academicYearIsCurrent: resolvedYear ? Boolean(resolvedYear.isCurrent) : false,
     academicYearStartDate: resolvedYear?.startDate || null,
     yearResolution,
-    isPreviousDue: inv?.status === 'Pending' && earlierCheck
+    carriedFromYearId,
+    carriedFromYearLabel,
+    isPreviousDue: inv?.status === 'Pending' && (earlierCheck || isCF)
   };
 }
 

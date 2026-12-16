@@ -347,6 +347,7 @@ router.get(
   '/reports/students',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('fees', 'read'),
   validate(v2Schemas.transportReportStudentsSchema),
   v2Controller.getReportStudents
@@ -356,6 +357,7 @@ router.get(
   '/reports/payments',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('fees', 'read'),
   validate(v2Schemas.transportReportPaymentsSchema),
   v2Controller.getReportPayments

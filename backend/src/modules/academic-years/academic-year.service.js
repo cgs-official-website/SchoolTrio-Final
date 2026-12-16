@@ -238,6 +238,10 @@ export async function syncCurrentFromSetting(schoolId, rawLabel, tx = prisma) {
       data: { schoolId, label, startDate: `${s}-04-01`, endDate: `${e}-03-31`, status: 'ACTIVE' }
     });
   }
+  // Avoid heavy school-wide operational re-sync on every settings save when already current
+  if (year.isCurrent && year.status === 'ACTIVE' && year.closedAt === null) {
+    return year;
+  }
   return makeCurrent(schoolId, year, tx, false);
 }
 

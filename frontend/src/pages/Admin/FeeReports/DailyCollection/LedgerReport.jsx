@@ -13,6 +13,7 @@ import {
 } from '../../FeeManagement/FeeMaster/components';
 import StudentSelect from '../../FeeManagement/FeeConcession/StudentSelect';
 import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSectionOptions';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 import { todayKey } from '../shared/reportUtils';
 
 const PAGE_SIZE = 20;
@@ -21,11 +22,13 @@ const EMPTY_FILTERS = { classId: '', sectionId: '', student: null };
 const SINGLE_PAGE = { page: 1, limit: 1, total: 1, totalPages: 1, hasNextPage: false, hasPrevPage: false };
 
 export default function LedgerReport() {
+    const { selected } = useAcademicYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
     const [showFilters, setShowFilters] = useState(false);
     const [filters, setFilters] = useState(EMPTY_FILTERS);
     const [asOn, setAsOn] = useState(todayKey());
+    const [includePreviousPaid, setIncludePreviousPaid] = useState(false);
     const [downloadingId, setDownloadingId] = useState(null);
 
     const hasActiveFilter = Boolean(filters.classId || filters.sectionId || filters.student);
@@ -42,11 +45,12 @@ export default function LedgerReport() {
                 return Promise.resolve({ data: [filters.student.raw], pagination: SINGLE_PAGE });
             }
             const query = { ...params };
+            if (selected?.id) query.academicYearId = selected.id;
             if (filters.classId) query.classId = filters.classId;
             if (filters.sectionId) query.sectionId = filters.sectionId;
             return studentsApi.listStudents(query);
         },
-        [filters]
+        [filters, selected?.id]
     );
 
     const list = useMasterList({
@@ -70,7 +74,11 @@ export default function LedgerReport() {
     const handleDownload = async (row) => {
         setDownloadingId(row.id);
         try {
-            const res = await feeReportsApi.getStudentLedger(row.id, asOn);
+            const res = await feeReportsApi.getStudentLedger(row.id, {
+                asOn,
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                includePreviousPaid
+            });
             if (!res?.data) throw new Error('No ledger data returned.');
             downloadLedgerPdf(res.data);
         } catch (error) {
@@ -186,6 +194,18 @@ export default function LedgerReport() {
                                 className={inputClass}
                             />
                         </FormField>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                            <input
+                                type="checkbox"
+                                checked={includePreviousPaid}
+                                onChange={(e) => setIncludePreviousPaid(e.target.checked)}
+                                className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                            />
+                            Include previous years&apos; paid history
+                        </label>
                     </div>
 
                     {hasActiveFilter && (

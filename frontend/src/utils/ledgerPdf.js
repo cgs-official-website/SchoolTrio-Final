@@ -22,7 +22,12 @@ const safeFileName = (text) => String(text || 'Student').replace(/[\\/:*?"<>|\s]
 
 /** Builds the student ledger PDF from the /fee-reports/ledger response and downloads it. */
 export function downloadLedgerPdf(ledger) {
-  const { school, student, asOn, generatedAt, dues, received, totals } = ledger;
+  const { school, student, asOn, generatedAt, dues, received, totals, meta } = ledger;
+  const yearLabel = meta?.academicYear?.label || '';
+  const hasMultiYear =
+    dues.some((d) => d.isPreviousDue || d.isArrears || (d.invoiceStatus || d.status) === 'CarriedForward' || (d.invoiceStatus || d.status) === 'WrittenOff') ||
+    Number(totals?.previousPending || 0) > 0 ||
+    Number(totals?.arrearsCollected || 0) > 0;
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
@@ -54,7 +59,14 @@ export function downloadLedgerPdf(ledger) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.text(`Student Ledger As On (${longDate(asOn)})`, pageW / 2, y + 4, { align: 'center' });
-  y += 14;
+  y += yearLabel ? 9 : 14;
+
+  if (yearLabel) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text(`Academic Year: ${yearLabel}`, pageW / 2, y, { align: 'center' });
+    y += 7;
+  }
 
   // ----- student details -----
   const detail = (label, value, x, labelWidth, maxWidth) => {
@@ -97,14 +109,28 @@ export function downloadLedgerPdf(ledger) {
     head: [['S.No', 'Particulars', 'Due Date', right('Amount'), right('Concession'), right('Net Amount')]],
     body:
       dues.length > 0
-        ? dues.map((d, i) => [
-            i + 1,
-            d.particulars,
-            d.dueDate,
-            right(money(d.amount)),
-            right(money(d.concession)),
-            right(money(d.netAmount))
-          ])
+        ? dues.map((d, i) => {
+            let label = d.particulars;
+            const rowStatus = d.invoiceStatus || d.status;
+            if (hasMultiYear) {
+              const tag = d.isArrears
+                ? `Arrears collected · ${d.academicYearName || 'Prev. Year'}`
+                : d.isPreviousDue
+                  ? `Prev. year pending · ${d.academicYearName || 'Prev. Year'}`
+                  : rowStatus === 'CarriedForward' || rowStatus === 'WrittenOff'
+                    ? `${d.academicYearName || yearLabel} · ${rowStatus}`
+                    : d.academicYearName;
+              if (tag) label = `${d.particulars} (${tag})`;
+            }
+            return [
+              i + 1,
+              label,
+              d.dueDate,
+              right(money(d.amount)),
+              right(money(d.concession)),
+              right(money(d.netAmount))
+            ];
+          })
         : [[{ content: 'No fees found', colSpan: 6, styles: { halign: 'center' } }]],
     foot:
       dues.length > 0
@@ -165,6 +191,8 @@ export function downloadLedgerPdf(ledger) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   const summary = [
+    ...(Number(totals?.previousPending || 0) > 0 ? [['Previous Year Pending', money(totals.previousPending)]] : []),
+    ...(Number(totals?.arrearsCollected || 0) > 0 ? [['Arrears Collected', money(totals.arrearsCollected)]] : []),
     ['Total Due Amount', money(totals.due)],
     ['Total Received Amount', money(totals.received)],
     ['Concession Amount', money(totals.concession)],

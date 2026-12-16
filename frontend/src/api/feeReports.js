@@ -9,14 +9,16 @@ import { buildQueryString } from './queryString.js';
 
 const get = (path, query) => apiClient(`/api/v1/fee-reports${path}${buildQueryString(query)}`, { method: 'GET' });
 
-/** @param {string} date - YYYY-MM-DD (omit for today) */
-export async function getDayReport(date) {
-  return get('/day', { date });
+/** @param {string|Object} dateOrQuery - YYYY-MM-DD or query params (omit for today) */
+export async function getDayReport(dateOrQuery) {
+  const query = typeof dateOrQuery === 'object' && dateOrQuery !== null ? dateOrQuery : { date: dateOrQuery };
+  return get('/day', query);
 }
 
-/** @param {string} studentId @param {string} asOn - YYYY-MM-DD (omit for today) */
-export async function getStudentLedger(studentId, asOn) {
-  return get(`/ledger/${encodeURIComponent(studentId)}`, { asOn });
+/** @param {string} studentId @param {string|Object} asOnOrQuery - YYYY-MM-DD or query params */
+export async function getStudentLedger(studentId, asOnOrQuery) {
+  const query = typeof asOnOrQuery === 'object' && asOnOrQuery !== null ? asOnOrQuery : { asOn: asOnOrQuery };
+  return get(`/ledger/${encodeURIComponent(studentId)}`, query);
 }
 
 export async function getDailyCollection(query = {}) {
@@ -71,8 +73,8 @@ export async function getCategoryCancellationSummary(query = {}) {
  * One row per (non-cancelled) invoice with student, class, fee category, term, concession and
  * payment details. Every Fee Analysis report and the dashboard are built from these rows.
  */
-export async function getFeeAnalysisRows() {
-  return get('/analysis');
+export async function getFeeAnalysisRows(query = {}) {
+  return get('/analysis', query);
 }
 
 export const feeReportsApi = {

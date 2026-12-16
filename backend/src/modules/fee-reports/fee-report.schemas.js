@@ -29,7 +29,9 @@ export const DAILY_COLLECTION_SORT_FIELDS = [
 
 export const dayReportSchema = {
   query: z.object({
-    date: dateField.optional()
+    date: dateField.optional(),
+    academicYearId: uuid('academic year ID').optional(),
+    feeYearFilter: z.enum(['THIS_YEAR', 'PREVIOUS_YEARS', 'ALL']).optional()
   })
 };
 
@@ -38,7 +40,15 @@ export const ledgerSchema = {
     studentId: uuid('student ID')
   }),
   query: z.object({
-    asOn: dateField.optional()
+    asOn: dateField.optional(),
+    academicYearId: uuid('academic year ID').optional(),
+    includePreviousPaid: z.preprocess((v) => v === 'true' || v === '1' || v === true, z.boolean().optional()).optional()
+  })
+};
+
+export const analysisSchema = {
+  query: z.object({
+    academicYearId: uuid('academic year ID').optional()
   })
 };
 
@@ -46,6 +56,7 @@ export const ledgerSchema = {
 export const dailyCollectionSchema = {
   query: z.object({
     date: dateField.optional(),
+    academicYearId: uuid('academic year ID').optional(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     search: z.string().trim().max(100).optional(),
@@ -54,6 +65,7 @@ export const dailyCollectionSchema = {
     studentId: uuid('student ID').optional(),
     feeCategoryId: uuid('fee category ID').optional(),
     paymentMode: z.string().trim().max(50).optional(),
+    feeYearFilter: z.enum(['THIS_YEAR', 'PREVIOUS_YEARS', 'ALL']).optional(),
     sortBy: z.enum(DAILY_COLLECTION_SORT_FIELDS).default('paidAt'),
     order: z.enum(['asc', 'desc']).default('desc')
   })

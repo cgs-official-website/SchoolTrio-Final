@@ -8,10 +8,13 @@ import {
   reverseFeeWriteOff
 } from '../../../api/invoices';
 import { notifyDataChanged } from '../../../utils/liveData';
+import { yearStatusLabel, computeYearEndDefaultPair } from './yearLabelUtils';
+import CarryForwardBatchDetailModal, { BatchDetailContent } from './CarryForwardBatchDetail';
 import {
   LuArrowRightLeft as ArrowRightLeft,
   LuCheck as Check,
   LuCircleAlert as AlertCircle,
+  LuEye as Eye,
   LuLoader as Loader,
   LuRotateCcw as RotateCcw,
   LuSearch as Search,
@@ -22,24 +25,24 @@ import toast from 'react-hot-toast';
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
-export default function YearEndDuesPanel({ years = [], currentYear = null, hasEditPermission = false }) {
+export default function YearEndDuesPanel({
+  years = [],
+  currentYear = null,
+  selectedYear = null,
+  schoolName = '',
+  hasEditPermission = false,
+  onOpenInCollection = null
+}) {
   const sortedYears = useMemo(
     () => [...years].sort((a, b) => String(a.startDate || a.label).localeCompare(String(b.startDate || b.label))),
     [years]
   );
 
-  // Sensible default pair: source = year just before current (or current), target = current (or next upcoming)
-  const defaultPair = useMemo(() => {
-    if (sortedYears.length < 2) return { fromId: sortedYears[0]?.id || '', toId: '' };
-    const currIdx = currentYear ? sortedYears.findIndex((y) => y.id === currentYear.id) : -1;
-    if (currIdx > 0) {
-      return { fromId: sortedYears[currIdx - 1].id, toId: sortedYears[currIdx].id };
-    }
-    if (currIdx === 0 && sortedYears.length > 1) {
-      return { fromId: sortedYears[0].id, toId: sortedYears[1].id };
-    }
-    return { fromId: sortedYears[0].id, toId: sortedYears[1].id };
-  }, [sortedYears, currentYear]);
+  // Rule C: From defaults to selectedYear if it is not upcoming, else currentYear; To = next year after From.
+  const defaultPair = useMemo(
+    () => computeYearEndDefaultPair(sortedYears, selectedYear, currentYear),
+    [sortedYears, selectedYear, currentYear]
+  );
 
   const [fromYearId, setFromYearId] = useState(defaultPair.fromId);
   const [toYearId, setToYearId] = useState(defaultPair.toId);
@@ -57,6 +60,14 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
   const [writeOffs, setWriteOffs] = useState([]);
   const [batchesLoading, setBatchesLoading] = useState(false);
 
+  // Target-year read-only Opening Balance batches & reconciliation when header selects a target year
+  const [targetBatches, setTargetBatches] = useState([]);
+  const [targetRecon, setTargetRecon] = useState(null);
+
+  // Batch detail modal state
+  const [detailBatchId, setDetailBatchId] = useState(null);
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0);
+
   // Selected students & per-student decisions: Map studentId -> { selected, action, reason }
   const [decisions, setDecisions] = useState({});
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -68,11 +79,15 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
   const [reverseReason, setReverseReason] = useState('');
   const [reversing, setReversing] = useState(false);
 
+  // Sync From/To defaults whenever the global header selectedYear or currentYear changes
+  const headerSyncKey = `${selectedYear?.id || ''}|${currentYear?.id || ''}`;
   useEffect(() => {
-    if (!fromYearId && defaultPair.fromId) setFromYearId(defaultPair.fromId);
-    if (!toYearId && defaultPair.toId) setToYearId(defaultPair.toId);
-  }, [defaultPair, fromYearId, toYearId]);
+    if (defaultPair.fromId) setFromYearId(defaultPair.fromId);
+    if (defaultPair.toId) setToYearId(defaultPair.toId);
+    setLastResult(null);
+  }, [headerSyncKey, defaultPair.fromId, defaultPair.toId]);
 
+  const selectedYearId = selectedYear?.id || null;
   const loadData = useCallback(async () => {
     if (!fromYearId || !toYearId || fromYearId === toYearId) {
       setPreview(null);
@@ -85,16 +100,25 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
     setBatchesLoading(true);
     setPreviewError('');
     try {
-      const [prevRes, reconRes, batchRes] = await Promise.all([
+      const [prevRes, reconRes, batchRes, targetBatchRes, targetReconRes] = await Promise.all([
         previewYearCarryForward({ fromYearId, toYearId, search: search.trim() || undefined }),
         getYearCarryForwardReconciliation(fromYearId),
-        listYearCarryForwardBatches({ fromYearId })
+        listYearCarryForwardBatches({ fromYearId }),
+        selectedYearId
+          ? listYearCarryForwardBatches({ toYearId: selectedYearId }).catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
+        selectedYearId && selectedYearId !== fromYearId
+          ? getYearCarryForwardReconciliation(selectedYearId).catch(() => ({ data: null }))
+          : Promise.resolve({ data: null })
       ]);
       const data = prevRes?.data || null;
       setPreview(data);
       setReconciliation(reconRes?.data || null);
       setBatches(Array.isArray(batchRes?.data) ? batchRes.data : []);
       setWriteOffs(Array.isArray(batchRes?.writeOffs) ? batchRes.writeOffs : []);
+      setTargetBatches((Array.isArray(targetBatchRes?.data) ? targetBatchRes.data : []).filter((b) => b.status === 'APPLIED'));
+      setTargetRecon(selectedYearId === fromYearId ? (reconRes?.data || null) : (targetReconRes?.data || null));
+      setDetailRefreshKey((k) => k + 1);
 
       // Initialize per-student decisions for newly seen students
       setDecisions((prev) => {
@@ -113,7 +137,7 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
       setPreviewLoading(false);
       setBatchesLoading(false);
     }
-  }, [fromYearId, toYearId, search, sortedYears.length]);
+  }, [fromYearId, toYearId, search, sortedYears.length, selectedYearId]);
 
   useEffect(() => {
     loadData();
@@ -264,6 +288,18 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
               Optional year-end close: carry pending net balances cleanly as opening dues into the next year, or write off uncollectable dues with audit history.
             </p>
           </div>
+          {preview && preview.students?.length === 0 && !search.trim() && batches.some((b) => b.status === 'APPLIED') && (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+              <span>All dues of {preview.fromYear?.label} have been carried forward.</span>
+              <button
+                type="button"
+                onClick={() => setDetailBatchId(batches.find((b) => b.status === 'APPLIED').id)}
+                className="underline font-black text-emerald-700 dark:text-emerald-300 hover:opacity-80"
+              >
+                View batch details
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
@@ -276,7 +312,7 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-800 dark:text-slate-100"
             >
               {sortedYears.map((y) => (
-                <option key={y.id} value={y.id}>{y.label} ({y.status})</option>
+                <option key={y.id} value={y.id}>{y.label} ({yearStatusLabel(y, currentYear)})</option>
               ))}
             </select>
           </div>
@@ -290,7 +326,7 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-800 dark:text-slate-100"
             >
               {sortedYears.map((y) => (
-                <option key={y.id} value={y.id}>{y.label} ({y.status})</option>
+                <option key={y.id} value={y.id}>{y.label} ({yearStatusLabel(y, currentYear)})</option>
               ))}
             </select>
           </div>
@@ -435,9 +471,30 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
             </div>
 
             {preview.students.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                No pending dues remain in {preview.fromYear?.label}.
-              </div>
+              (() => {
+                const appliedBatch = batches.find((b) => b.status === 'APPLIED');
+                if (!search.trim() && appliedBatch) {
+                  return (
+                    <div className="p-10 text-center space-y-3">
+                      <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                        All dues of {preview.fromYear?.label} have been carried forward.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setDetailBatchId(appliedBatch.id)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold transition-colors"
+                      >
+                        <Eye size={14} /> View batch details
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                    No pending dues remain in {preview.fromYear?.label}.
+                  </div>
+                );
+              })()
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm text-left border-collapse min-w-max">
@@ -553,10 +610,21 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
               </thead>
               <tbody>
                 {batches.map((b) => (
-                  <tr key={b.id} className="border-t border-slate-100 dark:border-slate-800">
+                  <tr
+                    key={b.id}
+                    onClick={() => setDetailBatchId(b.id)}
+                    className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 cursor-pointer"
+                  >
                     <td className="px-4 py-2.5">{new Date(b.createdAt).toLocaleDateString('en-IN')}</td>
                     <td className="px-4 py-2.5 font-semibold">{b.fromYear?.label} → {b.toYear?.label}</td>
-                    <td className="px-4 py-2.5">{b.carriedCount} ({money(b.carriedTotal)})</td>
+                    <td className="px-4 py-2.5">
+                      {b.carriedCount} ({money(b.carriedTotal)})
+                      {b.paidCarriedCount > 0 && (
+                        <span className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          {b.paidCarriedCount} paid since
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5">{b.writtenOffCount} ({money(b.writtenOffTotal)})</td>
                     <td className="px-4 py-2.5">
                       <span className={`px-2 py-0.5 rounded-full font-bold ${
@@ -565,15 +633,31 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
                           : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
                       }`}>{b.status}</span>
                     </td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => setDetailBatchId(b.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold"
+                      >
+                        <Eye size={12} /> View details
+                      </button>
                       {b.status === 'APPLIED' && hasEditPermission && (
-                        <button
-                          type="button"
-                          onClick={() => { setReverseTarget({ type: 'batch', id: b.id, label: `${b.fromYear?.label} → ${b.toYear?.label}` }); setReverseReason(''); }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 font-bold"
-                        >
-                          <RotateCcw size={12} /> Reverse batch
-                        </button>
+                        b.canReverse !== false ? (
+                          <button
+                            type="button"
+                            onClick={() => { setReverseTarget({ type: 'batch', id: b.id, label: `${b.fromYear?.label} → ${b.toYear?.label}` }); setReverseReason(''); }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 font-bold"
+                          >
+                            <RotateCcw size={12} /> Reverse batch
+                          </button>
+                        ) : (
+                          <span
+                            title={b.reverseBlockReason || 'Batch reversal is blocked'}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-semibold"
+                          >
+                            {b.reverseBlockReason || 'Reversal locked'}
+                          </span>
+                        )
                       )}
                     </td>
                   </tr>
@@ -608,6 +692,54 @@ export default function YearEndDuesPanel({ years = [], currentYear = null, hasEd
           </div>
         )}
       </div>
+
+      {/* Target-year read-only Opening Balance section when header year is target of applied batch(es) */}
+      {selectedYear && targetBatches.length > 0 && (
+        <div className="space-y-4">
+          {targetRecon && (
+            <div className="rounded-3xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-900/10 p-4 text-xs text-indigo-950 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <span>
+                <b>{selectedYear.label}</b> Opening Balance Reconciliation (separate from {selectedYear.label} fee income {money(targetRecon.expected)}):
+              </span>
+              <span className="font-bold space-x-3 tabular-nums">
+                <span>Opening Balance: {money(targetRecon.openingBalance?.expected)}</span>
+                <span className="text-emerald-700 dark:text-emerald-300">Collected: {money(targetRecon.openingBalance?.collected)}</span>
+                <span className="text-amber-700 dark:text-amber-300">Pending: {money(targetRecon.openingBalance?.pending)}</span>
+              </span>
+            </div>
+          )}
+          {targetBatches.map((tb) => (
+            <div key={tb.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5">
+              <BatchDetailContent
+                batchId={tb.id}
+                schoolName={schoolName}
+                mode="openingBalance"
+                hasEditPermission={hasEditPermission}
+                onOpenInCollection={onOpenInCollection}
+                refreshKey={detailRefreshKey}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Batch Detail Drawer / Modal */}
+      <CarryForwardBatchDetailModal
+        batchId={detailBatchId}
+        schoolName={schoolName}
+        hasEditPermission={hasEditPermission}
+        onOpenInCollection={(item) => {
+          setDetailBatchId(null);
+          onOpenInCollection?.(item);
+        }}
+        onRequestReverse={(b) => {
+          setDetailBatchId(null);
+          setReverseTarget({ type: 'batch', id: b.id, label: `${b.fromYear?.label} → ${b.toYear?.label}` });
+          setReverseReason('');
+        }}
+        onClose={() => setDetailBatchId(null)}
+        refreshKey={detailRefreshKey}
+      />
 
       {/* Confirmation Dialog */}
       {confirmOpen && (

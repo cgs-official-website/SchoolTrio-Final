@@ -701,8 +701,12 @@ export async function reverseCarryForwardBatch(schoolId, batchId, body = {}, act
 
     const settledOrModified = newInvoices.find((i) => i.status !== 'Pending' || i.paidAt);
     if (settledOrModified) {
+      const reasonDetail =
+        settledOrModified.status === 'Paid' || settledOrModified.paidAt
+          ? 'has already been paid'
+          : `has status '${settledOrModified.status}'`;
       throw new ConflictError(
-        `Cannot reverse batch because carried invoice "${settledOrModified.feeName}" has status '${settledOrModified.status}'.`
+        `Cannot reverse batch because carried invoice "${settledOrModified.feeName}" ${reasonDetail}.`
       );
     }
 
@@ -878,6 +882,59 @@ export async function reverseWriteOff(schoolId, writeOffId, body = {}, actor = n
   return result;
 }
 
+const fullStudentName = (st) => (st ? `${st.firstName}${st.lastName ? ` ${st.lastName}` : ''}`.trim() : '');
+
+const formatLastEnrollment = (st) => {
+  const latest = Array.isArray(st?.academicYearEnrollments) ? st.academicYearEnrollments[0] : null;
+  if (latest) {
+    return {
+      academicYearId: latest.academicYearId || null,
+      academicYearLabel: latest.academicYear?.label || null,
+      className: latest.class?.name || st.class?.name || null,
+      sectionName: latest.section?.name || st.section?.name || null,
+      status: latest.status || null
+    };
+  }
+  if (st?.class) {
+    return {
+      academicYearId: null,
+      academicYearLabel: null,
+      className: st.class.name || null,
+      sectionName: st.section?.name || null,
+      status: st.status || null
+    };
+  }
+  return null;
+};
+
+const computeBatchReversibility = (batch, fromYear, carriedInvoices = [], activeConcessionCount = 0) => {
+  const paidCount = carriedInvoices.filter((i) => i.status === 'Paid' || Boolean(i.paidAt)).length;
+  const nonPendingCount = carriedInvoices.filter((i) => i.status !== 'Pending').length;
+  const pendingCount = carriedInvoices.filter((i) => i.status === 'Pending').length;
+
+  let reverseBlockReason = null;
+  if (batch.status !== 'APPLIED') {
+    reverseBlockReason = `Batch is already ${batch.status}.`;
+  } else if (fromYear?.status === 'CLOSED') {
+    reverseBlockReason = `Source academic year ${fromYear.label} is Closed. Reopen it before reversing.`;
+  } else if (paidCount > 0) {
+    reverseBlockReason = `Cannot reverse: ${paidCount} carried invoice(s) have already been paid.`;
+  } else if (nonPendingCount > 0) {
+    reverseBlockReason = `Cannot reverse: ${nonPendingCount} carried invoice(s) are no longer Pending.`;
+  } else if (activeConcessionCount > 0) {
+    reverseBlockReason = `Cannot reverse: active concession(s) exist on carried invoice(s).`;
+  }
+
+  return {
+    paidCount,
+    pendingCount,
+    nonPendingCount,
+    concessionCount: activeConcessionCount,
+    canReverse: reverseBlockReason === null,
+    reverseBlockReason
+  };
+};
+
 /**
  * Lists carry-forward batches & active/reversed write-offs for a school.
  */
@@ -903,8 +960,8 @@ export async function listCarryForwardBatches(schoolId, query = {}, requester = 
       take: limit,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
-        fromYear: { select: { id: true, label: true, status: true } },
-        toYear: { select: { id: true, label: true, status: true } }
+        fromYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } },
+        toYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } }
       }
     }),
     prisma.feeWriteOff.findMany({
@@ -922,12 +979,64 @@ export async function listCarryForwardBatches(schoolId, query = {}, requester = 
     })
   ]);
 
+  const appliedIds = batches.filter((b) => b.status === 'APPLIED').map((b) => b.id);
+  const batchCarriedInvoices = appliedIds.length
+    ? await prisma.invoice.findMany({
+        where: {
+          schoolId,
+          carryForwardBatchId: { in: appliedIds },
+          carriedFromInvoiceId: { not: null }
+        },
+        select: { id: true, carryForwardBatchId: true, status: true, paidAt: true }
+      })
+    : [];
+
+  const carriedByBatch = new Map();
+  const carriedInvoiceIds = [];
+  for (const inv of batchCarriedInvoices) {
+    if (!carriedByBatch.has(inv.carryForwardBatchId)) carriedByBatch.set(inv.carryForwardBatchId, []);
+    carriedByBatch.get(inv.carryForwardBatchId).push(inv);
+    carriedInvoiceIds.push(inv.id);
+  }
+
+  let concessionCountByBatch = new Map();
+  if (carriedInvoiceIds.length > 0 && prisma.feeConcession?.findMany) {
+    const activeConcs = await prisma.feeConcession.findMany({
+      where: { schoolId, invoiceId: { in: carriedInvoiceIds }, status: 'Active' },
+      select: { invoiceId: true }
+    });
+    const invToBatch = new Map(batchCarriedInvoices.map((i) => [i.id, i.carryForwardBatchId]));
+    for (const c of activeConcs) {
+      const bId = invToBatch.get(c.invoiceId);
+      if (bId) concessionCountByBatch.set(bId, (concessionCountByBatch.get(bId) || 0) + 1);
+    }
+  } else if (carriedInvoiceIds.length > 0 && prisma.feeConcession?.count) {
+    for (const bId of appliedIds) {
+      const ids = (carriedByBatch.get(bId) || []).map((i) => i.id);
+      if (ids.length) {
+        const cnt = await prisma.feeConcession.count({
+          where: { schoolId, invoiceId: { in: ids }, status: 'Active' }
+        });
+        concessionCountByBatch.set(bId, cnt);
+      }
+    }
+  }
+
   return {
-    batches: batches.map((b) => ({
-      ...b,
-      carriedTotal: Number(b.carriedTotal || 0),
-      writtenOffTotal: Number(b.writtenOffTotal || 0)
-    })),
+    batches: batches.map((b) => {
+      const invs = carriedByBatch.get(b.id) || [];
+      const rev = computeBatchReversibility(b, b.fromYear, invs, concessionCountByBatch.get(b.id) || 0);
+      return {
+        ...b,
+        carriedTotal: Number(b.carriedTotal || 0),
+        writtenOffTotal: Number(b.writtenOffTotal || 0),
+        paidCarriedCount: rev.paidCount,
+        pendingCarriedCount: rev.pendingCount,
+        concessionCarriedCount: rev.concessionCount,
+        canReverse: rev.canReverse,
+        reverseBlockReason: rev.reverseBlockReason
+      };
+    }),
     writeOffs: writeOffs.map((w) => ({
       ...w,
       amount: Number(w.amount || 0),
@@ -941,5 +1050,293 @@ export async function listCarryForwardBatches(schoolId, query = {}, requester = 
       hasNextPage: page * limit < total,
       hasPrevPage: page > 1
     }
+  };
+}
+
+/**
+ * Retrieves full student & invoice line-item detail of a carry-forward batch (with write-offs),
+ * reconciliation totals, reversibility status, and search/status filtering.
+ */
+export async function getCarryForwardBatchDetail(schoolId, batchId, query = {}, requester = null) {
+  if (!schoolId) throw new TenantAccessError('Tenant context required');
+  assertStaffActor(requester);
+
+  const batch = await prisma.feeYearCarryForward.findFirst({
+    where: { schoolId, id: batchId },
+    include: {
+      fromYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } },
+      toYear: { select: { id: true, label: true, status: true, isCurrent: true, startDate: true } }
+    }
+  });
+  if (!batch) throw new NotFoundError('Carry-forward batch');
+
+  const [carriedInvoices, writeOffRows] = await Promise.all([
+    prisma.invoice.findMany({
+      where: { schoolId, carryForwardBatchId: batchId, carriedFromInvoiceId: { not: null } },
+      orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+      include: {
+        student: {
+          select: {
+            id: true,
+            admissionNumber: true,
+            firstName: true,
+            lastName: true,
+            status: true,
+            class: { select: { id: true, name: true } },
+            section: { select: { id: true, name: true } },
+            academicYearEnrollments: {
+              where: { schoolId, isDraft: false },
+              orderBy: [{ academicYear: { startDate: 'desc' } }, { createdAt: 'desc' }],
+              take: 1,
+              select: {
+                academicYearId: true,
+                status: true,
+                class: { select: { name: true } },
+                section: { select: { name: true } },
+                academicYear: { select: { id: true, label: true } }
+              }
+            }
+          }
+        },
+        carriedFromInvoice: {
+          select: {
+            id: true,
+            feeName: true,
+            amount: true,
+            dueDate: true,
+            status: true,
+            academicYearId: true,
+            academicYear: { select: { id: true, label: true } },
+            feeStructure: {
+              select: {
+                academicYearId: true,
+                academicYear: { select: { id: true, label: true } },
+                feeCategory: { select: { name: true } }
+              }
+            },
+            concessions: { where: { status: 'Active' }, select: { amount: true } }
+          }
+        },
+        concessions: { where: { status: 'Active' }, select: { amount: true } }
+      }
+    }),
+    prisma.feeWriteOff.findMany({
+      where: { schoolId, batchId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      include: {
+        student: {
+          select: {
+            id: true,
+            admissionNumber: true,
+            firstName: true,
+            lastName: true,
+            status: true,
+            class: { select: { id: true, name: true } },
+            section: { select: { id: true, name: true } },
+            academicYearEnrollments: {
+              where: { schoolId, isDraft: false },
+              orderBy: [{ academicYear: { startDate: 'desc' } }, { createdAt: 'desc' }],
+              take: 1,
+              select: {
+                academicYearId: true,
+                status: true,
+                class: { select: { name: true } },
+                section: { select: { name: true } },
+                academicYear: { select: { id: true, label: true } }
+              }
+            }
+          }
+        },
+        invoice: {
+          select: {
+            id: true,
+            feeName: true,
+            amount: true,
+            dueDate: true,
+            status: true,
+            academicYearId: true,
+            academicYear: { select: { id: true, label: true } },
+            feeStructure: {
+              select: {
+                academicYearId: true,
+                academicYear: { select: { id: true, label: true } }
+              }
+            },
+            concessions: { where: { status: 'Active' }, select: { amount: true } }
+          }
+        },
+        academicYear: { select: { id: true, label: true } }
+      }
+    })
+  ]);
+
+  const carriedIds = carriedInvoices.map((i) => i.id);
+  const concessionCount = carriedIds.length
+    ? await prisma.feeConcession.count({
+        where: { schoolId, invoiceId: { in: carriedIds }, status: 'Active' }
+      })
+    : 0;
+
+  const reversibility = computeBatchReversibility(batch, batch.fromYear, carriedInvoices, concessionCount);
+
+  let expectedPaise = 0;
+  let collectedPaise = 0;
+  let pendingPaise = 0;
+  let writtenOffPaise = 0;
+
+  const allItems = [];
+
+  for (const inv of carriedInvoices) {
+    const grossPaise = toPaise(inv.amount);
+    const concPaise = (inv.concessions || []).reduce((s, c) => s + toPaise(c.amount), 0);
+    const netPaise = Math.max(0, grossPaise - concPaise);
+
+    expectedPaise += netPaise;
+    if (inv.status === 'Paid') collectedPaise += netPaise;
+    else if (inv.status === 'Pending') pendingPaise += netPaise;
+
+    const orig = inv.carriedFromInvoice;
+    const origGross = toPaise(orig?.amount ?? inv.amount);
+    const origConc = (orig?.concessions || []).reduce((s, c) => s + toPaise(c.amount), 0);
+    const origNet = Math.max(0, origGross - origConc);
+    const lastEnrollment = formatLastEnrollment(inv.student);
+    const classSection = lastEnrollment
+      ? [lastEnrollment.className, lastEnrollment.sectionName].filter(Boolean).join(' - ')
+      : [inv.student?.class?.name, inv.student?.section?.name].filter(Boolean).join(' - ');
+
+    allItems.push({
+      id: inv.id,
+      entryType: 'CARRIED_FORWARD',
+      studentId: inv.studentId,
+      studentName: fullStudentName(inv.student),
+      admissionNumber: inv.student?.admissionNumber || '',
+      studentStatus: inv.student?.status || null,
+      classSection: classSection || null,
+      lastEnrollment,
+      originalInvoice: {
+        id: orig?.id || inv.carriedFromInvoiceId,
+        feeName: orig?.feeName || inv.customData?.originalFeeName || inv.feeName,
+        academicYearId: orig?.academicYearId || orig?.feeStructure?.academicYearId || batch.fromYearId,
+        academicYearLabel:
+          orig?.academicYear?.label ||
+          orig?.feeStructure?.academicYear?.label ||
+          batch.fromYear?.label ||
+          null,
+        dueDate: orig?.dueDate || inv.dueDate,
+        grossAmount: fromPaise(origGross),
+        concessionAmount: fromPaise(origConc),
+        netAmount: fromPaise(origNet),
+        status: orig?.status || 'CarriedForward'
+      },
+      carriedInvoice: {
+        id: inv.id,
+        feeName: inv.feeName,
+        academicYearId: inv.academicYearId || batch.toYearId,
+        academicYearLabel: batch.toYear?.label || null,
+        dueDate: inv.dueDate,
+        amount: fromPaise(grossPaise),
+        concessionAmount: fromPaise(concPaise),
+        netAmount: fromPaise(netPaise),
+        status: inv.status,
+        paidAt: inv.paidAt || null,
+        paymentMode: inv.paymentMode || null,
+        transactionReference: inv.transactionReference || null,
+        receiptNumber: inv.receiptNumber || null
+      },
+      writeOff: null
+    });
+  }
+
+  for (const w of writeOffRows) {
+    const woPaise = toPaise(w.amount);
+    if (w.status === 'ACTIVE') writtenOffPaise += woPaise;
+
+    const orig = w.invoice;
+    const origGross = toPaise(orig?.amount ?? w.amount);
+    const origConc = (orig?.concessions || []).reduce((s, c) => s + toPaise(c.amount), 0);
+    const origNet = Math.max(0, origGross - origConc);
+    const lastEnrollment = formatLastEnrollment(w.student);
+    const classSection = lastEnrollment
+      ? [lastEnrollment.className, lastEnrollment.sectionName].filter(Boolean).join(' - ')
+      : [w.student?.class?.name, w.student?.section?.name].filter(Boolean).join(' - ');
+
+    allItems.push({
+      id: w.id,
+      entryType: 'WRITE_OFF',
+      studentId: w.studentId,
+      studentName: fullStudentName(w.student),
+      admissionNumber: w.student?.admissionNumber || '',
+      studentStatus: w.student?.status || null,
+      classSection: classSection || null,
+      lastEnrollment,
+      originalInvoice: {
+        id: orig?.id || w.invoiceId,
+        feeName: orig?.feeName || 'Fee',
+        academicYearId: orig?.academicYearId || w.academicYearId || batch.fromYearId,
+        academicYearLabel: orig?.academicYear?.label || w.academicYear?.label || batch.fromYear?.label || null,
+        dueDate: orig?.dueDate || null,
+        grossAmount: fromPaise(origGross),
+        concessionAmount: fromPaise(origConc),
+        netAmount: fromPaise(origNet),
+        status: orig?.status || 'WrittenOff'
+      },
+      carriedInvoice: null,
+      writeOff: {
+        id: w.id,
+        amount: fromPaise(woPaise),
+        reason: w.reason,
+        status: w.status,
+        writtenOffByName: w.writtenOffByName,
+        createdAt: w.createdAt,
+        reversedAt: w.reversedAt || null,
+        reverseReason: w.reverseReason || null
+      }
+    });
+  }
+
+  const filterMode = String(query.filter || 'ALL').toUpperCase();
+  const searchTerm = String(query.search || '').trim().toLowerCase();
+
+  const filteredItems = allItems.filter((item) => {
+    if (filterMode === 'CARRIED' && item.entryType !== 'CARRIED_FORWARD') return false;
+    if (filterMode === 'WRITTEN_OFF' && item.entryType !== 'WRITE_OFF') return false;
+    if (filterMode === 'PENDING' && !(item.entryType === 'CARRIED_FORWARD' && item.carriedInvoice?.status === 'Pending')) return false;
+    if (filterMode === 'PAID' && !(item.entryType === 'CARRIED_FORWARD' && item.carriedInvoice?.status === 'Paid')) return false;
+
+    if (searchTerm) {
+      const hay = [
+        item.studentName,
+        item.admissionNumber,
+        item.originalInvoice?.feeName,
+        item.carriedInvoice?.feeName,
+        item.classSection
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(searchTerm)) return false;
+    }
+    return true;
+  });
+
+  return {
+    batch: {
+      ...batch,
+      carriedTotal: Number(batch.carriedTotal || 0),
+      writtenOffTotal: Number(batch.writtenOffTotal || 0),
+      ...reversibility
+    },
+    reconciliation: {
+      totalCarriedExpected: fromPaise(expectedPaise),
+      totalCollected: fromPaise(collectedPaise),
+      totalPending: fromPaise(pendingPaise),
+      totalWrittenOff: fromPaise(writtenOffPaise),
+      carriedCount: carriedInvoices.length,
+      paidCount: reversibility.paidCount,
+      pendingCount: reversibility.pendingCount,
+      writtenOffCount: writeOffRows.length,
+      totalItems: allItems.length
+    },
+    items: filteredItems
   };
 }

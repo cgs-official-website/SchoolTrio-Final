@@ -65,3 +65,17 @@ export async function listBatches(req, res, next) {
     return next(error);
   }
 }
+
+export async function getBatchDetail(req, res, next) {
+  try {
+    const data = await service.getCarryForwardBatchDetail(
+      req.tenant.schoolId,
+      req.params.batchId,
+      req.query,
+      req.user || req.auth
+    );
+    return ApiResponse.success(res, data, 'Carry-forward batch details retrieved successfully');
+  } catch (error) {
+    return next(error);
+  }
+}

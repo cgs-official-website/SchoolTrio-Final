@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma.client.js';
-import { earlierYearsWhere } from './invoice-year.helper.js';
+import { carryForwardInvoiceWhere, earlierYearsWhere } from './invoice-year.helper.js';
 
 /**
  * Invoice Data Access Repository Layer (Phase 4C.6-B1)
@@ -633,6 +633,8 @@ export async function aggregateStudentInvoiceStats(schoolId, studentId, options 
   const actualTx =
     options && typeof options.$queryRaw === 'function' ? options : tx;
 
+  const carryForwardSql = Prisma.sql`(i."carried_from_invoice_id" IS NOT NULL OR (i."custom_data"->>'source') = 'CARRY_FORWARD')`;
+
   const yearCondition =
     targetYearId && scopingEnabled !== false
       ? isCurrentYear
@@ -640,19 +642,23 @@ export async function aggregateStudentInvoiceStats(schoolId, studentId, options 
           ? Prisma.sql`AND (
               COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid
               OR COALESCE(i."academic_year_id", fs."academic_year_id") IS NULL
-              OR (i.status = 'Pending' AND COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))}))
+              OR (i.status = 'Pending' AND (
+                COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))})
+                OR ${carryForwardSql}
+              ))
             )`
           : Prisma.sql`AND (
               COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid
               OR COALESCE(i."academic_year_id", fs."academic_year_id") IS NULL
+              OR (i.status = 'Pending' AND ${carryForwardSql})
             )`
         : Prisma.sql`AND COALESCE(i."academic_year_id", fs."academic_year_id") = ${targetYearId}::uuid`
       : Prisma.empty;
 
   const prevDueCase =
     earlierYearIds.length > 0
-      ? Prisma.sql`COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))})`
-      : Prisma.sql`FALSE`;
+      ? Prisma.sql`(COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))}) OR ${carryForwardSql})`
+      : carryForwardSql;
 
   const rows = await actualTx.$queryRaw`
     WITH given AS (
@@ -817,20 +823,20 @@ export async function findFeeCategories(schoolId, tx = prisma) {
 
 /**
  * Searches all students in a tenant (INCLUDING Transferred, Graduated, Alumni, Inactive)
- * who still have Pending invoices in earlier academic years.
+ * who still have Pending invoices in earlier academic years OR Pending carry-forward opening balances.
  */
 export async function findStudentsWithPreviousDues(schoolId, earlierYearIds = [], options = {}, tx = prisma) {
-  if (!Array.isArray(earlierYearIds) || earlierYearIds.length === 0) {
-    return { rows: [], total: 0 };
-  }
-
   const page = Math.max(1, Number(options.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
   const skip = (page - 1) * limit;
+  const dueBranches = [carryForwardInvoiceWhere()];
+  if (Array.isArray(earlierYearIds) && earlierYearIds.length > 0) {
+    dueBranches.unshift(earlierYearsWhere(earlierYearIds));
+  }
   const dueFilter = {
     schoolId,
     status: 'Pending',
-    ...earlierYearsWhere(earlierYearIds)
+    OR: dueBranches
   };
 
   const and = [
@@ -903,6 +909,8 @@ export async function findStudentsWithPreviousDues(schoolId, earlierYearIds = []
             amount: true,
             dueDate: true,
             academicYearId: true,
+            carriedFromInvoiceId: true,
+            customData: true,
             feeStructure: { select: { academicYearId: true } },
             concessions: { where: { status: 'Active' }, select: { amount: true } }
           }

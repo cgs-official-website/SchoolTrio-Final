@@ -33,7 +33,7 @@ function KpiStrip({ items }) {
 }
 
 export default function FeeDashboard({ ctx }) {
-    const { rows, loading } = ctx;
+    const { rows, loading, error, reload, summaryByYear, reconciliation, projected, selectedYear } = ctx;
 
     const d = useMemo(() => {
         const today = todayString();
@@ -73,12 +73,23 @@ export default function FeeDashboard({ ctx }) {
     const { all } = d;
     const pendingNotDue = Math.max(0, all.balance - all.overdue);
     const net = all.paid + all.balance;
+    const prevDues = summaryByYear?.previousYearDues;
+    const opening = summaryByYear?.openingBalance;
+    const overdueSplit = summaryByYear?.overdueSplit;
+    const showYearCards = Boolean(
+        (prevDues && prevDues.pendingAmount > 0) ||
+        (opening && opening.expected > 0) ||
+        (reconciliation && (reconciliation.carriedForward > 0 || reconciliation.writtenOff > 0)) ||
+        projected?.isProjected
+    );
 
     return (
         <div>
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
-                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">Fee Dashboard</h2>
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                        Fee Dashboard {selectedYear?.label ? <span className="text-xs font-bold px-2 py-0.5 ml-1 rounded-full bg-primary-50 text-primary-700 dark:bg-primary-950/40 dark:text-primary-300">{selectedYear.label}</span> : null}
+                    </h2>
                     <p className="text-sm text-slate-500 dark:text-slate-400">A quick read of collection, dues and defaulters. Filters apply to every chart.</p>
                 </div>
                 <button
@@ -93,10 +104,78 @@ export default function FeeDashboard({ ctx }) {
 
             <AnalysisFilterPanel ctx={ctx} />
 
+            {error && (
+                <div className="mb-4 p-4 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-sm flex items-center justify-between gap-3">
+                    <span>{error}</span>
+                    <button type="button" onClick={reload} className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold">Retry</button>
+                </div>
+            )}
+
+            {projected?.isProjected && (
+                <div className="mb-5 p-4 rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/30">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold uppercase tracking-wide mb-1">
+                                Projected (not yet invoiced)
+                            </span>
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-white">{projected.label}</h3>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                                Based on {projected.structureCount} fee structure(s) & {projected.confirmedEnrollmentCount} confirmed enrolment(s). Invoices are not generated until this year becomes current.
+                            </p>
+                        </div>
+                        <div className="text-right">
+                            <p className="text-xs font-bold text-slate-500 uppercase">Projected Fee Income</p>
+                            <p className="text-xl font-extrabold text-indigo-700 dark:text-indigo-300 tabular-nums">{rupees(projected.projectedAmount)}</p>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showYearCards && !loading && (
+                <div className="mb-5 space-y-3">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3">
+                            <p className="text-xs font-bold text-amber-800 dark:text-amber-300">Previous Year Dues</p>
+                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(prevDues?.pendingAmount || 0)}</p>
+                            <p className="text-[11px] text-slate-500">{prevDues?.studentCount || 0} student(s) · {prevDues?.count || 0} pending</p>
+                        </div>
+                        <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/20 px-4 py-3">
+                            <p className="text-xs font-bold text-sky-800 dark:text-sky-300">Opening Balance (Carried In)</p>
+                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(opening?.expected || 0)}</p>
+                            <p className="text-[11px] text-slate-500">Collected {rupees(opening?.collected || 0)} · Pending {rupees(opening?.pending || 0)}</p>
+                        </div>
+                        <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/20 px-4 py-3">
+                            <p className="text-xs font-bold text-indigo-800 dark:text-indigo-300">Carried Forward Out</p>
+                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(reconciliation?.carriedForward || 0)}</p>
+                            <p className="text-[11px] text-slate-500">{reconciliation?.counts?.carriedForward || 0} invoice(s) closed out</p>
+                        </div>
+                        <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50/60 dark:bg-rose-950/20 px-4 py-3">
+                            <p className="text-xs font-bold text-rose-800 dark:text-rose-300">Written Off</p>
+                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(reconciliation?.writtenOff || 0)}</p>
+                            <p className="text-[11px] text-slate-500">{reconciliation?.counts?.writtenOff || 0} write-off(s) · Overdue split: {rupees(overdueSplit?.thisYear || 0)} / {rupees(overdueSplit?.previousYears || 0)}</p>
+                        </div>
+                    </div>
+
+                    {reconciliation && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-600 dark:text-slate-300">
+                            <span className="font-bold text-slate-800 dark:text-slate-100">
+                                Year Reconciliation ({reconciliation.academicYear?.label}):
+                            </span>
+                            <span>
+                                Expected {rupees(reconciliation.expected)} = Collected {rupees(reconciliation.collected)} + Carried Forward {rupees(reconciliation.carriedForward)} + Pending {rupees(reconciliation.pending)} + Written Off {rupees(reconciliation.writtenOff)}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full font-bold ${reconciliation.balanced ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                                {reconciliation.balanced ? 'Balanced' : `Diff ${rupees(reconciliation.difference)}`}
+                            </span>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {loading ? (
                 <p className="py-20 text-center text-slate-400">Loading...</p>
             ) : rows.length === 0 ? (
-                <EmptyChart text="No fee data for the selected filters" />
+                <EmptyChart text={projected?.isProjected ? 'No invoices raised yet for this upcoming academic year (see Projected card above)' : 'No fee data for the selected filters'} />
             ) : (
                 <>
                     <KpiStrip items={[
@@ -104,7 +183,14 @@ export default function FeeDashboard({ ctx }) {
                         { label: 'Collected', value: all.paid, color: COLORS.paid, note: `${all.collectionPct}% of payable` },
                         { label: 'Concession', value: all.concession, color: COLORS.concession, note: `${pct(all.concession, all.total)}% of total fees` },
                         { label: 'Balance', value: all.balance, color: COLORS.pending, note: 'Still to be collected' },
-                        { label: 'Over Due', value: all.overdue, color: COLORS.overdue, note: 'Due date already passed' }
+                        {
+                            label: 'Over Due',
+                            value: all.overdue,
+                            color: COLORS.overdue,
+                            note: overdueSplit && overdueSplit.previousYears > 0
+                                ? `This yr ${compactMoney(overdueSplit.thisYear)} · Prev ${compactMoney(overdueSplit.previousYears)}`
+                                : 'Due date already passed'
+                        }
                     ]} />
 
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-5">

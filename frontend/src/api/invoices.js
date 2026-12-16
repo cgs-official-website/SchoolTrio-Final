@@ -209,6 +209,13 @@ export async function listYearCarryForwardBatches(query = {}) {
   });
 }
 
+export async function getYearCarryForwardBatchDetail(batchId, query = {}) {
+  const qs = buildQueryString(query);
+  return apiClient(`/api/v1/fee-year-carry-forward/${encodeURIComponent(batchId)}${qs}`, {
+    method: 'GET'
+  });
+}
+
 export async function applyYearCarryForward(payload) {
   return apiClient('/api/v1/fee-year-carry-forward/apply', {
     method: 'POST',

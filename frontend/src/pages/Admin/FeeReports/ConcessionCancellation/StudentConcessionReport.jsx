@@ -8,6 +8,7 @@ const COLUMNS = [
     { key: 'studentName', label: 'Student Name', sortable: true, className: 'font-semibold' },
     { key: 'className', label: 'Class Name', sortable: true },
     { key: 'sectionName', label: 'Section Name', sortable: true },
+    { key: 'academicYearName', label: 'Fee Year', sortable: false, render: (row) => row.academicYearName || '-' },
     { key: 'feeCategories', label: 'Category Name', sortable: false, render: (row) => row.feeCategories || '-' },
     {
         key: 'concessionCategories',
@@ -28,6 +29,7 @@ const EXPORT_COLUMNS = [
     { key: 'studentName', label: 'Student Name', value: (r) => r.studentName },
     { key: 'className', label: 'Class Name', value: (r) => r.className },
     { key: 'sectionName', label: 'Section Name', value: (r) => r.sectionName },
+    { key: 'academicYearName', label: 'Fee Year', value: (r) => r.academicYearName },
     { key: 'feeCategories', label: 'Category Name', value: (r) => r.feeCategories },
     { key: 'concessionCategories', label: 'Concession Category', value: (r) => r.concessionCategories },
     { key: 'amount', label: 'Amount', value: (r) => r.amount }

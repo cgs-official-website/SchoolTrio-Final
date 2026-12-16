@@ -1,4 +1,11 @@
 import { prisma } from '../../database/prisma.client.js';
+import {
+    resolveReportYearContext,
+    reportInvoiceYearWhere,
+    loadStudentPlacementMap,
+    resolveStudentPlacement,
+    resolveInvoiceYearFields
+} from '../fee-reports/report-year.helper.js';
 
 /**
  * Transport report data (Fee Reports -> Transport Report).
@@ -12,13 +19,19 @@ import { prisma } from '../../database/prisma.client.js';
  */
 
 const TRANSPORT_INVOICE = { feeName: { startsWith: 'Transport', mode: 'insensitive' }, status: { not: 'Cancelled' } };
+const YEAR_REL_SELECT = { select: { id: true, label: true } };
 const num = (v) => Number(v || 0);
 const round2 = (n) => Math.round(n * 100) / 100;
 const fullName = (s) => `${s?.firstName || ''} ${s?.lastName || ''}`.trim();
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 const vehicleNameOf = (v) => v?.customData?.vehicleName || v?.model || v?.registrationNumber || null;
-const categoryOf = (s) => s?.customData?.studentCategory || s?.customData?.category || s?.class?.category?.name || null;
+const categoryOf = (s, placement) =>
+    s?.customData?.studentCategory ||
+    s?.customData?.category ||
+    placement?.classCategoryName ||
+    s?.class?.category?.name ||
+    null;
 
 const netOf = (inv) => num(inv.amount) - (inv.concessions || []).reduce((t, c) => t + num(c.amount), 0);
 
@@ -35,6 +48,7 @@ const parentOf = (links, relation) => {
 
 const studentSelect = {
     id: true,
+    rollNumber: true,
     admissionNumber: true,
     firstName: true,
     lastName: true,
@@ -60,12 +74,30 @@ const routeFields = (s) => ({
 });
 
 /** Students on transport (or that have transport invoices) with fee totals. */
-export async function getTransportStudentReport(schoolId) {
+export async function getTransportStudentReport(schoolId, query = {}, maybeYearCtx = null) {
+    const yearCtx = maybeYearCtx || (await resolveReportYearContext(schoolId, query));
+    const studentYearFilter = reportInvoiceYearWhere(
+        yearCtx,
+        yearCtx?.isCurrentYear !== false ? 'OWN_PLUS_PREV_PENDING' : 'OWN'
+    );
+    const transportInvWhere =
+        studentYearFilter && Object.keys(studentYearFilter).length > 0
+            ? { ...TRANSPORT_INVOICE, AND: [studentYearFilter] }
+            : TRANSPORT_INVOICE;
+
+    const studentWhere =
+        !yearCtx?.scopingActive || yearCtx?.isCurrentYear !== false
+            ? {
+                  schoolId,
+                  OR: [{ transportRouteId: { not: null } }, { invoices: { some: transportInvWhere } }]
+              }
+            : {
+                  schoolId,
+                  invoices: { some: transportInvWhere }
+              };
+
     const students = await prisma.student.findMany({
-        where: {
-            schoolId,
-            OR: [{ transportRouteId: { not: null } }, { invoices: { some: TRANSPORT_INVOICE } }]
-        },
+        where: studentWhere,
         select: {
             ...studentSelect,
             parents: {
@@ -73,12 +105,32 @@ export async function getTransportStudentReport(schoolId) {
                 orderBy: { createdAt: 'asc' }
             },
             invoices: {
-                where: TRANSPORT_INVOICE,
-                select: { amount: true, status: true, concessions: { where: { status: 'Active' }, select: { amount: true } } }
+                where: transportInvWhere,
+                select: {
+                    amount: true,
+                    status: true,
+                    academicYearId: true,
+                    carriedFromInvoiceId: true,
+                    customData: true,
+                    academicYear: YEAR_REL_SELECT,
+                    feeStructure: {
+                        select: {
+                            academicYearId: true,
+                            academicYear: YEAR_REL_SELECT
+                        }
+                    },
+                    concessions: { where: { status: 'Active' }, select: { amount: true } }
+                }
             }
         },
         orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }]
     });
+
+    const placementMap = await loadStudentPlacementMap(
+        schoolId,
+        students.map((s) => s.id)
+    );
+    const targetYearId = yearCtx?.targetYear?.id || null;
 
     const rows = students.map((s) => {
         const father = parentOf(s.parents, 'father') || s.parents?.[0]?.parent || null;
@@ -86,17 +138,27 @@ export async function getTransportStudentReport(schoolId) {
         const total = s.invoices.reduce((t, i) => t + num(i.amount), 0);
         const concession = s.invoices.reduce((t, i) => t + (i.concessions || []).reduce((c, x) => c + num(x.amount), 0), 0);
         const paid = s.invoices.filter((i) => i.status === 'Paid').reduce((t, i) => t + netOf(i), 0);
-        const due = Math.max(0, total - concession - paid);
+        const due = s.invoices
+            .filter((i) => i.status === 'Pending')
+            .reduce((t, i) => t + Math.max(0, netOf(i)), 0);
+        const previousPending = s.invoices
+            .filter((i) => i.status === 'Pending' && resolveInvoiceYearFields(i, yearCtx).isPreviousDue)
+            .reduce((t, i) => t + Math.max(0, netOf(i)), 0);
         const mapped = Boolean(s.transportRouteId);
+        const placement = resolveStudentPlacement(s, targetYearId, placementMap, yearCtx?.isCurrentYear ?? true);
         return {
             id: s.id,
             admissionNumber: s.admissionNumber,
             studentName: fullName(s),
-            category: categoryOf(s) || '',
-            classId: s.class?.id || null,
-            className: s.class?.name || '',
-            sectionId: s.section?.id || null,
-            sectionName: s.section?.name || '',
+            category: categoryOf(s, placement) || '',
+            classId: placement.classId || s.class?.id || null,
+            className: placement.className || '',
+            sectionId: placement.sectionId || s.section?.id || null,
+            sectionName: placement.sectionName || '',
+            rollNumber: placement.rollNumber ?? s.rollNumber ?? null,
+            placementYearLabel: placement.placementYearLabel ?? null,
+            academicYearId: targetYearId,
+            academicYearName: yearCtx?.targetYear?.label || null,
             bloodGroup: s.bloodGroup || '',
             fatherName: father?.name || '',
             fatherPhone: father?.phone || '',
@@ -109,7 +171,8 @@ export async function getTransportStudentReport(schoolId) {
             totalAmount: round2(total),
             concession: round2(concession),
             paid: round2(paid),
-            due: round2(due)
+            due: round2(due),
+            previousPending: round2(previousPending)
         };
     });
 
@@ -119,20 +182,28 @@ export async function getTransportStudentReport(schoolId) {
 const IST = '+05:30';
 
 /** Every PAID transport invoice (payment) in the date range. */
-export async function getTransportPaymentReport(schoolId, query = {}) {
+export async function getTransportPaymentReport(schoolId, query = {}, maybeYearCtx = null) {
+    const yearCtx = maybeYearCtx || (await resolveReportYearContext(schoolId, query));
     const paidAt = {};
     if (query.from) paidAt.gte = new Date(`${query.from}T00:00:00.000${IST}`);
     if (query.to) paidAt.lte = new Date(`${query.to}T23:59:59.999${IST}`);
 
+    const yearFilter = reportInvoiceYearWhere(yearCtx, 'CASHBOOK');
+    const where = {
+        schoolId,
+        feeName: { startsWith: 'Transport', mode: 'insensitive' },
+        status: 'Paid',
+        ...(Object.keys(paidAt).length ? { paidAt } : {})
+    };
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+        where.AND = [yearFilter];
+    }
+
     const invoices = await prisma.invoice.findMany({
-        where: {
-            schoolId,
-            feeName: { startsWith: 'Transport', mode: 'insensitive' },
-            status: 'Paid',
-            ...(Object.keys(paidAt).length ? { paidAt } : {})
-        },
+        where,
         select: {
             id: true,
+            studentId: true,
             feeName: true,
             amount: true,
             dueDate: true,
@@ -140,35 +211,64 @@ export async function getTransportPaymentReport(schoolId, query = {}) {
             paymentMode: true,
             transactionReference: true,
             receiptNumber: true,
+            academicYearId: true,
+            carriedFromInvoiceId: true,
             customData: true,
+            academicYear: YEAR_REL_SELECT,
+            feeStructure: {
+                select: {
+                    academicYearId: true,
+                    academicYear: YEAR_REL_SELECT
+                }
+            },
             concessions: { where: { status: 'Active' }, select: { amount: true } },
             student: { select: studentSelect }
         },
         orderBy: [{ paidAt: 'asc' }, { id: 'asc' }]
     });
 
+    const placementMap = await loadStudentPlacementMap(
+        schoolId,
+        invoices.map((i) => i.studentId || i.student?.id)
+    );
+
     const rows = invoices
         .filter((i) => i.student)
-        .map((i) => ({
-            id: i.id,
-            admissionNumber: i.student.admissionNumber,
-            studentName: fullName(i.student),
-            category: categoryOf(i.student) || '',
-            classId: i.student.class?.id || null,
-            className: i.student.class?.name || '',
-            sectionId: i.student.section?.id || null,
-            sectionName: i.student.section?.name || '',
-            ...routeFields(i.student),
-            feeName: i.feeName,
-            feeMonth: monthOf(i.dueDate),
-            dueDate: i.dueDate,
-            paidAt: i.paidAt ? i.paidAt.toISOString() : null,
-            payMode: i.paymentMode || '',
-            invoiceRef: i.receiptNumber || '',
-            referenceNo: i.transactionReference || '',
-            bank: i.customData?.bank || i.customData?.bankName || '',
-            amount: round2(netOf(i))
-        }));
+        .map((i) => {
+            const yf = resolveInvoiceYearFields(i, yearCtx);
+            const placement = resolveStudentPlacement(
+                i.student,
+                yf.academicYearId,
+                placementMap,
+                yearCtx?.isCurrentYear ?? true
+            );
+            return {
+                id: i.id,
+                admissionNumber: i.student.admissionNumber,
+                studentName: fullName(i.student),
+                category: categoryOf(i.student, placement) || '',
+                classId: placement.classId || i.student.class?.id || null,
+                className: placement.className || '',
+                sectionId: placement.sectionId || i.student.section?.id || null,
+                sectionName: placement.sectionName || '',
+                rollNumber: placement.rollNumber ?? i.student.rollNumber ?? null,
+                placementYearLabel: placement.placementYearLabel ?? null,
+                ...routeFields(i.student),
+                feeName: i.feeName,
+                feeMonth: monthOf(i.dueDate),
+                dueDate: i.dueDate,
+                paidAt: i.paidAt ? i.paidAt.toISOString() : null,
+                payMode: i.paymentMode || '',
+                invoiceRef: i.receiptNumber || '',
+                referenceNo: i.transactionReference || '',
+                bank: i.customData?.bank || i.customData?.bankName || '',
+                amount: round2(netOf(i)),
+                academicYearId: yf.academicYearId,
+                academicYearName: yf.academicYearName,
+                isArrears: yf.isArrears,
+                isCarryForward: yf.isCarryForward
+            };
+        });
 
     return { data: rows };
 }

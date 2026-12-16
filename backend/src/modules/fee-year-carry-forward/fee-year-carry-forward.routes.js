@@ -26,6 +26,7 @@ const writeGuard = [
 router.get('/preview', ...readGuard, validate(schemas.previewSchema), controller.previewCarryForward);
 router.get('/reconciliation', ...readGuard, validate(schemas.reconciliationSchema), controller.getReconciliation);
 router.get('/', ...readGuard, validate(schemas.listBatchesSchema), controller.listBatches);
+router.get('/:batchId', ...readGuard, validate(schemas.batchDetailSchema), controller.getBatchDetail);
 
 router.post('/apply', ...writeGuard, validate(schemas.applyCarryForwardSchema), controller.applyCarryForward);
 router.post('/:batchId/reverse', ...writeGuard, validate(schemas.reverseBatchSchema), controller.reverseBatch);

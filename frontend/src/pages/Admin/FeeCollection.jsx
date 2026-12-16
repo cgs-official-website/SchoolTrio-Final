@@ -3,7 +3,13 @@ import { useAuth } from '../../context/AuthContext';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import { listClasses } from '../../api/classes';
 import { listStudents, getStudent, updateStudent } from '../../api/students';
-import { getStudentInvoices, payInvoice, getPreviousDuesStudents } from '../../api/invoices';
+import {
+    getStudentInvoices,
+    payInvoice,
+    getPreviousDuesStudents,
+    listYearCarryForwardBatches,
+    getYearCarryForwardReconciliation
+} from '../../api/invoices';
 import { getRoute, getBusStop } from '../../api/transport';
 import { getSchoolSettings } from '../../api/settings';
 import usePermissions from '../../hooks/usePermissions';
@@ -29,6 +35,8 @@ import {
 import toast from 'react-hot-toast';
 import { buildLedgerStatement, buildLedgerHtml, exportLedgerPdf, exportLedgerExcel } from '../../utils/studentLedgerStatement';
 import YearEndDuesPanel from './FeeCollection/YearEndDuesPanel';
+import { BatchDetailContent } from './FeeCollection/CarryForwardBatchDetail';
+import { classifyAcademicYear, yearStatusLabel } from './FeeCollection/yearLabelUtils';
 
 /**
  * Payment modes accepted by POST /api/v1/invoices/:id/pay (see invoice.schemas.js).
@@ -182,11 +190,18 @@ export default function FeeCollection() {
     const hasEditPermission = role === 'admin' || role === 'superadmin' || canEdit('fees');
     const [screenMode, setScreenMode] = useState('collection'); // 'collection' | 'yearEndDues'
 
-    const isCurrentYear = !selectedYear || Boolean(selectedYear.isCurrent);
-    const isUpcomingYear = Boolean(selectedYear && !selectedYear.isCurrent && selectedYear.status === 'UPCOMING');
-    const isPastYear = Boolean(selectedYear && !selectedYear.isCurrent && !isUpcomingYear);
+    const yearClassification = classifyAcademicYear(selectedYear, currentYear);
+    const isCurrentYear = yearClassification === 'CURRENT';
+    const isUpcomingYear = yearClassification === 'UPCOMING';
+    const isPastYear = yearClassification === 'PAST' || yearClassification === 'CLOSED';
     const isReadOnlyYear = !isCurrentYear;
-    const canCollectFees = hasEditPermission && isCurrentYear;
+    const canCollectInvoice = useCallback(
+        (inv) => hasEditPermission && (!isReadOnlyYear || Boolean(inv?.isCarryForward)),
+        [hasEditPermission, isReadOnlyYear]
+    );
+    const [targetBatches, setTargetBatches] = useState([]);
+    const [targetRecon, setTargetRecon] = useState(null);
+    const [batchRefreshKey, setBatchRefreshKey] = useState(0);
 
     // ----- selectors -----
     const [classes, setClasses] = useState([]);
@@ -285,6 +300,64 @@ export default function FeeCollection() {
             .catch(() => { });
     }, []);
 
+    const loadTargetYearOpeningBalances = useCallback(async () => {
+        if (!selectedYear?.id) {
+            setTargetBatches([]);
+            setTargetRecon(null);
+            return;
+        }
+        try {
+            const [bRes, rRes] = await Promise.all([
+                listYearCarryForwardBatches({ toYearId: selectedYear.id }).catch(() => ({ data: [] })),
+                getYearCarryForwardReconciliation(selectedYear.id).catch(() => ({ data: null }))
+            ]);
+            if (!mountedRef.current) return;
+            const applied = (Array.isArray(bRes?.data) ? bRes.data : []).filter((b) => b.status === 'APPLIED');
+            setTargetBatches(applied);
+            setTargetRecon(rRes?.data || null);
+            setBatchRefreshKey((k) => k + 1);
+        } catch {
+            if (mountedRef.current) {
+                setTargetBatches([]);
+                setTargetRecon(null);
+            }
+        }
+    }, [selectedYear?.id]);
+
+    useEffect(() => {
+        loadTargetYearOpeningBalances();
+    }, [loadTargetYearOpeningBalances]);
+    useLiveDataRefresh(loadTargetYearOpeningBalances, [loadTargetYearOpeningBalances], ['fees', 'invoices']);
+
+    const handleOpenInCollection = useCallback(async (item) => {
+        if (!item?.studentId) return;
+        setScreenMode('collection');
+        try {
+            const res = await getStudent(item.studentId);
+            const full = res?.data || null;
+            if (mountedRef.current && full) {
+                setStudent(item.lastEnrollment ? { ...full, lastEnrollment: item.lastEnrollment } : full);
+                setQuery('');
+                setDropdownOpen(false);
+                return;
+            }
+        } catch {
+            // Fall back to batch item summary if student master fetch fails
+        }
+        if (!mountedRef.current) return;
+        const nameParts = String(item.studentName || '').trim().split(/\s+/);
+        setStudent({
+            id: item.studentId,
+            admissionNumber: item.admissionNumber || '',
+            firstName: nameParts[0] || item.studentName || '',
+            lastName: nameParts.slice(1).join(' '),
+            status: item.studentStatus || 'Active',
+            lastEnrollment: item.lastEnrollment || null
+        });
+        setQuery('');
+        setDropdownOpen(false);
+    }, []);
+
     const selectedClass = useMemo(() => classes.find((c) => c.id === classId) || null, [classes, classId]);
     const sections = useMemo(() => sortSectionsAscending(selectedClass?.sections || []), [selectedClass]);
     const classHasSections = sections.length > 0;
@@ -292,7 +365,8 @@ export default function FeeCollection() {
     const classReady = Boolean(classId);
     // No class chosen -> search the whole school; class chosen -> search inside that class/section
     const globalMode = !classId;
-    const canSearchStudents = !isUpcomingYear && (globalMode || classReady);
+    const hasOpeningBalances = targetBatches.length > 0;
+    const canSearchStudents = (!isUpcomingYear || hasOpeningBalances || previousDuesOnly) && (globalMode || classReady);
 
     // ============================================================
     // Student roster: loaded once per class + section, searched locally while typing
@@ -349,7 +423,7 @@ export default function FeeCollection() {
     const globalQuery = globalMode ? query.trim() : '';
     const globalModeKey = `${selectedYear?.id || 'curr'}|${previousDuesOnly ? 'prev' : 'all'}`;
     useEffect(() => {
-        if (!globalMode || isUpcomingYear) {
+        if (!globalMode || (isUpcomingYear && !hasOpeningBalances && !previousDuesOnly)) {
             globalReqRef.current += 1;
             setGlobalState({ q: '', modeKey: globalModeKey, students: [], loading: false });
             return undefined;
@@ -359,7 +433,7 @@ export default function FeeCollection() {
         const t = setTimeout(async () => {
             try {
                 let merged = [];
-                if (previousDuesOnly) {
+                if (previousDuesOnly || isUpcomingYear) {
                     const prevRes = await getPreviousDuesStudents({ search: globalQuery || undefined, limit: 50 });
                     merged = Array.isArray(prevRes?.data) ? prevRes.data : [];
                 } else {
@@ -415,7 +489,7 @@ export default function FeeCollection() {
             }
         }, 300);
         return () => clearTimeout(t);
-    }, [globalMode, globalQuery, previousDuesOnly, isCurrentYear, isUpcomingYear, globalModeKey]);
+    }, [globalMode, globalQuery, previousDuesOnly, isCurrentYear, isUpcomingYear, hasOpeningBalances, globalModeKey]);
 
     const results = useMemo(() => {
         if (globalMode) {
@@ -522,9 +596,13 @@ export default function FeeCollection() {
     const ledger = useMemo(() => {
         const active = invoices.filter((i) => i.status !== 'Cancelled');
         const previousDues = active
-            .filter((i) => i.isPreviousDue && i.status === 'Pending')
+            .filter((i) => (i.isPreviousDue || i.isCarryForward) && i.status === 'Pending')
             .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')) || String(a.feeName || '').localeCompare(String(b.feeName || '')));
-        const currentActive = active.filter((i) => !i.isPreviousDue);
+        const currentActive = active.filter(
+            (i) =>
+                !((i.isPreviousDue || i.isCarryForward) && i.status === 'Pending') &&
+                !(i.isCarryForward && isCurrentYear && i.carriedFromYearId === selectedYear?.id && i.status === 'Paid')
+        );
         const billableCurrent = currentActive.filter((i) => i.status !== 'CarriedForward' && i.status !== 'WrittenOff');
 
         const monthKeys = Array.from(new Set(currentActive.map((i) => String(i.dueDate || '').slice(0, 7)).filter(Boolean))).sort();
@@ -570,14 +648,25 @@ export default function FeeCollection() {
         billableCurrent.forEach((i) => feeConcession.set(i.feeName, (feeConcession.get(i.feeName) || 0) + concessionOf(i)));
         const nextDue = pending.length ? pending.map((i) => i.dueDate).sort()[0] : null;
 
-        // Group previous dues by academic year label (oldest year first)
+        // Group previous dues by carried opening balance vs earlier-year arrears
         const prevByYearMap = new Map();
         previousDues.forEach((inv) => {
-            const label = inv.academicYearName || 'Previous Year';
-            if (!prevByYearMap.has(label)) {
-                prevByYearMap.set(label, { yearLabel: label, items: [], totalNet: 0 });
+            const isCF = Boolean(inv.isCarryForward);
+            const label = isCF
+                ? (inv.carriedFromYearLabel || inv.academicYearName || 'Previous Year')
+                : (inv.academicYearName || 'Previous Year');
+            const key = `${isCF ? 'CF' : 'ARREAR'}|${label}`;
+            if (!prevByYearMap.has(key)) {
+                prevByYearMap.set(key, {
+                    key,
+                    yearLabel: label,
+                    isCarryForward: isCF,
+                    groupTitle: isCF ? `Opening balance from ${label}` : 'Pending Arrears',
+                    items: [],
+                    totalNet: 0
+                });
             }
-            const g = prevByYearMap.get(label);
+            const g = prevByYearMap.get(key);
             g.items.push(inv);
             g.totalNet += netOf(inv);
         });
@@ -601,7 +690,7 @@ export default function FeeCollection() {
             balance,
             nextDue
         };
-    }, [invoices]);
+    }, [invoices, isCurrentYear, selectedYear?.id]);
 
     const todayStr = todayString();
     // The Concession column shows only when this student has a concession on any fee
@@ -668,7 +757,7 @@ export default function FeeCollection() {
     // Handlers
     // ============================================================
     const toggleInvoice = (inv) => {
-        if (!canCollectFees) return;
+        if (!canCollectInvoice(inv)) return;
         setAmountText(null);
         setSelectedIds((prev) => {
             const next = new Set(prev);
@@ -678,27 +767,39 @@ export default function FeeCollection() {
     };
 
     const toggleMonth = (pendingInMonth) => {
-        if (!canCollectFees || pendingInMonth.length === 0) return;
+        const selectable = pendingInMonth.filter(canCollectInvoice);
+        if (selectable.length === 0) return;
         setAmountText(null);
         setSelectedIds((prev) => {
             const next = new Set(prev);
-            const allOn = pendingInMonth.every((i) => next.has(i.id));
-            pendingInMonth.forEach((i) => (allOn ? next.delete(i.id) : next.add(i.id)));
+            const allOn = selectable.every((i) => next.has(i.id));
+            selectable.forEach((i) => (allOn ? next.delete(i.id) : next.add(i.id)));
             return next;
         });
     };
 
     const selectPreviousDues = () => {
-        if (!canCollectFees) return;
+        const selectable = ledger.previousDues.filter(canCollectInvoice);
+        if (selectable.length === 0) return;
         setAmountText(null);
         setSelectedIds((prev) => {
             const next = new Set(prev);
-            ledger.previousDues.forEach((i) => next.add(i.id));
+            selectable.forEach((i) => next.add(i.id));
             return next;
         });
     };
-    const selectOverdue = () => { if (!canCollectFees) return; setAmountText(null); setSelectedIds(new Set(ledger.pending.filter((i) => i.dueDate < todayStr).map((i) => i.id))); };
-    const selectAllPending = () => { if (!canCollectFees) return; setAmountText(null); setSelectedIds(new Set(ledger.pending.map((i) => i.id))); };
+    const selectOverdue = () => {
+        const selectable = ledger.pending.filter((i) => i.dueDate < todayStr && canCollectInvoice(i));
+        if (selectable.length === 0) return;
+        setAmountText(null);
+        setSelectedIds(new Set(selectable.map((i) => i.id)));
+    };
+    const selectAllPending = () => {
+        const selectable = ledger.pending.filter(canCollectInvoice);
+        if (selectable.length === 0) return;
+        setAmountText(null);
+        setSelectedIds(new Set(selectable.map((i) => i.id)));
+    };
     const clearSelection = () => { setAmountText(null); setSelectedIds(new Set()); };
 
     const handleAmountChange = (text) => {
@@ -713,7 +814,7 @@ export default function FeeCollection() {
         const ids = new Set();
         if (Number.isFinite(value)) {
             let running = 0;
-            for (const inv of payableOrder) {
+            for (const inv of payableOrder.filter(canCollectInvoice)) {
                 const next = running + netOf(inv);
                 if (next > value) break;
                 running = next;
@@ -745,7 +846,6 @@ export default function FeeCollection() {
     };
 
     const togglePreviousDues = () => {
-        if (!canCollectFees && isUpcomingYear) return;
         setPreviousDuesOnly((prev) => {
             const next = !prev;
             if (next) {
@@ -825,7 +925,7 @@ export default function FeeCollection() {
         }
         try {
             const allInvoices = await fetchAllStudentLedgerInvoices();
-            const model = buildLedgerStatement({ schoolName, schoolAddress, student, invoices: allInvoices });
+            const model = buildLedgerStatement({ schoolName, schoolAddress, student, invoices: allInvoices, academicYear: selectedYear });
             win.document.open();
             win.document.write(buildLedgerHtml(model));
             win.document.close();
@@ -843,7 +943,7 @@ export default function FeeCollection() {
         setExporting(type);
         try {
             const allInvoices = await fetchAllStudentLedgerInvoices();
-            const model = buildLedgerStatement({ schoolName, schoolAddress, student, invoices: allInvoices });
+            const model = buildLedgerStatement({ schoolName, schoolAddress, student, invoices: allInvoices, academicYear: selectedYear });
             if (type === 'pdf') await exportLedgerPdf(model); else await exportLedgerExcel(model);
         } catch (err) {
             toast.error(err?.message || 'Could not export the ledger.');
@@ -854,8 +954,9 @@ export default function FeeCollection() {
 
     const handlePay = async () => {
         if (paying || !student || selectedInvoices.length === 0 || !amountCheck.ok) return;
-        if (!canCollectFees) {
-            toast.error(isReadOnlyYear ? 'Payments cannot be collected in a past or upcoming academic year view.' : 'You do not have permission to collect fees.');
+        const allSelectedPayable = selectedInvoices.every(canCollectInvoice);
+        if (!allSelectedPayable) {
+            toast.error(isReadOnlyYear ? 'Only carried-forward opening balances can be collected in this year view.' : 'You do not have permission to collect fees.');
             return;
         }
         if (payDate > todayStr) {
@@ -1024,15 +1125,22 @@ export default function FeeCollection() {
                                     : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800 dark:text-emerald-300'
                         }`}>
                             <CalendarClock size={13} />
-                            {selectedYear.label}{isCurrentYear ? ' (Current)' : isUpcomingYear ? ' (Upcoming)' : selectedYear.status === 'CLOSED' ? ' (Closed)' : ' (Past)'}
+                            {selectedYear.label} ({yearStatusLabel(selectedYear, currentYear)})
                         </span>
                     )}
                 </div>
             </div>
 
             {screenMode === 'yearEndDues' ? (
-                <YearEndDuesPanel years={years} currentYear={currentYear} hasEditPermission={hasEditPermission} />
-            ) : isUpcomingYear ? (
+                <YearEndDuesPanel
+                    years={years}
+                    currentYear={currentYear}
+                    selectedYear={selectedYear}
+                    schoolName={schoolName}
+                    hasEditPermission={hasEditPermission}
+                    onOpenInCollection={handleOpenInCollection}
+                />
+            ) : isUpcomingYear && !hasOpeningBalances && !student ? (
                 <div className="bg-amber-50 dark:bg-amber-900/20 rounded-3xl border border-amber-200 dark:border-amber-800/60 p-8 flex flex-col items-center text-center gap-3">
                     <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex items-center justify-center">
                         <InfoIcon size={28} />
@@ -1055,6 +1163,25 @@ export default function FeeCollection() {
                 </div>
             ) : (
                 <>
+                    {isUpcomingYear && (
+                        <div className="bg-amber-50 dark:bg-amber-900/20 rounded-2xl border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 text-sm text-amber-900 dark:text-amber-200 font-medium">
+                                <InfoIcon size={17} className="shrink-0 text-amber-600 dark:text-amber-300" />
+                                <span>
+                                    Viewing <b>{selectedYear?.label} (Upcoming)</b> — New fee invoices for {selectedYear?.label} are generated after it becomes current. Carried-forward opening balances remain collectable here.
+                                </span>
+                            </div>
+                            {currentYear?.id && (
+                                <button
+                                    type="button"
+                                    onClick={() => selectYear(currentYear.id)}
+                                    className="px-3.5 py-1.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-xs font-bold transition-colors shrink-0"
+                                >
+                                    Switch to {currentYear.label} (Current)
+                                </button>
+                            )}
+                        </div>
+                    )}
                     {isPastYear && (
                         <div className="bg-amber-50 dark:bg-amber-900/20 rounded-2xl border border-amber-200 dark:border-amber-800/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5 text-sm text-amber-900 dark:text-amber-200 font-medium">
@@ -1099,7 +1226,7 @@ export default function FeeCollection() {
                     <div ref={comboRef} className="relative">
                         <div className="flex items-center justify-between gap-2 mb-1.5">
                             <label htmlFor="fc-student" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Student</label>
-                            {isCurrentYear && (
+                            {(isCurrentYear || hasOpeningBalances) && (
                                 <button
                                     type="button"
                                     onClick={togglePreviousDues}
@@ -1212,13 +1339,42 @@ export default function FeeCollection() {
             </div>
 
             {!student ? (
-                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 py-20 px-6 flex flex-col items-center text-center gap-4">
-                    <div className="w-20 h-20 rounded-3xl bg-primary-50 dark:bg-slate-800 text-primary-600 flex items-center justify-center"><Pointer size={36} /></div>
-                    <h2 className="text-xl font-black text-slate-900 dark:text-white">Select the student</h2>
-                    <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md">
-                        Choose a class and section, then pick a student from the list. Their fee ledger, pending dues and payment options appear here.
-                    </p>
-                </div>
+                targetBatches.length > 0 ? (
+                    <div className="space-y-4">
+                        {targetRecon && (
+                            <div className="rounded-3xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-900/10 p-4 text-xs text-indigo-950 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-3">
+                                <span>
+                                    <b>{selectedYear?.label}</b> Opening Balance Reconciliation (separate from {selectedYear?.label} fee income {formatMoney(targetRecon.expected)}):
+                                </span>
+                                <span className="font-bold space-x-3 tabular-nums">
+                                    <span>Opening Balance: {formatMoney(targetRecon.openingBalance?.expected)}</span>
+                                    <span className="text-emerald-700 dark:text-emerald-300">Collected: {formatMoney(targetRecon.openingBalance?.collected)}</span>
+                                    <span className="text-amber-700 dark:text-amber-300">Pending: {formatMoney(targetRecon.openingBalance?.pending)}</span>
+                                </span>
+                            </div>
+                        )}
+                        {targetBatches.map((tb) => (
+                            <div key={tb.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5">
+                                <BatchDetailContent
+                                    batchId={tb.id}
+                                    schoolName={schoolName}
+                                    mode="openingBalance"
+                                    hasEditPermission={hasEditPermission}
+                                    onOpenInCollection={handleOpenInCollection}
+                                    refreshKey={batchRefreshKey}
+                                />
+                            </div>
+                        ))}
+                    </div>
+                ) : (
+                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 py-20 px-6 flex flex-col items-center text-center gap-4">
+                        <div className="w-20 h-20 rounded-3xl bg-primary-50 dark:bg-slate-800 text-primary-600 flex items-center justify-center"><Pointer size={36} /></div>
+                        <h2 className="text-xl font-black text-slate-900 dark:text-white">Select the student</h2>
+                        <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md">
+                            Choose a class and section, then pick a student from the list. Their fee ledger, pending dues and payment options appear here.
+                        </p>
+                    </div>
+                )
             ) : (
                 <>
                     {/* Student summary */}
@@ -1301,7 +1457,7 @@ export default function FeeCollection() {
                                                 {ledger.previousDues.length} pending · {formatMoney(ledger.previousDuesTotal)}
                                             </span>
                                         </div>
-                                        {canCollectFees && (
+                                        {ledger.previousDues.some(canCollectInvoice) && (
                                             <button
                                                 type="button"
                                                 onClick={selectPreviousDues}
@@ -1313,11 +1469,11 @@ export default function FeeCollection() {
                                     </div>
                                     <div className="p-4 space-y-3">
                                         {ledger.previousDuesByYear.map((grp) => (
-                                            <div key={grp.yearLabel} className="space-y-2">
+                                            <div key={grp.key} className="space-y-2">
                                                 <div className="flex items-center justify-between text-xs font-bold text-amber-900 dark:text-amber-200">
                                                     <span className="inline-flex items-center gap-1.5">
                                                         <span className="px-2 py-0.5 rounded-md bg-amber-200/80 dark:bg-amber-800/60 text-[11px] font-black">{grp.yearLabel}</span>
-                                                        <span>Pending Arrears</span>
+                                                        <span>{grp.groupTitle}</span>
                                                     </span>
                                                     <span>Subtotal: {formatMoney(grp.totalNet)}</span>
                                                 </div>
@@ -1326,11 +1482,12 @@ export default function FeeCollection() {
                                                         const isSel = selectedIds.has(inv.id);
                                                         const overdue = inv.dueDate < todayStr;
                                                         const conc = concessionOf(inv);
+                                                        const payableThisInv = canCollectInvoice(inv);
                                                         return (
                                                             <button
                                                                 key={inv.id}
                                                                 type="button"
-                                                                disabled={!canCollectFees}
+                                                                disabled={!payableThisInv}
                                                                 onClick={() => toggleInvoice(inv)}
                                                                 aria-pressed={isSel}
                                                                 className={`text-left p-3 rounded-2xl border transition-all flex items-center justify-between gap-3 disabled:opacity-60 disabled:cursor-not-allowed ${
@@ -1345,7 +1502,7 @@ export default function FeeCollection() {
                                                                     <div className="flex items-center gap-1.5 flex-wrap">
                                                                         <span className="text-sm font-bold truncate">{inv.feeName}</span>
                                                                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSel ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}`}>
-                                                                            {inv.academicYearName || grp.yearLabel}
+                                                                            {inv.isCarryForward ? `Opening balance from ${inv.carriedFromYearLabel || grp.yearLabel}` : (inv.academicYearName || grp.yearLabel)}
                                                                         </span>
                                                                     </div>
                                                                     <p className={`text-[11px] mt-0.5 ${isSel ? 'text-white/85' : overdue ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
@@ -1379,12 +1536,12 @@ export default function FeeCollection() {
                                     <>
                                         <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
                                             <span className="text-xs text-slate-500 dark:text-slate-400 mr-auto">
-                                                {canCollectFees
+                                                {isCurrentYear && hasEditPermission
                                                     ? 'Click a pending amount, or a month heading, to add it to this payment.'
                                                     : 'Read-only view for the selected academic year.'}
                                             </span>
-                                            <button type="button" onClick={selectOverdue} disabled={!canCollectFees} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select overdue</button>
-                                            <button type="button" onClick={selectAllPending} disabled={!canCollectFees} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select all pending</button>
+                                            <button type="button" onClick={selectOverdue} disabled={!ledger.pending.some((i) => i.dueDate < todayStr && canCollectInvoice(i))} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select overdue</button>
+                                            <button type="button" onClick={selectAllPending} disabled={!ledger.pending.some(canCollectInvoice)} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select all pending</button>
                                             <button type="button" onClick={clearSelection} disabled={selectedIds.size === 0} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Clear selection</button>
                                         </div>
                                         <div className="overflow-x-auto">
@@ -1397,8 +1554,8 @@ export default function FeeCollection() {
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => toggleMonth(m.pending)}
-                                                                    disabled={!canCollectFees || m.pending.length === 0}
-                                                                    title={m.pending.length ? 'Select all pending fees in this month' : 'Nothing pending'}
+                                                                    disabled={!m.pending.some(canCollectInvoice)}
+                                                                    title={m.pending.some(canCollectInvoice) ? 'Select all pending fees in this month' : 'Read-only or nothing pending'}
                                                                     className="w-full px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 enabled:hover:bg-primary-50 dark:enabled:hover:bg-slate-700 disabled:cursor-default"
                                                                 >
                                                                     {monthLabel(m.key)}
@@ -1419,7 +1576,7 @@ export default function FeeCollection() {
                                                                 return (
                                                                     <td key={m.key} className="border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-center align-middle">
                                                                         <div className="flex flex-col items-center gap-1">
-                                                                            {list.map((inv) => <LedgerCell key={inv.id} inv={inv} todayStr={todayStr} selected={selectedIds.has(inv.id)} readOnly={!canCollectFees} onToggle={() => toggleInvoice(inv)} />)}
+                                                                            {list.map((inv) => <LedgerCell key={inv.id} inv={inv} todayStr={todayStr} selected={selectedIds.has(inv.id)} readOnly={!canCollectInvoice(inv)} onToggle={() => toggleInvoice(inv)} />)}
                                                                         </div>
                                                                     </td>
                                                                 );
@@ -1457,9 +1614,9 @@ export default function FeeCollection() {
                                                 autoComplete="off"
                                                 value={amountText !== null ? amountText : selectedInvoices.length ? payableTotal.toLocaleString('en-IN') : ''}
                                                 onChange={(e) => handleAmountChange(e.target.value)}
-                                                disabled={!canCollectFees || ledger.pending.length === 0}
+                                                disabled={!ledger.pending.some(canCollectInvoice)}
                                                 aria-invalid={amountText !== null && !amountCheck.ok}
-                                                placeholder={ledger.pending.length ? 'Type amount or select fees' : 'Nothing pending'}
+                                                placeholder={ledger.pending.some(canCollectInvoice) ? 'Type amount or select fees' : 'Nothing collectable'}
                                                 className={`${selectClass} pl-8 font-black ${amountText !== null && !amountCheck.ok ? 'border-red-400 focus:ring-red-400' : ''}`}
                                             />
                                         </div>
@@ -1485,7 +1642,7 @@ export default function FeeCollection() {
                                                     setLateFeeText(e.target.value.replace(/[^0-9.]/g, ''));
                                                     setAmountText(null);
                                                 }}
-                                                disabled={!canCollectFees || !hasOverdueSelected}
+                                                disabled={!hasEditPermission || !hasOverdueSelected || !(isCurrentYear || selectedInvoices.every(canCollectInvoice))}
                                                 aria-invalid={lateFeeInvalid}
                                                 placeholder={hasOverdueSelected ? 'Optional penalty' : 'No overdue fee selected'}
                                                 className={`${selectClass} pl-8`}
@@ -1529,15 +1686,17 @@ export default function FeeCollection() {
                                 )}
 
                                 <div className="flex flex-wrap items-center justify-end gap-3">
-                                    {!canCollectFees && (
+                                    {(!hasEditPermission || isReadOnlyYear) && (
                                         <span className="mr-auto flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
                                             <AlertTriangle size={14} />
-                                            {isReadOnlyYear
-                                                ? `Read-only in ${selectedYear?.label}. Switch to ${currentYear?.label || 'current academic year'} to collect payments.`
-                                                : 'You can view fees but not collect payments.'}
+                                            {!hasEditPermission
+                                                ? 'You can view fees but not collect payments.'
+                                                : isUpcomingYear
+                                                    ? `Upcoming year view (${selectedYear?.label}): only carried-forward opening balances can be collected here.`
+                                                    : `Read-only in ${selectedYear?.label}. Switch to ${currentYear?.label || 'current academic year'} to collect payments.`}
                                         </span>
                                     )}
-                                    <button type="button" onClick={handlePay} disabled={paying || selectedInvoices.length === 0 || !amountCheck.ok || !canCollectFees} className="px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2">
+                                    <button type="button" onClick={handlePay} disabled={paying || selectedInvoices.length === 0 || !amountCheck.ok || !selectedInvoices.every(canCollectInvoice)} className="px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2">
                                         {paying && <Loader size={14} className="animate-spin" />} Pay
                                     </button>
                                     <button type="button" onClick={printLatest} disabled={!latestPayment} title={latestPayment ? `Print receipt ${latestPayment.receiptNumber || ''}`.trim() : 'No payment to print yet'} className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed">

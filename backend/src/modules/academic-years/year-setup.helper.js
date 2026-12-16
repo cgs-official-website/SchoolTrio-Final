@@ -4,7 +4,6 @@ import {
   findYearByIdOrLabel,
   getYearPolicy
 } from './academic-year.service.js';
-import { syncStaffLegacyAssignments } from '../classes/section-teacher.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/app-error.js';
 
@@ -641,48 +640,6 @@ export async function syncOperationalAssignmentsForCurrentYear(schoolId, newCurr
     if (newJoinRows.length > 0) {
       await tx.sectionClassTeacher.createMany({ data: newJoinRows, skipDuplicates: true });
     }
-
-    const allStaff = await tx.staffProfile.findMany({
-      where: { schoolId },
-      select: { id: true }
-    });
-    for (const st of allStaff) {
-      await syncStaffLegacyAssignments(tx, schoolId, st.id);
-    }
-  }
-
-  if (yearSubjects.length > 0) {
-    const subjectsByStaff = new Map();
-    for (const ySub of yearSubjects) {
-      for (const t of ySub.teachers) {
-        if (!subjectsByStaff.has(t.staffId)) subjectsByStaff.set(t.staffId, []);
-        subjectsByStaff.get(t.staffId).push(ySub.subjectId);
-      }
-    }
-
-    const allStaff = await tx.staffProfile.findMany({
-      where: { schoolId },
-      select: { id: true, customData: true }
-    });
-    for (const st of allStaff) {
-      const nextSubIds = Array.from(new Set(subjectsByStaff.get(st.id) || []));
-      const existingCustom = (st.customData && typeof st.customData === 'object') ? st.customData : {};
-      const existingAssignments = (existingCustom.assignments && typeof existingCustom.assignments === 'object')
-        ? existingCustom.assignments
-        : {};
-      await tx.staffProfile.update({
-        where: { id: st.id },
-        data: {
-          customData: {
-            ...existingCustom,
-            assignments: {
-              ...existingAssignments,
-              assignedSubjectIds: nextSubIds
-            }
-          }
-        }
-      });
-    }
   }
 
   // Stamp SectionClassTeacher.academicYearId for the active year
@@ -693,17 +650,125 @@ export async function syncOperationalAssignmentsForCurrentYear(schoolId, newCurr
     });
   }
 
-  // Mirror StaffAcademicYear per-year designation onto StaffProfile (without altering permanent lifecycle status)
-  if (tx.staffAcademicYear?.findMany) {
-    const staffRoster = await tx.staffAcademicYear.findMany({
+  // Mirror StaffProfile legacy class/section/subject assignments and per-year designation in one batched pass
+  const staffRoster = tx.staffAcademicYear?.findMany
+    ? await tx.staffAcademicYear.findMany({
       where: { schoolId, academicYearId: newCurrentYearId, rosterStatus: { in: ['CONTINUING', 'NEW'] } },
       select: { staffProfileId: true, designation: true }
+    })
+    : [];
+
+  if (yearClasses.length > 0 || yearSubjects.length > 0 || staffRoster.length > 0) {
+    const allStaff = await tx.staffProfile.findMany({
+      where: { schoolId },
+      select: { id: true, assignedClassId: true, designation: true, customData: true }
     });
+
+    const [allLinks, sectionlessClasses] = yearClasses.length > 0
+      ? await Promise.all([
+        tx.sectionClassTeacher.findMany({
+          where: { schoolId },
+          select: {
+            staffId: true,
+            sectionId: true,
+            section: { select: { id: true, classId: true } }
+          },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
+        }),
+        tx.class.findMany({
+          where: { schoolId, sections: { none: {} }, classTeacherId: { not: null } },
+          select: { id: true, classTeacherId: true }
+        })
+      ])
+      : [[], []];
+
+    const linksByStaff = new Map();
+    for (const l of allLinks) {
+      if (!linksByStaff.has(l.staffId)) linksByStaff.set(l.staffId, []);
+      linksByStaff.get(l.staffId).push(l);
+    }
+
+    const sectionlessByStaff = new Map();
+    for (const c of sectionlessClasses) {
+      if (c.classTeacherId && !sectionlessByStaff.has(c.classTeacherId)) {
+        sectionlessByStaff.set(c.classTeacherId, c.id);
+      }
+    }
+
+    const subjectsByStaff = new Map();
+    for (const ySub of yearSubjects) {
+      for (const t of ySub.teachers) {
+        if (!subjectsByStaff.has(t.staffId)) subjectsByStaff.set(t.staffId, []);
+        subjectsByStaff.get(t.staffId).push(ySub.subjectId);
+      }
+    }
+
+    const designationByStaff = new Map();
     for (const row of staffRoster) {
       if (row.designation !== undefined && row.designation !== null) {
-        await tx.staffProfile.updateMany({
-          where: { schoolId, id: row.staffProfileId },
-          data: { designation: row.designation }
+        designationByStaff.set(row.staffProfileId, row.designation);
+      }
+    }
+
+    for (const st of allStaff) {
+      const existingCustom = (st.customData && typeof st.customData === 'object') ? st.customData : {};
+      const existingAssignments = (existingCustom.assignments && typeof existingCustom.assignments === 'object')
+        ? existingCustom.assignments
+        : {};
+      const nextAssignments = { ...existingAssignments };
+      let nextAssignedClassId = st.assignedClassId;
+      let changed = false;
+
+      if (yearClasses.length > 0) {
+        const links = linksByStaff.get(st.id) || [];
+        const assignedSectionIds = links.map((l) => l.sectionId);
+        let computedClassId = links[0]?.section?.classId || null;
+        let firstUnitId = links[0]?.sectionId || null;
+
+        if (assignedSectionIds.length === 0 && sectionlessByStaff.has(st.id)) {
+          computedClassId = sectionlessByStaff.get(st.id);
+          firstUnitId = computedClassId;
+        }
+
+        if (nextAssignedClassId !== computedClassId) {
+          nextAssignedClassId = computedClassId;
+          changed = true;
+        }
+        if (
+          nextAssignments.assignedClassId !== firstUnitId ||
+          JSON.stringify(nextAssignments.assignedSectionIds || []) !== JSON.stringify(assignedSectionIds)
+        ) {
+          nextAssignments.assignedClassId = firstUnitId;
+          nextAssignments.assignedSectionIds = assignedSectionIds;
+          changed = true;
+        }
+      }
+
+      if (yearSubjects.length > 0) {
+        const nextSubIds = Array.from(new Set(subjectsByStaff.get(st.id) || []));
+        if (JSON.stringify(nextAssignments.assignedSubjectIds || []) !== JSON.stringify(nextSubIds)) {
+          nextAssignments.assignedSubjectIds = nextSubIds;
+          changed = true;
+        }
+      }
+
+      const nextDesignation = designationByStaff.get(st.id);
+      const designationChanged = nextDesignation !== undefined && nextDesignation !== st.designation;
+      if (designationChanged) {
+        changed = true;
+      }
+
+      if (changed) {
+        await tx.staffProfile.update({
+          where: { id: st.id },
+          data: {
+            ...(yearClasses.length > 0 ? { assignedClassId: nextAssignedClassId } : {}),
+            ...(designationChanged ? { designation: nextDesignation } : {}),
+            customData: {
+              ...existingCustom,
+              assignments: nextAssignments
+            }
+          }
         });
       }
     }

@@ -18,6 +18,7 @@ import StudentSelect from '../../FeeManagement/FeeConcession/StudentSelect';
 import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSectionOptions';
 import { SummaryCards } from '../shared/ReportParts';
 import { formatMoney, todayKey } from '../shared/reportUtils';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS = {
@@ -26,6 +27,7 @@ const EMPTY_FILTERS = {
     student: null,
     feeCategoryId: '',
     concessionCategoryId: '',
+    feeYearFilter: '',
     fromDate: '',
     toDate: '',
     dueFrom: '',
@@ -42,6 +44,7 @@ const EXPORT_COLUMNS = [
     { key: 'sectionName', label: 'Section', value: (r) => r.sectionName },
     { key: 'parentName', label: 'Parent Name', value: (r) => r.parentName },
     { key: 'feeCategory', label: 'Category Name', value: (r) => r.feeCategory },
+    { key: 'academicYearName', label: 'Fee Year', value: (r) => r.academicYearName },
     { key: 'concessionCategory', label: 'Concession Category', value: (r) => r.concessionCategory },
     { key: 'concessionDate', label: 'Concession Date', value: (r) => formatExportDate(r.concessionDate) },
     { key: 'description', label: 'Description', value: (r) => oneLine(r.description) },
@@ -52,6 +55,7 @@ const EXPORT_COLUMNS = [
 ];
 
 export default function ConcessionReport() {
+    const { selected } = useAcademicYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
     const [showFilters, setShowFilters] = useState(false);
@@ -86,6 +90,7 @@ export default function ConcessionReport() {
         if (filters.student) params.studentId = filters.student.value;
         if (filters.feeCategoryId) params.feeCategoryId = filters.feeCategoryId;
         if (filters.concessionCategoryId) params.concessionCategoryId = filters.concessionCategoryId;
+        if (filters.feeYearFilter) params.feeYearFilter = filters.feeYearFilter;
         if (filters.fromDate) params.fromDate = filters.fromDate;
         if (filters.toDate) params.toDate = filters.toDate;
         if (filters.dueFrom) params.dueFrom = filters.dueFrom;
@@ -101,8 +106,13 @@ export default function ConcessionReport() {
     );
 
     const fetcher = useCallback(
-        (params) => feeReportsApi.getConcessionReport({ ...params, ...filterParams }),
-        [filterParams]
+        (params) =>
+            feeReportsApi.getConcessionReport({
+                ...params,
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                ...filterParams
+            }),
+        [filterParams, selected?.id]
     );
 
     const list = useMasterList({
@@ -117,7 +127,7 @@ export default function ConcessionReport() {
         columns: EXPORT_COLUMNS,
         fetcher,
         getQuery: () => ({ search: list.search, sortBy: list.sortBy, order: list.order }),
-        defaultFileName: 'Concession_Report',
+        defaultFileName: `Concession_Report${selected?.label ? `_${selected.label}` : ''}`,
         sheetName: 'Concession Report'
     });
 
@@ -127,7 +137,11 @@ export default function ConcessionReport() {
     useEffect(() => {
         let cancelled = false;
         feeReportsApi
-            .getConcessionReportSummary({ search: debouncedSearch || undefined, ...filterParams })
+            .getConcessionReportSummary({
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                search: debouncedSearch || undefined,
+                ...filterParams
+            })
             .then((res) => {
                 if (!cancelled) setSummary(res?.data || EMPTY_SUMMARY);
             })
@@ -140,7 +154,7 @@ export default function ConcessionReport() {
         return () => {
             cancelled = true;
         };
-    }, [filterParams, debouncedSearch]);
+    }, [filterParams, debouncedSearch, selected?.id]);
 
     const updateFilter = (patch) => {
         setFilters((prev) => ({ ...prev, ...patch }));
@@ -159,6 +173,7 @@ export default function ConcessionReport() {
         { key: 'sectionName', label: 'Section', sortable: true },
         { key: 'parentName', label: 'Parent Name', sortable: false, render: (row) => row.parentName || '-' },
         { key: 'feeCategory', label: 'Category Name', sortable: true, className: 'font-semibold' },
+        { key: 'academicYearName', label: 'Fee Year', sortable: false, render: (row) => row.academicYearName || '-' },
         { key: 'concessionCategory', label: 'Concession Category', sortable: true },
         {
             key: 'concessionDate',
@@ -289,7 +304,17 @@ export default function ConcessionReport() {
                             </select>
                         </FormField>
 
-                        <div className="hidden md:block" />
+                        <FormField label="Fee Year">
+                            <select
+                                value={filters.feeYearFilter}
+                                onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
+                                className={inputClass}
+                            >
+                                <option value="">Selected Year ({selected?.label || 'Current'})</option>
+                                <option value="PREVIOUS_YEARS">Previous Years Only</option>
+                                <option value="ALL">All Academic Years</option>
+                            </select>
+                        </FormField>
 
                         <FormField label="Concession Date From">
                             <input
@@ -382,9 +407,9 @@ export default function ConcessionReport() {
             <ExportModal
                 isOpen={exporter.open}
                 onClose={exporter.closeModal}
-                title="Export Concession Report"
+                title={`Export Concession Report${selected?.label ? ` (${selected.label})` : ''}`}
                 subtitle="Customize file settings and select columns to export."
-                defaultFileName="Concession_Report"
+                defaultFileName={`Concession_Report${selected?.label ? `_${selected.label}` : ''}`}
                 availableFields={exporter.availableFields}
                 selectedFields={exporter.selected}
                 onToggleField={exporter.toggleField}
