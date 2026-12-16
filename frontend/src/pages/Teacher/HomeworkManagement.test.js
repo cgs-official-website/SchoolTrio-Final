@@ -51,7 +51,7 @@ describe('BUG-001: Teacher Portal Homework Status Read-Only Verification', () =>
   it('verifies AdminHomework page also exposes delete option on cards and tracking modal', () => {
     const adminPath = path.resolve(__dirname, '../Admin/AdminHomework.jsx');
     const adminContent = fs.readFileSync(adminPath, 'utf-8');
-    expect(adminContent).toContain("import { listHomework, getHomework, deleteHomework } from '../../api/homework';");
+    expect(adminContent).toMatch(/import\s*\{[^}]*deleteHomework[^}]*\}\s*from\s*'\.\.\/\.\.\/api\/homework';/);
     expect(adminContent).toContain('confirmDelete(hw.id)');
     expect(adminContent).toContain('confirmDelete(selectedHomework.id)');
     expect(adminContent).toContain('await deleteHomework(deletingId);');
