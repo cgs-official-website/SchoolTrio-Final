@@ -457,6 +457,10 @@ export async function createHomework(schoolId, data, actor = null) {
 
   // 4. Normalize attachments, remarks, maxMarks
   const structuredAttachments = normalizeAttachments(data.attachments, data.remarks, data.maxMarks);
+  const creatorId = actor?.id || actor?.userId || null;
+  const attachmentsWithCreator = creatorId
+    ? { ...structuredAttachments, createdById: String(creatorId) }
+    : structuredAttachments;
 
   // 5. Create assignment
   const actorUserId = actor?.id || actor?.userId || null;
@@ -468,7 +472,7 @@ export async function createHomework(schoolId, data, actor = null) {
     subjectId: data.subjectId,
     createdById: actorUserId,
     dueDate: data.dueDate,
-    attachments: structuredAttachments
+    attachments: attachmentsWithCreator
   });
 
   // 6. Audit log (non-blocking)
@@ -1109,6 +1113,16 @@ export async function getUnreadHomeworkCount(schoolId, since = null, actor = nul
           read: false
         }
       });
+    } else if (isTeacherActor(actor)) {
+      const scope = await getTeacherScope(schoolId, actorUserId);
+      const scopeFilter = scope ? buildScopeFilter(scope) : null;
+      if (scopeFilter) {
+        count = await homeworkRepository.countHomeworkSince(schoolId, {
+          scopeFilter,
+          sinceDate,
+          excludeCreatorId: actorUserId || null
+        });
+      }
     }
   } else if (role === SYSTEM_ROLES.PARENT || role === 'PARENT') {
     const userId = actor?.id || actor?.userId;

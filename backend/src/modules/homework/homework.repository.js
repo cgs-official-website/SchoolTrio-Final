@@ -682,7 +682,41 @@ export async function countHomeworkSince(schoolId, options = {}, tx = prisma) {
     };
   }
 
-  return tx.homeworkAssignment.count({ where });
+  if (!options.excludeCreatorId) {
+    return tx.homeworkAssignment.count({ where });
+  }
+
+  const matching = await tx.homeworkAssignment.findMany({
+    where,
+    select: { id: true, attachments: true }
+  });
+  if (matching.length === 0) return 0;
+
+  const creatorId = String(options.excludeCreatorId);
+  const candidateIds = [];
+  for (const row of matching) {
+    const attCreator = row.attachments && typeof row.attachments === 'object' ? row.attachments.createdById : null;
+    if (attCreator && String(attCreator) === creatorId) continue;
+    candidateIds.push(row.id);
+  }
+  if (candidateIds.length === 0) return 0;
+
+  if (tx.auditLog?.findMany) {
+    const selfAuditLogs = await tx.auditLog.findMany({
+      where: {
+        schoolId,
+        action: 'homework.assignment.create',
+        entityType: 'HomeworkAssignment',
+        entityId: { in: candidateIds },
+        userId: creatorId
+      },
+      select: { entityId: true }
+    });
+    const selfCreatedIds = new Set(selfAuditLogs.map((l) => l.entityId));
+    return candidateIds.filter((id) => !selfCreatedIds.has(id)).length;
+  }
+
+  return candidateIds.length;
 }
 
 /**

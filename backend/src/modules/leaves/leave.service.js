@@ -223,6 +223,78 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
 }
 
 /**
+ * Edits a PENDING student leave application on behalf of an authenticated parent or authorized staff.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} studentId - Student UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} data - Validated leave details
+ * @param {Object} [requester=null] - Authenticated user context
+ * @returns {Promise<Object>} Updated leave DTO
+ */
+export async function updateStudentLeave(schoolId, studentId, leaveId, data, requester = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to update leave application');
+  }
+
+  const student = await leaveRepository.findStudentInTenant(schoolId, studentId);
+  if (!student) {
+    throw new NotFoundError('Student');
+  }
+
+  const isParent = requester?.systemRole === SYSTEM_ROLES.PARENT || requester?.role === SYSTEM_ROLES.PARENT;
+  if (isParent) {
+    const userId = requester.userId || requester.id;
+    const authorizedStudentIds = await leaveRepository.findAuthorizedStudentIdsForParent(schoolId, userId);
+    if (!authorizedStudentIds.includes(studentId)) {
+      throw new NotFoundError('Student');
+    }
+  }
+
+  const existing = await leaveRepository.findLeaveById(schoolId, leaveId);
+  if (!existing || existing.applicantId !== studentId) {
+    throw new NotFoundError('Leave application');
+  }
+  if (existing.status !== 'Pending') {
+    throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
+  }
+
+  const updated = await leaveRepository.updateStudentLeave(
+    schoolId,
+    studentId,
+    leaveId,
+    {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      supportingDoc: data.supportingDoc
+    },
+    existing
+  );
+  if (!updated) {
+    throw new ConflictError('This leave request has already been reviewed and can no longer be edited');
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'LeaveApplication',
+    entityId: leaveId,
+    actionPerformed: 'UPDATE_STUDENT_LEAVE',
+    userName: requester?.name || requester?.email || 'Parent',
+    userRole: requester?.systemRole || requester?.role || 'PARENT',
+    modifiedFields: {
+      studentId,
+      leaveType: updated.leaveType,
+      startDate: updated.startDate,
+      endDate: updated.endDate
+    }
+  });
+
+  return formatLeave(updated);
+}
+
+/**
  * Retrieves the count of pending leave applications within a tenant.
  * Administrators receive the school-wide pending count; teachers receive only
  * the pending student leaves for their own headed sections/classes.

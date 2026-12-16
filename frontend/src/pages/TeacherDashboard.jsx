@@ -91,7 +91,7 @@ export default function TeacherDashboard() {
     { name: 'Transport', path: '/teacher/transport', icon: LuBus, moduleKey: 'transport' },
     { name: 'Grades & Exams', path: '/teacher/grades', icon: GraduationCap, moduleKey: 'exams' },
     { name: 'Messages', path: '/teacher/chat', icon: MessageSquare, moduleKey: 'chats' },
-    { name: 'My Salary', path: '/teacher/salary', icon: LuBanknote },
+    { name: 'My Salary', path: '/teacher/salary', icon: LuBanknote, badgeKey: 'salary' },
     { name: 'Leave Requests', path: '/teacher/leaves', icon: Calendar, moduleKey: 'leaves' },
     { name: 'Profile', path: '/teacher/profile', icon: UserIcon },
   ];
@@ -101,8 +101,9 @@ export default function TeacherDashboard() {
       location.pathname === item.path ||
       (item.path !== '/teacher' && item.path !== '/' && location.pathname.startsWith(item.path))
     );
-    if (matchedItem && matchedItem.moduleKey) {
-      clearBadge(matchedItem.moduleKey);
+    const keyToClear = matchedItem?.badgeKey || matchedItem?.moduleKey;
+    if (keyToClear) {
+      clearBadge(keyToClear);
     }
   }, [location.pathname, clearBadge]);
 
@@ -196,9 +197,11 @@ export default function TeacherDashboard() {
                   )}
                   <item.icon size={20} className="shrink-0" />
                   <span>{item.name}</span>
-                  {item.moduleKey && unreadCounts[item.moduleKey] > 0 && !isActive && (
+                  {(item.badgeKey || item.moduleKey) && unreadCounts[item.badgeKey || item.moduleKey] > 0 && !isActive && (
                     <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto animate-pulse">
-                      {unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]}
+                      {item.badgeKey
+                        ? (unreadCounts[item.badgeKey] > 99 ? '99+' : unreadCounts[item.badgeKey])
+                        : (unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey])}
                     </span>
                   )}
                 </>

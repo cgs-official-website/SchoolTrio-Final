@@ -1,5 +1,5 @@
 import os
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw  # pyrefly: ignore[missing-import]
 
 def create_icons():
     # Source image: 500x500 high-res logo

@@ -327,6 +327,7 @@ const fetchStaffList = useCallback(async () => {
         });
         toast.success("Payroll updated successfully");
         notifyDataChanged('payroll');
+        notifyDataChanged('notifications');
       } else {
         // Generate new record via REST
         await generatePayroll({

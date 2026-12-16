@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { LuCheck, LuX, LuCalendar, LuUser, LuClock, LuDownload, LuFileText, LuInbox, LuTrash2 } from 'react-icons/lu';
+import { LuCheck, LuX, LuCalendar, LuUser, LuClock, LuDownload, LuFileText, LuInbox, LuTrash2, LuUsers } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
 import { leavesApi } from '../../api/leaves';
 import toast from 'react-hot-toast';
@@ -17,6 +17,7 @@ export default function LeaveManagement() {
 
   const [leaves, setLeaves] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [applicantTab, setApplicantTab] = useState('teacher');
   const [activeTab, setActiveTab] = useState('pending');
   const [selectedLeave, setSelectedLeave] = useState(null);
   const [confirmModal, setConfirmModal] = useState({
@@ -34,7 +35,7 @@ export default function LeaveManagement() {
       if (!opts?.silent) {
         setLoading(true);
       }
-      const res = await leavesApi.listLeaves({ limit: 200 });
+      const res = await leavesApi.listLeaves({ limit: 500 });
       if (res && res.success && Array.isArray(res.data)) {
         setLeaves(res.data);
       } else {
@@ -121,8 +122,23 @@ export default function LeaveManagement() {
     }
   };
 
-  const pendingLeaves = leaves.filter(l => l.status === 'Pending');
-  const pastLeaves = leaves.filter(l => l.status !== 'Pending');
+  // Teacher tab also holds non-teaching staff, since the admin reviews those too.
+  // Student leaves are view-only here: the class teacher approves or rejects them.
+  const isStaffLeave = (leave) => leave.applicantRole === 'teacher' || leave.applicantRole === 'staff';
+  const teacherLeaves = leaves.filter(isStaffLeave);
+  const studentLeaves = leaves.filter(l => !isStaffLeave(l));
+  const pendingLeaves = teacherLeaves.filter(l => l.status === 'Pending');
+  const pastLeaves = teacherLeaves.filter(l => l.status !== 'Pending');
+
+  const isStudentTab = applicantTab === 'student';
+  const isPendingView = !isStudentTab && activeTab === 'pending';
+  const visibleLeaves = isStudentTab ? studentLeaves : (isPendingView ? pendingLeaves : pastLeaves);
+  const EmptyIcon = isPendingView ? LuInbox : LuFileText;
+  const emptyMessage = isStudentTab
+    ? 'No student leave requests.'
+    : (isPendingView ? 'No pending leave requests.' : 'No leave request history available.');
+
+  const tabClass = (isActive) => `px-6 py-3 font-bold text-sm border-b-2 whitespace-nowrap transition-colors flex items-center gap-2 ${isActive ? 'border-primary-600 text-primary-700 bg-white dark:bg-slate-900' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/50'}`;
 
   const getRoleBadge = (role) => {
     if (role === 'teacher') {
@@ -135,37 +151,48 @@ export default function LeaveManagement() {
   };
 
   const getStatusBadge = (status) => {
+    if (status === 'Pending') {
+      return <span className="px-2.5 py-1 bg-amber-100 text-amber-700 rounded-lg text-xs font-bold uppercase tracking-wider">Pending</span>;
+    }
     if (status === 'Approved') {
       return <span className="px-2.5 py-1 bg-green-100 text-green-700 rounded-lg text-xs font-bold uppercase tracking-wider">Approved</span>;
     }
     return <span className="px-2.5 py-1 bg-red-100 text-red-700 rounded-lg text-xs font-bold uppercase tracking-wider">Rejected</span>;
   };
 
+  const subTabClass = (isActive) => `px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap transition-colors flex items-center gap-2 ${isActive ? 'bg-primary-50 text-primary-700' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`;
+
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto h-full flex flex-col animate-fade-in-up">
       {/* Header */}
       <div className="mb-8 shrink-0">
         <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Leave Management</h1>
-        <p className="text-slate-500 dark:text-slate-400 mt-1">Review, approve, or reject leave requests from teachers and students.</p>
+        <p className="text-slate-500 dark:text-slate-400 mt-1">Approve or reject teacher leave requests, and view student leave requests.</p>
       </div>
 
       {/* Main Container */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
-        {/* Tabs */}
+        {/* Applicant Tabs */}
         <div className="flex border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 px-6 pt-4 shrink-0 overflow-x-auto w-full custom-scrollbar">
-          <button
-            onClick={() => setActiveTab('pending')}
-            className={`px-6 py-3 font-bold text-sm border-b-2 whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'pending' ? 'border-primary-600 text-primary-700 bg-white dark:bg-slate-900' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/50'}`}
-          >
-            <LuClock size={18} /> Pending Requests ({pendingLeaves.length})
+          <button type="button" onClick={() => setApplicantTab('teacher')} className={tabClass(!isStudentTab)}>
+            <LuUser size={18} /> Teacher Leave Requests ({teacherLeaves.length})
           </button>
-          <button
-            onClick={() => setActiveTab('history')}
-            className={`px-6 py-3 font-bold text-sm border-b-2 whitespace-nowrap transition-colors flex items-center gap-2 ${activeTab === 'history' ? 'border-primary-600 text-primary-700 bg-white dark:bg-slate-900' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/50'}`}
-          >
-            <LuFileText size={18} /> History ({pastLeaves.length})
+          <button type="button" onClick={() => setApplicantTab('student')} className={tabClass(isStudentTab)}>
+            <LuUsers size={18} /> Student Leave Requests ({studentLeaves.length})
           </button>
         </div>
+
+        {/* Teacher sub-tabs */}
+        {!isStudentTab && (
+          <div className="flex gap-2 px-6 pt-4 shrink-0 overflow-x-auto">
+            <button type="button" onClick={() => setActiveTab('pending')} className={subTabClass(activeTab === 'pending')}>
+              <LuClock size={16} /> Pending Requests ({pendingLeaves.length})
+            </button>
+            <button type="button" onClick={() => setActiveTab('history')} className={subTabClass(activeTab === 'history')}>
+              <LuFileText size={16} /> History ({pastLeaves.length})
+            </button>
+          </div>
+        )}
 
         {/* List Content */}
         <div className="flex-1 overflow-auto p-6">
@@ -174,108 +201,56 @@ export default function LeaveManagement() {
               <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
             </div>
           ) : (
-            <>
-              {activeTab === 'pending' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {pendingLeaves.map(leave => (
-                    <div
-                      key={leave.id}
-                      onClick={() => setSelectedLeave(leave)}
-                      className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md hover:scale-[1.01] transition-all flex flex-col justify-between cursor-pointer"
-                    >
-                      <div>
-                        <div className="flex justify-between items-start mb-4">
-                          <div className="flex items-center gap-2">
-                            <LuUser className="text-slate-400 dark:text-slate-300" size={16} />
-                            <div>
-                              <p className="font-bold text-slate-900 dark:text-white leading-none">{leave.applicantName}</p>
-                              <p className="text-[10px] text-slate-400 dark:text-slate-300 mt-1 font-semibold">Submitted: {leave.submittedAt ? new Date(leave.submittedAt).toLocaleDateString('en-GB') : 'N/A'}</p>
-                            </div>
-                          </div>
-                          {getRoleBadge(leave.applicantRole)}
-                        </div>
-
-                        <div className="space-y-3">
-                          <div className="flex items-center gap-2 text-xs font-extrabold text-slate-400 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg border border-slate-100 dark:border-slate-800 w-fit">
-                            <LuCalendar size={14} />
-                            {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
-                          </div>
-                          <p className="text-xs font-bold text-primary-600 uppercase tracking-wider">{leave.leaveType}</p>
-                          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 leading-relaxed italic line-clamp-3">
-                            "{leave.reason}"
-                          </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {visibleLeaves.map(leave => (
+                <div
+                  key={leave.id}
+                  onClick={() => setSelectedLeave(leave)}
+                  className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md hover:scale-[1.01] transition-all flex flex-col justify-between cursor-pointer"
+                >
+                  <div>
+                    <div className="flex justify-between items-start mb-4">
+                      <div className="flex items-center gap-2">
+                        <LuUser className="text-slate-400 dark:text-slate-300" size={16} />
+                        <div>
+                          <p className="font-bold text-slate-900 dark:text-white leading-none">{leave.applicantName}</p>
+                          <p className="text-[10px] text-slate-400 dark:text-slate-300 mt-1 font-semibold">Submitted: {leave.submittedAt ? new Date(leave.submittedAt).toLocaleDateString('en-GB') : 'N/A'}</p>
                         </div>
                       </div>
+                      {isPendingView ? getRoleBadge(leave.applicantRole) : getStatusBadge(leave.status)}
+                    </div>
 
-                      <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between mt-6 text-xs text-slate-400 dark:text-slate-300 font-bold">
-                        <span>Click to view details</span>
-                        {leave.supportingDoc && (
-                          <span className="bg-primary-50 text-primary-700 px-2 py-0.5 rounded text-[10px]">Has Document</span>
-                        )}
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-300">
+                        <LuCalendar size={14} />
+                        {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
                       </div>
+                      <div className="flex items-center gap-2">
+                        {!isPendingView && getRoleBadge(leave.applicantRole)}
+                        <span className="text-xs font-bold text-primary-600 uppercase tracking-wider">{leave.leaveType}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 leading-relaxed italic line-clamp-3">
+                        "{leave.reason}"
+                      </p>
                     </div>
-                  ))}
+                  </div>
 
-                  {pendingLeaves.length === 0 && (
-                    <div className="col-span-full text-center py-12 text-slate-500 dark:text-slate-400">
-                      <LuInbox size={48} className="mx-auto mb-4 text-slate-300" />
-                      <p className="text-lg font-medium text-slate-700 dark:text-slate-200">No pending leave requests.</p>
-                    </div>
-                  )}
+                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between mt-6 text-xs text-slate-400 dark:text-slate-300 font-bold">
+                    <span>Click to view details</span>
+                    {leave.supportingDoc && (
+                      <span className="bg-primary-50 text-primary-700 px-2 py-0.5 rounded text-[10px]">Has Document</span>
+                    )}
+                  </div>
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {pastLeaves.map(leave => (
-                    <div
-                      key={leave.id}
-                      onClick={() => setSelectedLeave(leave)}
-                      className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md hover:scale-[1.01] transition-all flex flex-col justify-between cursor-pointer opacity-85"
-                    >
-                      <div>
-                        <div className="flex justify-between items-start mb-4">
-                          <div className="flex items-center gap-2">
-                            <LuUser className="text-slate-400 dark:text-slate-300" size={16} />
-                            <div>
-                              <p className="font-bold text-slate-900 dark:text-white leading-none">{leave.applicantName}</p>
-                              <p className="text-[10px] text-slate-400 dark:text-slate-300 mt-1 font-semibold">Submitted: {leave.submittedAt ? new Date(leave.submittedAt).toLocaleDateString('en-GB') : 'N/A'}</p>
-                            </div>
-                          </div>
-                          {getStatusBadge(leave.status)}
-                        </div>
+              ))}
 
-                        <div className="space-y-3">
-                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 dark:text-slate-300">
-                            <LuCalendar size={14} />
-                            {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {getRoleBadge(leave.applicantRole)}
-                            <span className="text-xs font-bold text-primary-600 uppercase tracking-wider">{leave.leaveType}</span>
-                          </div>
-                          <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 leading-relaxed italic line-clamp-3">
-                            "{leave.reason}"
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between mt-6 text-xs text-slate-400 dark:text-slate-300 font-bold">
-                        <span>Click to view details</span>
-                        {leave.supportingDoc && (
-                          <span className="bg-primary-50 text-primary-700 px-2 py-0.5 rounded text-[10px]">Has Document</span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-
-                  {pastLeaves.length === 0 && (
-                    <div className="col-span-full text-center py-12 text-slate-500 dark:text-slate-400">
-                      <LuFileText size={48} className="mx-auto mb-4 text-slate-300" />
-                      <p className="text-lg font-medium text-slate-700 dark:text-slate-200">No leave request history available.</p>
-                    </div>
-                  )}
+              {visibleLeaves.length === 0 && (
+                <div className="col-span-full text-center py-12 text-slate-500 dark:text-slate-400">
+                  <EmptyIcon size={48} className="mx-auto mb-4 text-slate-300" />
+                  <p className="text-lg font-medium text-slate-700 dark:text-slate-200">{emptyMessage}</p>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -357,7 +332,7 @@ export default function LeaveManagement() {
             {/* Footer */}
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 shrink-0">
               <div className="w-full sm:w-auto flex justify-center">
-                {hasDeletePermission && (
+                {hasDeletePermission && isStaffLeave(selectedLeave) && (
                   <button
                     type="button"
                     onClick={() => handleDeleteClick(selectedLeave.id)}
@@ -370,7 +345,7 @@ export default function LeaveManagement() {
               </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto">
-                {selectedLeave.status === 'Pending' ? (
+                {selectedLeave.status === 'Pending' && isStaffLeave(selectedLeave) ? (
                   <>
                     {hasEditPermission && (
                       <button

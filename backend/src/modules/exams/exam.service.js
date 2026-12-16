@@ -9,9 +9,165 @@ import {
   ValidationError
 } from '../../utils/app-error.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import { resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
+
+const asIdList = (val) => (Array.isArray(val) ? val.filter((id) => typeof id === 'string' && id) : []);
+
+/**
+ * Best-effort notification fan-out when an exam is published for staff entry.
+ * Notifies every class teacher of the target class/section and every subject teacher
+ * teaching any subject included in the exam for that class/section.
+ */
+export async function notifyExamPublished(schoolId, exam, actorUserId = null) {
+  if (!schoolId || !exam?.id) return 0;
+
+  return runWithTenantContext({ schoolId }, async () => {
+    const assessments = await prisma.assessment.findMany({
+      where: { schoolId, examId: exam.id },
+      select: { classId: true, sectionId: true, subjectId: true }
+    });
+
+    const targetMap = new Map();
+    if (exam.classId) {
+      targetMap.set(`${exam.classId}:${exam.sectionId || ''}`, {
+        classId: exam.classId,
+        sectionId: exam.sectionId || null
+      });
+    } else {
+      for (const a of assessments) {
+        if (!a.classId) continue;
+        targetMap.set(`${a.classId}:${a.sectionId || ''}`, {
+          classId: a.classId,
+          sectionId: a.sectionId || null
+        });
+      }
+    }
+
+    const targets = Array.from(targetMap.values());
+    if (targets.length === 0) return 0;
+
+    const subjectIdSet = new Set([
+      ...(Array.isArray(exam.subjectsConfig)
+        ? exam.subjectsConfig.map((s) => s?.subjectId).filter(Boolean)
+        : []),
+      ...assessments.map((a) => a.subjectId).filter(Boolean)
+    ]);
+
+    const classIds = [...new Set(targets.map((t) => t.classId))];
+    const sectionIds = [...new Set(targets.map((t) => t.sectionId).filter(Boolean))];
+
+    const [staffList, periods, classRows, sectionRows] = await Promise.all([
+      prisma.staffProfile.findMany({
+        where: { schoolId, status: { not: 'Inactive' } },
+        select: { id: true, userId: true, assignedClassId: true, customData: true }
+      }),
+      prisma.timetablePeriod.findMany({
+        where: { schoolId, classId: { in: classIds }, teacherId: { not: null } },
+        select: { classId: true, sectionId: true, subjectId: true, teacherId: true }
+      }),
+      prisma.class.findMany({
+        where: { schoolId, id: { in: classIds } },
+        select: { id: true, name: true }
+      }),
+      sectionIds.length > 0
+        ? prisma.section.findMany({
+            where: { schoolId, id: { in: sectionIds } },
+            select: { id: true, name: true }
+          })
+        : Promise.resolve([])
+    ]);
+
+    const staffById = new Map(staffList.map((s) => [s.id, s]));
+    const classNameById = new Map(classRows.map((c) => [c.id, c.name]));
+    const sectionNameById = new Map(sectionRows.map((s) => [s.id, s.name]));
+
+    const recipientUserIds = new Set();
+    const addUser = (uid) => {
+      if (!uid || (actorUserId && String(uid) === String(actorUserId))) return;
+      recipientUserIds.add(String(uid));
+    };
+    const addStaff = (staffId) => addUser(staffById.get(staffId)?.userId);
+
+    for (const target of targets) {
+      const { classId, sectionId } = target;
+
+      // 1. Class incharge / class teacher(s)
+      const classTeacherIds = await resolveClassTeachersForStudent(schoolId, { classId, sectionId });
+      for (const ctId of classTeacherIds) {
+        addStaff(ctId);
+      }
+
+      // 2. Subject teachers from timetable periods
+      for (const p of periods) {
+        if (p.classId !== classId) continue;
+        if (sectionId && p.sectionId && p.sectionId !== sectionId) continue;
+        if (subjectIdSet.size > 0 && (!p.subjectId || !subjectIdSet.has(p.subjectId))) continue;
+        addStaff(p.teacherId);
+      }
+
+      // 3. Subject teachers from Staff Directory assignments
+      const unitKey = sectionId || classId;
+      for (const staff of staffList) {
+        const custom = staff.customData || {};
+        const assignments = custom.assignments || {};
+        const dirSubjects = [
+          ...asIdList(assignments.assignedSubjectIds),
+          ...asIdList(custom.assignedSubjectIds)
+        ];
+        const dirUnits = [
+          ...asIdList(assignments.subjectClassIds),
+          ...asIdList(custom.subjectClassIds)
+        ];
+        const primaryUnits = [
+          ...asIdList(assignments.assignedSectionIds),
+          assignments.assignedClassId,
+          staff.assignedClassId
+        ].filter(Boolean);
+
+        const teachesTargetUnit =
+          dirUnits.includes(unitKey) ||
+          (sectionId && dirUnits.includes(classId)) ||
+          primaryUnits.includes(unitKey);
+        if (!teachesTargetUnit) continue;
+
+        if (subjectIdSet.size > 0) {
+          if (dirSubjects.some((sid) => subjectIdSet.has(sid))) {
+            addUser(staff.userId);
+          }
+        } else {
+          addUser(staff.userId);
+        }
+      }
+    }
+
+    if (recipientUserIds.size === 0) return 0;
+
+    const targetLabels = targets.map((t) => {
+      const cName = classNameById.get(t.classId) || '';
+      const sName = t.sectionId ? sectionNameById.get(t.sectionId) || '' : '';
+      return cName ? (sName ? `${cName} - ${sName}` : cName) : '';
+    }).filter(Boolean);
+    const labelText = targetLabels.length > 0 ? ` (${targetLabels.slice(0, 3).join(', ')})` : '';
+    const today = new Date().toISOString().slice(0, 10);
+
+    await prisma.notification.createMany({
+      data: Array.from(recipientUserIds).map((uid) => ({
+        schoolId,
+        userId: uid,
+        classId: exam.classId || null,
+        type: 'exam_published',
+        message: `Exam published for staff entry: "${exam.name}"${labelText}.`,
+        date: today,
+        read: false
+      }))
+    });
+
+    return recipientUserIds.size;
+  });
+}
 
 /**
  * Examination Service
@@ -249,6 +405,12 @@ async function createSingleExam(schoolId, data, userId = null) {
     }
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record exam creation audit log', error: auditErr.message });
+  }
+
+  if (exam.status === 'PUBLISHED') {
+    await notifyExamPublished(schoolId, exam, userId).catch((notifyErr) => {
+      logger.warn({ msg: '[EXAM PUBLISH NOTIFY WARNING] Failed to notify teachers on create', error: notifyErr.message });
+    });
   }
 
   return exam;
@@ -499,30 +661,36 @@ export async function updateExamStatus(schoolId, id, status, userId = null) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record exam status audit log', error: auditErr.message });
   }
 
-  if (status === 'PUBLISHED' && existing.status !== 'PUBLISHED' && prisma.assessment?.findMany && prisma.student?.findMany) {
-    try {
-      const assessments = await prisma.assessment.findMany({
-        where: { schoolId, examId: id },
-        select: { classId: true, sectionId: true }
-      });
-      const classIds = [...new Set(assessments.map((a) => a.classId).filter(Boolean))];
-      if (classIds.length > 0) {
-        const students = await prisma.student.findMany({
-          where: { schoolId, classId: { in: classIds } },
-          select: { id: true }
+  if (status === 'PUBLISHED' && existing.status !== 'PUBLISHED') {
+    if (prisma.assessment?.findMany && prisma.student?.findMany) {
+      try {
+        const assessments = await prisma.assessment.findMany({
+          where: { schoolId, examId: id },
+          select: { classId: true, sectionId: true }
         });
-        const { allUserIds } = await parentUserIdsForStudents(schoolId, students.map((s) => s.id));
-        await notifyUsers({
-          schoolId,
-          userIds: allUserIds,
-          actorUserId: userId || null,
-          type: 'report_card',
-          message: `Exam results published for ${existing.name}`
-        });
+        const classIds = [...new Set(assessments.map((a) => a.classId).filter(Boolean))];
+        if (classIds.length > 0) {
+          const students = await prisma.student.findMany({
+            where: { schoolId, classId: { in: classIds } },
+            select: { id: true }
+          });
+          const { allUserIds } = await parentUserIdsForStudents(schoolId, students.map((s) => s.id));
+          await notifyUsers({
+            schoolId,
+            userIds: allUserIds,
+            actorUserId: userId || null,
+            type: 'report_card',
+            message: `Exam results published for ${existing.name}`
+          });
+        }
+      } catch (notifyErr) {
+        logger.warn({ msg: '[NOTIFICATIONS] Exam publish notify failed', error: notifyErr?.message });
       }
-    } catch (notifyErr) {
-      logger.warn({ msg: '[NOTIFICATIONS] Exam publish notify failed', error: notifyErr?.message });
     }
+
+    await notifyExamPublished(schoolId, updated, userId).catch((notifyErr) => {
+      logger.warn({ msg: '[EXAM PUBLISH NOTIFY WARNING] Failed to notify teachers on status publish', error: notifyErr.message });
+    });
   }
 
   return updated;

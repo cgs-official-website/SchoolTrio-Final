@@ -220,11 +220,12 @@ export function formatBroadcastChannel(ch) {
  * Formats a raw ChannelPost record into a clean DTO.
  *
  * @param {Object} post - Prisma ChannelPost entity
+ * @param {{ readCount: number, totalRecipients: number }|null} [readStats=null] - Optional read-receipt counts (non-parents only)
  * @returns {Object|null}
  */
-export function formatChannelPost(post) {
+export function formatChannelPost(post, readStats = null) {
   if (!post) return null;
-  return {
+  const formatted = {
     id: post.id,
     schoolId: post.schoolId,
     channelId: post.channelId,
@@ -235,6 +236,11 @@ export function formatChannelPost(post) {
     mediaType: post.mediaType || null,
     createdAt: post.createdAt
   };
+  if (readStats && typeof readStats.readCount === 'number' && typeof readStats.totalRecipients === 'number') {
+    formatted.readCount = readStats.readCount;
+    formatted.totalRecipients = readStats.totalRecipients;
+  }
+  return formatted;
 }
 
 // ============================================================
@@ -1182,26 +1188,12 @@ export async function deleteChannel(schoolId, channelId, actor) {
   };
 }
 
-/**
- * Lists posts in a BroadcastChannel.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} channelId - BroadcastChannel UUID
- * @param {Object} query - Pagination options
- * @param {Object} actor - Authenticated user context
- * @returns {Promise<{ data: Array, pagination: Object }>}
- */
-export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
-  if (!schoolId) {
-    throw new TenantAccessError('Tenant context required');
-  }
-
+async function verifyChannelAccess(schoolId, channelId, actor) {
   const channel = await chatsRepository.findBroadcastChannelById(schoolId, channelId);
   if (!channel) {
     throw new NotFoundError('Broadcast Channel');
   }
 
-  // Verify access to channel
   if (!isAdministrator(actor)) {
     if (channel.classId) {
       if (isParent(actor)) {
@@ -1227,15 +1219,36 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     }
   }
 
+  return channel;
+}
+
+/**
+ * Lists posts in a BroadcastChannel.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} query - Pagination options
+ * @param {Object} actor - Authenticated user context
+ * @returns {Promise<{ data: Array, pagination: Object }>}
+ */
+export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+
+  const channel = await verifyChannelAccess(schoolId, channelId, actor);
+
   const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 100));
   const skip = (page - 1) * limit;
+  const useLatestWindowAsc = !query.order;
+  const fetchOrder = useLatestWindowAsc ? 'desc' : query.order;
 
   const options = {
     skip,
     limit,
     sort: query.sort || 'createdAt',
-    order: query.order || 'asc'
+    order: fetchOrder
   };
 
   const [posts, total] = await Promise.all([
@@ -1243,10 +1256,33 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     chatsRepository.countChannelPosts(schoolId, channelId)
   ]);
 
+  const orderedPosts = useLatestWindowAsc ? [...posts].reverse() : posts;
   const totalPages = Math.ceil(total / limit) || 1;
 
+  let data;
+  if (!isParent(actor) && orderedPosts.length > 0 && typeof chatsRepository.findChannelAudienceUserIds === 'function') {
+    const audienceUserIds = await chatsRepository.findChannelAudienceUserIds(schoolId, channel.classId || null);
+    const totalRecipients = audienceUserIds.length;
+    const countsByPost =
+      typeof chatsRepository.countReadsByPost === 'function'
+        ? await chatsRepository.countReadsByPost(
+            schoolId,
+            orderedPosts.map((p) => p.id),
+            audienceUserIds
+          )
+        : new Map();
+    data = orderedPosts.map((post) =>
+      formatChannelPost(post, {
+        readCount: countsByPost.get(post.id) || 0,
+        totalRecipients
+      })
+    );
+  } else {
+    data = orderedPosts.map((post) => formatChannelPost(post));
+  }
+
   return {
-    data: posts.map(formatChannelPost),
+    data,
     pagination: {
       page,
       limit,
@@ -1256,6 +1292,29 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
       hasPrevPage: page > 1
     }
   };
+}
+
+/**
+ * Marks all unread posts in a BroadcastChannel as read for an authorized parent user.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} actor - Authenticated parent user context
+ * @returns {Promise<{ marked: number }>}
+ */
+export async function markChannelRead(schoolId, channelId, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+  if (!isParent(actor)) {
+    throw new ForbiddenError('Only parents can mark broadcast channel posts as read');
+  }
+
+  await verifyChannelAccess(schoolId, channelId, actor);
+
+  const userId = actor?.id || actor?.userId;
+  const marked = await chatsRepository.markUnreadPostsRead(schoolId, channelId, userId);
+  return { marked };
 }
 
 /**
@@ -1317,5 +1376,11 @@ export async function createChannelPost(schoolId, channelId, input, actor) {
     userRole: actor.systemRole || actor.role
   });
 
-  return formatChannelPost(post);
+  let readStats = null;
+  if (typeof chatsRepository.findChannelAudienceUserIds === 'function') {
+    const audienceUserIds = await chatsRepository.findChannelAudienceUserIds(schoolId, channel.classId || null);
+    readStats = { readCount: 0, totalRecipients: audienceUserIds.length };
+  }
+
+  return formatChannelPost(post, readStats);
 }

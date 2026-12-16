@@ -49,6 +49,28 @@ export async function createStudentLeave(req, res, next) {
 }
 
 /**
+ * Edits a pending leave application for a specific student.
+ * PATCH /api/v1/students/:studentId/leaves/:id
+ */
+export async function updateStudentLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const { studentId, id } = req.params;
+    const requester = req.auth || req.user;
+
+    const result = await leaveService.updateStudentLeave(schoolId, studentId, id, req.body, requester);
+
+    return ApiResponse.success(
+      res,
+      result,
+      'Leave application updated successfully'
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * Retrieves the count of pending leave applications for administrative backlog.
  * GET /api/v1/leaves/pending-count
  */
