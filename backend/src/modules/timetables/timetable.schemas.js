@@ -1,6 +1,18 @@
 import { z } from 'zod';
+import { isValidIsoDate } from '../../utils/date-range.js';
 
 const TIME_24HR_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const DATE_ISO_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const optionalCalendarDate = z.preprocess(
+  (val) => (val === '' || val === null ? undefined : val),
+  z
+    .string()
+    .trim()
+    .regex(DATE_ISO_REGEX, 'date must be in YYYY-MM-DD format')
+    .refine(isValidIsoDate, 'date must be a valid calendar date')
+    .optional()
+);
 
 /**
  * Validates whether endTime is strictly after startTime.
@@ -92,7 +104,7 @@ export function normalizeDayOfWeek(val) {
 /**
  * Query schema for GET /api/v1/timetables
  */
-export const listTimetablesSchema = z.object({
+export const listTimetablesSchema = {
   query: z.object({
     classId: z.string().uuid({ message: 'classId must be a valid UUID' }).optional(),
     teacherId: z.string().uuid({ message: 'teacherId must be a valid UUID' }).optional(),
@@ -100,9 +112,10 @@ export const listTimetablesSchema = z.object({
     sectionId: z.string().uuid({ message: 'sectionId must be a valid UUID' }).optional(),
     dayOfWeek: z
       .preprocess((val) => (val !== undefined && val !== null ? normalizeDayOfWeek(val) : undefined), z.number().int().min(1).max(6))
-      .optional()
+      .optional(),
+    date: optionalCalendarDate
   })
-});
+};
 
 /**
  * Param schema for routes with :id
@@ -116,18 +129,29 @@ export const timetableIdParamSchema = z.object({
 /**
  * Param schema for routes with :classId
  */
-export const classIdParamSchema = z.object({
+export const classIdParamSchema = {
   params: z.object({
     classId: z.string().uuid({ message: 'Class ID must be a valid UUID' })
   }),
-  // Optional: return the timetable of ONE section of the class (e.g. V-A vs V-B)
+  // Optional: return the timetable of ONE section of the class (e.g. V-A vs V-B) and optional date overlay
   query: z
     .object({
-      sectionId: z.string().uuid({ message: 'sectionId must be a valid UUID' }).optional()
+      sectionId: z.string().uuid({ message: 'sectionId must be a valid UUID' }).optional(),
+      date: optionalCalendarDate
     })
     .passthrough()
-    .optional()
-});
+};
+
+/**
+ * Query schema for GET /api/v1/timetables/my-schedule
+ */
+export const myScheduleSchema = {
+  query: z
+    .object({
+      date: optionalCalendarDate
+    })
+    .passthrough()
+};
 
 /**
  * Schema for creating a single TimetablePeriod

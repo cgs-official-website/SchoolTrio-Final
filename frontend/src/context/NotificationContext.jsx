@@ -29,7 +29,8 @@ const EMPTY_UNREAD_COUNTS = {
   performance: 0,
   report_card: 0,
   exams: 0,
-  salary: 0
+  salary: 0,
+  substitution: 0
 };
 
 /**
@@ -50,7 +51,8 @@ export const MODULE_NOTIFICATION_TYPES = {
   performance: 'performance',
   report_card: 'report_card',
   canteen: 'canteen',
-  leaves: 'leave'
+  leaves: 'leave',
+  substitution: 'substitution'
 };
 
 export function resolveNotificationTypeForModule(moduleKey, isTeacherPortalUser = false) {
@@ -295,6 +297,7 @@ export const NotificationProvider = ({ children }) => {
     const fetchAttendanceUnread = () => fetchTypedNotification('attendance', 'attendance', isParentUser);
     const fetchPerformanceUnread = () => fetchTypedNotification('performance', 'performance', isParentUser);
     const fetchReportCardUnread = () => fetchTypedNotification('report_card', 'report_card', isParentUser);
+    const fetchSubstitutionUnread = () => fetchTypedNotification('substitution', 'substitution', isTeacherPortalUser);
 
     // 10. Exam published alerts (teachers/staff): unread notifications of type 'exam_published'
     const fetchExamUnread = async () => {
@@ -336,6 +339,7 @@ export const NotificationProvider = ({ children }) => {
       fetchReportCardUnread();
       fetchExamUnread();
       fetchSalaryUnread();
+      fetchSubstitutionUnread();
     };
 
     refreshAll();
@@ -359,6 +363,7 @@ export const NotificationProvider = ({ children }) => {
         fetchExamUnread();
       }
       if (entity === 'payroll' || entity === 'salary' || entity === 'notifications' || entity === 'all') fetchSalaryUnread();
+      if (entity === 'substitution' || entity === 'notifications' || entity === 'all') fetchSubstitutionUnread();
     };
 
     const handleCustomEvent = (event) => {

@@ -4,12 +4,15 @@ import { prisma } from '../../database/prisma.client.js';
 import {
   notifyUsers,
   parentUserIdsForStudent,
-  classTeacherUserIdsForSection
+  classTeacherUserIdsForSection,
+  adminUserIdsForSchool,
+  teacherUserIdForStaffProfile
 } from '../notifications/notifications.helpers.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import {
+  AppError,
   TenantAccessError,
   NotFoundError,
   ForbiddenError,
@@ -17,16 +20,49 @@ import {
   ValidationError
 } from '../../utils/app-error.js';
 
+function truncateReason(reason, max = 180) {
+  if (typeof reason !== 'string') return '';
+  const trimmed = reason.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= max) return trimmed;
+  return `${trimmed.slice(0, max - 3).trimEnd()}...`;
+}
+
+function resolveActorDisplayName(actor) {
+  if (!actor) return null;
+  return actor.staffProfile?.name || actor.name || actor.email || null;
+}
+
+async function safeResolveActorNameMap(schoolId, leaves) {
+  if (typeof leaveRepository.resolveActorNameMap !== 'function') {
+    return new Map();
+  }
+  try {
+    return (await leaveRepository.resolveActorNameMap(schoolId, leaves)) || new Map();
+  } catch {
+    return new Map();
+  }
+}
+
 /**
  * Serializes raw LeaveApplication database entity for safe student/parent client response.
  *
  * @param {Object} leave - Raw Prisma LeaveApplication record
+ * @param {Map<string, string>} [actorNameMap=new Map()]
  * @returns {Object} Safe DTO
  */
-export function formatLeave(leave) {
+export function formatLeave(leave, actorNameMap = new Map()) {
   if (!leave) return null;
 
   const customData = leave.customData && typeof leave.customData === 'object' ? leave.customData : {};
+  const reviewedByName =
+    (leave.reviewedBy && actorNameMap?.get?.(leave.reviewedBy)) ||
+    customData.reviewedByName ||
+    null;
+  const cancelledByName =
+    (customData.cancelledBy && actorNameMap?.get?.(customData.cancelledBy)) ||
+    customData.cancelledByName ||
+    null;
 
   return {
     id: leave.id,
@@ -37,7 +73,14 @@ export function formatLeave(leave) {
     reason: leave.reason || null,
     status: leave.status,
     reviewedBy: leave.reviewedBy || null,
+    reviewedByName,
+    reviewedAt: customData.reviewedAt || null,
+    reviewRemarks: customData.reviewRemarks || null,
     supportingDoc: customData.supportingDoc || null,
+    cancelReason: customData.cancelReason || null,
+    cancelledAt: customData.cancelledAt || null,
+    cancelledBy: customData.cancelledBy || null,
+    cancelledByName,
     createdAt: leave.createdAt,
     updatedAt: leave.updatedAt
   };
@@ -48,9 +91,10 @@ export function formatLeave(leave) {
  *
  * @param {Object} leave - Raw Prisma LeaveApplication record
  * @param {Map<string, { applicantName: string, applicantRole: string }>} [applicantMap=new Map()]
+ * @param {Map<string, string>} [actorNameMap=new Map()]
  * @returns {Object} Enriched DTO
  */
-export function formatTenantLeave(leave, applicantMap = new Map()) {
+export function formatTenantLeave(leave, applicantMap = new Map(), actorNameMap = new Map()) {
   if (!leave) return null;
 
   const customData = leave.customData && typeof leave.customData === 'object' ? leave.customData : {};
@@ -58,6 +102,14 @@ export function formatTenantLeave(leave, applicantMap = new Map()) {
 
   const applicantName = resolved.applicantName || customData.applicantName || 'Applicant';
   const applicantRole = resolved.applicantRole || customData.applicantRole || 'student';
+  const reviewedByName =
+    (leave.reviewedBy && actorNameMap?.get?.(leave.reviewedBy)) ||
+    customData.reviewedByName ||
+    null;
+  const cancelledByName =
+    (customData.cancelledBy && actorNameMap?.get?.(customData.cancelledBy)) ||
+    customData.cancelledByName ||
+    null;
 
   return {
     id: leave.id,
@@ -70,7 +122,14 @@ export function formatTenantLeave(leave, applicantMap = new Map()) {
     reason: leave.reason || null,
     status: leave.status,
     reviewedBy: leave.reviewedBy || null,
+    reviewedByName,
+    reviewedAt: customData.reviewedAt || null,
+    reviewRemarks: customData.reviewRemarks || null,
     supportingDoc: customData.supportingDoc || null,
+    cancelReason: customData.cancelReason || null,
+    cancelledAt: customData.cancelledAt || null,
+    cancelledBy: customData.cancelledBy || null,
+    cancelledByName,
     submittedAt: leave.createdAt,
     createdAt: leave.createdAt,
     updatedAt: leave.updatedAt
@@ -119,10 +178,11 @@ export async function getStudentLeaves(schoolId, studentId, query = {}, requeste
   };
 
   const { leaves, total } = await leaveRepository.findStudentLeaves(schoolId, studentId, options);
+  const actorNameMap = await safeResolveActorNameMap(schoolId, leaves);
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    leaves: leaves.map(formatLeave),
+    leaves: leaves.map(l => formatLeave(l, actorNameMap)),
     pagination: {
       page,
       limit,
@@ -364,9 +424,12 @@ export async function listTenantLeaves(schoolId, query = {}, _actor = null) {
   };
 
   const { leaves, total } = await leaveRepository.findTenantLeaves(schoolId, options);
-  const applicantMap = await leaveRepository.resolveApplicantMap(schoolId, leaves);
+  const [applicantMap, actorNameMap] = await Promise.all([
+    leaveRepository.resolveApplicantMap(schoolId, leaves),
+    safeResolveActorNameMap(schoolId, leaves)
+  ]);
 
-  let formatted = leaves.map(l => formatTenantLeave(l, applicantMap));
+  let formatted = leaves.map(l => formatTenantLeave(l, applicantMap, actorNameMap));
 
   if (options.applicantRole && options.applicantRole !== 'all') {
     formatted = formatted.filter(l => l.applicantRole === options.applicantRole);
@@ -405,27 +468,88 @@ export async function getLeaveById(schoolId, leaveId, _actor = null) {
     throw new NotFoundError('Leave application');
   }
 
-  const applicantMap = await leaveRepository.resolveApplicantMap(schoolId, [leave]);
-  return formatTenantLeave(leave, applicantMap);
+  const [applicantMap, actorNameMap] = await Promise.all([
+    leaveRepository.resolveApplicantMap(schoolId, [leave]),
+    safeResolveActorNameMap(schoolId, [leave])
+  ]);
+  return formatTenantLeave(leave, applicantMap, actorNameMap);
 }
 
 /**
- * Updates the status of a pending leave application ('Approved' | 'Rejected') with concurrency conflict safety.
+ * Executes a callback inside a Prisma transaction when available, otherwise using the root prisma client.
+ */
+async function withLeaveTransaction(callback) {
+  if (typeof prisma?.$transaction === 'function') {
+    return prisma.$transaction(async (tx) => callback(tx), { maxWait: 10000, timeout: 30000 });
+  }
+  return callback(prisma);
+}
+
+// Fallback timezone when School.timezone is unavailable; matches Schema default on School.timezone
+export const DEFAULT_SCHOOL_TIMEZONE = 'Asia/Kolkata';
+
+/**
+ * Formats the current calendar date as YYYY-MM-DD in the school's local IANA timezone.
+ */
+export function getTodayInTimezone(timeZone = DEFAULT_SCHOOL_TIMEZONE, now = new Date()) {
+  const tz = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : DEFAULT_SCHOOL_TIMEZONE;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now);
+  } catch {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: DEFAULT_SCHOOL_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now);
+  }
+}
+
+/**
+ * Updates the status of a pending leave application ('Approved' | 'Rejected') with concurrency conflict safety,
+ * or cancels an 'Approved' leave when newStatus is 'Cancelled'.
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} leaveId - LeaveApplication UUID
- * @param {string} newStatus - 'Approved' | 'Rejected'
+ * @param {string} newStatus - 'Approved' | 'Rejected' | 'Cancelled'
  * @param {Object} actor - Authenticated reviewer context
+ * @param {Object} [options={}] - Optional { cancelReason }
  * @returns {Promise<Object>} Updated leave DTO
  */
-export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor) {
+export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor, options = {}) {
+  if (newStatus === 'Cancelled') {
+    return cancelLeave(schoolId, leaveId, actor, options.cancelReason || options.remarks || null);
+  }
+
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update leave status');
   }
 
-  const reviewerId = actor?.id || actor?.userId;
+  const rawRemarks = options?.remarks;
+  const trimmedRemarks = typeof rawRemarks === 'string' && rawRemarks.trim() ? rawRemarks.trim() : null;
+  if (rawRemarks !== undefined && rawRemarks !== null) {
+    const t = typeof rawRemarks === 'string' ? rawRemarks.trim() : '';
+    if (newStatus === 'Rejected' && (t.length < 5 || t.length > 500)) {
+      throw new ValidationError('Rejection reason must be between 5 and 500 characters');
+    }
+    if (t.length > 500) {
+      throw new ValidationError('Remarks cannot exceed 500 characters');
+    }
+  }
 
-  const updateCount = await leaveRepository.updateLeaveStatus(schoolId, leaveId, newStatus, reviewerId);
+  const reviewerId = actor?.id || actor?.userId;
+  const reviewedByName = resolveActorDisplayName(actor);
+
+  const updateCount = await leaveRepository.updateLeaveStatus(schoolId, leaveId, newStatus, reviewerId, {
+    reviewRemarks: trimmedRemarks,
+    reviewedByName,
+    reviewedAt: new Date().toISOString()
+  });
   if (updateCount === 0) {
     const existing = await leaveRepository.findLeaveById(schoolId, leaveId);
     if (!existing) {
@@ -435,7 +559,13 @@ export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor) {
   }
 
   const updatedLeave = await leaveRepository.findLeaveById(schoolId, leaveId);
-  const applicantMap = await leaveRepository.resolveApplicantMap(schoolId, [updatedLeave]);
+  const [applicantMap, actorNameMap] = await Promise.all([
+    leaveRepository.resolveApplicantMap(schoolId, [updatedLeave]),
+    safeResolveActorNameMap(schoolId, [updatedLeave])
+  ]);
+  if (reviewerId && reviewedByName && !actorNameMap.has(reviewerId)) {
+    actorNameMap.set(reviewerId, reviewedByName);
+  }
 
   createAuditLog({
     schoolId,
@@ -446,44 +576,425 @@ export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor) {
     userRole: actor?.systemRole || actor?.role || 'ADMIN',
     modifiedFields: {
       status: newStatus,
-      reviewedBy: reviewerId
+      reviewedBy: reviewerId,
+      ...(trimmedRemarks ? { remarks: trimmedRemarks } : {})
     }
   });
 
-  const formatted = formatTenantLeave(updatedLeave, applicantMap);
+  const formatted = formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
+  const reasonSuffix = newStatus === 'Rejected' && trimmedRemarks
+    ? `. Reason: ${truncateReason(trimmedRemarks)}`
+    : '';
+
   if (String(formatted?.applicantRole || '').toLowerCase() === 'student') {
-    const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
-    await notifyUsers({
-      schoolId,
-      userIds: parentUserIds,
-      actorUserId: reviewerId,
-      type: 'leave',
-      date: updatedLeave.startDate || null,
-      message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
-    });
-  } else {
-    const applicantInfo = applicantMap.get(updatedLeave.applicantId);
-    let staffUserId = applicantInfo?.userId || null;
-    if (!staffUserId && prisma.staffProfile?.findFirst) {
-      const sp = await prisma.staffProfile.findFirst({
-        where: { schoolId, id: updatedLeave.applicantId },
-        select: { userId: true }
-      });
-      staffUserId = sp?.userId || null;
-    }
-    if (staffUserId) {
+    try {
+      const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
       await notifyUsers({
         schoolId,
-        userIds: [staffUserId],
+        userIds: parentUserIds,
         actorUserId: reviewerId,
         type: 'leave',
         date: updatedLeave.startDate || null,
-        message: `Your leave request (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
+        message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}${reasonSuffix}`
       });
+    } catch {
+      // Non-blocking: notification failure must never fail status update
+    }
+  } else {
+    try {
+      const applicantInfo = applicantMap.get(updatedLeave.applicantId);
+      let staffUserId = applicantInfo?.userId || null;
+      if (!staffUserId && prisma.staffProfile?.findFirst) {
+        const sp = await prisma.staffProfile.findFirst({
+          where: { schoolId, id: updatedLeave.applicantId },
+          select: { userId: true }
+        });
+        staffUserId = sp?.userId || null;
+      }
+      if (staffUserId) {
+        await notifyUsers({
+          schoolId,
+          userIds: [staffUserId],
+          actorUserId: reviewerId,
+          type: 'leave',
+          date: updatedLeave.startDate || null,
+          message: `Your leave request (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}${reasonSuffix}`
+        });
+      }
+    } catch {
+      // Non-blocking: notification failure must never fail status update
+    }
+
+    if (newStatus === 'Approved') {
+      try {
+        const hasSubTable = typeof leaveRepository.hasSubstitutionAssignmentsTable === 'function'
+          ? await leaveRepository.hasSubstitutionAssignmentsTable()
+          : false;
+        if (hasSubTable && prisma.substitutionAssignment?.findMany) {
+          const overlappingSubs = await prisma.substitutionAssignment.findMany({
+            where: {
+              schoolId,
+              substituteTeacherId: updatedLeave.applicantId,
+              status: { in: ['ASSIGNED', 'PUBLISHED'] },
+              date: {
+                gte: updatedLeave.startDate,
+                lte: updatedLeave.endDate
+              }
+            },
+            select: {
+              id: true,
+              date: true,
+              periodNumber: true,
+              status: true
+            }
+          });
+          if (overlappingSubs.length > 0) {
+            const adminUserIds = await adminUserIdsForSchool(schoolId);
+            if (adminUserIds.length > 0) {
+              await notifyUsers({
+                schoolId,
+                userIds: adminUserIds,
+                actorUserId: reviewerId,
+                type: 'substitution',
+                date: updatedLeave.startDate || null,
+                message: `${formatted.applicantName} has ${overlappingSubs.length} active substitution assignment(s) overlapping approved leave (${updatedLeave.startDate} to ${updatedLeave.endDate})`
+              });
+            }
+          }
+        }
+      } catch {
+        // Non-blocking: admin substitution conflict alert must never fail leave approval
+      }
     }
   }
 
   return formatted;
+}
+
+/**
+ * Shared atomic cancellation helper used by both cancelLeave (Admin) and cancelStaffLeave (Staff).
+ * Checks substitution_assignments table existence OUTSIDE the transaction so Postgres never hits an
+ * aborted-transaction rollback on P2021, propagates any real DB error inside the transaction,
+ * and re-reads post-commit to confirm status === 'Cancelled'.
+ */
+async function notifyCancelledPublishedSubstitutions({
+  schoolId,
+  cancelledSubRows = [],
+  actorId = null,
+  absentTeacherName = 'Staff member',
+  leaveStartDate = '',
+  leaveEndDate = ''
+}) {
+  const publishedRows = (cancelledSubRows || []).filter(
+    (r) => r?.status === 'PUBLISHED' && r?.substituteTeacherId
+  );
+  if (publishedRows.length === 0) {
+    return;
+  }
+
+  const bySubstitute = new Map();
+  for (const row of publishedRows) {
+    if (!bySubstitute.has(row.substituteTeacherId)) {
+      bySubstitute.set(row.substituteTeacherId, []);
+    }
+    bySubstitute.get(row.substituteTeacherId).push(row);
+  }
+
+  for (const [subStaffId, rows] of bySubstitute.entries()) {
+    try {
+      const subUserId = await teacherUserIdForStaffProfile(schoolId, subStaffId);
+      if (!subUserId || (actorId && String(subUserId) === String(actorId))) {
+        continue;
+      }
+
+      const sorted = [...rows].sort(
+        (a, b) => String(a.date).localeCompare(String(b.date)) || Number(a.periodNumber) - Number(b.periodNumber)
+      );
+      const slotList = sorted
+        .slice(0, 4)
+        .map((r) => `${r.date} P${r.periodNumber}`)
+        .join(', ');
+      const suffix = sorted.length > 4 ? ` +${sorted.length - 4} more` : '';
+      const rangeStr = leaveStartDate && leaveEndDate ? ` (${leaveStartDate} to ${leaveEndDate})` : '';
+      const message = sorted.length === 1
+        ? `Substitution cancelled (${slotList}) because approved leave for ${absentTeacherName}${rangeStr} was cancelled`
+        : `${sorted.length} substitution assignments cancelled (${slotList}${suffix}) because approved leave for ${absentTeacherName}${rangeStr} was cancelled`;
+
+      await notifyUsers({
+        schoolId,
+        userIds: [subUserId],
+        actorUserId: actorId,
+        type: 'substitution',
+        date: sorted[0]?.date || null,
+        message
+      });
+    } catch {
+      // Non-blocking: substitute notification failure must never fail leave cancellation
+    }
+  }
+}
+
+async function executeApprovedLeaveCancellation({
+  schoolId,
+  leaveId,
+  actorId,
+  cancelledByName = null,
+  applicantId = null,
+  cancelReason = null,
+  existingCustomData = null,
+  defaultSubCancelReason,
+  reloadFn
+}) {
+  if (cancelReason !== undefined && cancelReason !== null) {
+    const t = typeof cancelReason === 'string' ? cancelReason.trim() : '';
+    if (t.length < 5 || t.length > 500) {
+      throw new ValidationError('Cancellation reason must be between 5 and 500 characters');
+    }
+  }
+
+  const trimmedReason = typeof cancelReason === 'string' && cancelReason.trim() ? cancelReason.trim() : null;
+  const hasSubTable = await leaveRepository.hasSubstitutionAssignmentsTable();
+  let cancelledSubRows = [];
+
+  await withLeaveTransaction(async (tx) => {
+    const updateCount = await leaveRepository.cancelApprovedLeave(
+      schoolId,
+      leaveId,
+      actorId,
+      { applicantId, cancelReason: trimmedReason, cancelledByName, existingCustomData },
+      tx
+    );
+    if (!updateCount || updateCount < 1) {
+      throw new ConflictError('Leave request status changed concurrently and could not be cancelled');
+    }
+
+    if (hasSubTable) {
+      const subResult = await leaveRepository.cancelSubstitutionsForLeave(
+        schoolId,
+        leaveId,
+        { cancelReason: trimmedReason || defaultSubCancelReason },
+        tx
+      );
+      cancelledSubRows = Array.isArray(subResult?.affectedRows) ? subResult.affectedRows : [];
+    }
+  });
+
+  const updatedLeave = await reloadFn();
+  if (!updatedLeave || updatedLeave.status !== 'Cancelled') {
+    throw new AppError('Failed to persist leave cancellation: leave status remained unchanged', 500);
+  }
+
+  return { updatedLeave, trimmedReason, cancelledSubRows };
+}
+
+/**
+ * Cancels an already-approved leave application (Admin / Principal action).
+ * Atomically transitions Approved -> Cancelled and cancels any non-cancelled substitution assignments.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} actor - Authenticated admin/reviewer context
+ * @param {string|null} [cancelReason=null] - Optional reason for cancellation
+ * @returns {Promise<Object>} Updated leave DTO
+ */
+export async function cancelLeave(schoolId, leaveId, actor, cancelReason = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to cancel leave application');
+  }
+
+  const existing = await leaveRepository.findLeaveById(schoolId, leaveId);
+  if (!existing) {
+    throw new NotFoundError('Leave application');
+  }
+  if (existing.status !== 'Approved') {
+    throw new ConflictError(`Only approved leave requests can be cancelled (current status: ${existing.status})`);
+  }
+
+  const actorId = actor?.id || actor?.userId || null;
+  const cancelledByName = resolveActorDisplayName(actor);
+  const { updatedLeave, trimmedReason, cancelledSubRows } = await executeApprovedLeaveCancellation({
+    schoolId,
+    leaveId,
+    actorId,
+    cancelledByName,
+    cancelReason,
+    existingCustomData: existing.customData,
+    defaultSubCancelReason: 'Approved leave cancelled by admin',
+    reloadFn: () => leaveRepository.findLeaveById(schoolId, leaveId)
+  });
+
+  const [applicantMap, actorNameMap] = await Promise.all([
+    leaveRepository.resolveApplicantMap(schoolId, [updatedLeave]),
+    safeResolveActorNameMap(schoolId, [updatedLeave])
+  ]);
+  if (actorId && cancelledByName && !actorNameMap.has(actorId)) {
+    actorNameMap.set(actorId, cancelledByName);
+  }
+
+  createAuditLog({
+    schoolId,
+    entityType: 'LeaveApplication',
+    entityId: leaveId,
+    actionPerformed: 'CANCEL_LEAVE',
+    userName: actor?.name || actor?.email || 'Admin',
+    userRole: actor?.systemRole || actor?.role || 'ADMIN',
+    modifiedFields: {
+      previousStatus: existing.status,
+      status: 'Cancelled',
+      cancelledBy: actorId,
+      ...(trimmedReason ? { cancelReason: trimmedReason } : {})
+    }
+  });
+
+  const formatted = formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
+  const cancelSuffix = trimmedReason ? `. Reason: ${truncateReason(trimmedReason)}` : '';
+  try {
+    if (String(formatted?.applicantRole || '').toLowerCase() === 'student') {
+      const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
+      await notifyUsers({
+        schoolId,
+        userIds: parentUserIds,
+        actorUserId: actorId,
+        type: 'leave',
+        date: updatedLeave.startDate || null,
+        message: `Approved leave for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was cancelled${cancelSuffix}`
+      });
+    } else {
+      const applicantInfo = applicantMap.get(updatedLeave.applicantId);
+      let staffUserId = applicantInfo?.userId || null;
+      if (!staffUserId && prisma.staffProfile?.findFirst) {
+        const sp = await prisma.staffProfile.findFirst({
+          where: { schoolId, id: updatedLeave.applicantId },
+          select: { userId: true }
+        });
+        staffUserId = sp?.userId || null;
+      }
+      if (staffUserId) {
+        await notifyUsers({
+          schoolId,
+          userIds: [staffUserId],
+          actorUserId: actorId,
+          type: 'leave',
+          date: updatedLeave.startDate || null,
+          message: `Your approved leave (${updatedLeave.startDate} to ${updatedLeave.endDate}) was cancelled${cancelSuffix}`
+        });
+      }
+    }
+  } catch {
+    // Non-blocking: notification failure must never fail or roll back an already-committed leave cancellation
+  }
+
+  await notifyCancelledPublishedSubstitutions({
+    schoolId,
+    cancelledSubRows,
+    actorId,
+    absentTeacherName: formatted.applicantName,
+    leaveStartDate: updatedLeave.startDate,
+    leaveEndDate: updatedLeave.endDate
+  });
+
+  return formatted;
+}
+
+/**
+ * Cancels the authenticated staff member's own APPROVED leave application.
+ * Atomically transitions Approved -> Cancelled and cancels any linked substitution assignments.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} actor - Authenticated staff user
+ * @param {string|null} [cancelReason=null] - Optional reason for cancellation
+ * @returns {Promise<Object>} Updated leave DTO
+ */
+export async function cancelStaffLeave(schoolId, leaveId, actor, cancelReason = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to cancel staff leave');
+  }
+
+  const userId = actor?.id || actor?.userId;
+  const staffProfile = await leaveRepository.findStaffProfileByUserId(schoolId, userId);
+  if (!staffProfile) {
+    throw new ForbiddenError('Staff profile not found for this user in current tenant');
+  }
+
+  const existing = await leaveRepository.findStaffLeaveById(schoolId, staffProfile.id, leaveId);
+  if (!existing) {
+    throw new NotFoundError('Leave application');
+  }
+  if (existing.status !== 'Approved') {
+    throw new ConflictError(`Only approved leave requests can be cancelled (current status: ${existing.status})`);
+  }
+
+  const schoolTimezone = await leaveRepository.findSchoolTimezone(schoolId);
+  const todayStr = getTodayInTimezone(schoolTimezone || DEFAULT_SCHOOL_TIMEZONE);
+  const startDateStr = String(existing.startDate || '').slice(0, 10);
+  if (!startDateStr || startDateStr <= todayStr) {
+    throw new ConflictError(
+      'This leave has already started or is today. Please contact the administrator to cancel it.'
+    );
+  }
+
+  const cancelledByName = staffProfile.name || resolveActorDisplayName(actor);
+  const { updatedLeave, trimmedReason, cancelledSubRows } = await executeApprovedLeaveCancellation({
+    schoolId,
+    leaveId,
+    actorId: userId,
+    cancelledByName,
+    applicantId: staffProfile.id,
+    cancelReason,
+    existingCustomData: existing.customData,
+    defaultSubCancelReason: 'Approved leave cancelled by staff applicant',
+    reloadFn: () => leaveRepository.findStaffLeaveById(schoolId, staffProfile.id, leaveId)
+  });
+
+  createAuditLog({
+    schoolId,
+    entityType: 'LeaveApplication',
+    entityId: leaveId,
+    actionPerformed: 'CANCEL_STAFF_LEAVE',
+    userName: staffProfile.name || actor?.name || actor?.email || 'Staff',
+    userRole: actor?.systemRole || actor?.role || 'TEACHER',
+    modifiedFields: {
+      staffProfileId: staffProfile.id,
+      previousStatus: existing.status,
+      status: 'Cancelled',
+      ...(trimmedReason ? { cancelReason: trimmedReason } : {})
+    }
+  });
+
+  try {
+    const staffName = staffProfile.name || actor?.name || 'Staff Member';
+    const staffCancelSuffix = trimmedReason ? `. Reason: ${truncateReason(trimmedReason)}` : '';
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      type: 'leave_request',
+      message: `${staffName} cancelled their approved leave (${existing.startDate} to ${existing.endDate})${staffCancelSuffix}`,
+      date: existing.startDate || null
+    });
+  } catch {
+    // Non-blocking: notification failure must not break staff leave cancellation
+  }
+
+  const applicantMap = new Map();
+  applicantMap.set(staffProfile.id, {
+    userId: staffProfile.userId || userId,
+    applicantName: staffProfile.name || 'Staff Member',
+    applicantRole: staffProfile.staffType === 'teaching' ? 'teacher' : 'staff'
+  });
+
+  const actorNameMap = new Map();
+  if (userId && cancelledByName) actorNameMap.set(userId, cancelledByName);
+
+  await notifyCancelledPublishedSubstitutions({
+    schoolId,
+    cancelledSubRows,
+    actorId: userId,
+    absentTeacherName: staffProfile.name || 'Staff Member',
+    leaveStartDate: updatedLeave.startDate,
+    leaveEndDate: updatedLeave.endDate
+  });
+
+  return formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
 }
 
 /**
@@ -499,12 +1010,24 @@ export async function deleteLeave(schoolId, leaveId, actor) {
     throw new TenantAccessError('Tenant context required to delete leave application');
   }
 
-  const existing = await leaveRepository.findLeaveById(schoolId, leaveId);
-  if (!existing) {
-    throw new NotFoundError('Leave application');
-  }
+  const hasSubTable = await leaveRepository.hasSubstitutionAssignmentsTable();
 
-  await leaveRepository.deleteLeave(schoolId, leaveId);
+  const existing = await withLeaveTransaction(async (tx) => {
+    const leave = await leaveRepository.findLeaveById(schoolId, leaveId, tx);
+    if (!leave) {
+      throw new NotFoundError('Leave application');
+    }
+
+    if (leave.status === 'Approved' && hasSubTable) {
+      const activeCount = await leaveRepository.countActiveSubstitutionsForLeave(schoolId, leaveId, tx);
+      if (activeCount > 0) {
+        throw new ConflictError('Cancel the leave first. Active substitution assignments exist for this leave.');
+      }
+    }
+
+    await leaveRepository.deleteLeave(schoolId, leaveId, tx);
+    return leave;
+  });
 
   createAuditLog({
     schoolId,
@@ -553,6 +1076,7 @@ export async function getStaffLeaves(schoolId, actor, query = {}) {
   };
 
   const { leaves, total } = await leaveRepository.findStaffLeaves(schoolId, staffProfile.id, options);
+  const actorNameMap = await safeResolveActorNameMap(schoolId, leaves);
   const totalPages = Math.ceil(total / limit) || 1;
 
   const applicantMap = new Map();
@@ -562,7 +1086,7 @@ export async function getStaffLeaves(schoolId, actor, query = {}) {
   });
 
   return {
-    leaves: leaves.map(l => formatTenantLeave(l, applicantMap)),
+    leaves: leaves.map(l => formatTenantLeave(l, applicantMap, actorNameMap)),
     pagination: {
       page,
       limit,
@@ -796,6 +1320,7 @@ export async function getClassStudentLeaves(schoolId, actor, query = {}) {
     scope,
     { page, limit, status: query.status, order: query.order || 'desc' }
   );
+  const actorNameMap = await safeResolveActorNameMap(schoolId, leaves);
 
   const studentMap = new Map(students.map(s => [s.id, s]));
   const applicantMap = new Map();
@@ -812,7 +1337,7 @@ export async function getClassStudentLeaves(schoolId, actor, query = {}) {
     leaves: leaves.map(l => {
       const student = studentMap.get(l.applicantId);
       return {
-        ...formatTenantLeave(l, applicantMap),
+        ...formatTenantLeave(l, applicantMap, actorNameMap),
         admissionNumber: student?.admissionNumber || null,
         classId: student?.classId || null,
         sectionId: student?.sectionId || null,
@@ -844,9 +1369,23 @@ export async function getClassStudentLeaves(schoolId, actor, query = {}) {
  * @param {Object} actor - Authenticated teacher user
  * @returns {Promise<Object>} Updated leave DTO
  */
-export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus, actor) {
+export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus, actor, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update leave status');
+  }
+
+  if (newStatus === 'Cancelled') {
+    throw new ValidationError('Class teachers can only approve or reject pending student leaves');
+  }
+
+  const rawRemarks = options?.remarks;
+  const trimmedRemarks = typeof rawRemarks === 'string' && rawRemarks.trim() ? rawRemarks.trim() : null;
+  if (newStatus === 'Rejected') {
+    if (!trimmedRemarks || trimmedRemarks.length < 5 || trimmedRemarks.length > 500) {
+      throw new ValidationError('Rejection reason must be between 5 and 500 characters');
+    }
+  } else if (trimmedRemarks && trimmedRemarks.length > 500) {
+    throw new ValidationError('Remarks cannot exceed 500 characters');
   }
 
   const userId = actor?.id || actor?.userId;
@@ -867,7 +1406,13 @@ export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus
     throw new NotFoundError('Leave application');
   }
 
-  const updateCount = await leaveRepository.updateLeaveStatus(schoolId, leaveId, newStatus, userId);
+  const reviewedByName = staffProfile.name || resolveActorDisplayName(actor);
+  const updateCount = await leaveRepository.updateLeaveStatus(schoolId, leaveId, newStatus, userId, {
+    existingCustomData: leave.customData,
+    reviewRemarks: trimmedRemarks,
+    reviewedByName,
+    reviewedAt: new Date().toISOString()
+  });
   if (updateCount === 0) {
     const existing = await leaveRepository.findLeaveById(schoolId, leaveId);
     throw new ConflictError(
@@ -876,7 +1421,13 @@ export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus
   }
 
   const updatedLeave = await leaveRepository.findLeaveById(schoolId, leaveId);
-  const applicantMap = await leaveRepository.resolveApplicantMap(schoolId, [updatedLeave]);
+  const [applicantMap, actorNameMap] = await Promise.all([
+    leaveRepository.resolveApplicantMap(schoolId, [updatedLeave]),
+    safeResolveActorNameMap(schoolId, [updatedLeave])
+  ]);
+  if (userId && reviewedByName && !actorNameMap.has(userId)) {
+    actorNameMap.set(userId, reviewedByName);
+  }
 
   createAuditLog({
     schoolId,
@@ -888,21 +1439,29 @@ export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus
     modifiedFields: {
       status: newStatus,
       reviewedBy: userId,
-      reviewedByRole: 'TEACHER'
+      reviewedByRole: 'TEACHER',
+      ...(trimmedRemarks ? { remarks: trimmedRemarks } : {})
     }
   });
 
-  const formatted = formatTenantLeave(updatedLeave, applicantMap);
+  const formatted = formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
+  const reasonSuffix = newStatus === 'Rejected' && trimmedRemarks
+    ? `. Reason: ${truncateReason(trimmedRemarks)}`
+    : '';
   if (String(formatted?.applicantRole || '').toLowerCase() === 'student') {
-    const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
-    await notifyUsers({
-      schoolId,
-      userIds: parentUserIds,
-      actorUserId: userId,
-      type: 'leave',
-      date: updatedLeave.startDate || null,
-      message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}`
-    });
+    try {
+      const parentUserIds = await parentUserIdsForStudent(schoolId, updatedLeave.applicantId);
+      await notifyUsers({
+        schoolId,
+        userIds: parentUserIds,
+        actorUserId: userId,
+        type: 'leave',
+        date: updatedLeave.startDate || null,
+        message: `Leave request for ${formatted.applicantName} (${updatedLeave.startDate} to ${updatedLeave.endDate}) was ${newStatus.toLowerCase()}${reasonSuffix}`
+      });
+    } catch {
+      // Non-blocking: notification failure must never fail status update
+    }
   }
 
   return formatted;

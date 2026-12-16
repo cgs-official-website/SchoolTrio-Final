@@ -112,13 +112,16 @@ describe('TopNavbar Admin Notification Bell & Pending Alerts', () => {
       expect(zeroItems).toHaveLength(0);
     });
 
-    it('resolves navigation paths for new admin notification types', () => {
+    it('resolves navigation paths for new admin and teacher notification types including substitution', () => {
       const admin = { role: 'admin', systemRole: 'SCHOOL_ADMIN' };
+      const teacher = { role: 'teacher', systemRole: 'TEACHER', loginPanel: 'teacher' };
       expect(isAdminProfile(admin)).toBe(true);
       expect(getNotificationTargetPath({ type: 'personal', sourceType: 'leave_request' }, admin)).toBe('/admin/leaves');
       expect(getNotificationTargetPath({ type: 'personal', sourceType: 'canteen_request' }, admin)).toBe('/admin/canteen');
       expect(getNotificationTargetPath({ type: 'personal', sourceType: 'admission_application' }, admin)).toBe('/admin/students');
       expect(getNotificationTargetPath({ type: 'personal', sourceType: 'complaint' }, admin)).toBe('/admin');
+      expect(getNotificationTargetPath({ type: 'personal', sourceType: 'substitution' }, admin)).toBe('/admin/substitution');
+      expect(getNotificationTargetPath({ type: 'personal', sourceType: 'substitution' }, teacher)).toBe('/teacher/substitutions');
     });
   });
 

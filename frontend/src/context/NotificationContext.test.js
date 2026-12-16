@@ -70,6 +70,7 @@ describe('NotificationContext & Sidebar Module Badges', () => {
     expect(resolveNotificationTypeForModule('transport', false)).toBe('transport');
     expect(resolveNotificationTypeForModule('homework', true)).toBe('homework_submission');
     expect(resolveNotificationTypeForModule('homework', false)).toBe('homework');
+    expect(resolveNotificationTypeForModule('substitution', true)).toBe('substitution');
   });
 
   it('fetches parent homework count via notifications type=homework without homeworkApi/since, calls fetchComplaintsPending on mount, and clears typed notifications', () => {
@@ -92,5 +93,8 @@ describe('NotificationContext & Sidebar Module Badges', () => {
     }
     expect(parentDashSource).toContain("unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]");
     expect(teacherDashSource).toContain("unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]");
+    expect(teacherDashSource).toContain("badgeKey: 'substitution'");
+    expect(contextSource).toContain("substitution: 'substitution'");
+    expect(contextSource).toContain("fetchTypedNotification('substitution', 'substitution', isTeacherPortalUser)");
   });
 });

@@ -33,7 +33,16 @@ export const allNavItems = [
   { name: 'Attendance', path: '/admin/attendance', icon: CheckSquare, moduleKey: 'attendance' },
   { name: 'HR & Payroll', path: '/admin/hr-payroll', icon: Briefcase, moduleKey: 'hr-payroll' },
   { name: 'Chat Monitor', path: '/admin/chats', icon: MessageSquare, moduleKey: 'chats' },
-  { name: 'Timetables', path: '/admin/timetables', icon: Calendar, moduleKey: 'timetables' },
+  {
+    name: 'Timetables',
+    path: '/admin/timetables',
+    icon: Calendar,
+    moduleKey: 'timetables',
+    subItems: [
+      { name: 'Class Timetables', path: '/admin/timetables', icon: Calendar, moduleKey: 'timetables' },
+      { name: 'Substitution Timetable', path: '/admin/substitution', icon: Calendar, moduleKey: 'timetables', requireAdminPanel: true }
+    ]
+  },
   { name: 'Calendar', path: '/admin/calendar', icon: Calendar, moduleKey: 'calendar' },
   { name: 'Exams & Results', path: '/admin/exams', icon: FileText, moduleKey: 'exams' },
   { name: 'Homework', path: '/admin/homework', icon: BookOpen, moduleKey: 'homework' },
@@ -271,16 +280,28 @@ export default function AdminDashboard() {
     }
   });
 
+  const hasAdminPanelAccess =
+    permissions === 'ALL' ||
+    isSchoolAdmin ||
+    String(userProfile?.loginPanel || '').toLowerCase() === 'admin' ||
+    (Array.isArray(userProfile?.roleAssignments) &&
+      userProfile.roleAssignments.some((ra) => String(ra?.schoolRole?.loginPanel || '').toLowerCase() === 'admin'));
+
   // Keep only the sub-items this role can read (admins keep all). If the parent's own module is not
   // readable (e.g. only "subjects" was granted), point the parent at its first readable sub-item.
-  if (permissions !== 'ALL') {
-    navItems = navItems.map(item => {
+  navItems = navItems
+    .map((item) => {
       if (!item.subItems?.length) return item;
-      const subs = item.subItems.filter(sub => !sub.moduleKey || canRead(sub.moduleKey));
+      const subs = item.subItems.filter((sub) => {
+        if (sub.requireAdminPanel && !hasAdminPanelAccess) return false;
+        if (permissions === 'ALL') return true;
+        return !sub.moduleKey || canRead(sub.moduleKey);
+      });
       if (subs.length === 0) return null;
-      return { ...item, subItems: subs, path: canRead(item.moduleKey) ? item.path : subs[0].path };
-    }).filter(Boolean);
-  }
+      const parentReadable = permissions === 'ALL' || canRead(item.moduleKey);
+      return { ...item, subItems: subs, path: parentReadable ? item.path : subs[0].path };
+    })
+    .filter(Boolean);
 
   // Sort navItems based on global sidebarOrder
   if (sidebarOrder.length > 0) {

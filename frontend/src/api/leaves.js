@@ -57,7 +57,7 @@ export async function getLeave(id) {
  * Calls PATCH /api/v1/leaves/:id/status.
  *
  * @param {string} id - Leave application UUID
- * @param {Object} payload - { status: 'Approved' | 'Rejected' }
+ * @param {Object} payload - { status: 'Approved' | 'Rejected' | 'Cancelled', remarks?: string, cancelReason?: string }
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
 export async function updateLeaveStatus(id, payload = {}) {
@@ -77,6 +77,21 @@ export async function updateLeaveStatus(id, payload = {}) {
 export async function deleteLeave(id) {
   return apiClient(`/api/v1/leaves/${encodeURIComponent(id)}`, {
     method: 'DELETE'
+  });
+}
+
+/**
+ * Cancels an already-approved leave application (Admin).
+ * Calls POST /api/v1/leaves/:id/cancel.
+ *
+ * @param {string} id - Leave application UUID
+ * @param {Object} payload - { cancelReason: string }
+ * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
+ */
+export async function cancelLeave(id, payload = {}) {
+  return apiClient(`/api/v1/leaves/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
   });
 }
 
@@ -137,6 +152,21 @@ export async function deleteMyLeave(id) {
 }
 
 /**
+ * Cancels the authenticated staff member's own future APPROVED leave application.
+ * Calls POST /api/v1/staff/me/leaves/:id/cancel.
+ *
+ * @param {string} id - Leave application UUID
+ * @param {Object} payload - { cancelReason: string }
+ * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
+ */
+export async function cancelMyLeave(id, payload = {}) {
+  return apiClient(`/api/v1/staff/me/leaves/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+/**
  * Lists student leave applications for the authenticated class teacher's own class(es).
  * Calls GET /api/v1/staff/me/class-leaves.
  *
@@ -155,7 +185,7 @@ export async function getMyClassStudentLeaves(query = {}) {
  * Calls PATCH /api/v1/staff/me/class-leaves/:id/status.
  *
  * @param {string} id - Leave application UUID
- * @param {Object} payload - { status: 'Approved' | 'Rejected' }
+ * @param {Object} payload - { status: 'Approved' | 'Rejected', remarks?: string }
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
 export async function updateClassStudentLeaveStatus(id, payload = {}) {
@@ -286,10 +316,12 @@ export const leavesApi = {
   getLeave,
   updateLeaveStatus,
   deleteLeave,
+  cancelLeave,
   getMyLeaves,
   createMyLeave,
   updateMyLeave,
   deleteMyLeave,
+  cancelMyLeave,
   getMyClassStudentLeaves,
   updateClassStudentLeaveStatus,
   getStudentLeaves,

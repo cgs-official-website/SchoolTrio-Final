@@ -196,6 +196,7 @@ export function getNotificationTargetPath(notice, userProfile) {
   if (sourceType === 'transport') return '/parent/transport';
   if (sourceType === 'resource') return `/${baseRoute}/resources`;
   if (sourceType === 'attendance_pending') return `/${baseRoute}/attendance`;
+  if (sourceType === 'substitution') return isAdmin ? '/admin/substitution' : '/teacher/substitutions';
   if (notice?.type === 'chat') return isAdmin ? '/admin/chats' : `/${baseRoute}/chat`;
   return null;
 }
@@ -432,7 +433,8 @@ export default function TopNavbar({
               : n.type === 'complaint' ? 'New Complaint'
                 : n.type === 'canteen_request' ? 'Canteen Request'
                   : n.type === 'admission_application' ? 'New Admission Application'
-                    : (n.type ? n.type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Notification')
+                    : n.type === 'substitution' ? 'Substitution Alert'
+                      : (n.type ? n.type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Notification')
       ),
       description: n.description || n.message,
       priority: n.priority || (['attendance_pending', 'leave_request', 'complaint'].includes(n.type) ? 'high' : 'normal'),
@@ -770,8 +772,8 @@ export default function TopNavbar({
                           className={`p-4 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer ${notice.priority === 'high' || notice.type !== 'notice' ? 'bg-red-50/10' : ''} ${isUnread ? 'bg-primary-50/30' : 'opacity-70'}`}
                         >
                           <div className="flex gap-3">
-                            <div className={`shrink-0 mt-1 ${notice.priority === 'high' ? 'text-red-500' : 'text-primary-500'}`}>
-                              {notice.priority === 'high' ? <AlertTriangle size={16} /> : <Bell size={16} />}
+                            <div className={`shrink-0 mt-1 ${notice.priority === 'high' ? 'text-red-500' : notice.sourceType === 'substitution' ? 'text-emerald-600' : 'text-primary-500'}`}>
+                              {notice.priority === 'high' ? <AlertTriangle size={16} /> : notice.sourceType === 'substitution' ? <RefreshCw size={16} /> : <Bell size={16} />}
                             </div>
                             <div>
                               <p className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">{notice.title}</p>

@@ -2,6 +2,12 @@ import * as timetableRepository from './timetable.repository.js';
 import { getTeacherAssignments } from '../classes/class.service.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import {
+  getPublishedOverlayForDate,
+  applyOverlayToPeriods,
+  buildSubstitutionOverlayPayload
+} from '../substitution/substitution-overlay.service.js';
 import {
   TenantAccessError,
   NotFoundError,
@@ -87,7 +93,7 @@ export function formatPeriod(period) {
  * @param {Array<Object>} periods
  * @returns {Record<string, Array<Object>>}
  */
-export function formatScheduleGrid(periods = []) {
+export function buildScheduleGridFromFormatted(formattedPeriods = []) {
   const grid = {
     Monday: [],
     Tuesday: [],
@@ -97,20 +103,23 @@ export function formatScheduleGrid(periods = []) {
     Saturday: []
   };
 
-  for (const p of periods) {
+  for (const p of formattedPeriods) {
     const dayName = DAY_OF_WEEK_TO_NAME[p.dayOfWeek] || 'Monday';
     if (!grid[dayName]) {
       grid[dayName] = [];
     }
-    grid[dayName].push(formatPeriod(p));
+    grid[dayName].push(p);
   }
 
-  // Ensure sorting by startTime ascending within each day
   for (const day of Object.keys(grid)) {
     grid[day].sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
   }
 
   return grid;
+}
+
+export function formatScheduleGrid(periods = []) {
+  return buildScheduleGridFromFormatted(periods.map(formatPeriod));
 }
 
 export function formatTemplate(template) {
@@ -180,10 +189,33 @@ function isStudent(actor) {
   return role === SYSTEM_ROLES.STUDENT || role === 'STUDENT';
 }
 
+const ADMIN_OVERLAY_ROLES = new Set([
+  SYSTEM_ROLES.SUPER_ADMIN,
+  SYSTEM_ROLES.SCHOOL_ADMIN,
+  SYSTEM_ROLES.PRINCIPAL,
+  'SUPER_ADMIN',
+  'SUPERADMIN',
+  'SCHOOL_ADMIN',
+  'PRINCIPAL',
+  'TENANT_ADMIN',
+  'ADMIN'
+]);
+
+function isAdminOverlayViewer(actor) {
+  if (!actor || isParent(actor) || isStudent(actor)) return false;
+  if (hasAdminPanelScope(actor)) return true;
+  const sr = String(actor.systemRole || actor.role || '').trim().toUpperCase().replace(/\s+/g, '_');
+  if (ADMIN_OVERLAY_ROLES.has(sr)) return true;
+  if (Array.isArray(actor.roles)) {
+    return actor.roles.some((r) => ADMIN_OVERLAY_ROLES.has(String(r).trim().toUpperCase().replace(/\s+/g, '_')));
+  }
+  return false;
+}
+
 /**
  * Resolves teacher StaffProfile and verifies active status.
  */
-async function resolveTeacherProfile(schoolId, actor, tx) {
+export async function resolveTeacherProfile(schoolId, actor, tx) {
   const userId = actor?.id || actor?.userId;
   if (!userId) {
     throw new ForbiddenError('Authenticated user ID missing');
@@ -275,7 +307,24 @@ export async function listTimetables(schoolId, query = {}, actor = {}) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
 
-  return periods.map(formatPeriod);
+  const formattedPeriods = periods.map(formatPeriod);
+  if (query.date && isAdminOverlayViewer(actor)) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: query.date,
+      classId: filterOptions.classId || null,
+      sectionIds: filterOptions.sectionId ? [filterOptions.sectionId] : null,
+      teacherId: filterOptions.teacherId || null
+    });
+    const { periods: overlaidPeriods } = applyOverlayToPeriods({
+      periods: formattedPeriods,
+      overlay,
+      includeUnmatched: false
+    });
+    return overlaidPeriods;
+  }
+
+  return formattedPeriods;
 }
 
 /**
@@ -343,7 +392,34 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   if (scopedSectionIds) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
-  const schedule = formatScheduleGrid(periods);
+  let formattedPeriods = periods.map(formatPeriod);
+  let overlayMeta = null;
+
+  if (options.date && isAdminOverlayViewer(actor)) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: options.date,
+      classId,
+      sectionIds: scopedSectionIds
+    });
+    const {
+      periods: overlaidPeriods,
+      matchedCount,
+      unmatchedSubstitutions
+    } = applyOverlayToPeriods({
+      periods: formattedPeriods,
+      overlay,
+      includeUnmatched: true
+    });
+    formattedPeriods = overlaidPeriods;
+    overlayMeta = {
+      overlayDate: options.date,
+      overlayApplied: matchedCount > 0 || unmatchedSubstitutions.length > 0,
+      unmatchedSubstitutions
+    };
+  }
+
+  const schedule = buildScheduleGridFromFormatted(formattedPeriods);
 
   // Class teachers of the requested section (falls back to the class-level teacher)
   const sectionTeachers = targetSection
@@ -363,7 +439,8 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
       ? classTeachers.map((t) => t.name).filter(Boolean).join(', ')
       : (targetClass.classTeacher?.name || null),
     schedule,
-    periods: periods.map(formatPeriod)
+    periods: formattedPeriods,
+    ...(overlayMeta || {})
   };
 }
 
@@ -896,7 +973,7 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
  * @param {Object} actor - Authenticated teacher
  * @returns {Promise<Object>}
  */
-export async function getMySchedule(schoolId, actor) {
+export async function getMySchedule(schoolId, actor, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to get teacher schedule');
   }
@@ -985,6 +1062,100 @@ export async function getMySchedule(schoolId, actor) {
       : (periodsByClass.get(primaryUnit.classId) || []))
     : [];
 
+  const formattedSubjectPeriods = subjectPeriods.map(formatPeriod);
+  let finalClassSchedule = formatScheduleGrid(primaryPeriods);
+  let finalClassPeriods = primaryPeriods.map(formatPeriod);
+  let dateView = null;
+
+  if (options?.date) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: options.date,
+      teacherId: teacherProfile.id,
+      classUnits
+    });
+
+    // Teacher's personal periods for that weekday: mark covered periods + append substitute periods
+    const personalRows = overlay.rows.filter(
+      (r) => r.absentTeacherId === teacherProfile.id || r.substituteTeacherId === teacherProfile.id
+    );
+    const absentRows = personalRows.filter((r) => r.absentTeacherId === teacherProfile.id);
+    const substituteRows = personalRows.filter((r) => r.substituteTeacherId === teacherProfile.id);
+
+    const regularDayPeriods = overlay.dayOfWeek
+      ? formattedSubjectPeriods.filter((p) => Number(p.dayOfWeek) === Number(overlay.dayOfWeek))
+      : [];
+
+    const { periods: coveredDayPeriods } = applyOverlayToPeriods({
+      periods: regularDayPeriods,
+      overlay: { ...overlay, rows: absentRows },
+      includeUnmatched: false,
+      roleResolver: () => 'ABSENT'
+    });
+
+    const extraSubstitutePeriods = overlay.dayOfWeek
+      ? substituteRows.map((row) => ({
+          id: `sub-${row.id}`,
+          substitutionId: row.id,
+          schoolId,
+          classId: row.classId,
+          className: row.className,
+          sectionId: row.sectionId || null,
+          sectionName: row.sectionName || null,
+          subjectId: row.subjectId || null,
+          subjectName: row.subjectName || null,
+          subjectCode: row.subjectCode || null,
+          teacherId: teacherProfile.id,
+          teacherName: teacherProfile.name,
+          dayOfWeek: overlay.dayOfWeek,
+          day: DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Monday',
+          periodNumber: row.periodNumber,
+          startTime: row.startTime,
+          endTime: row.endTime,
+          roomNumber: null,
+          class: row.classId ? { id: row.classId, name: row.className } : null,
+          section: row.sectionId ? { id: row.sectionId, name: row.sectionName } : null,
+          subject: row.subjectId ? { id: row.subjectId, name: row.subjectName, code: row.subjectCode || null } : null,
+          teacher: { id: teacherProfile.id, name: teacherProfile.name },
+          isSubstitution: true,
+          substitution: buildSubstitutionOverlayPayload(row, 'SUBSTITUTE')
+        }))
+      : [];
+
+    const combinedDatePeriods = [...coveredDayPeriods, ...extraSubstitutePeriods].sort(
+      (a, b) =>
+        (Number(a.periodNumber) || 0) - (Number(b.periodNumber) || 0) ||
+        (a.startTime || '').localeCompare(b.startTime || '')
+    );
+
+    dateView = {
+      date: options.date,
+      dayOfWeek: overlay.dayOfWeek,
+      day: overlay.dayOfWeek ? (DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Sunday') : 'Sunday',
+      overlayApplied: combinedDatePeriods.some((p) => Boolean(p.substitution || p.isSubstitution)),
+      periods: combinedDatePeriods
+    };
+
+    // Scoped class-teacher unit overlays (only for classes/sections this teacher heads)
+    for (const unit of classUnits) {
+      const unitOverlayRows = overlay.rows.filter(
+        (r) => r.classId === unit.classId && (!unit.sectionId || !r.sectionId || r.sectionId === unit.sectionId)
+      );
+      const { periods: overlaidUnitPeriods } = applyOverlayToPeriods({
+        periods: classPeriodsByUnit[unit.key] || [],
+        overlay: { ...overlay, rows: unitOverlayRows },
+        includeUnmatched: false
+      });
+      classPeriodsByUnit[unit.key] = overlaidUnitPeriods;
+      classSchedulesByUnit[unit.key] = buildScheduleGridFromFormatted(overlaidUnitPeriods);
+    }
+
+    if (primaryUnit) {
+      finalClassPeriods = classPeriodsByUnit[primaryUnit.key] || [];
+      finalClassSchedule = classSchedulesByUnit[primaryUnit.key] || formatScheduleGrid([]);
+    }
+  }
+
   const headedSections = classUnits
     .filter((u) => u.sectionId)
     .map((u) => ({
@@ -1004,9 +1175,9 @@ export async function getMySchedule(schoolId, actor) {
     assignedClassId: primaryUnit?.classId || teacherProfile.assignedClassId || null,
     assignedClassName: primaryUnit?.className || teacherProfile.assignedClass?.name || null,
     headedSections,
-    subjectSchedule: formatScheduleGrid(subjectPeriods),
+    subjectSchedule: buildScheduleGridFromFormatted(formattedSubjectPeriods),
     // Backward compatible: the primary class's timetable
-    classSchedule: formatScheduleGrid(primaryPeriods),
+    classSchedule: finalClassSchedule,
     // Multi-class support: every class/section this teacher is class teacher of
     classUnits: classUnits.map((u) => ({
       key: u.key,
@@ -1019,8 +1190,9 @@ export async function getMySchedule(schoolId, actor) {
     })),
     classSchedulesByUnit,
     classPeriodsByUnit,
-    subjectPeriods: subjectPeriods.map(formatPeriod),
-    classPeriods: primaryPeriods.map(formatPeriod)
+    subjectPeriods: formattedSubjectPeriods,
+    classPeriods: finalClassPeriods,
+    ...(dateView ? { dateView } : {})
   };
 }
 

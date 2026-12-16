@@ -318,29 +318,275 @@ export async function resolveApplicantMap(schoolId, leaves, tx = prisma) {
 }
 
 /**
- * Performs an atomic conditional status update on a pending leave request.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} leaveId - LeaveApplication UUID
- * @param {string} newStatus - 'Approved' | 'Rejected'
- * @param {string} reviewerId - User UUID of the reviewer
- * @param {Object} [tx=prisma]
- * @returns {Promise<number>} Count of updated rows (1 if successful, 0 if conflict or not found)
+ * Batch resolves reviewer / canceller display names (staffProfile.name or email fallback) for leave lists.
+ * Returns empty Map safely if tx.user is unavailable (e.g. unit test mocks).
  */
-export async function updateLeaveStatus(schoolId, leaveId, newStatus, reviewerId, tx = prisma) {
+export async function resolveActorNameMap(schoolId, leaves, tx = prisma) {
+  const actorMap = new Map();
+  if (!Array.isArray(leaves) || leaves.length === 0 || !tx?.user?.findMany) {
+    return actorMap;
+  }
+
+  const userIds = new Set();
+  for (const l of leaves) {
+    if (l?.reviewedBy) userIds.add(l.reviewedBy);
+    const cBy = l?.customData && typeof l.customData === 'object' ? l.customData.cancelledBy : null;
+    if (cBy) userIds.add(cBy);
+  }
+
+  const ids = [...userIds].filter(Boolean);
+  if (ids.length === 0) return actorMap;
+
+  const users = await tx.user.findMany({
+    where: {
+      schoolId,
+      id: { in: ids }
+    },
+    select: {
+      id: true,
+      email: true,
+      staffProfile: { select: { name: true } }
+    }
+  });
+
+  for (const u of users) {
+    const name = u.staffProfile?.name || u.email || null;
+    if (name) actorMap.set(u.id, name);
+  }
+
+  return actorMap;
+}
+
+/**
+ * Performs an atomic conditional status update on a pending leave request,
+ * merging reviewRemarks, reviewedAt, and reviewedByName into customData without overwriting unrelated keys.
+ */
+export async function updateLeaveStatus(
+  schoolId,
+  leaveId,
+  newStatus,
+  reviewerId,
+  optionsOrTx = {},
+  maybeTx = prisma
+) {
+  const isTxLike = optionsOrTx && typeof optionsOrTx.leaveApplication !== 'undefined';
+  const options = isTxLike ? {} : (optionsOrTx || {});
+  const tx = isTxLike ? optionsOrTx : (maybeTx || prisma);
+
+  const data = {
+    status: newStatus,
+    reviewedBy: reviewerId
+  };
+
+  if (options && (options.reviewRemarks !== undefined || options.reviewedByName !== undefined || options.existingCustomData !== undefined)) {
+    let existingCustom = options.existingCustomData;
+    if (existingCustom === undefined && tx?.leaveApplication?.findFirst) {
+      const currentRow = await tx.leaveApplication.findFirst({
+        where: { id: leaveId, schoolId },
+        select: { customData: true }
+      });
+      existingCustom = currentRow?.customData;
+    }
+    const prevCustom = existingCustom && typeof existingCustom === 'object'
+      ? { ...existingCustom }
+      : {};
+    data.customData = {
+      ...prevCustom,
+      reviewedAt: options.reviewedAt || new Date().toISOString(),
+      ...(options.reviewedByName ? { reviewedByName: options.reviewedByName } : {}),
+      ...(options.reviewRemarks ? { reviewRemarks: options.reviewRemarks } : {})
+    };
+  }
+
   const result = await tx.leaveApplication.updateMany({
     where: {
       id: leaveId,
       schoolId,
       status: 'Pending'
     },
+    data
+  });
+
+  return result.count;
+}
+
+/**
+ * Atomically transitions an Approved leave application to Cancelled.
+ * When applicantId is provided, restricts cancellation to that applicant's own record.
+ */
+export async function cancelApprovedLeave(
+  schoolId,
+  leaveId,
+  cancelledBy,
+  { applicantId = null, cancelReason = null, cancelledByName = null, existingCustomData = null } = {},
+  tx = prisma
+) {
+  let existingCustom = existingCustomData;
+  if (existingCustom === undefined && tx?.leaveApplication?.findFirst) {
+    const currentRow = await tx.leaveApplication.findFirst({
+      where: { id: leaveId, schoolId },
+      select: { customData: true }
+    });
+    existingCustom = currentRow?.customData;
+  }
+  const prevCustom = existingCustom && typeof existingCustom === 'object' ? { ...existingCustom } : {};
+  const nextCustom = {
+    ...prevCustom,
+    cancelledAt: new Date().toISOString(),
+    cancelledBy: cancelledBy || null,
+    ...(cancelledByName ? { cancelledByName } : {}),
+    ...(cancelReason ? { cancelReason } : {})
+  };
+
+  const where = {
+    id: leaveId,
+    schoolId,
+    status: 'Approved',
+    ...(applicantId ? { applicantId } : {})
+  };
+
+  const result = await tx.leaveApplication.updateMany({
+    where,
     data: {
-      status: newStatus,
-      reviewedBy: reviewerId
+      status: 'Cancelled',
+      customData: nextCustom
     }
   });
 
   return result.count;
+}
+
+let substitutionTableExistsCache = false;
+
+/**
+ * Resets in-memory substitution table cache (for deterministic unit tests only).
+ */
+export function resetSubstitutionTableCacheForTest() {
+  substitutionTableExistsCache = false;
+}
+
+/**
+ * Checks OUTSIDE any write transaction whether `public.substitution_assignments` exists in PostgreSQL.
+ * Caches `true` once confirmed; NEVER caches `false` so applying the migration takes effect immediately.
+ *
+ * @param {Object} [client=prisma]
+ * @returns {Promise<boolean>}
+ */
+export async function hasSubstitutionAssignmentsTable(client = prisma) {
+  if (substitutionTableExistsCache) {
+    return true;
+  }
+
+  if (!client?.substitutionAssignment) {
+    return false;
+  }
+
+  if (typeof client.$queryRaw === 'function') {
+    const rows = await client.$queryRaw`
+      SELECT COALESCE(
+        to_regclass('public.substitution_assignments'),
+        to_regclass('substitution_assignments')
+      )::text AS regclass
+    `;
+    const exists = Array.isArray(rows) && Boolean(rows[0]?.regclass);
+    if (exists) {
+      substitutionTableExistsCache = true;
+    }
+    return exists;
+  }
+
+  // Fallback for test environments where $queryRaw is not mocked
+  return Boolean(client.substitutionAssignment?.findMany || client.substitutionAssignment?.count);
+}
+
+/**
+ * Cancels all non-cancelled SubstitutionAssignment rows tied to a cancelled leave.
+ * Must only be invoked inside a transaction when hasSubstitutionAssignmentsTable() is true;
+ * any database error propagates cleanly to trigger transaction rollback.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} [options={}] - { cancelReason? }
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<{ count: number, affectedRows: Array }>}
+ */
+export async function cancelSubstitutionsForLeave(
+  schoolId,
+  leaveId,
+  { cancelReason = 'Approved leave was cancelled' } = {},
+  tx = prisma
+) {
+  const activeRows = await tx.substitutionAssignment.findMany({
+    where: {
+      schoolId,
+      leaveApplicationId: leaveId,
+      status: { not: 'CANCELLED' }
+    },
+    select: {
+      id: true,
+      status: true,
+      substituteTeacherId: true,
+      date: true,
+      periodNumber: true
+    }
+  });
+
+  if (activeRows.length === 0) {
+    return { count: 0, affectedRows: [] };
+  }
+
+  const result = await tx.substitutionAssignment.updateMany({
+    where: {
+      schoolId,
+      leaveApplicationId: leaveId,
+      status: { not: 'CANCELLED' }
+    },
+    data: {
+      status: 'CANCELLED',
+      cancelledAt: new Date(),
+      cancelReason
+    }
+  });
+
+  return { count: result.count, affectedRows: activeRows };
+}
+
+/**
+ * Counts non-cancelled SubstitutionAssignment rows tied to a leave application.
+ * Must only be invoked when hasSubstitutionAssignmentsTable() is true;
+ * any database error propagates cleanly.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} leaveId - LeaveApplication UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<number>}
+ */
+export async function countActiveSubstitutionsForLeave(schoolId, leaveId, tx = prisma) {
+  return tx.substitutionAssignment.count({
+    where: {
+      schoolId,
+      leaveApplicationId: leaveId,
+      status: { not: 'CANCELLED' }
+    }
+  });
+}
+
+/**
+ * Fetches the configured IANA timezone string for a school (defaults to null when unavailable).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<string|null>}
+ */
+export async function findSchoolTimezone(schoolId, tx = prisma) {
+  if (!tx?.school?.findUnique) {
+    return null;
+  }
+  const school = await tx.school.findUnique({
+    where: { id: schoolId },
+    select: { timezone: true }
+  });
+  return school?.timezone || null;
 }
 
 /**
