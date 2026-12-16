@@ -312,3 +312,21 @@ export async function createChannelPost(req, res, next) {
     return next(error);
   }
 }
+
+/**
+ * Controller for marking unread posts in a BroadcastChannel as read for a parent.
+ * POST /api/v1/chats/channels/:channelId/read
+ */
+export async function markChannelRead(req, res, next) {
+  try {
+    const actor = getActor(req);
+    const schoolId = getSchoolId(req);
+    const result = await chatsService.markChannelRead(schoolId, req.params.channelId, actor);
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      data: result
+    });
+  } catch (error) {
+    return next(error);
+  }
+}

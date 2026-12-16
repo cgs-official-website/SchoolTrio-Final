@@ -70,7 +70,7 @@ export const sendMessageSchema = {
   body: z
     .object({
       text: z.string().trim().max(10000, 'Message cannot exceed 10000 characters').nullable().optional(),
-      mediaUrl: z.string().trim().max(2000000, 'Media URL too long').nullable().optional(),
+      mediaUrl: z.string().trim().max(5000000, 'Media URL too long').nullable().optional(),
       mediaType: z.enum([MEDIA_TYPES.IMAGE, MEDIA_TYPES.DOCUMENT, MEDIA_TYPES.AUDIO]).nullable().optional()
     })
     .refine(
@@ -197,9 +197,17 @@ export const listChannelPostsSchema = {
   }),
   query: z.object({
     page: z.coerce.number().int().min(1).default(1),
-    limit: z.coerce.number().int().min(1).max(100).default(50),
+    limit: z.coerce.number().int().min(1).max(100).default(100),
     sort: z.enum(['createdAt']).default('createdAt'),
-    order: z.enum(['asc', 'desc']).default('asc')
+    order: z.enum(['asc', 'desc']).optional()
+  })
+};
+
+export const markChannelReadSchema = {
+  params: z.object({
+    channelId: z
+      .string({ required_error: 'Channel ID is required' })
+      .regex(REGEX.UUID, 'Invalid channel ID format')
   })
 };
 
@@ -212,7 +220,7 @@ export const createChannelPostSchema = {
   body: z
     .object({
       text: z.string().trim().max(10000, 'Post text cannot exceed 10000 characters').nullable().optional(),
-      mediaUrl: z.string().trim().max(2000000, 'Media URL too long').nullable().optional(),
+      mediaUrl: z.string().trim().max(5000000, 'Media URL too long').nullable().optional(),
       mediaType: z.enum([MEDIA_TYPES.IMAGE, MEDIA_TYPES.DOCUMENT, MEDIA_TYPES.AUDIO]).nullable().optional()
     })
     .refine(

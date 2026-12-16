@@ -207,4 +207,16 @@ router.post(
   chatsController.createChannelPost
 );
 
+/**
+ * Mark Unread Broadcast Channel Posts as Read (Parent)
+ * POST /api/v1/chats/channels/:channelId/read
+ */
+router.post(
+  '/channels/:channelId/read',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  validate(chatsSchemas.markChannelReadSchema),
+  chatsController.markChannelRead
+);
+
 export default router;

@@ -1377,10 +1377,25 @@ model ChannelPost {
   createdAt  DateTime @default(now()) @map("created_at")
 
   channel BroadcastChannel @relation(fields: [schoolId, channelId], references: [schoolId, id], onDelete: Cascade)
+  reads   ChannelPostRead[]
 
   @@unique([schoolId, id])
   @@index([schoolId, channelId, createdAt])
   @@map("channel_posts")
+}
+
+model ChannelPostRead {
+  id           String   @id @default(uuid()) @db.Uuid
+  schoolId     String   @map("school_id") @db.Uuid
+  postId       String   @map("post_id") @db.Uuid
+  readerUserId String   @map("reader_user_id") @db.Uuid
+  readAt       DateTime @default(now()) @map("read_at")
+
+  post ChannelPost @relation(fields: [schoolId, postId], references: [schoolId, id], onDelete: Cascade)
+
+  @@unique([postId, readerUserId])
+  @@index([schoolId, postId])
+  @@map("channel_post_reads")
 }
 
 model Notice {

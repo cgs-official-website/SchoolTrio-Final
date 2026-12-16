@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useContext } from 'react';
+import { UNSAFE_NavigationContext as NavigationContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { listClasses } from '../../api/classes';
 import { listStaff } from '../../api/staff';
@@ -375,6 +376,45 @@ export default function TimetableManagement() {
 
   const fetchSeq = useRef(0);
 
+  // Periods stay only on screen until "Save Changes" is clicked, so warn before they can be lost
+  const UNSAVED_MESSAGE = 'You have not clicked Save Changes. If you leave now, the periods you changed will not be assigned.';
+  const [isDirty, setIsDirtyState] = useState(false);
+  const isDirtyRef = useRef(false);
+  const setIsDirty = useCallback((value) => {
+    isDirtyRef.current = value;
+    setIsDirtyState(value);
+  }, []);
+  // Class the user tried to open while changes were unsaved (null = no warning open)
+  const [pendingUnitId, setPendingUnitId] = useState(null);
+
+  // Refresh or close of the browser tab
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isDirty]);
+
+  // Moving to another page inside the app (side menu, top bar, back arrow)
+  const { navigator } = useContext(NavigationContext);
+  useEffect(() => {
+    if (!isDirty) return undefined;
+    const { push, go } = navigator;
+    navigator.push = (...args) => {
+      if (window.confirm(UNSAVED_MESSAGE)) push.apply(navigator, args);
+    };
+    navigator.go = (...args) => {
+      if (window.confirm(UNSAVED_MESSAGE)) go.apply(navigator, args);
+    };
+    return () => {
+      navigator.push = push;
+      navigator.go = go;
+    };
+  }, [isDirty, navigator]);
+
   const fetchClassSchedule = useCallback((targetClassId, targetSectionId = null, showSpinner = true) => {
     const seq = ++fetchSeq.current;
     const emptyWeek = { Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] };
@@ -395,6 +435,7 @@ export default function TimetableManagement() {
     getClassTimetable(targetClassId, { sectionId: targetSectionId })
       .then((res) => {
         if (seq !== fetchSeq.current) return; // a newer request has started; ignore this one
+        if (!showSpinner && isDirtyRef.current) return; // never overwrite unsaved periods
         const fetchedPeriods = Array.isArray(res.data?.periods) ? res.data.periods : [];
         setUsingSharedFallback(Boolean(targetSectionId) && fetchedPeriods.length > 0 && fetchedPeriods.every(p => !p.sectionId));
         const scheduleData = res.data?.schedule || {};
@@ -429,6 +470,7 @@ export default function TimetableManagement() {
       .catch((err) => {
         if (seq !== fetchSeq.current) return;
         console.error("Error fetching class timetable:", err);
+        if (!showSpinner && isDirtyRef.current) return;
         setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
         setCustomData({});
         setUsingSharedFallback(false);
@@ -439,14 +481,15 @@ export default function TimetableManagement() {
   }, []);
 
   useEffect(() => {
+    setIsDirty(false);
     fetchClassSchedule(selectedClassId, selectedSectionId, true);
-  }, [selectedClassId, selectedSectionId, fetchClassSchedule]);
+  }, [selectedClassId, selectedSectionId, fetchClassSchedule, setIsDirty]);
 
   // Live data synchronization for timetables
   const handleLiveRefresh = useCallback(() => {
     fetchAllTimetables();
     fetchTemplate();
-    if (selectedClassId) {
+    if (selectedClassId && !isDirtyRef.current) {
       fetchClassSchedule(selectedClassId, selectedSectionId, false);
     }
   }, [fetchAllTimetables, fetchTemplate, fetchClassSchedule, selectedClassId, selectedSectionId]);
@@ -478,7 +521,7 @@ export default function TimetableManagement() {
 
   // ---- Period template editor ----
   const openTemplateModal = () => {
-    if (selectedUnitId && !window.confirm('Unsaved changes in this section will be lost if you save the template. Continue?')) return;
+    if (isDirty && !window.confirm('Unsaved changes in this section will be lost if you save the template. Continue?')) return;
     const base = (template?.slots || []).map(s => ({ ...s, key: s.id }));
     setTemplateDraft(
       base.length > 0
@@ -539,6 +582,7 @@ export default function TimetableManagement() {
       });
       setTemplate(res.data || null);
       setShowTemplateModal(false);
+      setIsDirty(false); // the user already agreed to reload this section
       toast.success('Period template saved');
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
@@ -651,6 +695,7 @@ export default function TimetableManagement() {
     newSchedule[activeDay].sort((a, b) => a.startTime.localeCompare(b.startTime));
 
     setSchedule(newSchedule);
+    setIsDirty(true);
     setShowAddModal(false);
     setEditingSlotId(null);
 
@@ -707,6 +752,7 @@ export default function TimetableManagement() {
     const newSchedule = { ...schedule };
     newSchedule[day] = (newSchedule[day] || []).filter(s => s.id !== slotId);
     setSchedule(newSchedule);
+    setIsDirty(true);
     setConfirmModalState({ isOpen: false, day: null, slotId: null });
   };
 
@@ -875,16 +921,38 @@ export default function TimetableManagement() {
         customData: uploadedCustomData
       });
       setUsingSharedFallback(false);
+      setIsDirty(false);
       toast.success(selectedUnit?.label ? `Timetable saved for ${selectedUnit.label}` : "Timetable saved successfully!");
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
       fetchAllTimetables();
+      return true;
     } catch (error) {
       console.error("Error saving timetable:", error);
       toast.error(error.message || "Failed to save timetable.");
     } finally {
       setSaving(false);
     }
+  };
+
+  const openUnit = (value) => {
+    setIsDirty(false);
+    setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
+    if (value) setLoading(true);
+    setSelectedUnitId(value);
+  };
+
+  const saveThenSwitch = async () => {
+    const target = pendingUnitId;
+    setPendingUnitId(null);
+    // If saving fails, the error is shown and the user stays on this class
+    if (await handleSaveTimetable()) openUnit(target);
+  };
+
+  const discardThenSwitch = () => {
+    const target = pendingUnitId;
+    setPendingUnitId(null);
+    openUnit(target);
   };
 
   if (loading && classes.length === 0) {
@@ -908,9 +976,8 @@ export default function TimetableManagement() {
             value={selectedUnitId}
             onChange={(e) => {
               const value = e.target.value;
-              setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
-              if (value) setLoading(true);
-              setSelectedUnitId(value);
+              if (isDirty) setPendingUnitId(value);
+              else openUnit(value);
             }}
             className="px-4 py-2 bg-transparent border-none focus:ring-0 text-slate-700 dark:text-slate-200 font-medium w-full sm:w-64"
           >
@@ -929,6 +996,10 @@ export default function TimetableManagement() {
             >
               <Settings size={16} /> Period Template
             </button>
+          )}
+
+          {isDirty && (
+            <span className="self-center text-sm font-bold text-amber-600 whitespace-nowrap">Unsaved changes</span>
           )}
 
           {(hasCreatePermission || hasEditPermission) && (
@@ -1026,17 +1097,17 @@ export default function TimetableManagement() {
           </div>
         </div>
       ) : (
-          <div className="relative flex-1 bg-slate-100 dark:bg-slate-700 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-inner overflow-hidden flex flex-col min-h-0">
-            {loading && (
-              <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-100/80 dark:bg-slate-700/80 backdrop-blur-sm">
-                <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
-              </div>
-            )}
-            {usingSharedFallback && (
-              <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs font-semibold shrink-0">
-                {selectedUnit?.label} is showing the old shared class timetable. Adjust it for this section and click Save Changes to give {selectedUnit?.label} its own timetable.
-              </div>
-            )}
+        <div className="relative flex-1 bg-slate-100 dark:bg-slate-700 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-inner overflow-hidden flex flex-col min-h-0">
+          {loading && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-100/80 dark:bg-slate-700/80 backdrop-blur-sm">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
+            </div>
+          )}
+          {usingSharedFallback && (
+            <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs font-semibold shrink-0">
+              {selectedUnit?.label} is showing the old shared class timetable. Adjust it for this section and click Save Changes to give {selectedUnit?.label} its own timetable.
+            </div>
+          )}
 
           {template ? (
             <>
@@ -1224,75 +1295,75 @@ export default function TimetableManagement() {
 
               {/* Grid Columns (Slots) */}
               <div className="flex-1 overflow-y-auto p-4 md:p-0">
-                  <div className="grid grid-cols-1 md:grid-cols-6 gap-4 md:gap-0 md:divide-x divide-slate-200 min-h-full">
-                    {daysOfWeek.map(day => (
-                      <div key={day} className="bg-slate-50/50 dark:bg-slate-800/50 p-2 space-y-3 md:min-h-[500px]">
-                        {/* Mobile Day Header (only visible on small screens) */}
-                        <h3 className="font-bold text-slate-700 dark:text-slate-200 md:hidden mb-2 px-2">{day}</h3>
+                <div className="grid grid-cols-1 md:grid-cols-6 gap-4 md:gap-0 md:divide-x divide-slate-200 min-h-full">
+                  {daysOfWeek.map(day => (
+                    <div key={day} className="bg-slate-50/50 dark:bg-slate-800/50 p-2 space-y-3 md:min-h-[500px]">
+                      {/* Mobile Day Header (only visible on small screens) */}
+                      <h3 className="font-bold text-slate-700 dark:text-slate-200 md:hidden mb-2 px-2">{day}</h3>
 
-                        {(!schedule[day] || schedule[day].length === 0) ? (
-                          <div className="text-center p-4 text-sm text-slate-400 dark:text-slate-300 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl mx-2">
-                            Free Day
-                          </div>
-                        ) : (
-                          (schedule[day] || []).map(slot => {
-                            const conflictInfo = getSlotConflict(day, slot);
-                            return (
-                              <div key={slot.id} className={`bg-white dark:bg-slate-900 rounded-2xl border ${conflictInfo ? 'border-rose-400 dark:border-rose-600 ring-1 ring-rose-300/50 dark:ring-rose-800/50' : 'border-slate-200 dark:border-slate-700'} p-3 shadow-sm hover:shadow-md transition-shadow group relative`}>
+                      {(!schedule[day] || schedule[day].length === 0) ? (
+                        <div className="text-center p-4 text-sm text-slate-400 dark:text-slate-300 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl mx-2">
+                          Free Day
+                        </div>
+                      ) : (
+                        (schedule[day] || []).map(slot => {
+                          const conflictInfo = getSlotConflict(day, slot);
+                          return (
+                            <div key={slot.id} className={`bg-white dark:bg-slate-900 rounded-2xl border ${conflictInfo ? 'border-rose-400 dark:border-rose-600 ring-1 ring-rose-300/50 dark:ring-rose-800/50' : 'border-slate-200 dark:border-slate-700'} p-3 shadow-sm hover:shadow-md transition-shadow group relative`}>
 
-                                <div className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1.5">
-                                  <Clock size={12} className="text-primary-500" />
-                                  {formatTime12hr(slot.startTime)} - {formatTime12hr(slot.endTime)}
-                                </div>
-
-                                <div className="font-bold text-slate-900 dark:text-white mb-2 flex items-start gap-1.5 leading-tight">
-                                  <BookOpen size={14} className="text-primary-500 shrink-0 mt-0.5" />
-                                  {formatDisplayValue(slot.subject, 'Subject')}
-                                </div>
-
-                                <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800">
-                                  <User size={12} className="text-slate-400 dark:text-slate-300" />
-                                  {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
-                                </div>
-
-                                {conflictInfo && (
-                                  <div
-                                    className="text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 flex items-center gap-1.5 mt-2 shadow-xs"
-                                    title={conflictInfo.message}
-                                  >
-                                    <AlertCircle size={13} className="text-rose-500 shrink-0" />
-                                    <span className="truncate">{conflictInfo.message}</span>
-                                  </div>
-                                )}
-
-                                {/* Edit and Delete Buttons (visible on hover) */}
-                                <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
-                                  {hasEditPermission && (
-                                    <button
-                                      onClick={() => handleEditSlot(day, slot)}
-                                      className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
-                                      title="Edit Period"
-                                    >
-                                      <Edit2 size={14} />
-                                    </button>
-                                  )}
-                                  {hasDeletePermission && (
-                                    <button
-                                      onClick={() => handleDeleteClick(day, slot.id)}
-                                      className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg"
-                                      title="Delete Period"
-                                    >
-                                      <Trash2 size={14} />
-                                    </button>
-                                  )}
-                                </div>
+                              <div className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-1 flex items-center gap-1.5">
+                                <Clock size={12} className="text-primary-500" />
+                                {formatTime12hr(slot.startTime)} - {formatTime12hr(slot.endTime)}
                               </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    ))}
-                  </div>
+
+                              <div className="font-bold text-slate-900 dark:text-white mb-2 flex items-start gap-1.5 leading-tight">
+                                <BookOpen size={14} className="text-primary-500 shrink-0 mt-0.5" />
+                                {formatDisplayValue(slot.subject, 'Subject')}
+                              </div>
+
+                              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800">
+                                <User size={12} className="text-slate-400 dark:text-slate-300" />
+                                {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
+                              </div>
+
+                              {conflictInfo && (
+                                <div
+                                  className="text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 flex items-center gap-1.5 mt-2 shadow-xs"
+                                  title={conflictInfo.message}
+                                >
+                                  <AlertCircle size={13} className="text-rose-500 shrink-0" />
+                                  <span className="truncate">{conflictInfo.message}</span>
+                                </div>
+                              )}
+
+                              {/* Edit and Delete Buttons (visible on hover) */}
+                              <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                                {hasEditPermission && (
+                                  <button
+                                    onClick={() => handleEditSlot(day, slot)}
+                                    className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
+                                    title="Edit Period"
+                                  >
+                                    <Edit2 size={14} />
+                                  </button>
+                                )}
+                                {hasDeletePermission && (
+                                  <button
+                                    onClick={() => handleDeleteClick(day, slot.id)}
+                                    className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg"
+                                    title="Delete Period"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </>
           )}
@@ -1562,6 +1633,30 @@ export default function TimetableManagement() {
                 className="px-6 py-2.5 bg-primary-600 text-white font-bold hover:bg-primary-700 disabled:opacity-50 rounded-xl shadow-sm transition-colors"
               >
                 {savingTemplate ? 'Saving...' : 'Save Template'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingUnitId !== null && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="unsaved-title" className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl w-full max-w-md p-6">
+            <h3 id="unsaved-title" className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <AlertCircle size={22} className="text-amber-600" /> Save your changes
+            </h3>
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+              Please save {selectedUnit?.label || 'this class'} first. Otherwise the periods you changed will not be assigned.
+            </p>
+            <div className="mt-6 flex flex-col sm:flex-row sm:justify-end gap-3">
+              <button type="button" onClick={() => setPendingUnitId(null)} className="px-4 py-2 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                Cancel
+              </button>
+              <button type="button" onClick={discardThenSwitch} className="px-4 py-2 rounded-xl text-sm font-bold text-red-700 bg-red-50 border border-red-200">
+                Don't Save
+              </button>
+              <button type="button" onClick={saveThenSwitch} className="px-4 py-2 rounded-xl text-sm font-bold text-white bg-primary-600 hover:bg-primary-700">
+                Save Changes
               </button>
             </div>
           </div>

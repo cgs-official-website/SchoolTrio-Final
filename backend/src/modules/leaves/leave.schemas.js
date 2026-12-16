@@ -136,13 +136,7 @@ export const createStaffLeaveSchema = {
   })
 };
 
-export const updateStudentLeaveSchema = {
-  params: z.object({
-    studentId: z.string({ required_error: 'Student ID is required' }).regex(REGEX.UUID, 'Invalid student ID format'),
-    id: z.string({ required_error: 'Leave ID is required' }).regex(REGEX.UUID, 'Invalid leave ID format')
-  }),
-  body: createStudentLeaveSchema.body
-};
+
 
 export const updateStaffLeaveSchema = {
   params: z.object({
