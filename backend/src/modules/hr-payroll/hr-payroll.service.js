@@ -139,6 +139,12 @@ export async function generatePayroll(schoolId, body, actor = {}) {
 
   const month = body.month.trim();
 
+  // Work out the pay month and academic year first (also blocks closed/missing years)
+  const { payPeriod, year: payYear } = await resolveYearForNewPayroll(
+    schoolId,
+    { period: body.period, month }
+  );
+
   // Execute atomically
   const createdRecords = await prisma.$transaction(async (tx) => {
     let staffList = [];
@@ -245,12 +251,6 @@ export async function generatePayroll(schoolId, body, actor = {}) {
 
     return results;
   });
-
-  const { payPeriod, year: payYear } = await resolveYearForNewPayroll(
-    schoolId,
-    { period: body.period, month },
-    tx
-  );
   // Non-blocking Audit log
   createAuditLog({
     schoolId,
