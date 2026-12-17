@@ -831,10 +831,48 @@ export default function SubstitutionTimetable() {
   // --- Tab 3: Daily Substitution ---
   const [dailyDate, setDailyDate] = useState(() => getLocalTodayIso());
   const [dailyStatus, setDailyStatus] = useState('ALL');
+  const [dailySearch, setDailySearch] = useState('');
+  const [debouncedDailySearch, setDebouncedDailySearch] = useState('');
   const [dailyData, setDailyData] = useState(null);
   const [dailyLoading, setDailyLoading] = useState(false);
   const [dailyError, setDailyError] = useState(null);
   const dailySeq = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedDailySearch(dailySearch);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [dailySearch]);
+
+  const filteredDailyItems = useMemo(() => {
+    const items = dailyData?.items || [];
+    const q = debouncedDailySearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (row) =>
+        String(row.absentTeacherName || '').toLowerCase().includes(q) ||
+        String(row.substituteTeacherName || '').toLowerCase().includes(q)
+    );
+  }, [dailyData, debouncedDailySearch]);
+
+  const filteredDailyCounts = useMemo(() => {
+    if (!dailyData) return null;
+    if (!debouncedDailySearch.trim() && dailyData.counts) {
+      return dailyData.counts;
+    }
+    return filteredDailyItems.reduce(
+      (acc, row) => {
+        const s = String(row.status || '').toUpperCase();
+        acc.total += 1;
+        if (s === 'PUBLISHED') acc.published += 1;
+        else if (s === 'ASSIGNED') acc.assigned += 1;
+        else if (s === 'PENDING') acc.pending += 1;
+        return acc;
+      },
+      { total: 0, published: 0, assigned: 0, pending: 0 }
+    );
+  }, [dailyData, debouncedDailySearch, filteredDailyItems]);
 
   const loadDaily = useCallback(async () => {
     if (!dailyDate) return;
@@ -1612,7 +1650,11 @@ export default function SubstitutionTimetable() {
                 <input
                   type="date"
                   value={dailyDate}
-                  onChange={(e) => setDailyDate(e.target.value)}
+                  onChange={(e) => {
+                    setDailyDate(e.target.value);
+                    setDailySearch('');
+                    setDebouncedDailySearch('');
+                  }}
                   className="ml-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white"
                 />
               </label>
@@ -1628,11 +1670,36 @@ export default function SubstitutionTimetable() {
                 <option value="ASSIGNED">Assigned</option>
                 <option value="PUBLISHED">Published</option>
               </select>
+
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={dailySearch}
+                  onChange={(e) => setDailySearch(e.target.value)}
+                  placeholder="Search teacher name…"
+                  aria-label="Search teacher name"
+                  className="pl-8 pr-8 py-1.5 w-56 sm:w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-primary-500 focus:outline-none"
+                />
+                {dailySearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDailySearch('');
+                      setDebouncedDailySearch('');
+                    }}
+                    aria-label="Clear teacher search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
             </div>
 
-            {dailyData?.counts && (
+            {filteredDailyCounts && (
               <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                Total: {dailyData.counts.total} · Published: {dailyData.counts.published} · Assigned: {dailyData.counts.assigned} · Pending: {dailyData.counts.pending}
+                Total: {filteredDailyCounts.total} · Published: {filteredDailyCounts.published} · Assigned: {filteredDailyCounts.assigned} · Pending: {filteredDailyCounts.pending}
               </div>
             )}
           </div>
@@ -1660,6 +1727,23 @@ export default function SubstitutionTimetable() {
               <p className="font-bold text-slate-600 dark:text-slate-300">No substitutions for this date</p>
               <p className="text-xs mt-1">{formatIsoDateDisplay(dailyDate)}</p>
             </div>
+          ) : filteredDailyItems.length === 0 ? (
+            <div className="p-12 text-center text-slate-400 dark:text-slate-500 space-y-2">
+              <Search size={34} className="mx-auto mb-2 opacity-50" />
+              <p className="font-bold text-slate-600 dark:text-slate-300">
+                No substitutions match &lsquo;{debouncedDailySearch.trim()}&rsquo;
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setDailySearch('');
+                  setDebouncedDailySearch('');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Clear search
+              </button>
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse min-w-[780px]">
@@ -1676,7 +1760,7 @@ export default function SubstitutionTimetable() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                  {dailyData.items.map((row) => (
+                  {filteredDailyItems.map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">Period {row.periodNumber}</td>
                       <td className="px-4 py-3 text-xs font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">

@@ -1475,7 +1475,8 @@ export async function assignSubstitutions(schoolId, payload = {}, actor = {}) {
             status: 'ASSIGNED',
             assignmentType: w.assignmentType,
             assignedBy: actorId,
-            assignedAt: now
+            assignedAt: now,
+            seenAt: null
           },
           tx
         );
@@ -1577,7 +1578,8 @@ export async function updateSubstitution(schoolId, id, payload = {}, actor = {})
           status: 'PENDING',
           assignmentType: null,
           assignedBy: null,
-          assignedAt: null
+          assignedAt: null,
+          seenAt: null
         },
         tx
       );
@@ -1630,7 +1632,8 @@ export async function updateSubstitution(schoolId, id, payload = {}, actor = {})
           status: rowWasPublished ? 'PUBLISHED' : 'ASSIGNED',
           assignmentType: 'MANUAL',
           assignedBy: actorId,
-          assignedAt: new Date()
+          assignedAt: new Date(),
+          ...(oldTeacher !== substituteTeacherId ? { seenAt: null } : {})
         },
         tx
       );
@@ -1997,7 +2000,8 @@ export async function publishSubstitutions(schoolId, payload = {}, actor = {}) {
         {
           status: 'PUBLISHED',
           publishedAt,
-          publishedBy: actorId
+          publishedBy: actorId,
+          seenAt: null
         },
         tx
       );
@@ -2085,9 +2089,78 @@ export async function getMyClasses(schoolId, actor = {}, query = {}) {
       subjectName: row.subject?.name || null,
       subjectCode: row.subject?.code || null,
       originalTeacherName: row.absentTeacher?.name || null,
-      status: row.status
+      status: row.status,
+      seenAt: row.seenAt ? row.seenAt.toISOString() : null
     })),
     pagination: buildPaginationMetadata(page, limit, total)
+  };
+}
+
+/**
+ * Returns the count of upcoming PUBLISHED substitutions not yet seen by the authenticated teacher.
+ */
+export async function getMyUnseenCount(schoolId, actor = {}) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to fetch substitution unseen count');
+  }
+
+  let profile = null;
+  try {
+    profile = await resolveTeacherProfile(schoolId, actor);
+  } catch (err) {
+    if (err instanceof ForbiddenError) {
+      return { unseenCount: 0 };
+    }
+    throw err;
+  }
+
+  if (profile.staffType && profile.staffType !== 'teaching') {
+    return { unseenCount: 0 };
+  }
+
+  const schoolToday = await getSchoolToday(schoolId);
+  const unseenCount = await substitutionRepository.countMyUnseenSubstitutions(schoolId, {
+    substituteTeacherId: profile.id,
+    minDate: schoolToday
+  });
+
+  return { unseenCount };
+}
+
+/**
+ * Marks the logged-in teacher's unseen PUBLISHED substitutions (filtered by optional ids or date) as seen,
+ * and returns the updated unseenCount.
+ */
+export async function markMySubstitutionsSeen(schoolId, actor = {}, payload = {}) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to mark substitutions seen');
+  }
+
+  const profile = await resolveTeacherProfile(schoolId, actor);
+  if (profile.staffType && profile.staffType !== 'teaching') {
+    throw new ForbiddenError('Only active teaching staff members can update substitution classes');
+  }
+
+  const ids = Array.isArray(payload?.ids) && payload.ids.length > 0 ? payload.ids : null;
+  const date = payload?.date || null;
+  const schoolToday = await getSchoolToday(schoolId);
+
+  const result = await substitutionRepository.markMySubstitutionsSeen(schoolId, {
+    substituteTeacherId: profile.id,
+    minDate: schoolToday,
+    ids,
+    date,
+    seenAt: new Date()
+  });
+
+  const unseenCount = await substitutionRepository.countMyUnseenSubstitutions(schoolId, {
+    substituteTeacherId: profile.id,
+    minDate: schoolToday
+  });
+
+  return {
+    markedCount: result?.count ?? 0,
+    unseenCount
   };
 }
 

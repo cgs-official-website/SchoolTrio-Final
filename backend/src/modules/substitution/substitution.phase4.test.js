@@ -326,7 +326,8 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
         subjectName: 'Math',
         subjectCode: 'MATH',
         originalTeacherName: 'Rita',
-        status: 'PUBLISHED'
+        status: 'PUBLISHED',
+        seenAt: null
       });
       expect(res.items[0]).not.toHaveProperty('reason');
       expect(res.items[0]).not.toHaveProperty('leaveType');
@@ -544,6 +545,184 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
       expect(prisma.timetablePeriod.create).not.toHaveBeenCalled();
       expect(prisma.timetablePeriod.update).not.toHaveBeenCalled();
       expect(prisma.timetablePeriod.delete).not.toHaveBeenCalled();
+    });
+
+    it('supports GET /my-classes/unseen-count, PATCH /my-classes/mark-seen ({ ids } and { date }), and resets seenAt=null on publish/reassign', async () => {
+      const app = express();
+      app.use(express.json());
+      app.use('/api/v1/substitution', substitutionRoutes);
+      app.use((err, _req, res, _next) => {
+        res.status(err.statusCode || 500).json({
+          success: false,
+          error: { code: err.code, message: err.message }
+        });
+      });
+
+      const teacherActor = {
+        id: 'user-t1',
+        schoolId: schoolA,
+        systemRole: 'TEACHER',
+        role: 'TEACHER',
+        staffProfile: { id: teacherAId, staffType: 'teaching' }
+      };
+
+      timetableService.resolveTeacherProfile.mockResolvedValue({ id: teacherAId, staffType: 'teaching' });
+      substitutionRepository.findSchoolTimezone.mockResolvedValue('Asia/Kolkata');
+      substitutionRepository.countMyUnseenSubstitutions.mockResolvedValueOnce(2);
+
+      const countRes = await request(app)
+        .get('/api/v1/substitution/my-classes/unseen-count')
+        .set('x-test-actor', JSON.stringify(teacherActor));
+      expect(countRes.status).toBe(200);
+      expect(countRes.body.data).toEqual({ unseenCount: 2 });
+
+      // Mark seen by ids returns updated unseenCount
+      substitutionRepository.markMySubstitutionsSeen.mockResolvedValueOnce({ count: 1 });
+      substitutionRepository.countMyUnseenSubstitutions.mockResolvedValueOnce(1);
+      const markIdsRes = await request(app)
+        .patch('/api/v1/substitution/my-classes/mark-seen')
+        .set('x-test-actor', JSON.stringify(teacherActor))
+        .send({ ids: [subRow1Id] });
+      expect(markIdsRes.status).toBe(200);
+      expect(markIdsRes.body.data).toEqual({ markedCount: 1, unseenCount: 1 });
+      expect(substitutionRepository.markMySubstitutionsSeen).toHaveBeenCalledWith(
+        schoolA,
+        expect.objectContaining({
+          substituteTeacherId: teacherAId,
+          minDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          ids: [subRow1Id]
+        })
+      );
+
+      // Mark seen by date clears remaining
+      substitutionRepository.markMySubstitutionsSeen.mockResolvedValueOnce({ count: 1 });
+      substitutionRepository.countMyUnseenSubstitutions.mockResolvedValueOnce(0);
+      const markDateRes = await request(app)
+        .patch('/api/v1/substitution/my-classes/mark-seen')
+        .set('x-test-actor', JSON.stringify(teacherActor))
+        .send({ date: futureMonday });
+      expect(markDateRes.status).toBe(200);
+      expect(markDateRes.body.data).toEqual({ markedCount: 1, unseenCount: 0 });
+      expect(substitutionRepository.markMySubstitutionsSeen).toHaveBeenLastCalledWith(
+        schoolA,
+        expect.objectContaining({
+          substituteTeacherId: teacherAId,
+          minDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          date: futureMonday
+        })
+      );
+
+      // Profile-less admin receives safe 0 unseenCount
+      const { ForbiddenError } = await import('../../utils/app-error.js');
+      timetableService.resolveTeacherProfile.mockRejectedValueOnce(new ForbiddenError('No staff profile'));
+      const adminCount = await request(app)
+        .get('/api/v1/substitution/my-classes/unseen-count')
+        .set('x-test-actor', JSON.stringify(adminActor));
+      expect(adminCount.status).toBe(200);
+      expect(adminCount.body.data).toEqual({ unseenCount: 0 });
+
+      // Reassigning a published row to a different teacher resets seenAt: null
+      const publishedRow = {
+        id: subRow1Id,
+        schoolId: schoolA,
+        leaveApplicationId: leaveId,
+        date: futureMonday,
+        absentTeacherId,
+        substituteTeacherId: teacherAId,
+        classId,
+        sectionId,
+        subjectId: subjectMath,
+        periodNumber: 1,
+        startTime: '09:00',
+        endTime: '09:45',
+        status: 'PUBLISHED',
+        leaveApplication: { id: leaveId, status: 'Approved' }
+      };
+      substitutionRepository.findSubstitutionById.mockResolvedValueOnce(publishedRow);
+      substitutionRepository.findStaffCandidates.mockResolvedValueOnce([makeTeacher(teacherBId, 'Teacher B')]);
+      substitutionRepository.findSchoolTimetablePeriods.mockResolvedValueOnce([]);
+      substitutionRepository.findActiveSubstitutionsInDateRange.mockResolvedValueOnce([]);
+      substitutionRepository.findApprovedLeavesOverlappingRange.mockResolvedValueOnce([]);
+      substitutionRepository.updateSubstitutionAssignment.mockResolvedValueOnce({
+        ...publishedRow,
+        substituteTeacherId: teacherBId,
+        seenAt: null
+      });
+
+      await substitutionService.updateSubstitution(
+        schoolA,
+        subRow1Id,
+        { substituteTeacherId: teacherBId },
+        adminActor
+      );
+      expect(substitutionRepository.updateSubstitutionAssignment).toHaveBeenCalledWith(
+        schoolA,
+        subRow1Id,
+        expect.objectContaining({
+          substituteTeacherId: teacherBId,
+          seenAt: null
+        }),
+        expect.anything()
+      );
+    });
+
+    it('gracefully skips seenAt select/write/count/mark when DB column seen_at does not exist yet', async () => {
+      const actualRepo = await vi.importActual('./substitution.repository.js');
+      const prevQueryRaw = prisma.$queryRaw;
+      prisma.$queryRaw = vi.fn().mockResolvedValue([{ exists: false }]);
+
+      const fakeTx = {
+        substitutionAssignment: {
+          count: vi.fn().mockResolvedValue(1),
+          findMany: vi.fn().mockResolvedValue([{ id: subRow1Id, date: futureMonday, periodNumber: 1 }]),
+          updateMany: vi.fn(),
+          update: vi.fn().mockResolvedValue({ id: subRow1Id, substituteTeacherId: teacherBId })
+        }
+      };
+
+      try {
+        const listRes = await actualRepo.findMyPublishedSubstitutions(
+          schoolA,
+          { substituteTeacherId: teacherAId, dateFrom: futureMonday },
+          fakeTx
+        );
+        expect(listRes.total).toBe(1);
+        expect(listRes.items).toHaveLength(1);
+        const selectArg = fakeTx.substitutionAssignment.findMany.mock.calls[0][0].select;
+        expect(selectArg.seenAt).toBeUndefined();
+
+        const unseenCount = await actualRepo.countMyUnseenSubstitutions(
+          schoolA,
+          { substituteTeacherId: teacherAId, minDate: futureMonday },
+          fakeTx
+        );
+        expect(unseenCount).toBe(0);
+        expect(fakeTx.substitutionAssignment.count).toHaveBeenCalledTimes(1); // Only from findMyPublishedSubstitutions
+
+        const marked = await actualRepo.markMySubstitutionsSeen(
+          schoolA,
+          { substituteTeacherId: teacherAId, ids: [subRow1Id] },
+          fakeTx
+        );
+        expect(marked).toEqual({ count: 0 });
+        expect(fakeTx.substitutionAssignment.updateMany).not.toHaveBeenCalled();
+
+        await actualRepo.updateSubstitutionAssignment(
+          schoolA,
+          subRow1Id,
+          { substituteTeacherId: teacherBId, seenAt: null },
+          fakeTx
+        );
+        const updateData = fakeTx.substitutionAssignment.update.mock.calls[0][0].data;
+        expect(updateData).toEqual({ substituteTeacherId: teacherBId });
+        expect(Object.prototype.hasOwnProperty.call(updateData, 'seenAt')).toBe(false);
+      } finally {
+        if (prevQueryRaw === undefined) {
+          delete prisma.$queryRaw;
+        } else {
+          prisma.$queryRaw = prevQueryRaw;
+        }
+      }
     });
   });
 });

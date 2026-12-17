@@ -170,6 +170,29 @@ router.get(
 );
 
 /**
+ * Count upcoming unseen PUBLISHED substitution classes for the logged-in teacher
+ * GET /api/v1/substitution/my-classes/unseen-count
+ */
+router.get(
+  '/my-classes/unseen-count',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  substitutionController.getMyUnseenCount
+);
+
+/**
+ * Mark unseen PUBLISHED substitution classes for the logged-in teacher as seen
+ * PATCH /api/v1/substitution/my-classes/mark-seen
+ */
+router.patch(
+  '/my-classes/mark-seen',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  validate(substitutionSchemas.markSubstitutionsSeenSchema),
+  substitutionController.markMySubstitutionsSeen
+);
+
+/**
  * Daily dashboard view of non-cancelled substitutions for a date
  * GET /api/v1/substitution/daily
  */

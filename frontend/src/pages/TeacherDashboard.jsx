@@ -9,8 +9,6 @@ import useSchoolBranding from '../hooks/useSchoolBranding';
 import { useNotifications } from '../context/NotificationContext';
 import usePermissions from '../hooks/usePermissions';
 import { computeProfileCompletion } from '../utils/profileValidation';
-import { getMySubstitutionClasses } from '../api/substitution';
-import { useLiveDataRefresh } from '../hooks/useLiveDataRefresh';
 
 export default function TeacherDashboard() {
   const { currentUser, userProfile, logoutUser } = useAuth();
@@ -22,24 +20,6 @@ export default function TeacherDashboard() {
   const [school, setSchool] = useState(null);
   const [teacherDoc, setTeacherDoc] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [upcomingSubCount, setUpcomingSubCount] = useState(0);
-
-  // Count of published substitution periods (today onwards) assigned to this teacher.
-  // Shown next to "My Substitutions" so the teacher always knows something is waiting.
-  const loadUpcomingSubCount = React.useCallback(async () => {
-    try {
-      const res = await getMySubstitutionClasses({ limit: 1 });
-      setUpcomingSubCount(Number(res?.pagination?.total) || 0);
-    } catch {
-      setUpcomingSubCount(0);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (userProfile?.schoolId) loadUpcomingSubCount();
-  }, [userProfile?.schoolId, loadUpcomingSubCount, location.pathname]);
-
-  useLiveDataRefresh(['substitution', 'notifications'], loadUpcomingSubCount);
 
   // Apply dynamic title and favicon
   useSchoolBranding(school);
@@ -123,7 +103,7 @@ export default function TeacherDashboard() {
       (item.path !== '/teacher' && item.path !== '/' && location.pathname.startsWith(item.path))
     );
     const keyToClear = matchedItem?.badgeKey || matchedItem?.moduleKey;
-    if (keyToClear) {
+    if (keyToClear && keyToClear !== 'substitution') {
       clearBadge(keyToClear);
     }
   }, [location.pathname, clearBadge]);
@@ -218,15 +198,9 @@ export default function TeacherDashboard() {
                   )}
                   <item.icon size={20} className="shrink-0" />
                   <span>{item.name}</span>
-                  {item.badgeKey === 'substitution' && upcomingSubCount > 0 && (
-                    <span
-                      title={`${upcomingSubCount} upcoming substitution period(s)`}
-                      className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto"
-                    >
-                      {upcomingSubCount > 99 ? '99+' : upcomingSubCount}
-                    </span>
-                  )}
-                  {item.badgeKey !== 'substitution' && (item.badgeKey || item.moduleKey) && unreadCounts[item.badgeKey || item.moduleKey] > 0 && !isActive && (
+                  {(item.badgeKey || item.moduleKey) &&
+                    unreadCounts[item.badgeKey || item.moduleKey] > 0 &&
+                    (item.badgeKey === 'substitution' || !isActive) && (
                     <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto animate-pulse">
                       {item.badgeKey
                         ? (unreadCounts[item.badgeKey] > 99 ? '99+' : unreadCounts[item.badgeKey])

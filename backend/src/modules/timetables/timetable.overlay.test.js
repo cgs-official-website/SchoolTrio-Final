@@ -507,4 +507,104 @@ describe('Phase 5 - Date-based Substitution Overlay on Regular Timetable', () =>
       expect(prisma.timetablePeriod.delete).not.toHaveBeenCalled();
     });
   });
+
+  describe('Duplicate / Null-Section Filtering, Dedupe & Required Section Validation', () => {
+    it('excludes null-section periods for classes with sections, dedupes by (day, period, subject, class), and exposes substitutionId/seenAt in dateView', async () => {
+      timetableRepository.findStaffProfileByUserId.mockResolvedValue({
+        id: teacherAliceId,
+        schoolId: schoolA,
+        name: 'Alice',
+        status: 'Active',
+        staffType: 'teaching',
+        user: { isActive: true }
+      });
+
+      const staleNullSectionPeriod = {
+        ...rawPeriod1,
+        id: 'stale-null-sec',
+        sectionId: null,
+        section: null,
+        teacherId: teacherAliceId,
+        teacher: { id: teacherAliceId, name: 'Alice', email: 'alice@school.test', phone: null }
+      };
+      const validSectionAPeriod = {
+        ...rawPeriod1,
+        id: 'valid-sec-a',
+        sectionId: sectionAId,
+        section: { id: sectionAId, name: 'A' },
+        teacherId: teacherAliceId,
+        teacher: { id: teacherAliceId, name: 'Alice', email: 'alice@school.test', phone: null }
+      };
+      const duplicateSameSlot = {
+        ...validSectionAPeriod,
+        id: 'dup-same-slot'
+      };
+
+      timetableRepository.findTimetablePeriods.mockResolvedValueOnce([
+        staleNullSectionPeriod,
+        validSectionAPeriod,
+        duplicateSameSlot
+      ]);
+      timetableRepository.findClassIdsWithSections.mockResolvedValueOnce([classId]);
+      substitutionRepository.findPublishedOverlayRows.mockResolvedValueOnce([
+        makePublishedRow({
+          id: subId1,
+          periodNumber: 3,
+          startTime: '10:45',
+          endTime: '11:30',
+          seenAt: null,
+          substituteTeacherId: teacherAliceId,
+          substituteTeacher: { id: teacherAliceId, name: 'Alice' }
+        })
+      ]);
+
+      const res = await timetableService.getMySchedule(schoolA, teacherAliceActor, { date: mondayDate });
+      expect(res.subjectSchedule.Monday).toHaveLength(1);
+      expect(res.subjectSchedule.Monday[0].id).toBe('valid-sec-a');
+      expect(res.subjectSchedule.Monday[0].sectionName).toBe('A');
+
+      const extraSub = res.dateView.periods.find((p) => p.isSubstitution);
+      expect(extraSub).toMatchObject({
+        substitutionId: subId1,
+        seenAt: null
+      });
+    });
+
+    it('rejects createTimetablePeriod, updateTimetablePeriod, and replaceClassTimetable without sectionId when the class has sections', async () => {
+      timetableRepository.findClassInTenant.mockResolvedValue({ id: classId, name: 'Grade 10' });
+      timetableRepository.findSubjectInTenant.mockResolvedValue({ id: subjectMathId, name: 'Math' });
+      timetableRepository.findTeacherInTenant.mockResolvedValue({ id: teacherAliceId, name: 'Alice' });
+      timetableRepository.findSectionIdsByClass.mockResolvedValue([sectionAId]);
+
+      await expect(
+        timetableService.createTimetablePeriod(schoolA, {
+          classId,
+          subjectId: subjectMathId,
+          teacherId: teacherAliceId,
+          dayOfWeek: 1,
+          periodNumber: 1,
+          startTime: '09:00',
+          endTime: '09:45'
+        })
+      ).rejects.toThrow('Section is required');
+
+      timetableRepository.findTimetablePeriodById.mockResolvedValueOnce({
+        ...rawPeriod1,
+        sectionId: sectionAId
+      });
+      await expect(
+        timetableService.updateTimetablePeriod(schoolA, period1Id, { sectionId: null })
+      ).rejects.toThrow('Section is required');
+
+      await expect(
+        timetableService.replaceClassTimetable(schoolA, classId, {
+          schedule: {
+            Monday: [
+              { periodNumber: 1, startTime: '09:00', endTime: '09:45', subjectId: subjectMathId, teacherId: teacherAliceId }
+            ]
+          }
+        })
+      ).rejects.toThrow('Section is required');
+    });
+  });
 });

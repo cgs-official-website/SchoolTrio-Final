@@ -174,6 +174,54 @@ export function pickSectionPeriods(periods = [], sectionIds = []) {
 }
 
 /**
+ * Excludes obsolete section-less (sectionId == null) periods when a class already has sections defined.
+ *
+ * @param {string} schoolId
+ * @param {Array<Object>} periods
+ * @returns {Promise<Array<Object>>}
+ */
+export async function filterValidSectionedPeriods(schoolId, periods = []) {
+  if (!Array.isArray(periods) || periods.length === 0) return [];
+  const sectionlessClassIds = Array.from(
+    new Set(periods.filter((p) => p && !p.sectionId && p.classId).map((p) => p.classId))
+  );
+  if (sectionlessClassIds.length === 0) return periods;
+
+  const splitClassIds = new Set(
+    (await timetableRepository.findClassIdsWithSections?.(schoolId, sectionlessClassIds)) || []
+  );
+  if (splitClassIds.size === 0) return periods;
+
+  return periods.filter((p) => Boolean(p?.sectionId) || !splitClassIds.has(p?.classId));
+}
+
+/**
+ * Deduplicates teacher timetable periods by (dayOfWeek, periodNumber, subject, classId),
+ * preferring entries that specify a sectionId over legacy section-less entries.
+ *
+ * @param {Array<Object>} periods
+ * @returns {Array<Object>}
+ */
+export function dedupeTeacherSubjectPeriods(periods = []) {
+  if (!Array.isArray(periods) || periods.length === 0) return [];
+  const byKey = new Map();
+  for (const p of periods) {
+    if (!p) continue;
+    const subjectKey =
+      p.subjectId ||
+      (typeof p.subject === 'object' && p.subject !== null ? p.subject.name || p.subject.code : p.subject) ||
+      p.subjectName ||
+      '';
+    const key = `${p.dayOfWeek}:${p.periodNumber}:${subjectKey}:${p.classId}`;
+    const existing = byKey.get(key);
+    if (!existing || (!existing.sectionId && p.sectionId)) {
+      byKey.set(key, p);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
  * Checks if actor is a Parent.
  */
 function isParent(actor) {
@@ -301,6 +349,7 @@ export async function listTimetables(schoolId, query = {}, actor = {}) {
   }
 
   let periods = await timetableRepository.findTimetablePeriods(schoolId, filterOptions);
+  periods = await filterValidSectionedPeriods(schoolId, periods);
 
   // Students / parents: only their own section's timetable (not every section of the class)
   if (scopedSectionIds && !filterOptions.sectionId) {
@@ -389,6 +438,7 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   }
 
   let periods = await timetableRepository.findTimetablePeriods(schoolId, { classId });
+  periods = await filterValidSectionedPeriods(schoolId, periods);
   if (scopedSectionIds) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
@@ -468,7 +518,11 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     throw new NotFoundError('Class not found for active school');
   }
 
-  // 2. Verify section if provided
+  // 2. Require a section whenever the class has sections, and verify section if provided
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, data.classId)) || [];
+  if (classSectionIds.length > 0 && !data.sectionId) {
+    throw new ValidationError('Section is required because this class has sections');
+  }
   if (data.sectionId) {
     const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, data.classId);
     if (!targetSection) {
@@ -495,13 +549,17 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  // 5. Conflict Detection: Class period overlap
+  // 5. Conflict Detection: Class/section period overlap or duplicate slot
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: data.classId,
+    ...(data.sectionId ? { sectionId: data.sectionId } : {}),
     dayOfWeek: normalizedDay
   });
   for (const existing of existingClassPeriods) {
-    if (areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime)) {
+    if ((existing.sectionId || null) !== (data.sectionId || null)) continue;
+    const isOverlap = areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime);
+    const isSamePeriod = data.periodNumber !== undefined && Number(existing.periodNumber) === Number(data.periodNumber);
+    if (isOverlap || isSamePeriod) {
       const dayName = DAY_OF_WEEK_TO_NAME[normalizedDay] || 'that day';
       throw new ConflictError(
         `Class schedule conflict: Class already has a period scheduled on ${dayName} from ${existing.startTime} to ${existing.endTime}. Periods within the same class cannot have overlapping time schedules.`
@@ -509,14 +567,16 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  // 6. Conflict Detection: Teacher schedule overlap across all classes
+  // 6. Conflict Detection: Teacher schedule overlap or duplicate period across all classes
   if (data.teacherId) {
     const existingTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
       teacherId: data.teacherId,
       dayOfWeek: normalizedDay
     });
     for (const existing of existingTeacherPeriods) {
-      if (areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime)) {
+      const isOverlap = areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime);
+      const isSamePeriod = data.periodNumber !== undefined && Number(existing.periodNumber) === Number(data.periodNumber);
+      if (isOverlap || isSamePeriod) {
         const teacherName = existing.teacher?.name || 'The teacher';
         const conflictingClass = existing.class?.name
           ? `${existing.class.name}${existing.section?.name ? ` - Section ${existing.section.name}` : ''}`
@@ -529,10 +589,18 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  const created = await timetableRepository.createTimetablePeriod(schoolId, {
-    ...data,
-    dayOfWeek: normalizedDay
-  });
+  let created;
+  try {
+    created = await timetableRepository.createTimetablePeriod(schoolId, {
+      ...data,
+      dayOfWeek: normalizedDay
+    });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
+    }
+    throw err;
+  }
 
   createAuditLog({
     schoolId,
@@ -574,6 +642,7 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
   }
 
   const effectiveClassId = data.classId || existing.classId;
+  const effectiveSectionId = data.sectionId !== undefined ? (data.sectionId || null) : (existing.sectionId || null);
 
   // 1. Verify class if changed
   if (data.classId && data.classId !== existing.classId) {
@@ -583,7 +652,11 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
-  // 2. Verify section if provided
+  // 2. Require a section whenever the class has sections, and verify section if provided
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, effectiveClassId)) || [];
+  if (classSectionIds.length > 0 && !effectiveSectionId) {
+    throw new ValidationError('Section is required because this class has sections');
+  }
   if (data.sectionId) {
     const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, effectiveClassId);
     if (!targetSection) {
@@ -618,15 +691,20 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
   }
 
   const effectiveDay = data.dayOfWeek !== undefined ? (normalizeDayOfWeek(data.dayOfWeek) || existing.dayOfWeek) : existing.dayOfWeek;
+  const effectivePeriodNumber = data.periodNumber !== undefined ? Number(data.periodNumber) : existing.periodNumber;
   const effectiveTeacherId = data.teacherId !== undefined ? data.teacherId : existing.teacherId;
 
-  // 6. Conflict Detection: Class period overlap (excluding current period)
+  // 6. Conflict Detection: Class/section period overlap (excluding current period)
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: effectiveClassId,
+    ...(effectiveSectionId ? { sectionId: effectiveSectionId } : {}),
     dayOfWeek: effectiveDay
   });
   for (const item of existingClassPeriods) {
-    if (item.id !== id && areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime)) {
+    if (item.id === id || (item.sectionId || null) !== effectiveSectionId) continue;
+    const isOverlap = areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime);
+    const isSamePeriod = effectivePeriodNumber !== undefined && Number(item.periodNumber) === Number(effectivePeriodNumber);
+    if (isOverlap || isSamePeriod) {
       const dayName = DAY_OF_WEEK_TO_NAME[effectiveDay] || 'that day';
       throw new ConflictError(
         `Class schedule conflict: Class already has a period scheduled on ${dayName} from ${item.startTime} to ${item.endTime}. Periods within the same class cannot have overlapping time schedules.`
@@ -641,7 +719,10 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
       dayOfWeek: effectiveDay
     });
     for (const item of existingTeacherPeriods) {
-      if (item.id !== id && areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime)) {
+      if (item.id === id) continue;
+      const isOverlap = areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime);
+      const isSamePeriod = effectivePeriodNumber !== undefined && Number(item.periodNumber) === Number(effectivePeriodNumber);
+      if (isOverlap || isSamePeriod) {
         const teacherName = item.teacher?.name || 'The teacher';
         const conflictingClass = item.class?.name
           ? `${item.class.name}${item.section?.name ? ` - Section ${item.section.name}` : ''}`
@@ -654,7 +735,15 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
-  const updated = await timetableRepository.updateTimetablePeriod(schoolId, id, data);
+  let updated;
+  try {
+    updated = await timetableRepository.updateTimetablePeriod(schoolId, id, data);
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
+    }
+    throw err;
+  }
 
   createAuditLog({
     schoolId,
@@ -734,7 +823,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     throw new NotFoundError('Class not found for active school');
   }
 
-  // 1b. Section-scoped save: only this section's timetable is replaced
+  // 1b. Section-scoped save: require sectionId whenever the class has sections
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, classId)) || [];
   let targetSection = null;
   if (payload.sectionId) {
     if (!UUID_RE.test(payload.sectionId)) {
@@ -744,6 +834,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     if (!targetSection) {
       throw new NotFoundError(`Section '${payload.sectionId}' not found for class in active school`);
     }
+  } else if (classSectionIds.length > 0) {
+    throw new ValidationError('Section is required because this class has sections');
   }
 
   // 2. Flatten and normalize incoming slots from schedule map or periods array
@@ -920,11 +1012,19 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
   }
 
   // 4. Execute atomic replacement inside transaction
-  const savedPeriods = await timetableRepository.runTransaction(async (tx) => {
-    return timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
-      sectionId: targetSection?.id || null
+  let savedPeriods;
+  try {
+    savedPeriods = await timetableRepository.runTransaction(async (tx) => {
+      return timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
+        sectionId: targetSection?.id || null
+      });
     });
-  });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period conflicts with an existing teacher or class section period slot.');
+    }
+    throw err;
+  }
 
   // Return only what the saved section should see (its own periods, or the shared fallback)
   const visiblePeriods = targetSection ? pickSectionPeriods(savedPeriods, [targetSection.id]) : savedPeriods;
@@ -981,9 +1081,11 @@ export async function getMySchedule(schoolId, actor, options = {}) {
   const teacherProfile = await resolveTeacherProfile(schoolId, actor);
 
   // 1. Fetch Subject Teacher Periods (where teacherId matches authenticated teacher)
-  const subjectPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
+  const rawSubjectPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     teacherId: teacherProfile.id
   });
+  const validSubjectPeriods = await filterValidSectionedPeriods(schoolId, rawSubjectPeriods);
+  const subjectPeriods = dedupeTeacherSubjectPeriods(validSubjectPeriods);
 
   // 2. Fetch Class Teacher Periods. A teacher can be class teacher of SEVERAL sections
   //    (e.g. XI-A + XI-B), so build one "unit" per headed section / class.
@@ -1097,6 +1199,7 @@ export async function getMySchedule(schoolId, actor, options = {}) {
       ? substituteRows.map((row) => ({
           id: `sub-${row.id}`,
           substitutionId: row.id,
+          seenAt: row.seenAt ? (row.seenAt instanceof Date ? row.seenAt.toISOString() : row.seenAt) : null,
           schoolId,
           classId: row.classId,
           className: row.className,

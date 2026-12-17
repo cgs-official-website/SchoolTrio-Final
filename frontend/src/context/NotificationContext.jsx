@@ -7,6 +7,7 @@ import { getUnreadResourceCount } from '../api/academic-resources';
 import { leavesApi } from '../api/leaves';
 import { canteenApi } from '../api/canteen';
 import { complaintsApi } from '../api/complaints';
+import { getMyUnseenSubstitutionCount } from '../api/substitution';
 import { LIVE_DATA_EVENT, LIVE_DATA_CHANNEL, LIVE_DATA_STORAGE_KEY, notifyDataChanged } from '../utils/liveData';
 
 // Same type strings the backend stores for module-specific notification alerts
@@ -37,7 +38,7 @@ const EMPTY_UNREAD_COUNTS = {
  * Shared response count extractor supporting wrapped `{ data: { count } }` and raw `{ count }`.
  */
 export function readCount(res) {
-  return res?.data?.count ?? res?.count ?? 0;
+  return res?.data?.unseenCount ?? res?.data?.count ?? res?.count ?? 0;
 }
 
 /**
@@ -101,6 +102,28 @@ export const NotificationProvider = ({ children }) => {
       [moduleKey]: Math.max(0, (prev[moduleKey] || 0) - amount)
     }));
   }, []);
+
+  const setModuleBadgeCount = useCallback((moduleKey, nextCount) => {
+    if (!moduleKey) return;
+    const safeCount = Math.max(0, Number(nextCount) || 0);
+    setUnreadCounts((prev) => ({
+      ...prev,
+      [moduleKey]: safeCount
+    }));
+  }, []);
+
+  const refreshSubstitutionBadge = useCallback(async () => {
+    if (!schoolId || !currentUser || !isTeacherPortalUser) return;
+    try {
+      const res = await getMyUnseenSubstitutionCount();
+      setUnreadCounts((prev) => ({
+        ...prev,
+        substitution: Math.max(0, Number(readCount(res)) || 0)
+      }));
+    } catch (err) {
+      console.error('Error fetching substitution unseen count:', err);
+    }
+  }, [schoolId, currentUser, isTeacherPortalUser]);
 
   const clearBadge = useCallback((moduleKey) => {
     if (!moduleKey) return;
@@ -297,7 +320,16 @@ export const NotificationProvider = ({ children }) => {
     const fetchAttendanceUnread = () => fetchTypedNotification('attendance', 'attendance', isParentUser);
     const fetchPerformanceUnread = () => fetchTypedNotification('performance', 'performance', isParentUser);
     const fetchReportCardUnread = () => fetchTypedNotification('report_card', 'report_card', isParentUser);
-    const fetchSubstitutionUnread = () => fetchTypedNotification('substitution', 'substitution', isTeacherPortalUser);
+    const fetchSubstitutionUnread = async () => {
+      if (!isTeacherPortalUser) return;
+      try {
+        const res = await getMyUnseenSubstitutionCount();
+        if (!isMounted) return;
+        setUnreadCounts((prev) => ({ ...prev, substitution: readCount(res) }));
+      } catch (err) {
+        console.error('Error fetching substitution unseen count from REST:', err);
+      }
+    };
 
     // 10. Exam published alerts (teachers/staff): unread notifications of type 'exam_published'
     const fetchExamUnread = async () => {
@@ -426,7 +458,7 @@ export const NotificationProvider = ({ children }) => {
   }, [schoolId, role, isAdminAccount, isParentUser, isTeacherPortalUser, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
 
   return (
-    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, lastViewed }}>
+    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, setModuleBadgeCount, refreshSubstitutionBadge, lastViewed }}>
       {children}
     </NotificationContext.Provider>
   );

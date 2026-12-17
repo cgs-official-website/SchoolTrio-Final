@@ -174,6 +174,30 @@ describe('Phase 6 Substitution Frontend Utilities, API & Contracts', () => {
       expect(adminSubSrc).toContain("'SUBJECT_MISMATCH'");
       expect(adminSubSrc).toContain('filterSubstituteWarnings');
       expect(teacherSubSrc).toContain('useLiveDataRefresh');
+
+      // Issue 1: TeacherTimetable fixed-height CSS grid & compact substitution card
+      const teacherTtSrc = fs.readFileSync(path.resolve(__dirname, '../pages/Teacher/TeacherTimetable.jsx'), 'utf8');
+      expect(teacherTtSrc).toContain('h-[104px] overflow-hidden');
+      expect(teacherTtSrc).toContain('SUB · P');
+      expect(teacherTtSrc).toContain('Original:');
+      expect(teacherTtSrc).toContain('col-span-full');
+      expect(teacherTtSrc).toContain('overflow-x-hidden');
+      expect(teacherTtSrc).toContain('markMySubstitutionsSeen');
+
+      // Issue 2: Admin Daily Substitution teacher name search & filtered counts
+      expect(adminSubSrc).toContain('Search teacher name…');
+      expect(adminSubSrc).toContain('debouncedDailySearch');
+      expect(adminSubSrc).toContain('absentTeacherName');
+      expect(adminSubSrc).toContain('substituteTeacherName');
+      expect(adminSubSrc).toContain('No substitutions match');
+      expect(adminSubSrc).toContain('filteredDailyCounts');
+
+      // Issue 3: MySubstitutionClasses unseen dot, mark-seen & non-hanging loading guard
+      expect(teacherSubSrc).toContain('markMySubstitutionsSeen');
+      expect(teacherSubSrc).toContain('setModuleBadgeCount');
+      expect(teacherSubSrc).toContain('refreshSubstitutionBadge');
+      expect(teacherSubSrc).toContain('Unseen substitution');
+      expect(teacherSubSrc).toContain('setLoading(false)');
     });
   });
 });

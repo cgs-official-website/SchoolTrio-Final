@@ -17,6 +17,7 @@ function formatOverlayRowDto(row) {
     startTime: row.startTime,
     endTime: row.endTime,
     status: 'PUBLISHED',
+    seenAt: row.seenAt ? (row.seenAt instanceof Date ? row.seenAt.toISOString() : row.seenAt) : null,
     absentTeacherId: row.absentTeacherId,
     absentTeacherName: row.absentTeacher?.name || null,
     substituteTeacherId: row.substituteTeacherId,

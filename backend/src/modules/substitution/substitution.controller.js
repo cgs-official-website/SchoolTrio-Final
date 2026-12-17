@@ -177,6 +177,44 @@ export async function getMyClasses(req, res, next) {
 }
 
 /**
+ * GET /api/v1/substitution/my-classes/unseen-count
+ */
+export async function getMyUnseenCount(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const actor = req.auth || req.user;
+    const result = await substitutionService.getMyUnseenCount(schoolId, actor);
+
+    return ApiResponse.success(
+      res,
+      result,
+      'Unseen substitution count retrieved successfully'
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * PATCH /api/v1/substitution/my-classes/mark-seen
+ */
+export async function markMySubstitutionsSeen(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const actor = req.auth || req.user;
+    const result = await substitutionService.markMySubstitutionsSeen(schoolId, actor, req.body);
+
+    return ApiResponse.success(
+      res,
+      result,
+      'Substitutions marked as seen'
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * POST /api/v1/substitution/:id/cancel
  */
 export async function cancelSubstitution(req, res, next) {

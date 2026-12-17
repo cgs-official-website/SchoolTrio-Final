@@ -69,6 +69,12 @@ export async function findTimetablePeriods(schoolId, filterOptions = {}, tx = pr
   if (filterOptions.dayOfWeek !== undefined && filterOptions.dayOfWeek !== null) {
     where.dayOfWeek = filterOptions.dayOfWeek;
   }
+  if (!filterOptions.includeObsoleteSectionless && !filterOptions.sectionId) {
+    where.OR = [
+      { sectionId: { not: null } },
+      { class: { sections: { none: {} } } }
+    ];
+  }
 
   return tx.timetablePeriod.findMany({
     where,
@@ -528,6 +534,23 @@ export async function findSectionIdsByClass(schoolId, classId, tx = prisma) {
 }
 
 /**
+ * Returns the subset of `classIds` that have at least one Section defined in the tenant.
+ */
+export async function findClassIdsWithSections(schoolId, classIds = [], tx = prisma) {
+  const uniqueIds = Array.from(new Set((classIds || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const rows = await tx.section.findMany({
+    where: {
+      schoolId,
+      classId: { in: uniqueIds }
+    },
+    select: { classId: true },
+    distinct: ['classId']
+  });
+  return rows.map((r) => r.classId);
+}
+
+/**
  * Atomically replaces the timetable of a class.
  *
  * - With `sectionId`: ONLY that section's periods are replaced. Sibling sections are untouched,
@@ -573,19 +596,10 @@ export async function replaceClassTimetable(schoolId, classId, periodsData, tx, 
     });
   }
 
-  // 2b. Once EVERY section of the class has its own timetable, the old shared
-  //     (section-less) periods are obsolete: remove them so they stop leaking into any view.
+  // 2b. Once a class is saved with a section, obsolete class-wide (section-less) periods
+  //     must never linger and leak into teacher or section views.
   if (sectionId) {
-    const allSectionIds = await findSectionIdsByClass(schoolId, classId, tx);
-    if (allSectionIds.length > 0) {
-      const withOwn = await tx.timetablePeriod.groupBy({
-        by: ['sectionId'],
-        where: { schoolId, classId, sectionId: { in: allSectionIds } }
-      });
-      if (withOwn.length === allSectionIds.length) {
-        await tx.timetablePeriod.deleteMany({ where: { schoolId, classId, sectionId: null } });
-      }
-    }
+    await tx.timetablePeriod.deleteMany({ where: { schoolId, classId, sectionId: null } });
   }
 
   // 3. Return fresh structured periods

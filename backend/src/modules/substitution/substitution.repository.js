@@ -1,4 +1,39 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma.client.js';
+
+const HAS_PRISMA_SEEN_AT = Boolean(Prisma?.SubstitutionAssignmentScalarFieldEnum?.seenAt);
+let seenAtColumnExistsCache = false;
+
+/**
+ * Checks OUTSIDE any write transaction whether `substitution_assignments.seen_at` exists in PostgreSQL.
+ * Caches `true` once confirmed; never caches `false` so applying the migration takes effect immediately.
+ */
+async function hasSeenAtColumn(client = prisma) {
+  if (seenAtColumnExistsCache) {
+    return true;
+  }
+  if (typeof client?.$queryRaw !== 'function') {
+    return HAS_PRISMA_SEEN_AT;
+  }
+  try {
+    const rows = await client.$queryRaw`
+      SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'substitution_assignments'
+          AND column_name = 'seen_at'
+      ) AS exists
+    `;
+    const exists = Boolean(rows?.[0]?.exists);
+    if (exists) {
+      seenAtColumnExistsCache = true;
+    }
+    return exists;
+  } catch {
+    return false;
+  }
+}
 
 // Holidays targeting whole school or teachers/staff affect teacher timetables; student/parent-only holidays do not.
 export const TEACHER_HOLIDAY_AUDIENCES = Object.freeze(['all', 'teachers', 'staff']);
@@ -517,14 +552,22 @@ export async function acquireSubstituteAdvisoryLocks(schoolId, pairs = [], tx = 
  * Persists substitute assignment/clear changes for a tenant-scoped SubstitutionAssignment row.
  */
 export async function updateSubstitutionAssignment(schoolId, id, data, tx = prisma) {
-  return tx.substitutionAssignment.update({
+  const hasSeenField = Object.prototype.hasOwnProperty.call(data || {}, 'seenAt');
+  const dbHasSeenCol = hasSeenField ? await hasSeenAtColumn(prisma) : false;
+  const canUsePrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
+
+  const safeData = hasSeenField && !canUsePrismaSeenAt
+    ? Object.fromEntries(Object.entries(data).filter(([k]) => k !== 'seenAt'))
+    : data;
+
+  const updated = await tx.substitutionAssignment.update({
     where: {
       schoolId_id: {
         schoolId,
         id
       }
     },
-    data,
+    data: safeData,
     include: {
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
@@ -533,6 +576,16 @@ export async function updateSubstitutionAssignment(schoolId, id, data, tx = pris
       substituteTeacher: { select: { id: true, name: true, employeeId: true } }
     }
   });
+
+  if (hasSeenField && !canUsePrismaSeenAt && dbHasSeenCol && typeof tx?.$executeRaw === 'function') {
+    await tx.$executeRaw`
+      UPDATE "substitution_assignments"
+      SET "seen_at" = ${data.seenAt ?? null}
+      WHERE "school_id" = ${schoolId}::uuid AND "id" = ${id}::uuid
+    `;
+  }
+
+  return updated;
 }
 
 /**
@@ -568,6 +621,9 @@ export async function findMyPublishedSubstitutions(
     };
   }
 
+  const dbHasSeenCol = await hasSeenAtColumn(prisma);
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
+
   const [total, items] = await Promise.all([
     tx.substitutionAssignment.count({ where }),
     tx.substitutionAssignment.findMany({
@@ -582,6 +638,7 @@ export async function findMyPublishedSubstitutions(
         startTime: true,
         endTime: true,
         status: true,
+        ...(canSelectPrismaSeenAt ? { seenAt: true } : {}),
         class: { select: { id: true, name: true } },
         section: { select: { id: true, name: true } },
         subject: { select: { id: true, name: true, code: true } },
@@ -590,7 +647,128 @@ export async function findMyPublishedSubstitutions(
     })
   ]);
 
+  if (!canSelectPrismaSeenAt && dbHasSeenCol && items.length > 0 && typeof tx?.$queryRaw === 'function') {
+    const ids = items.map((r) => r.id);
+    const seenRows = await tx.$queryRaw`
+      SELECT "id", "seen_at"
+      FROM "substitution_assignments"
+      WHERE "school_id" = ${schoolId}::uuid
+        AND "id" = ANY(${ids}::uuid[])
+    `;
+    const seenMap = new Map(seenRows.map((r) => [r.id, r.seen_at || null]));
+    return {
+      total,
+      items: items.map((item) => ({ ...item, seenAt: seenMap.get(item.id) || null }))
+    };
+  }
+
   return { total, items };
+}
+
+/**
+ * Counts upcoming PUBLISHED substitution assignments that the teacher has not yet seen (seenAt IS NULL).
+ */
+export async function countMyUnseenSubstitutions(
+  schoolId,
+  { substituteTeacherId, minDate },
+  tx = prisma
+) {
+  const dbHasSeenCol = await hasSeenAtColumn(prisma);
+  if (!dbHasSeenCol) {
+    return 0;
+  }
+
+  if (HAS_PRISMA_SEEN_AT) {
+    return tx.substitutionAssignment.count({
+      where: {
+        schoolId,
+        substituteTeacherId,
+        status: 'PUBLISHED',
+        seenAt: null,
+        date: { gte: minDate }
+      }
+    });
+  }
+
+  if (typeof tx?.$queryRaw === 'function') {
+    const rows = await tx.$queryRaw`
+      SELECT COUNT(*)::int AS cnt
+      FROM "substitution_assignments"
+      WHERE "school_id" = ${schoolId}::uuid
+        AND "substitute_teacher_id" = ${substituteTeacherId}::uuid
+        AND "status" = 'PUBLISHED'
+        AND "seen_at" IS NULL
+        AND "date" >= ${minDate}
+    `;
+    return Number(rows?.[0]?.cnt || 0);
+  }
+
+  return 0;
+}
+
+/**
+ * Marks matching unseen PUBLISHED substitution assignments for the logged-in teacher as seen.
+ */
+export async function markMySubstitutionsSeen(
+  schoolId,
+  { substituteTeacherId, minDate = null, ids = null, date = null, seenAt = new Date() },
+  tx = prisma
+) {
+  const dbHasSeenCol = await hasSeenAtColumn(prisma);
+  if (!dbHasSeenCol) {
+    return { count: 0 };
+  }
+
+  if (HAS_PRISMA_SEEN_AT) {
+    const where = {
+      schoolId,
+      substituteTeacherId,
+      status: 'PUBLISHED',
+      seenAt: null
+    };
+
+    if (Array.isArray(ids) && ids.length > 0) {
+      where.id = { in: ids };
+    }
+    if (date && minDate) {
+      where.date = { equals: date, gte: minDate };
+    } else if (date) {
+      where.date = date;
+    } else if (minDate) {
+      where.date = { gte: minDate };
+    }
+
+    return tx.substitutionAssignment.updateMany({
+      where,
+      data: { seenAt }
+    });
+  }
+
+  if (typeof tx?.$executeRaw === 'function') {
+    const clauses = [
+      Prisma.sql`"school_id" = ${schoolId}::uuid`,
+      Prisma.sql`"substitute_teacher_id" = ${substituteTeacherId}::uuid`,
+      Prisma.sql`"status" = 'PUBLISHED'`,
+      Prisma.sql`"seen_at" IS NULL`
+    ];
+    if (Array.isArray(ids) && ids.length > 0) {
+      clauses.push(Prisma.sql`"id" = ANY(${ids}::uuid[])`);
+    }
+    if (date) {
+      clauses.push(Prisma.sql`"date" = ${date}`);
+    }
+    if (minDate) {
+      clauses.push(Prisma.sql`"date" >= ${minDate}`);
+    }
+    const count = await tx.$executeRaw`
+      UPDATE "substitution_assignments"
+      SET "seen_at" = ${seenAt}
+      WHERE ${Prisma.join(clauses, ' AND ')}
+    `;
+    return { count: Number(count || 0) };
+  }
+
+  return { count: 0 };
 }
 
 /**
@@ -827,10 +1005,28 @@ export async function findPublishedOverlayRows(
     ...(andClauses.length > 0 ? { AND: andClauses } : {})
   };
 
+  const dbHasSeenCol = await hasSeenAtColumn(prisma);
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
+
   return tx.substitutionAssignment.findMany({
     where,
     orderBy: [{ periodNumber: 'asc' }, { startTime: 'asc' }, { id: 'asc' }],
-    include: {
+    select: {
+      id: true,
+      schoolId: true,
+      leaveApplicationId: true,
+      timetablePeriodId: true,
+      date: true,
+      absentTeacherId: true,
+      substituteTeacherId: true,
+      classId: true,
+      sectionId: true,
+      subjectId: true,
+      periodNumber: true,
+      startTime: true,
+      endTime: true,
+      status: true,
+      ...(canSelectPrismaSeenAt ? { seenAt: true } : {}),
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true, code: true } },

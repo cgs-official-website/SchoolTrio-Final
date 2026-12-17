@@ -185,6 +185,16 @@ export const myClassesSchema = {
     )
 };
 
+export const markSubstitutionsSeenSchema = {
+  body: z
+    .object({
+      ids: z.array(z.string().regex(REGEX.UUID, 'Invalid substitution ID format')).max(200).optional(),
+      date: optionalCalendarDate
+    })
+    .optional()
+    .default({})
+};
+
 export const dailySubstitutionsSchema = {
   query: z.object({
     date: z

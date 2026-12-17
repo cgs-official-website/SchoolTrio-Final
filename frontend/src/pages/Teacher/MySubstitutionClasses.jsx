@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Calendar, Clock, BookOpen, UserCheck, RotateCcw, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getMySubstitutionClasses } from '../../api/substitution';
+import { useNotifications } from '../../context/NotificationContext';
+import { getMySubstitutionClasses, markMySubstitutionsSeen } from '../../api/substitution';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import {
   getLocalTodayIso,
@@ -12,9 +13,11 @@ import {
 
 export default function MySubstitutionClasses() {
   const { userProfile } = useAuth();
+  const { setModuleBadgeCount, refreshSubstitutionBadge } = useNotifications() || {};
   const schoolId = userProfile?.schoolId;
 
   const [items, setItems] = useState([]);
+  const [unseenIds, setUnseenIds] = useState(() => new Set());
   const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -22,9 +25,22 @@ export default function MySubstitutionClasses() {
 
   const todayIso = getLocalTodayIso();
   const fetchSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchMyClasses = useCallback(async () => {
-    if (!schoolId) return;
+    if (!schoolId) {
+      setItems([]);
+      setError('School context is unavailable. Please reload or sign in again.');
+      setLoading(false);
+      return;
+    }
     const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
@@ -33,25 +49,49 @@ export default function MySubstitutionClasses() {
         page,
         limit: 20
       });
-      if (seq !== fetchSeqRef.current) return;
-      setItems(Array.isArray(res?.data) ? res.data : []);
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
+      const loadedItems = Array.isArray(res?.data) ? res.data : [];
+      setItems(loadedItems);
       setPagination(res?.pagination || { page: 1, totalPages: 1, total: 0 });
+
+      const newlyUnseenIds = loadedItems.filter((r) => r?.id && !r.seenAt).map((r) => r.id);
+      setUnseenIds(new Set(newlyUnseenIds));
+
+      if (newlyUnseenIds.length > 0) {
+        markMySubstitutionsSeen({ ids: newlyUnseenIds })
+          .then((markRes) => {
+            if (!mountedRef.current) return;
+            if (typeof markRes?.data?.unseenCount === 'number') {
+              setModuleBadgeCount?.('substitution', markRes.data.unseenCount);
+            } else {
+              refreshSubstitutionBadge?.();
+            }
+          })
+          .catch(() => {});
+      } else {
+        refreshSubstitutionBadge?.();
+      }
     } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return;
       setError(err.message || 'Failed to load substitution classes.');
       setItems([]);
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (mountedRef.current && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [schoolId, page]);
+  }, [schoolId, page, setModuleBadgeCount, refreshSubstitutionBadge]);
 
   useEffect(() => {
     fetchMyClasses();
   }, [fetchMyClasses]);
 
-  useLiveDataRefresh(['substitution', 'timetables', 'notifications'], fetchMyClasses);
+  useLiveDataRefresh(['substitution', 'timetables'], fetchMyClasses);
+
+  const handleRefresh = () => {
+    fetchMyClasses();
+    refreshSubstitutionBadge?.();
+  };
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl mx-auto pb-24 space-y-6 min-w-0 w-full">
@@ -73,7 +113,7 @@ export default function MySubstitutionClasses() {
 
         <button
           type="button"
-          onClick={fetchMyClasses}
+          onClick={handleRefresh}
           className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
         >
           <RefreshCw size={15} /> Refresh
@@ -111,6 +151,7 @@ export default function MySubstitutionClasses() {
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
               {items.map((row) => {
                 const isToday = row.date === todayIso;
+                const isUnseen = unseenIds.has(row.id) || !row.seenAt;
                 const meta = getSubstitutionStatusMeta(row.status);
                 return (
                   <div
@@ -119,6 +160,13 @@ export default function MySubstitutionClasses() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
+                        {isUnseen && (
+                          <span
+                            className="inline-block h-2 w-2 rounded-full bg-red-500 shrink-0"
+                            title="New substitution"
+                            aria-label="Unseen substitution"
+                          />
+                        )}
                         <span>{formatIsoDateDisplay(row.date)}</span>
                         {isToday && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-primary-600 text-white">
@@ -170,6 +218,7 @@ export default function MySubstitutionClasses() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                   {items.map((row) => {
                     const isToday = row.date === todayIso;
+                    const isUnseen = unseenIds.has(row.id) || !row.seenAt;
                     const meta = getSubstitutionStatusMeta(row.status);
                     return (
                       <tr
@@ -177,7 +226,16 @@ export default function MySubstitutionClasses() {
                         className={isToday ? 'bg-primary-50/40 dark:bg-primary-950/20' : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'}
                       >
                         <td className="px-4 py-3 whitespace-nowrap font-bold text-slate-900 dark:text-white">
-                          <span>{formatIsoDateDisplay(row.date)}</span>
+                          <span className="inline-flex items-center gap-2">
+                            {isUnseen && (
+                              <span
+                                className="inline-block h-2 w-2 rounded-full bg-red-500 shrink-0"
+                                title="New substitution"
+                                aria-label="Unseen substitution"
+                              />
+                            )}
+                            <span>{formatIsoDateDisplay(row.date)}</span>
+                          </span>
                           {isToday && (
                             <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-black bg-primary-600 text-white">
                               TODAY

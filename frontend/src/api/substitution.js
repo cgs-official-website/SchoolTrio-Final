@@ -178,3 +178,24 @@ export async function getMySubstitutionClasses(query = {}) {
     apiClient(`/api/v1/substitution/my-classes${qs}`, { method: 'GET' })
   );
 }
+
+/**
+ * GET /api/v1/substitution/my-classes/unseen-count
+ */
+export async function getMyUnseenSubstitutionCount() {
+  return runNormalized(() =>
+    apiClient('/api/v1/substitution/my-classes/unseen-count', { method: 'GET' })
+  );
+}
+
+/**
+ * PATCH /api/v1/substitution/my-classes/mark-seen
+ */
+export async function markMySubstitutionsSeen(payload = {}) {
+  return runNormalized(() =>
+    apiClient('/api/v1/substitution/my-classes/mark-seen', {
+      method: 'PATCH',
+      body: JSON.stringify(payload || {})
+    })
+  );
+}
