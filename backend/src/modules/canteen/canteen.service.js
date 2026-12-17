@@ -28,6 +28,40 @@ function isTeacher(actor) {
   return role === SYSTEM_ROLES.TEACHER || role === 'TEACHER' || actor?.loginPanel === 'teacher';
 }
 
+const CANTEEN_TIMEZONE = 'Asia/Kolkata';
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function formatIstDate(dateInput = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: CANTEEN_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(dateInput);
+}
+
+export function resolveCanteenRequestDateIst(row) {
+  const explicitDate = row?.itemDetails?.date;
+  if (typeof explicitDate === 'string' && ISO_DATE_RE.test(explicitDate.trim())) {
+    return explicitDate.trim();
+  }
+  if (row?.createdAt) {
+    return formatIstDate(new Date(row.createdAt));
+  }
+  return null;
+}
+
+/**
+ * Rejects any status mutation (accept/approve, reject/cancel, or deliver) on a past-dated canteen request.
+ * Compares YYYY-MM-DD dates in Asia/Kolkata timezone.
+ */
+export function assertCanteenRequestNotPastDated(row, todayIst = formatIstDate()) {
+  const requestDate = resolveCanteenRequestDateIst(row);
+  if (requestDate && requestDate < todayIst) {
+    throw new ValidationError('Past-dated canteen requests cannot be accepted, rejected or delivered.');
+  }
+}
+
 /**
  * Maps a raw CanteenRequest database row to client DTO.
  */
@@ -43,7 +77,7 @@ export function formatCanteenRequestDto(record) {
     schoolId: record.schoolId,
     studentId: record.studentId,
     mealType: details.mealType || 'Meal',
-    date: details.date || (record.createdAt ? new Date(record.createdAt).toISOString().split('T')[0] : ''),
+    date: details.date || (record.createdAt ? formatIstDate(new Date(record.createdAt)) : ''),
     status: record.status,
     totalAmount: record.totalAmount !== null ? Number(record.totalAmount) : 0,
     itemDetails: details,
@@ -273,6 +307,8 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
     if (!row) {
       throw new NotFoundError('Canteen request not found in active school');
     }
+
+    assertCanteenRequestNotPastDated(row);
 
     previousStatus = row.status;
 
