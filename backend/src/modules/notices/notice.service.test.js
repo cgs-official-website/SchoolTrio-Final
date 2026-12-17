@@ -1192,6 +1192,7 @@ describe('Class Noticeboard - Class Teacher Authorization & Visibility Scoping',
       expect(passedQuery.customWhere.OR).toContainEqual({
         type: 'class',
         classId: { in: [class10Id] },
+        audience: { in: ['all', 'parents', 'students_parents', 'specific_parents'] },
         OR: [{ sectionId: null }, { sectionId: { in: [section10BId] } }]
       });
     });
@@ -1513,6 +1514,42 @@ describe('Class Noticeboard - Class Teacher Authorization & Visibility Scoping',
       );
       expect(created.classId).toBe(class11Id);
       expect(created.sectionId).toBeNull();
+    });
+
+    it('restricts parent class-notice visibility to parent/all audiences and excludes teachers-only class notices', async () => {
+      const parentActor = { id: 'p-1', userId: 'p-1', systemRole: 'PARENT' };
+      const class11Id = 'class-11-uuid';
+      const sec11AId = 'sec-11a-uuid';
+
+      noticeRepository.findParentStudentsAndClasses.mockResolvedValue({
+        studentIds: ['stu-1'],
+        classIds: [class11Id],
+        sectionIds: [sec11AId]
+      });
+      noticeRepository.findCategoryIdsForClassesAndSections.mockResolvedValue([]);
+      noticeRepository.findNoticesList.mockResolvedValue({ notices: [], total: 0 });
+
+      await noticeService.listNotices(schoolId, { type: 'class' }, parentActor);
+
+      const listCallArgs = noticeRepository.findNoticesList.mock.calls[0][1];
+      const classCondition = listCallArgs.customWhere.OR.find((c) => c.type === 'class');
+      expect(classCondition.audience).toEqual({
+        in: ['all', 'parents', 'students_parents', 'specific_parents']
+      });
+
+      const teachersOnlyNotice = {
+        id: 'notice-teachers',
+        type: 'class',
+        classId: class11Id,
+        sectionId: sec11AId,
+        audience: 'teachers',
+        categoryIds: [],
+        attachments: {}
+      };
+      expect(await noticeService.verifyNoticeVisibility(schoolId, teachersOnlyNotice, parentActor)).toBe(false);
+
+      const parentsNotice = { ...teachersOnlyNotice, id: 'notice-parents', audience: 'parents' };
+      expect(await noticeService.verifyNoticeVisibility(schoolId, parentsNotice, parentActor)).toBe(true);
     });
   });
 });
