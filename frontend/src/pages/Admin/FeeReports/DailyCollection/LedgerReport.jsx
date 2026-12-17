@@ -44,7 +44,8 @@ export default function LedgerReport() {
             if (filters.student?.raw) {
                 return Promise.resolve({ data: [filters.student.raw], pagination: SINGLE_PAGE });
             }
-            const query = { ...params };
+            // excludeDrafts: hide students whose placement in this year is still an unapproved promotion draft
+            const query = { ...params, excludeDrafts: true };
             if (selected?.id) query.academicYearId = selected.id;
             if (filters.classId) query.classId = filters.classId;
             if (filters.sectionId) query.sectionId = filters.sectionId;

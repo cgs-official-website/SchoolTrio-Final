@@ -25,13 +25,15 @@ const busName = (r) => {
     return r?.vehicleNumber && r.vehicleNumber !== 'N/A' ? r.vehicleNumber : 'No bus';
 };
 const routeLabel = (r) => `${r.name} - ${busName(r)}`;
+// Each route record holds one bus, so records with the same route name are that route's buses
+const routeKey = (r) => String(r?.name || '').trim().toLowerCase();
 const kmOf = (label) => {
     const m = /(\d+(?:\.\d+)?)/.exec(String(label ?? ''));
     return m ? `${Number(m[1])} KM` : label || '';
 };
 
 const emptyForm = (extra = {}) => ({
-    id: null, routeId: '', busStopId: '', travelMode: 'Pickup & Drop', effectFrom: todayStr(),
+    id: null, routeName: '', routeId: '', busStopId: '', travelMode: 'Pickup & Drop', effectFrom: todayStr(),
     classId: '', sectionId: '', studentIds: [], ...extra
 });
 
@@ -226,12 +228,25 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
     const sectionsOfClass = useMemo(() => sortSectionsAscending(selectedClass?.sections || []), [selectedClass]);
 
     const selectedRoute = routes.find((r) => r.id === form?.routeId);
+    const routeNames = [...new Map(routes.map((r) => [routeKey(r), r.name])).entries()];
+    const selectedRouteName = selectedRoute ? routeKey(selectedRoute) : (form?.routeName || '');
+    const busesOfRoute = routes.filter((r) => routeKey(r) === selectedRouteName);
+    // Add the vehicle number only when two buses on this route share a name
+    const busOptionLabel = (r) => (busesOfRoute.filter((x) => busName(x) === busName(r)).length > 1 && r.vehicleNumber && r.vehicleNumber !== busName(r)
+        ? `${busName(r)} (${r.vehicleNumber})`
+        : busName(r));
+    const chooseRoute = (name) => {
+        const buses = routes.filter((r) => routeKey(r) === name);
+        // Only one bus on the route: select it automatically
+        setForm({ ...form, routeName: name, routeId: buses.length === 1 ? buses[0].id : '', busStopId: '' });
+    };
     const routeCount = assignments.filter((a) => a.transportRouteId === form?.routeId && !(form?.studentIds || []).includes(a.id)).length;
 
     const handleSave = async (e) => {
         e.preventDefault();
         if (form.id ? !canEdit : !canCreate) return toast.error('You do not have permission for this action.');
-        if (!form.routeId) return toast.error('Please select a bus route.');
+        if (!selectedRouteName) return toast.error('Please select a bus route.');
+        if (!form.routeId) return toast.error('Please select a bus.');
         if (!form.busStopId) return toast.error('Please select a bus stop.');
         if (!form.effectFrom) return toast.error('Please select the effect from date.');
         if (form.studentIds.length === 0) return toast.error('Please select at least one student.');
@@ -433,9 +448,15 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
                     <form onSubmit={handleSave} className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <Field label="Bus Route" required>
-                                <select value={form.routeId} onChange={(e) => setForm({ ...form, routeId: e.target.value, busStopId: '' })} className={inputCls} required>
+                                <select value={selectedRouteName} onChange={(e) => chooseRoute(e.target.value)} className={inputCls} required>
                                     <option value="">Please select Bus Route</option>
-                                    {routes.map((r) => <option key={r.id} value={r.id}>{routeLabel(r)}</option>)}
+                                    {routeNames.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                                </select>
+                            </Field>
+                            <Field label="Bus Name" required>
+                                <select value={form.routeId} onChange={(e) => setForm({ ...form, routeName: selectedRouteName, routeId: e.target.value, busStopId: '' })} className={inputCls} required disabled={!selectedRouteName}>
+                                    <option value="">Please select Bus</option>
+                                    {busesOfRoute.map((r) => <option key={r.id} value={r.id}>{busOptionLabel(r)}</option>)}
                                 </select>
                             </Field>
                             <Field label="Bus Stop" required>

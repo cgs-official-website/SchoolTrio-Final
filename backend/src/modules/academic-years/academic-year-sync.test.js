@@ -48,7 +48,13 @@ vi.mock('../../database/prisma.client.js', () => ({
 }));
 
 import { syncCurrentFromSetting } from './academic-year.service.js';
-import { syncOperationalAssignmentsForCurrentYear } from './year-setup.helper.js';
+import {
+  syncOperationalAssignmentsForCurrentYear,
+  syncClassModuleSetupState,
+  syncSubjectModuleSetupState,
+  MODULE_KEYS
+} from './year-setup.helper.js';
+import { enforceUniqueCriteria } from '../../database/tenant-extension.js';
 
 const SCHOOL_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -162,5 +168,47 @@ describe('academic-year sync optimizations', () => {
         }
       }
     });
+  });
+
+  it('syncClassModuleSetupState and syncSubjectModuleSetupState update via schoolId_academicYearId_moduleKey without triggering schoolId_id rewrite', async () => {
+    const setupUpdateCalls = [];
+    const customTx = {
+      academicYearClass: { findMany: vi.fn().mockResolvedValueOnce([{ id: 'yc-1', classTeachers: [], sections: [] }]) },
+      academicYearSubject: { findMany: vi.fn().mockResolvedValueOnce([]) },
+      academicYearModuleSetup: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce({ id: 'setup-1', status: 'COMPLETED' })
+          .mockResolvedValueOnce({ id: 'setup-2', status: 'COMPLETED' }),
+        update: vi.fn(async (args) => {
+          const safeArgs = { ...args, where: { ...args.where } };
+          enforceUniqueCriteria(safeArgs, SCHOOL_ID, 'AcademicYearModuleSetup');
+          setupUpdateCalls.push(safeArgs.where);
+          return { id: 'setup-updated', ...args.data };
+        })
+      }
+    };
+
+    await syncClassModuleSetupState(SCHOOL_ID, 'year-2026', customTx);
+    await syncSubjectModuleSetupState(SCHOOL_ID, 'year-2026', customTx);
+
+    expect(setupUpdateCalls).toEqual([
+      {
+        schoolId_academicYearId_moduleKey: {
+          schoolId: SCHOOL_ID,
+          academicYearId: 'year-2026',
+          moduleKey: MODULE_KEYS.CLASSES
+        }
+      },
+      {
+        schoolId_academicYearId_moduleKey: {
+          schoolId: SCHOOL_ID,
+          academicYearId: 'year-2026',
+          moduleKey: MODULE_KEYS.SUBJECTS
+        }
+      }
+    ]);
+    expect(setupUpdateCalls[0].schoolId_id).toBeUndefined();
+    expect(setupUpdateCalls[1].schoolId_id).toBeUndefined();
   });
 });

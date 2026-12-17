@@ -460,7 +460,9 @@ export async function syncClassModuleSetupState(schoolId, academicYearId, tx = p
   if (yearClasses.length === 0) {
     if (existing) {
       return tx.academicYearModuleSetup.update({
-        where: { id: existing.id },
+        where: {
+          schoolId_academicYearId_moduleKey: { schoolId, academicYearId, moduleKey: MODULE_KEYS.CLASSES }
+        },
         data: { status: SETUP_STATES.NOT_CONFIGURED, completedAt: null, completedById: null }
       });
     }
@@ -489,7 +491,9 @@ export async function syncClassModuleSetupState(schoolId, academicYearId, tx = p
   if (existing) {
     if (existing.status !== nextStatus) {
       return tx.academicYearModuleSetup.update({
-        where: { id: existing.id },
+        where: {
+          schoolId_academicYearId_moduleKey: { schoolId, academicYearId, moduleKey: MODULE_KEYS.CLASSES }
+        },
         data: {
           status: nextStatus,
           ...(nextStatus !== SETUP_STATES.COMPLETED ? { completedAt: null, completedById: null } : {})
@@ -529,7 +533,9 @@ export async function syncSubjectModuleSetupState(schoolId, academicYearId, tx =
   if (yearSubjects.length === 0) {
     if (existing) {
       return tx.academicYearModuleSetup.update({
-        where: { id: existing.id },
+        where: {
+          schoolId_academicYearId_moduleKey: { schoolId, academicYearId, moduleKey: MODULE_KEYS.SUBJECTS }
+        },
         data: { status: SETUP_STATES.NOT_CONFIGURED, completedAt: null, completedById: null }
       });
     }
@@ -545,7 +551,9 @@ export async function syncSubjectModuleSetupState(schoolId, academicYearId, tx =
   if (existing) {
     if (existing.status !== nextStatus) {
       return tx.academicYearModuleSetup.update({
-        where: { id: existing.id },
+        where: {
+          schoolId_academicYearId_moduleKey: { schoolId, academicYearId, moduleKey: MODULE_KEYS.SUBJECTS }
+        },
         data: {
           status: nextStatus,
           ...(nextStatus !== SETUP_STATES.COMPLETED ? { completedAt: null, completedById: null } : {})

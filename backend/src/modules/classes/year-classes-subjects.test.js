@@ -5,7 +5,9 @@ import {
   completeClassYearSetup,
   createClass,
   updateClass,
-  deleteClass
+  deleteClass,
+  createSection,
+  updateSection
 } from './class.service.js';
 import {
   carryForwardSubjects,
@@ -198,8 +200,24 @@ describe('Academic Year Classes, Sections & Subjects Implementation', () => {
 
     prisma.academicYearSection.count.mockImplementation(async ({ where } = {}) => state.yearSections.filter((s) => !where?.academicYearId || s.academicYearId === where.academicYearId).length);
     prisma.academicYearSection.findFirst.mockImplementation(async ({ where } = {}) => {
-      const s = state.yearSections.find((item) => (!where?.academicYearId || item.academicYearId === where.academicYearId) && (!where?.sectionId || item.sectionId === where.sectionId));
-      return s ? { ...s, classTeacher: state.staff.find((st) => st.id === s.classTeacherId) || null, classTeachers: state.yearSectionTeachers.filter((l) => l.yearSectionId === s.id).map((l) => ({ staff: state.staff.find((st) => st.id === l.staffId) })) } : null;
+      const s = state.yearSections.find((item) => {
+        if (where?.academicYearId && item.academicYearId !== where.academicYearId) return false;
+        if (where?.classId && item.classId !== where.classId) return false;
+        if (where?.sectionId && item.sectionId !== where.sectionId) return false;
+        if (where?.OR) {
+          const nameFilter = where.OR[0]?.name?.equals;
+          if (nameFilter) return (item.name || '').toLowerCase() === nameFilter.toLowerCase();
+        }
+        return true;
+      });
+      if (!s) return null;
+      const masterSec = state.sections.find((sec) => sec.id === s.sectionId) || { _count: { students: 0 } };
+      return {
+        ...s,
+        section: masterSec,
+        classTeacher: state.staff.find((st) => st.id === s.classTeacherId) || null,
+        classTeachers: state.yearSectionTeachers.filter((l) => l.yearSectionId === s.id).map((l) => ({ staff: state.staff.find((st) => st.id === l.staffId) }))
+      };
     });
     prisma.academicYearSection.findMany.mockImplementation(async ({ where } = {}) => state.yearSections.filter((s) => (!where?.academicYearId || s.academicYearId === where.academicYearId) && (!where?.classId || s.classId === where.classId)));
     prisma.academicYearSection.create.mockImplementation(async ({ data }) => {
@@ -208,7 +226,10 @@ describe('Academic Year Classes, Sections & Subjects Implementation', () => {
       return row;
     });
     prisma.academicYearSection.update.mockImplementation(async ({ where, data }) => {
-      const row = state.yearSections.find((s) => s.id === where.id);
+      const ck = where?.schoolId_academicYearId_sectionId;
+      const row = ck
+        ? state.yearSections.find((s) => s.academicYearId === ck.academicYearId && s.sectionId === ck.sectionId)
+        : state.yearSections.find((s) => s.id === where.id);
       if (row) Object.assign(row, data);
       return row;
     });
@@ -281,7 +302,10 @@ describe('Academic Year Classes, Sections & Subjects Implementation', () => {
       return existing;
     });
     prisma.academicYearModuleSetup.update.mockImplementation(async ({ where, data }) => {
-      const existing = state.setups.find((s) => s.id === where.id);
+      const ck = where.schoolId_academicYearId_moduleKey;
+      const existing = ck
+        ? state.setups.find((s) => s.academicYearId === ck.academicYearId && s.moduleKey === ck.moduleKey)
+        : state.setups.find((s) => s.id === where.id);
       if (existing) Object.assign(existing, data);
       return existing;
     });
@@ -305,6 +329,11 @@ describe('Academic Year Classes, Sections & Subjects Implementation', () => {
     prisma.section.create.mockImplementation(async ({ data }) => {
       const row = { id: nextUuid(), ...data, _count: { students: 0 } };
       state.sections.push(row);
+      return row;
+    });
+    prisma.section.update = vi.fn().mockImplementation(async ({ where, data }) => {
+      const row = state.sections.find((s) => s.id === (where?.schoolId_id?.id || where?.id));
+      if (row) Object.assign(row, data);
       return row;
     });
     prisma.subject.findFirst.mockImplementation(async ({ where } = {}) => state.subjects.find((s) => (where.name?.equals && s.name.toLowerCase() === where.name.equals.toLowerCase()) || (where.code?.equals && s.code?.toLowerCase() === where.code.equals.toLowerCase())) || null);
@@ -386,5 +415,16 @@ describe('Academic Year Classes, Sections & Subjects Implementation', () => {
     await expect(deleteSubject(schoolId, 'sub-math', actor, year2025Closed)).rejects.toThrow(ConflictError);
     await expect(carryForwardSubjects(schoolId, {}, actor, year2025Closed)).rejects.toThrow(ConflictError);
     await expect(completeSubjectYearSetup(schoolId, actor, year2025Closed)).rejects.toThrow(ConflictError);
+  });
+
+  it('creates and updates sections in existing classes with extended transaction timeouts', async () => {
+    const createdSec = await createSection(schoolId, 'cls-1', { name: 'C' }, actor, year2026);
+    expect(createdSec.name).toBe('C');
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 15000, timeout: 30000 });
+
+    prisma.$transaction.mockClear();
+    const updatedSec = await updateSection(schoolId, 'cls-1', createdSec.id, { name: 'D' }, actor, year2026);
+    expect(updatedSec.name).toBe('D');
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { maxWait: 15000, timeout: 30000 });
   });
 });

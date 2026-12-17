@@ -250,7 +250,8 @@ export async function getYearPolicy(schoolId, tx = prisma) {
   const d = setting?.data || {};
   return {
     scopingEnabled: d.yearScopingEnabled === true,
-    teachersCanViewPast: d.teachersCanViewPastYears === true
+    // Feature removed: teachers never get past-year access via settings
+    teachersCanViewPast: false
   };
 }
 

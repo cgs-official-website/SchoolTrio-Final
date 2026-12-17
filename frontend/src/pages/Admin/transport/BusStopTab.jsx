@@ -23,6 +23,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
     const [search, setSearch] = useState('');
     const [vehicleFilter, setVehicleFilter] = useState('ALL');
     const [form, setForm] = useState(null);
+    const [busQuery, setBusQuery] = useState('');
     const [saving, setSaving] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState({ isOpen: false, id: null, name: '' });
 
@@ -39,6 +40,13 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
     }, []);
 
     useEffect(() => { load(); }, [load]);
+
+    // Start with an empty bus search each time the Add / Edit window is closed
+    const isFormOpen = Boolean(form);
+    useEffect(() => { if (!isFormOpen) setBusQuery(''); }, [isFormOpen]);
+
+    // Matches route name, bus name or bus number
+    const visibleBuses = routes.filter((r) => busLabel(r).toLowerCase().includes(busQuery.trim().toLowerCase()));
     useLiveDataRefresh(load, [load], 'transport');
 
     const vehicleNamesOf = (s) => [...new Set((s.buses || []).map((b) => b.vehicleName || b.busNumber).filter(Boolean))];
@@ -271,11 +279,27 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                         </Field>
 
                         <Field label="Buses that stop here" required>
+                            {routes.length > 0 && (
+                                <div className="relative mb-2">
+                                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="search"
+                                        value={busQuery}
+                                        onChange={(e) => setBusQuery(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                                        placeholder="Search by route or bus name"
+                                        aria-label="Search by route or bus name"
+                                        className={`${inputCls} !pl-9`}
+                                    />
+                                </div>
+                            )}
                             <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
                                 {routes.length === 0 ? (
                                     <p className="p-3 text-sm text-slate-400">No buses available. Register a vehicle and add a bus route first.</p>
+                                ) : visibleBuses.length === 0 ? (
+                                    <p className="p-3 text-sm text-slate-400">No bus or route matches your search.</p>
                                 ) : (
-                                    routes.map((r) => (
+                                    visibleBuses.map((r) => (
                                         <label key={r.id} className="flex items-center gap-3 px-4 py-2 text-sm cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                                             <input type="checkbox" checked={form.routeIds.includes(r.id)} onChange={() => toggleRoute(r.id)} />
                                             <span className="font-medium text-slate-700 dark:text-slate-200">{busLabel(r)}</span>
@@ -284,7 +308,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                 )}
                             </div>
                             <div className="flex gap-3 mt-1 text-xs">
-                                <button type="button" className="text-primary-600 font-semibold" onClick={() => setForm({ ...form, routeIds: routes.map((r) => r.id) })}>Select all</button>
+                                <button type="button" className="text-primary-600 font-semibold" onClick={() => setForm({ ...form, routeIds: [...new Set([...form.routeIds, ...visibleBuses.map((r) => r.id)])] })}>Select all</button>
                                 <button type="button" className="text-slate-500 font-semibold" onClick={() => setForm({ ...form, routeIds: [] })}>Clear</button>
                                 <span className="text-slate-400 ml-auto">{form.routeIds.length} selected</span>
                             </div>

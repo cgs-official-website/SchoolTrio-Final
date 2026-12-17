@@ -1741,7 +1741,7 @@ export async function createSection(schoolId, classId, data, actor = null, expli
 
     await syncClassModuleSetupState(schoolId, targetYear.id, tx);
     return classRepository.findYearSectionById(schoolId, targetYear.id, classId, masterSection.id, isCurrentYear, tx);
-  });
+  }, { maxWait: 15000, timeout: 30000 });
 
   // Canonical AuditLog integration (non-blocking, post-mutation)
   await createAuditLog({
@@ -1808,7 +1808,7 @@ export async function updateSection(schoolId, classId, sectionId, data, actor = 
       }
     }
     return classRepository.findYearSectionById(schoolId, targetYear.id, classId, sectionId, isCurrentYear, tx);
-  });
+  }, { maxWait: 15000, timeout: 30000 });
 
   if (nameChanged) {
     await createAuditLog({

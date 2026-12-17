@@ -40,6 +40,10 @@ export const listStudentsSchema = {
       errorMap: () => ({ message: `Status must be one of: ${STUDENT_STATUSES.join(', ')}` })
     }).optional(),
     enrollmentStatus: z.enum(['ACTIVE', 'PROMOTED', 'RETAINED', 'TRANSFERRED', 'WITHDRAWN', 'GRADUATED', 'DRAFT', 'all']).optional(),
+    excludeDrafts: z.preprocess(
+      (v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'),
+      z.boolean()
+    ).optional(),
     gender: z.string().trim().max(20).optional(),
     bloodGroup: z.enum(BLOOD_GROUPS, {
       errorMap: () => ({ message: `Blood group must be one of: ${BLOOD_GROUPS.join(', ')}` })

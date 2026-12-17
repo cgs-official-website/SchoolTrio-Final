@@ -1350,6 +1350,11 @@ export async function listYearScopedStudents(schoolId, query = {}, options = {},
     where.status = { in: allowed };
   }
 
+  // Draft rows are unapproved promotion proposals; callers like Fee Reports ask to hide them
+  if (query.excludeDrafts === true || query.excludeDrafts === 'true') {
+    where.isDraft = false;
+  }
+
   const studentWhere = {};
   if (options.admissionNumber) {
     studentWhere.admissionNumber = { equals: options.admissionNumber, mode: 'insensitive' };
