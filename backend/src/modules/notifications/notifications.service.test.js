@@ -267,5 +267,51 @@ describe('Admin Notifications & Role Recipient Filtering', () => {
         expect.objectContaining({ userId: null, type: 'admission_application' })
       );
     });
+
+    it('syncs school-wide canteen_request notifications read when pending canteen count hits 0 on approval', async () => {
+      canteenRepository.runTransaction.mockImplementation((fn) =>
+        fn({
+          canteenRequest: {
+            findFirst: vi.fn().mockResolvedValue({
+              id: 'cant-2',
+              schoolId,
+              studentId,
+              status: 'Pending',
+              itemDetails: { mealType: 'Lunch', date: '2026-12-17' }
+            })
+          }
+        })
+      );
+      canteenRepository.lockCanteenRequestForUpdate.mockResolvedValue({
+        id: 'cant-2',
+        schoolId,
+        studentId,
+        status: 'Pending',
+        itemDetails: { mealType: 'Lunch', date: '2026-12-17' }
+      });
+      canteenRepository.updateCanteenRequestStatus.mockResolvedValue({
+        id: 'cant-2',
+        schoolId,
+        studentId,
+        status: 'Approved',
+        totalAmount: 50,
+        itemDetails: { mealType: 'Lunch', date: '2026-12-17' },
+        student: { id: studentId, firstName: 'Diya', lastName: 'K', classId: 'class-1' },
+        createdAt: new Date(),
+        updatedAt: new Date()
+      });
+      canteenRepository.countPendingCanteenRequests.mockResolvedValue(0);
+      notificationsRepository.syncSchoolPendingNotifications.mockResolvedValue({ count: 1 });
+      canteenRepository.findAuthorizedStudentIdsForParent.mockResolvedValue([]);
+
+      await canteenService.updateCanteenRequestStatus(schoolId, 'cant-2', { status: 'Approved' }, schoolAdminActor);
+
+      expect(canteenRepository.countPendingCanteenRequests).toHaveBeenCalledWith(schoolId);
+      expect(notificationsRepository.syncSchoolPendingNotifications).toHaveBeenCalledWith(
+        schoolId,
+        'canteen_request',
+        0
+      );
+    });
   });
 });

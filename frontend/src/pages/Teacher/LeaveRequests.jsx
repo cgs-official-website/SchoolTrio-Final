@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { LuPlus, LuCalendar, LuClock, LuCircleCheck, LuCircleX, LuFolderDown, LuX, LuDownload, LuUser, LuUsers, LuFilter, LuPencil, LuTrash2 } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
 import { leavesApi } from '../../api/leaves';
@@ -7,6 +7,12 @@ import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../utils/liveData';
 import usePermissions from '../../hooks/usePermissions';
+import CancelLeaveModal from '../../components/CancelLeaveModal';
+import RejectLeaveModal from '../../components/RejectLeaveModal';
+import ExpandableReasonText from '../../components/ExpandableReasonText';
+import { getLeaveStatusMeta, applyCancelledLeaveUpdate } from '../../utils/leaveStatus';
+import { formatDate } from '../../utils/dateUtils';
+import { formatDecisionAttribution, validateLeaveReason } from '../../utils/leaveReason';
 
 export default function LeaveRequests() {
   const { userProfile, currentUser } = useAuth();
@@ -28,6 +34,18 @@ export default function LeaveRequests() {
   const [submitting, setSubmitting] = useState(false);
   const [editingLeave, setEditingLeave] = useState(null); // leave being edited (null = creating new)
   const [deletingId, setDeletingId] = useState(null);
+  const [cancelModal, setCancelModal] = useState({
+    isOpen: false,
+    leave: null,
+    reason: '',
+    submitting: false
+  });
+  const [rejectModal, setRejectModal] = useState({
+    isOpen: false,
+    leave: null,
+    reason: '',
+    submitting: false
+  });
 
   // Form Fields
   const [selectedFile, setSelectedFile] = useState(null);
@@ -39,22 +57,29 @@ export default function LeaveRequests() {
     reason: ''
   });
 
+  const fetchSeqRef = useRef(0);
+
   const fetchMyLeaves = useCallback(async () => {
     if (!schoolId) return;
+    const seq = ++fetchSeqRef.current;
     try {
       setLoading(true);
       const res = await leavesApi.getMyLeaves({ limit: 100 });
+      if (seq !== fetchSeqRef.current) return;
       if (res && res.success && Array.isArray(res.data)) {
         setLeaves(res.data);
       } else {
         setLeaves([]);
       }
     } catch (error) {
+      if (seq !== fetchSeqRef.current) return;
       console.error('Failed to load leave requests:', error);
       toast.error('Failed to load leave requests.');
       setLeaves([]);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [schoolId]);
 
@@ -150,6 +175,61 @@ export default function LeaveRequests() {
     }
   };
 
+  const todayDateStr = useMemo(() => {
+    const timeZone = userProfile?.schoolTimezone || 'Asia/Kolkata';
+    try {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+    } catch {
+      return new Intl.DateTimeFormat('en-CA', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(new Date());
+    }
+  }, [userProfile?.schoolTimezone]);
+
+  const handleOpenCancelModal = (leave) => {
+    setCancelModal({
+      isOpen: true,
+      leave,
+      reason: '',
+      submitting: false
+    });
+  };
+
+  const handleConfirmCancel = async (validatedReason) => {
+    if (!cancelModal.leave || cancelModal.submitting) return;
+    const validation = validateLeaveReason(validatedReason ?? cancelModal.reason);
+    if (!validation.valid) {
+      toast.error(validation.error);
+      return;
+    }
+    const targetLeave = cancelModal.leave;
+    const trimmedReason = validation.trimmed;
+
+    setCancelModal(prev => ({ ...prev, submitting: true }));
+    try {
+      const res = await leavesApi.cancelMyLeave(targetLeave.id, { cancelReason: trimmedReason });
+      setLeaves(prev => applyCancelledLeaveUpdate(prev, targetLeave.id, res?.data, trimmedReason));
+      notifyDataChanged('leaves');
+      notifyDataChanged('leave');
+      toast.success('Leave request cancelled successfully!');
+      setCancelModal({ isOpen: false, leave: null, reason: '', submitting: false });
+      await fetchMyLeaves();
+    } catch (error) {
+      console.error(error);
+      const message = error?.data?.message || error?.message || 'Failed to cancel leave request.';
+      toast.error(message);
+      setCancelModal(prev => ({ ...prev, submitting: false }));
+      await fetchMyLeaves();
+    }
+  };
+
   const handleOpenModal = () => {
     if (!hasCreatePermission) return;
     setEditingLeave(null);
@@ -235,43 +315,94 @@ export default function LeaveRequests() {
   };
 
   // Approve / Reject a student's leave (first reviewer - teacher or admin - decides for everyone)
-  const handleReviewStudentLeave = async (leaveId, newStatus) => {
+  const handleReviewStudentLeave = async (leaveId, newStatus, remarks = null) => {
     if (!hasEditPermission) return;
     setReviewingId(leaveId);
     try {
-      await leavesApi.updateClassStudentLeaveStatus(leaveId, { status: newStatus });
+      await leavesApi.updateClassStudentLeaveStatus(leaveId, {
+        status: newStatus,
+        ...(remarks ? { remarks } : {})
+      });
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
       toast.success(`Leave request ${newStatus.toLowerCase()} successfully!`);
     } catch (error) {
       console.error(error);
-      toast.error(error?.message || `Failed to ${newStatus.toLowerCase()} leave request.`);
+      const message = error?.data?.message || error?.message || `Failed to ${newStatus.toLowerCase()} leave request.`;
+      toast.error(message);
     } finally {
       setReviewingId(null);
       await fetchClassLeaves();
     }
   };
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'Approved': return <span className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-700 rounded-full text-xs font-bold"><LuCircleCheck size={14} /> Approved</span>;
-      case 'Rejected': return <span className="flex items-center gap-1.5 px-3 py-1 bg-red-50 text-red-700 rounded-full text-xs font-bold"><LuCircleX size={14} /> Rejected</span>;
-      default: return <span className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 text-amber-700 rounded-full text-xs font-bold animate-pulse"><LuClock size={14} /> Pending</span>;
+  const handleOpenStudentRejectModal = (leave) => {
+    if (!hasEditPermission) return;
+    setRejectModal({
+      isOpen: true,
+      leave,
+      reason: '',
+      submitting: false
+    });
+  };
+
+  const handleConfirmStudentReject = async (validatedReason) => {
+    if (!rejectModal.leave || rejectModal.submitting) return;
+    const validation = validateLeaveReason(validatedReason ?? rejectModal.reason);
+    if (!validation.valid) {
+      toast.error(validation.error);
+      return;
+    }
+    const targetLeave = rejectModal.leave;
+    setRejectModal(prev => ({ ...prev, submitting: true }));
+    setReviewingId(targetLeave.id);
+    try {
+      await leavesApi.updateClassStudentLeaveStatus(targetLeave.id, {
+        status: 'Rejected',
+        remarks: validation.trimmed
+      });
+      notifyDataChanged('leaves');
+      notifyDataChanged('leave');
+      toast.success('Leave request rejected successfully!');
+      setRejectModal({ isOpen: false, leave: null, reason: '', submitting: false });
+      await fetchClassLeaves();
+    } catch (error) {
+      console.error(error);
+      const message = error?.data?.message || error?.message || 'Failed to reject leave request.';
+      toast.error(message);
+      setRejectModal(prev => ({ ...prev, submitting: false }));
+      await fetchClassLeaves();
+    } finally {
+      setReviewingId(null);
     }
   };
 
+  const getStatusBadge = (status) => {
+    const meta = getLeaveStatusMeta(status);
+    const icon = meta.key === 'approved'
+      ? <LuCircleCheck size={14} />
+      : meta.key === 'pending'
+      ? <LuClock size={14} />
+      : <LuCircleX size={14} />;
+    return (
+      <span className={`flex items-center gap-1.5 px-3 py-1 ${meta.pillClass} rounded-full text-xs font-bold`}>
+        {icon} {meta.label}
+      </span>
+    );
+  };
+
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto h-full flex flex-col">
+    <div className="p-4 md:p-8 max-w-7xl mx-auto h-full flex flex-col min-w-0 w-full">
       {/* Header */}
-      <div className="mb-8 shrink-0 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
-        <div>
+      <div className="mb-8 shrink-0 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4 min-w-0">
+        <div className="min-w-0">
           <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Leave Requests</h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Apply for leaves and track your approval status.</p>
         </div>
         {hasCreatePermission && (
           <button
             onClick={handleOpenModal}
-            className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
+            className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2 shrink-0"
           >
             <LuPlus size={18} /> Request Leave
           </button>
@@ -279,8 +410,8 @@ export default function LeaveRequests() {
       </div>
 
       {/* Unified Leave Requests Card with Tabs */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-[320px] overflow-hidden">
-        <div className="flex items-end justify-between border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 px-6 pt-4 shrink-0 overflow-x-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-[320px] min-w-0 overflow-hidden">
+        <div className="flex items-end justify-between border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 px-6 pt-4 shrink-0 overflow-x-auto min-w-0">
           <div className="flex">
             <button
               type="button"
@@ -302,7 +433,7 @@ export default function LeaveRequests() {
           </span>
         </div>
 
-        <div className="flex-1 overflow-auto p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
           {activeTab === 'class' && classInfo.length > 1 && (
             <div className="flex flex-wrap items-center gap-3 mb-4">
               <div className="relative">
@@ -336,25 +467,30 @@ export default function LeaveRequests() {
                 <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 min-w-0">
                 {leaves.map(leave => (
-                  <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between">
-                    <div>
-                      <div className="flex justify-between items-start mb-4 gap-2">
-                        <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide">
+                  <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between min-w-0 max-w-full overflow-hidden">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap justify-between items-start mb-4 gap-2 min-w-0">
+                        <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide max-w-full truncate">
                           {leave.leaveType}
                         </span>
                         {getStatusBadge(leave.status)}
                       </div>
 
-                      <div className="space-y-2 mb-4">
+                      <div className="space-y-2 mb-4 min-w-0">
                         <p className="text-xs font-bold text-slate-400 dark:text-slate-300 flex items-center gap-2">
-                          <LuCalendar size={14} className="text-slate-400 dark:text-slate-300" />
+                          <LuCalendar size={14} className="text-slate-400 dark:text-slate-300 shrink-0" />
                           {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
                         </p>
-                        <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed line-clamp-3">
+                        <ExpandableReasonText
+                          rawText={leave.reason || ''}
+                          clampClass="line-clamp-3"
+                          className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed"
+                          toggleClass="text-xs font-bold text-primary-600 dark:text-primary-400 underline underline-offset-2 mt-1"
+                        >
                           "{leave.reason}"
-                        </h4>
+                        </ExpandableReasonText>
                       </div>
                     </div>
 
@@ -405,6 +541,60 @@ export default function LeaveRequests() {
                         )}
                       </div>
                     )}
+
+                    {leave.status === 'Approved' && (
+                      <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end">
+                        {String(leave.startDate || '').slice(0, 10) > todayDateStr && hasEditPermission ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCancelModal(leave)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 transition-colors"
+                          >
+                            <LuCircleX size={13} /> Cancel Leave
+                          </button>
+                        ) : (
+                          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                            Contact admin to cancel this leave.
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {leave.status === 'Rejected' && (
+                      <div className="pt-3 mt-3 border-t border-red-100 dark:border-red-900/40 bg-red-50/70 dark:bg-red-900/20 rounded-xl p-3 space-y-1 min-w-0 max-w-full overflow-hidden">
+                        <ExpandableReasonText
+                          rawText={leave.reviewRemarks || ''}
+                          clampClass="line-clamp-4"
+                          className="text-xs font-bold text-red-800 dark:text-red-200 leading-relaxed"
+                          toggleClass="text-[11px] font-bold text-red-700 dark:text-red-300 underline underline-offset-2 mt-1"
+                        >
+                          Rejected: {leave.reviewRemarks || 'No reason provided'}
+                        </ExpandableReasonText>
+                        {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt) && (
+                          <p className="text-[11px] font-medium text-red-700 dark:text-red-300 break-words min-w-0">
+                            By {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {leave.status === 'Cancelled' && (
+                      <div className="pt-3 mt-3 border-t border-amber-100 dark:border-amber-900/40 bg-amber-50/70 dark:bg-amber-900/20 rounded-xl p-3 space-y-1 min-w-0 max-w-full overflow-hidden">
+                        <ExpandableReasonText
+                          rawText={leave.cancelReason || ''}
+                          clampClass="line-clamp-4"
+                          className="text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed"
+                          toggleClass="text-[11px] font-bold text-amber-800 dark:text-amber-300 underline underline-offset-2 mt-1"
+                        >
+                          Cancelled: {leave.cancelReason || 'No reason provided'}
+                        </ExpandableReasonText>
+                        {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt) && (
+                          <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 break-words min-w-0">
+                            By {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt)}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
 
@@ -417,32 +607,37 @@ export default function LeaveRequests() {
               </div>
             )
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 min-w-0">
               {filteredClassLeaves.map(leave => (
-                <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between">
-                  <div>
-                    <div className="flex justify-between items-start mb-3 gap-2">
-                      <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide">
+                <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between min-w-0 max-w-full overflow-hidden">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap justify-between items-start mb-3 gap-2 min-w-0">
+                      <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide max-w-full truncate">
                         {leave.leaveType}
                       </span>
                       {getStatusBadge(leave.status)}
                     </div>
 
-                    <div className="mb-3">
-                      <p className="text-sm font-extrabold text-slate-900 dark:text-white">{leave.applicantName}</p>
-                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    <div className="mb-3 min-w-0">
+                      <p className="text-sm font-extrabold text-slate-900 dark:text-white break-words">{leave.applicantName}</p>
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 break-words">
                         {[leave.className && (leave.sectionName ? `${leave.className} - ${leave.sectionName}` : leave.className), leave.admissionNumber].filter(Boolean).join(' • ')}
                       </p>
                     </div>
 
-                    <div className="space-y-2 mb-4">
+                    <div className="space-y-2 mb-4 min-w-0">
                       <p className="text-xs font-bold text-slate-400 dark:text-slate-300 flex items-center gap-2">
-                        <LuCalendar size={14} className="text-slate-400 dark:text-slate-300" />
+                        <LuCalendar size={14} className="text-slate-400 dark:text-slate-300 shrink-0" />
                         {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
                       </p>
-                      <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed line-clamp-3">
+                      <ExpandableReasonText
+                        rawText={leave.reason || ''}
+                        clampClass="line-clamp-3"
+                        className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed"
+                        toggleClass="text-xs font-bold text-primary-600 dark:text-primary-400 underline underline-offset-2 mt-1"
+                      >
                         "{leave.reason}"
-                      </h4>
+                      </ExpandableReasonText>
                     </div>
                   </div>
 
@@ -459,11 +654,47 @@ export default function LeaveRequests() {
                       <button
                         type="button"
                         disabled={reviewingId === leave.id}
-                        onClick={() => handleReviewStudentLeave(leave.id, 'Rejected')}
+                        onClick={() => handleOpenStudentRejectModal(leave)}
                         className="flex-1 px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
                       >
                         Reject
                       </button>
+                    </div>
+                  )}
+
+                  {leave.status === 'Rejected' && (
+                    <div className="pt-3 mt-3 border-t border-red-100 dark:border-red-900/40 bg-red-50/70 dark:bg-red-900/20 rounded-xl p-3 space-y-1 mb-2 min-w-0 max-w-full overflow-hidden">
+                      <ExpandableReasonText
+                        rawText={leave.reviewRemarks || ''}
+                        clampClass="line-clamp-4"
+                        className="text-xs font-bold text-red-800 dark:text-red-200 leading-relaxed"
+                        toggleClass="text-[11px] font-bold text-red-700 dark:text-red-300 underline underline-offset-2 mt-1"
+                      >
+                        Rejected: {leave.reviewRemarks || 'No reason provided'}
+                      </ExpandableReasonText>
+                      {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt) && (
+                        <p className="text-[11px] font-medium text-red-700 dark:text-red-300 break-words min-w-0">
+                          By {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt)}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {leave.status === 'Cancelled' && (
+                    <div className="pt-3 mt-3 border-t border-amber-100 dark:border-amber-900/40 bg-amber-50/70 dark:bg-amber-900/20 rounded-xl p-3 space-y-1 mb-2 min-w-0 max-w-full overflow-hidden">
+                      <ExpandableReasonText
+                        rawText={leave.cancelReason || ''}
+                        clampClass="line-clamp-4"
+                        className="text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed"
+                        toggleClass="text-[11px] font-bold text-amber-800 dark:text-amber-300 underline underline-offset-2 mt-1"
+                      >
+                        Cancelled: {leave.cancelReason || 'No reason provided'}
+                      </ExpandableReasonText>
+                      {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt) && (
+                        <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 break-words min-w-0">
+                          By {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt)}
+                        </p>
+                      )}
                     </div>
                   )}
 
@@ -642,6 +873,33 @@ export default function LeaveRequests() {
           </form>
         </div>
       )}
+
+      <CancelLeaveModal
+        isOpen={cancelModal.isOpen}
+        onBack={() => {
+          if (!cancelModal.submitting) {
+            setCancelModal({ isOpen: false, leave: null, reason: '', submitting: false });
+          }
+        }}
+        onConfirm={handleConfirmCancel}
+        reason={cancelModal.reason}
+        onReasonChange={(val) => setCancelModal(prev => ({ ...prev, reason: val }))}
+        submitting={cancelModal.submitting}
+        summary={cancelModal.leave ? `Cancel your approved leave (${formatDate(cancelModal.leave.startDate)} — ${formatDate(cancelModal.leave.endDate)})? Any linked substitution assignments will also be cancelled.` : ''}
+      />
+      <RejectLeaveModal
+        isOpen={rejectModal.isOpen}
+        onBack={() => {
+          if (!rejectModal.submitting) {
+            setRejectModal({ isOpen: false, leave: null, reason: '', submitting: false });
+          }
+        }}
+        onConfirm={handleConfirmStudentReject}
+        reason={rejectModal.reason}
+        onReasonChange={(val) => setRejectModal(prev => ({ ...prev, reason: val }))}
+        submitting={rejectModal.submitting}
+        summary={rejectModal.leave ? `Reject leave request from ${rejectModal.leave.applicantName} (${formatDate(rejectModal.leave.startDate)} — ${formatDate(rejectModal.leave.endDate)})?` : ''}
+      />
     </div>
   );
 }

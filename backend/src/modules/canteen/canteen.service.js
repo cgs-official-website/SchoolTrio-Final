@@ -76,16 +76,8 @@ export async function getPendingCanteenCount(schoolId, _actor) {
     throw new ValidationError('Tenant context required: schoolId is missing');
   }
 
-  if (process.env.NODE_ENV === 'test') {
-    const count = await canteenRepository.countPendingCanteenRequests(schoolId);
-    return { count };
-  }
-
-  const cacheKey = `canteen:pending-count:${schoolId}`;
-  return RedisCacheService.wrap(cacheKey, 30, async () => {
-    const count = await canteenRepository.countPendingCanteenRequests(schoolId);
-    return { count };
-  });
+  const count = await canteenRepository.countPendingCanteenRequests(schoolId);
+  return { count };
 }
 
 /**
@@ -185,12 +177,16 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
     // Acquire PostgreSQL advisory lock on student + date + mealType
     try {
       await canteenRepository.acquireAdvisoryLock(schoolId, effectiveStudentId, date, mealType, tx);
-    } catch {}
+    } catch {
+      // Ignore advisory lock failure in mocked or non-Postgres environments
+    }
 
     // Acquire exclusive row lock on the student
     try {
       await canteenRepository.lockStudentForUpdate(schoolId, effectiveStudentId, tx);
-    } catch {}
+    } catch {
+      // Ignore row lock failure in mocked environments
+    }
 
     // Check for existing active request
     const existing = await canteenRepository.findActiveCanteenRequest(schoolId, effectiveStudentId, date, mealType, tx);
@@ -228,7 +224,7 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
   }).catch(() => {});
 
   // Invalidate cached pending count
-  RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
 
   try {
     const studentName = `${createdRecord.student?.firstName || ''} ${createdRecord.student?.lastName || ''}`.trim() || 'Student';
@@ -335,8 +331,18 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
     }
   }).catch(() => {});
 
-  // Invalidate cached pending count
-  RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  // Invalidate cached pending count and sync school-wide pending notifications immediately
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  try {
+    const remainingPending = await canteenRepository.countPendingCanteenRequests(schoolId);
+    await notificationsRepository.syncSchoolPendingNotifications?.(
+      schoolId,
+      'canteen_request',
+      remainingPending
+    );
+  } catch {
+    // Non-blocking: notification sync failure must not break status update
+  }
 
   if (!isParent(actor) && ['Approved', 'Delivered', 'Cancelled'].includes(newStatus)) {
     const parentUserIds = await parentUserIdsForStudent(schoolId, updatedRecord.studentId);

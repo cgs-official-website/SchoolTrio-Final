@@ -75,6 +75,7 @@ model School {
   auditLogs              AuditLog[]
   reportCardTemplates    ReportCardTemplate[]
   supportTickets         SupportTicket[]
+  substitutionAssignments SubstitutionAssignment[]
 
   @@map("schools")
 }
@@ -345,6 +346,7 @@ model Class {
   notifications         Notification[]
   ptmAppointments       PtmAppointment[]
   admissionApplications AdmissionApplication[]
+  substitutionAssignments SubstitutionAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, name])
@@ -369,6 +371,7 @@ model Section {
   homeworkAssignments HomeworkAssignment[]
   academicResources   AcademicResource[]
   notices             Notice[]
+  substitutionAssignments SubstitutionAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, classId, name])
@@ -391,6 +394,7 @@ model Subject {
   academicResources   AcademicResource[]
   assessments         Assessment[]
   homeworkAssignments HomeworkAssignment[]
+  substitutionAssignments SubstitutionAssignment[]
 
   @@unique([schoolId, id])
   @@unique([schoolId, code])
@@ -418,8 +422,12 @@ model TimetablePeriod {
   subject      Subject?               @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   teacher      StaffProfile?          @relation(fields: [teacherId], references: [id], onDelete: SetNull)
   templateSlot TimetableTemplateSlot? @relation(fields: [templateSlotId], references: [id], onDelete: Restrict)
+  substitutionAssignments SubstitutionAssignment[]
 
   @@unique([schoolId, id])
+  @@unique([schoolId, teacherId, dayOfWeek, periodNumber], map: "timetable_periods_teacher_day_period_key")
+  // Uniqueness per (school_id, class_id, section_id, day_of_week, period_number) treating NULL section_id
+  // as a fixed UUID is enforced by DB expression index timetable_periods_class_section_day_period_key.
   @@index([schoolId, classId, dayOfWeek])
   @@index([schoolId, templateSlotId])
   @@map("timetable_periods")
@@ -635,6 +643,8 @@ model StaffProfile {
   timetables               TimetablePeriod[]
   chatRooms                ChatRoom[]
   ptms                     PtmAppointment[]
+  absentSubstitutions      SubstitutionAssignment[] @relation("AbsentTeacherSubstitutions")
+  assignedSubstitutions    SubstitutionAssignment[] @relation("SubstituteTeacherSubstitutions")
 
   @@unique([schoolId, id])
   @@unique([schoolId, employeeId])
@@ -1457,11 +1467,59 @@ model LeaveApplication {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school                  School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  substitutionAssignments SubstitutionAssignment[]
 
   @@unique([schoolId, id])
   @@index([schoolId, status])
   @@map("leave_applications")
+}
+
+model SubstitutionAssignment {
+  id                  String    @id @default(uuid()) @db.Uuid
+  schoolId            String    @map("school_id") @db.Uuid
+  leaveApplicationId  String    @map("leave_application_id") @db.Uuid
+  timetablePeriodId   String?   @map("timetable_period_id") @db.Uuid
+  date                String    @db.VarChar(10)
+  absentTeacherId     String    @map("absent_teacher_id") @db.Uuid
+  substituteTeacherId String?   @map("substitute_teacher_id") @db.Uuid
+  classId             String    @map("class_id") @db.Uuid
+  sectionId           String?   @map("section_id") @db.Uuid
+  subjectId           String?   @map("subject_id") @db.Uuid
+  periodNumber        Int       @map("period_number")
+  startTime           String    @map("start_time") @db.VarChar(10)
+  endTime             String    @map("end_time") @db.VarChar(10)
+  status              String    @default("PENDING") @db.VarChar(20)
+  assignmentType      String?   @map("assignment_type") @db.VarChar(20)
+  assignedBy          String?   @map("assigned_by") @db.Uuid
+  assignedAt          DateTime? @map("assigned_at")
+  publishedBy         String?   @map("published_by") @db.Uuid
+  publishedAt         DateTime? @map("published_at")
+  seenAt              DateTime? @map("seen_at")
+  cancelledAt         DateTime? @map("cancelled_at")
+  cancelReason        String?   @map("cancel_reason") @db.Text
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  school            School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  leaveApplication  LeaveApplication @relation(fields: [schoolId, leaveApplicationId], references: [schoolId, id], onDelete: Cascade)
+  timetablePeriod   TimetablePeriod? @relation(fields: [timetablePeriodId], references: [id], onDelete: SetNull)
+  absentTeacher     StaffProfile     @relation("AbsentTeacherSubstitutions", fields: [schoolId, absentTeacherId], references: [schoolId, id], onDelete: Cascade)
+  substituteTeacher StaffProfile?    @relation("SubstituteTeacherSubstitutions", fields: [substituteTeacherId], references: [id], onDelete: SetNull)
+  class             Class            @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Cascade)
+  section           Section?         @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  subject           Subject?         @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+
+  @@unique([schoolId, id])
+  // Uniqueness per (leave_application_id, date, period_number, class_id, section_id) treating NULL section_id
+  // as a fixed UUID is enforced by DB expression index substitution_assignments_leave_date_period_class_section_key.
+  // Double-booking prevention per (school_id, substitute_teacher_id, date, period_number) for non-cancelled rows is
+  // enforced by partial unique index substitution_assignments_sub_date_period_active_key.
+  @@index([schoolId, substituteTeacherId, date, status])
+  @@index([schoolId, substituteTeacherId, status, seenAt, date])
+  @@index([schoolId, date, status])
+  @@index([schoolId, leaveApplicationId])
+  @@map("substitution_assignments")
 }
 
 model LeaveApprovalRule {

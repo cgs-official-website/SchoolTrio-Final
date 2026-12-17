@@ -25,7 +25,7 @@ import { notifyDataChanged } from '../../utils/liveData';
 export default function CanteenManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
-  const { clearBadge } = useNotifications();
+  const { refreshModuleBadge } = useNotifications() || {};
 
   // State Variables
   const [requests, setRequests] = useState([]);
@@ -40,10 +40,10 @@ export default function CanteenManagement() {
   const [mealFilter, setMealFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('Today'); // Today, All, Past
 
-  // Clear notifications for canteen on component mount
+  // Keep sidebar & bell pending count in sync on mount (only hide when live count reaches 0)
   useEffect(() => {
-    clearBadge('canteen');
-  }, [clearBadge]);
+    refreshModuleBadge?.('canteen');
+  }, [refreshModuleBadge]);
 
   // Fetch Canteen Requests via REST API
   const fetchRequests = useCallback(async () => {
@@ -116,7 +116,9 @@ export default function CanteenManagement() {
     setUpdatingId(requestId);
     try {
       await updateCanteenRequestStatus(requestId, { status: newStatus });
+      await refreshModuleBadge?.('canteen');
       notifyDataChanged('canteen');
+      notifyDataChanged('notifications');
       toast.success(`Request status updated to ${newStatus}`);
       await fetchRequests();
     } catch (error) {

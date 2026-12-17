@@ -18,7 +18,7 @@ export const DAY_OF_WEEK_MAP = Object.freeze({
   Saturday: 6
 });
 
-const ALLOWED_QUERY_KEYS = ['classId', 'teacherId', 'subjectId', 'sectionId', 'dayOfWeek'];
+const ALLOWED_QUERY_KEYS = ['classId', 'teacherId', 'subjectId', 'sectionId', 'dayOfWeek', 'date'];
 
 /**
  * Normalizes day string or number into 1..6 (Monday..Saturday).
@@ -100,7 +100,15 @@ export async function getClassTimetable(classId, options = {}) {
   if (!classId) {
     throw new Error('Class ID is required to fetch class timetable');
   }
-  const qs = options?.sectionId ? `?sectionId=${encodeURIComponent(options.sectionId)}` : '';
+  const searchParams = new URLSearchParams();
+  if (options?.sectionId) {
+    searchParams.append('sectionId', String(options.sectionId));
+  }
+  if (options?.date) {
+    searchParams.append('date', String(options.date));
+  }
+  const qsStr = searchParams.toString();
+  const qs = qsStr ? `?${qsStr}` : '';
   return apiClient(`/api/v1/timetables/classes/${encodeURIComponent(classId)}${qs}`, {
     method: 'GET'
   });
@@ -180,8 +188,9 @@ export async function deleteTimetablePeriod(id) {
  *
  * @returns {Promise<{ status: string, data: Object }>}
  */
-export async function getMyTimetable() {
-  return apiClient('/api/v1/timetables/my-schedule', {
+export async function getMyTimetable(options = {}) {
+  const qs = options?.date ? `?date=${encodeURIComponent(String(options.date))}` : '';
+  return apiClient(`/api/v1/timetables/my-schedule${qs}`, {
     method: 'GET'
   });
 }

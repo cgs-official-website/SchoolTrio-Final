@@ -207,3 +207,54 @@ export async function createNotification(schoolId, data) {
     }
   });
 }
+
+/**
+ * Keeps school-wide (userId = null) unread workflow Notification rows aligned with the live
+ * pending backlog count so resolving requests clears stale bell/sidebar notification rows.
+ *
+ * @param {string} schoolId
+ * @param {string} type - Notification.type (e.g. 'canteen_request', 'leave_request', 'complaint')
+ * @param {number} remainingPending - Live count of remaining pending requests
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<{ count: number }>}
+ */
+export async function syncSchoolPendingNotifications(schoolId, type, remainingPending = 0, tx = prisma) {
+  if (!schoolId || !type) return { count: 0 };
+  const safeRemaining = Math.max(0, Number(remainingPending) || 0);
+  if (safeRemaining === 0) {
+    return tx.notification.updateMany({
+      where: {
+        schoolId,
+        userId: null,
+        type,
+        read: false
+      },
+      data: { read: true }
+    });
+  }
+
+  const unreadRows = await tx.notification.findMany({
+    where: {
+      schoolId,
+      userId: null,
+      type,
+      read: false
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true }
+  });
+
+  const excess = unreadRows.length - safeRemaining;
+  if (excess <= 0) {
+    return { count: 0 };
+  }
+
+  const idsToMarkRead = unreadRows.slice(0, excess).map((r) => r.id);
+  return tx.notification.updateMany({
+    where: {
+      schoolId,
+      id: { in: idsToMarkRead }
+    },
+    data: { read: true }
+  });
+}

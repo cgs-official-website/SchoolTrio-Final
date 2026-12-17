@@ -38,6 +38,7 @@ router.get(
   '/my-schedule',
   authenticate,
   tenantContext({ requireTenant: true }),
+  validate(timetableSchemas.myScheduleSchema),
   timetableController.getMySchedule
 );
 

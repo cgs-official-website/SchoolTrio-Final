@@ -82,6 +82,7 @@ export default function TeacherDashboard() {
     { name: 'Noticeboard', path: '/teacher/notices', icon: Bell, moduleKey: 'noticeboard' },
     { name: 'Calendar', path: '/teacher/calendar', icon: Calendar, moduleKey: 'calendar' },
     { name: 'Timetable', path: '/teacher/timetable', icon: LuCalendarDays, moduleKey: 'timetables' },
+    { name: 'My Substitutions', path: '/teacher/substitutions', icon: LuCalendarClock, moduleKey: 'timetables', badgeKey: 'substitution' },
     { name: 'Lesson Plans', path: '/teacher/lesson-plans', icon: LuBookOpen, moduleKey: 'lesson_plans' },
     { name: 'Resources', path: '/teacher/resources', icon: LuFolderDown, moduleKey: 'resources' },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare, moduleKey: 'attendance' },
@@ -102,7 +103,7 @@ export default function TeacherDashboard() {
       (item.path !== '/teacher' && item.path !== '/' && location.pathname.startsWith(item.path))
     );
     const keyToClear = matchedItem?.badgeKey || matchedItem?.moduleKey;
-    if (keyToClear) {
+    if (keyToClear && keyToClear !== 'substitution') {
       clearBadge(keyToClear);
     }
   }, [location.pathname, clearBadge]);
@@ -197,7 +198,9 @@ export default function TeacherDashboard() {
                   )}
                   <item.icon size={20} className="shrink-0" />
                   <span>{item.name}</span>
-                  {(item.badgeKey || item.moduleKey) && unreadCounts[item.badgeKey || item.moduleKey] > 0 && !isActive && (
+                  {(item.badgeKey || item.moduleKey) &&
+                    unreadCounts[item.badgeKey || item.moduleKey] > 0 &&
+                    (item.badgeKey === 'substitution' || !isActive) && (
                     <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto animate-pulse">
                       {item.badgeKey
                         ? (unreadCounts[item.badgeKey] > 99 ? '99+' : unreadCounts[item.badgeKey])

@@ -11,6 +11,7 @@ vi.mock('../api/homework', () => ({ homeworkApi: {} }));
 vi.mock('../api/leaves', () => ({ leavesApi: {} }));
 vi.mock('../api/canteen', () => ({ canteenApi: {} }));
 vi.mock('../api/complaints', () => ({ complaintsApi: {} }));
+vi.mock('../api/substitution', () => ({ getMyUnseenSubstitutionCount: vi.fn() }));
 
 // Provide minimal browser globals for module import in Node vitest environment
 if (typeof globalThis.localStorage === 'undefined') {
@@ -28,7 +29,8 @@ describe('NotificationContext & Sidebar Module Badges', () => {
     vi.clearAllMocks();
   });
 
-  it('readCount extracts counts from both { data: { count } } and { count } shapes safely', () => {
+  it('readCount extracts counts from { data: { unseenCount } }, { data: { count } }, and { count } shapes safely', () => {
+    expect(readCount({ success: true, data: { unseenCount: 3 } })).toBe(3);
     expect(readCount({ success: true, data: { count: 7 } })).toBe(7);
     expect(readCount({ count: 4 })).toBe(4);
     expect(readCount({ data: { count: 0 } })).toBe(0);
@@ -70,6 +72,7 @@ describe('NotificationContext & Sidebar Module Badges', () => {
     expect(resolveNotificationTypeForModule('transport', false)).toBe('transport');
     expect(resolveNotificationTypeForModule('homework', true)).toBe('homework_submission');
     expect(resolveNotificationTypeForModule('homework', false)).toBe('homework');
+    expect(resolveNotificationTypeForModule('substitution', true)).toBe('substitution');
   });
 
   it('fetches parent homework count via notifications type=homework without homeworkApi/since, calls fetchComplaintsPending on mount, and clears typed notifications', () => {
@@ -92,5 +95,23 @@ describe('NotificationContext & Sidebar Module Badges', () => {
     }
     expect(parentDashSource).toContain("unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]");
     expect(teacherDashSource).toContain("unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]");
+    expect(teacherDashSource).toContain("badgeKey: 'substitution'");
+    expect(teacherDashSource).not.toContain('upcomingSubCount');
+    expect(teacherDashSource).not.toContain('getMySubstitutionClasses');
+    expect(contextSource).toContain("substitution: 'substitution'");
+    expect(contextSource).toContain('getMyUnseenSubstitutionCount');
+    expect(contextSource).toContain('setModuleBadgeCount');
+    expect(contextSource).toContain('refreshSubstitutionBadge');
+  });
+
+  it('TeacherTimetable substitution slots carry substitutionId and seenAt and call markMySubstitutionsSeen', () => {
+    const teacherTimetableSource = fs.readFileSync(
+      path.resolve(__dirname, '../pages/Teacher/TeacherTimetable.jsx'),
+      'utf-8'
+    );
+    expect(teacherTimetableSource).toContain('substitutionId: sub.id');
+    expect(teacherTimetableSource).toContain('seenAt: sub.seenAt ?? null');
+    expect(teacherTimetableSource).toContain('markMySubstitutionsSeen');
+    expect(teacherTimetableSource).toContain("setModuleBadgeCount?.('substitution'");
   });
 });

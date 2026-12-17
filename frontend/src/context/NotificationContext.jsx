@@ -7,6 +7,7 @@ import { getUnreadResourceCount } from '../api/academic-resources';
 import { leavesApi } from '../api/leaves';
 import { canteenApi } from '../api/canteen';
 import { complaintsApi } from '../api/complaints';
+import { getMyUnseenSubstitutionCount } from '../api/substitution';
 import { LIVE_DATA_EVENT, LIVE_DATA_CHANNEL, LIVE_DATA_STORAGE_KEY, notifyDataChanged } from '../utils/liveData';
 
 // Same type strings the backend stores for module-specific notification alerts
@@ -29,14 +30,15 @@ const EMPTY_UNREAD_COUNTS = {
   performance: 0,
   report_card: 0,
   exams: 0,
-  salary: 0
+  salary: 0,
+  substitution: 0
 };
 
 /**
  * Shared response count extractor supporting wrapped `{ data: { count } }` and raw `{ count }`.
  */
 export function readCount(res) {
-  return res?.data?.count ?? res?.count ?? 0;
+  return res?.data?.unseenCount ?? res?.data?.count ?? res?.count ?? 0;
 }
 
 /**
@@ -50,7 +52,8 @@ export const MODULE_NOTIFICATION_TYPES = {
   performance: 'performance',
   report_card: 'report_card',
   canteen: 'canteen',
-  leaves: 'leave'
+  leaves: 'leave',
+  substitution: 'substitution'
 };
 
 export function resolveNotificationTypeForModule(moduleKey, isTeacherPortalUser = false) {
@@ -99,6 +102,79 @@ export const NotificationProvider = ({ children }) => {
       [moduleKey]: Math.max(0, (prev[moduleKey] || 0) - amount)
     }));
   }, []);
+
+  const setModuleBadgeCount = useCallback((moduleKey, nextCount) => {
+    if (!moduleKey) return;
+    const safeCount = Math.max(0, Number(nextCount) || 0);
+    setUnreadCounts((prev) => ({
+      ...prev,
+      [moduleKey]: safeCount
+    }));
+  }, []);
+
+  const refreshSubstitutionBadge = useCallback(async () => {
+    if (!schoolId || !currentUser || !isTeacherPortalUser) return;
+    try {
+      const res = await getMyUnseenSubstitutionCount();
+      setUnreadCounts((prev) => ({
+        ...prev,
+        substitution: Math.max(0, Number(readCount(res)) || 0)
+      }));
+    } catch (err) {
+      console.error('Error fetching substitution unseen count:', err);
+    }
+  }, [schoolId, currentUser, isTeacherPortalUser]);
+
+  const refreshModuleBadge = useCallback(async (moduleKey) => {
+    if (!schoolId || !currentUser || !moduleKey) return;
+    try {
+      if (moduleKey === 'canteen') {
+        const [res, notifRes] = await Promise.allSettled([
+          isParentUser
+            ? notificationsApi.getUnreadNotificationCount({ type: 'canteen' })
+            : (isAdminAccount || role === 'staff' ? canteenApi.getPendingCanteenCount() : Promise.resolve(null)),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' && res.value !== null ? { canteen: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'leaves' || moduleKey === 'leave') {
+        const [res, notifRes] = await Promise.allSettled([
+          isAdminAccount
+            ? leavesApi.getPendingLeavesCount()
+            : (isTeacherPortalUser || isParentUser
+              ? notificationsApi.getUnreadNotificationCount({ type: 'leave' })
+              : Promise.resolve(null)),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' && res.value !== null ? { leaves: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'complaints') {
+        if (!isAdminAccount) return;
+        const [res, notifRes] = await Promise.allSettled([
+          complaintsApi.getPendingComplaintsCount(),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' ? { complaints: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'substitution') {
+        await refreshSubstitutionBadge();
+      } else if (moduleKey === 'notifications') {
+        const res = await notificationsApi.getUnreadNotificationCount();
+        setUnreadCounts((prev) => ({ ...prev, notifications: readCount(res) }));
+      }
+    } catch (err) {
+      console.error(`Error refreshing ${moduleKey} badge count:`, err);
+    }
+  }, [schoolId, currentUser, isParentUser, isAdminAccount, isTeacherPortalUser, role, refreshSubstitutionBadge]);
 
   const clearBadge = useCallback((moduleKey) => {
     if (!moduleKey) return;
@@ -295,6 +371,16 @@ export const NotificationProvider = ({ children }) => {
     const fetchAttendanceUnread = () => fetchTypedNotification('attendance', 'attendance', isParentUser);
     const fetchPerformanceUnread = () => fetchTypedNotification('performance', 'performance', isParentUser);
     const fetchReportCardUnread = () => fetchTypedNotification('report_card', 'report_card', isParentUser);
+    const fetchSubstitutionUnread = async () => {
+      if (!isTeacherPortalUser) return;
+      try {
+        const res = await getMyUnseenSubstitutionCount();
+        if (!isMounted) return;
+        setUnreadCounts((prev) => ({ ...prev, substitution: readCount(res) }));
+      } catch (err) {
+        console.error('Error fetching substitution unseen count from REST:', err);
+      }
+    };
 
     // 10. Exam published alerts (teachers/staff): unread notifications of type 'exam_published'
     const fetchExamUnread = async () => {
@@ -336,6 +422,7 @@ export const NotificationProvider = ({ children }) => {
       fetchReportCardUnread();
       fetchExamUnread();
       fetchSalaryUnread();
+      fetchSubstitutionUnread();
     };
 
     refreshAll();
@@ -344,9 +431,18 @@ export const NotificationProvider = ({ children }) => {
       if (!isMounted) return;
       if (entity === 'notices' || entity === 'all') fetchNoticeUnread();
       if (entity === 'homework' || entity === 'notifications' || entity === 'all') fetchHomeworkUnread();
-      if (entity === 'leaves' || entity === 'leave' || entity === 'notifications' || entity === 'all') fetchLeavesPending();
-      if (entity === 'canteen' || entity === 'notifications' || entity === 'all') fetchCanteenPending();
-      if (entity === 'complaints' || entity === 'all') fetchComplaintsPending();
+      if (entity === 'leaves' || entity === 'leave' || entity === 'notifications' || entity === 'all') {
+        fetchLeavesPending();
+        fetchNotificationUnread();
+      }
+      if (entity === 'canteen' || entity === 'notifications' || entity === 'all') {
+        fetchCanteenPending();
+        fetchNotificationUnread();
+      }
+      if (entity === 'complaints' || entity === 'all') {
+        fetchComplaintsPending();
+        fetchNotificationUnread();
+      }
       if (entity === 'chats' || entity === 'chats-read' || entity === 'all') fetchChatUnread();
       if (entity === 'notifications' || entity === 'all') fetchNotificationUnread();
       if (entity === 'resources' || entity === 'notifications' || entity === 'all') fetchResourceUnread();
@@ -359,6 +455,10 @@ export const NotificationProvider = ({ children }) => {
         fetchExamUnread();
       }
       if (entity === 'payroll' || entity === 'salary' || entity === 'notifications' || entity === 'all') fetchSalaryUnread();
+      if (entity === 'substitution' || entity === 'notifications' || entity === 'all') {
+        fetchSubstitutionUnread();
+        fetchNotificationUnread();
+      }
     };
 
     const handleCustomEvent = (event) => {
@@ -421,7 +521,7 @@ export const NotificationProvider = ({ children }) => {
   }, [schoolId, role, isAdminAccount, isParentUser, isTeacherPortalUser, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
 
   return (
-    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, lastViewed }}>
+    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, setModuleBadgeCount, refreshSubstitutionBadge, refreshModuleBadge, lastViewed }}>
       {children}
     </NotificationContext.Provider>
   );
