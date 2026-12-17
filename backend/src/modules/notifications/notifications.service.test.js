@@ -269,6 +269,7 @@ describe('Admin Notifications & Role Recipient Filtering', () => {
     });
 
     it('syncs school-wide canteen_request notifications read when pending canteen count hits 0 on approval', async () => {
+      const todayIst = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
       canteenRepository.runTransaction.mockImplementation((fn) =>
         fn({
           canteenRequest: {
@@ -277,7 +278,7 @@ describe('Admin Notifications & Role Recipient Filtering', () => {
               schoolId,
               studentId,
               status: 'Pending',
-              itemDetails: { mealType: 'Lunch', date: '2026-12-17' }
+              itemDetails: { mealType: 'Lunch', date: todayIst }
             })
           }
         })
@@ -287,7 +288,7 @@ describe('Admin Notifications & Role Recipient Filtering', () => {
         schoolId,
         studentId,
         status: 'Pending',
-        itemDetails: { mealType: 'Lunch', date: '2026-12-17' }
+        itemDetails: { mealType: 'Lunch', date: todayIst }
       });
       canteenRepository.updateCanteenRequestStatus.mockResolvedValue({
         id: 'cant-2',
@@ -295,7 +296,7 @@ describe('Admin Notifications & Role Recipient Filtering', () => {
         studentId,
         status: 'Approved',
         totalAmount: 50,
-        itemDetails: { mealType: 'Lunch', date: '2026-12-17' },
+        itemDetails: { mealType: 'Lunch', date: todayIst },
         student: { id: studentId, firstName: 'Diya', lastName: 'K', classId: 'class-1' },
         createdAt: new Date(),
         updatedAt: new Date()
