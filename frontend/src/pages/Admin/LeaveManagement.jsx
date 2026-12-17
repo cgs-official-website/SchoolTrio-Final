@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { LuCheck, LuX, LuCalendar, LuUser, LuClock, LuDownload, LuFileText, LuInbox, LuTrash2, LuUsers } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
+import { useNotifications } from '../../context/NotificationContext';
 import { leavesApi } from '../../api/leaves';
 import toast from 'react-hot-toast';
 import usePermissions from '../../hooks/usePermissions';
@@ -17,6 +18,7 @@ import { formatDecisionAttribution, validateLeaveReason } from '../../utils/leav
 export default function LeaveManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
+  const { refreshModuleBadge } = useNotifications() || {};
   const { canEdit, canDelete } = usePermissions();
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('leaves');
   const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('leaves');
@@ -98,8 +100,10 @@ export default function LeaveManagement() {
       const res = await leavesApi.updateLeaveStatus(leaveId, { status: 'Approved' });
       const updated = res?.data;
       setLeaves(prev => prev.map(l => l.id === leaveId ? { ...l, ...(updated || {}), status: 'Approved' } : l));
+      await refreshModuleBadge?.('leaves');
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
+      notifyDataChanged('notifications');
       toast.success('Leave request approved successfully!');
       setSelectedLeave(null);
       await fetchLeaves({ silent: true });
@@ -147,8 +151,10 @@ export default function LeaveManagement() {
           ? { ...l, ...(updated || {}), status: 'Rejected', reviewRemarks: updated?.reviewRemarks || validation.trimmed }
           : l
       )));
+      await refreshModuleBadge?.('leaves');
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
+      notifyDataChanged('notifications');
       toast.success('Leave request rejected successfully!');
       setRejectModal({ isOpen: false, leave: null, reason: '', submitting: false });
       setSelectedLeave(null);
@@ -204,8 +210,10 @@ export default function LeaveManagement() {
     try {
       const res = await leavesApi.cancelLeave(targetLeave.id, { cancelReason: trimmedReason });
       setLeaves(prev => applyCancelledLeaveUpdate(prev, targetLeave.id, res?.data, trimmedReason));
+      await refreshModuleBadge?.('leaves');
       notifyDataChanged('leaves');
       notifyDataChanged('leave');
+      notifyDataChanged('notifications');
       toast.success("Leave request cancelled successfully!");
       setCancelModal({ isOpen: false, leave: null, reason: '', submitting: false });
       setSelectedLeave(null);
@@ -229,14 +237,18 @@ export default function LeaveManagement() {
       if (actionType === 'delete') {
         await leavesApi.deleteLeave(leaveId);
         setLeaves(prev => prev.filter(l => l.id !== leaveId));
+        await refreshModuleBadge?.('leaves');
         notifyDataChanged('leaves');
         notifyDataChanged('leave');
+        notifyDataChanged('notifications');
         toast.success("Leave request deleted successfully!");
       } else {
         await leavesApi.updateLeaveStatus(leaveId, { status: newStatus });
         setLeaves(prev => prev.map(l => l.id === leaveId ? { ...l, status: newStatus } : l));
+        await refreshModuleBadge?.('leaves');
         notifyDataChanged('leaves');
         notifyDataChanged('leave');
+        notifyDataChanged('notifications');
         toast.success(`Leave request ${newStatus.toLowerCase()} successfully!`);
       }
       setSelectedLeave(null);

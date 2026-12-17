@@ -125,6 +125,57 @@ export const NotificationProvider = ({ children }) => {
     }
   }, [schoolId, currentUser, isTeacherPortalUser]);
 
+  const refreshModuleBadge = useCallback(async (moduleKey) => {
+    if (!schoolId || !currentUser || !moduleKey) return;
+    try {
+      if (moduleKey === 'canteen') {
+        const [res, notifRes] = await Promise.allSettled([
+          isParentUser
+            ? notificationsApi.getUnreadNotificationCount({ type: 'canteen' })
+            : (isAdminAccount || role === 'staff' ? canteenApi.getPendingCanteenCount() : Promise.resolve(null)),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' && res.value !== null ? { canteen: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'leaves' || moduleKey === 'leave') {
+        const [res, notifRes] = await Promise.allSettled([
+          isAdminAccount
+            ? leavesApi.getPendingLeavesCount()
+            : (isTeacherPortalUser || isParentUser
+              ? notificationsApi.getUnreadNotificationCount({ type: 'leave' })
+              : Promise.resolve(null)),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' && res.value !== null ? { leaves: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'complaints') {
+        if (!isAdminAccount) return;
+        const [res, notifRes] = await Promise.allSettled([
+          complaintsApi.getPendingComplaintsCount(),
+          notificationsApi.getUnreadNotificationCount()
+        ]);
+        setUnreadCounts((prev) => ({
+          ...prev,
+          ...(res.status === 'fulfilled' ? { complaints: readCount(res.value) } : {}),
+          ...(notifRes.status === 'fulfilled' ? { notifications: readCount(notifRes.value) } : {})
+        }));
+      } else if (moduleKey === 'substitution') {
+        await refreshSubstitutionBadge();
+      } else if (moduleKey === 'notifications') {
+        const res = await notificationsApi.getUnreadNotificationCount();
+        setUnreadCounts((prev) => ({ ...prev, notifications: readCount(res) }));
+      }
+    } catch (err) {
+      console.error(`Error refreshing ${moduleKey} badge count:`, err);
+    }
+  }, [schoolId, currentUser, isParentUser, isAdminAccount, isTeacherPortalUser, role, refreshSubstitutionBadge]);
+
   const clearBadge = useCallback((moduleKey) => {
     if (!moduleKey) return;
     const now = new Date().toISOString();
@@ -380,9 +431,18 @@ export const NotificationProvider = ({ children }) => {
       if (!isMounted) return;
       if (entity === 'notices' || entity === 'all') fetchNoticeUnread();
       if (entity === 'homework' || entity === 'notifications' || entity === 'all') fetchHomeworkUnread();
-      if (entity === 'leaves' || entity === 'leave' || entity === 'notifications' || entity === 'all') fetchLeavesPending();
-      if (entity === 'canteen' || entity === 'notifications' || entity === 'all') fetchCanteenPending();
-      if (entity === 'complaints' || entity === 'all') fetchComplaintsPending();
+      if (entity === 'leaves' || entity === 'leave' || entity === 'notifications' || entity === 'all') {
+        fetchLeavesPending();
+        fetchNotificationUnread();
+      }
+      if (entity === 'canteen' || entity === 'notifications' || entity === 'all') {
+        fetchCanteenPending();
+        fetchNotificationUnread();
+      }
+      if (entity === 'complaints' || entity === 'all') {
+        fetchComplaintsPending();
+        fetchNotificationUnread();
+      }
       if (entity === 'chats' || entity === 'chats-read' || entity === 'all') fetchChatUnread();
       if (entity === 'notifications' || entity === 'all') fetchNotificationUnread();
       if (entity === 'resources' || entity === 'notifications' || entity === 'all') fetchResourceUnread();
@@ -395,7 +455,10 @@ export const NotificationProvider = ({ children }) => {
         fetchExamUnread();
       }
       if (entity === 'payroll' || entity === 'salary' || entity === 'notifications' || entity === 'all') fetchSalaryUnread();
-      if (entity === 'substitution' || entity === 'notifications' || entity === 'all') fetchSubstitutionUnread();
+      if (entity === 'substitution' || entity === 'notifications' || entity === 'all') {
+        fetchSubstitutionUnread();
+        fetchNotificationUnread();
+      }
     };
 
     const handleCustomEvent = (event) => {
@@ -458,7 +521,7 @@ export const NotificationProvider = ({ children }) => {
   }, [schoolId, role, isAdminAccount, isParentUser, isTeacherPortalUser, currentUser, userProfile?.id, userProfile?.uid, userProfile?.userId]);
 
   return (
-    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, setModuleBadgeCount, refreshSubstitutionBadge, lastViewed }}>
+    <NotificationContext.Provider value={{ unreadCounts, clearBadge, decrementBadge, setModuleBadgeCount, refreshSubstitutionBadge, refreshModuleBadge, lastViewed }}>
       {children}
     </NotificationContext.Provider>
   );
