@@ -716,6 +716,12 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
         const updateData = fakeTx.substitutionAssignment.update.mock.calls[0][0].data;
         expect(updateData).toEqual({ substituteTeacherId: teacherBId });
         expect(Object.prototype.hasOwnProperty.call(updateData, 'seenAt')).toBe(false);
+        const updateSelect = fakeTx.substitutionAssignment.update.mock.calls[0][0].select;
+        expect(updateSelect.seenAt).toBeUndefined();
+
+        await actualRepo.findAssignmentsByLeaveId(schoolA, leaveId, fakeTx);
+        const leaveAssignmentsSelect = fakeTx.substitutionAssignment.findMany.mock.calls[1][0].select;
+        expect(leaveAssignmentsSelect.seenAt).toBeUndefined();
       } finally {
         if (prevQueryRaw === undefined) {
           delete prisma.$queryRaw;
