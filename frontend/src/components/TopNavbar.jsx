@@ -406,7 +406,11 @@ export default function TopNavbar({
     } catch { }
   }, [userProfile?.schoolId]);
 
-  useLiveDataRefresh(refreshNoticesAndAlerts, [refreshNoticesAndAlerts], ['notices', 'notifications', 'all']);
+  useLiveDataRefresh(
+    refreshNoticesAndAlerts,
+    [refreshNoticesAndAlerts],
+    ['notices', 'notifications', 'canteen', 'leaves', 'leave', 'complaints', 'substitution', 'all']
+  );
 
   // Periodic polling for incoming unread notifications / notices
   useEffect(() => {
@@ -457,7 +461,13 @@ export default function TopNavbar({
   const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
   for (let i = allNotifications.length - 1; i >= 0; i--) {
     const n = allNotifications[i];
-    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal')) {
+    const resolvedPendingAdminRow =
+      isAdminUser &&
+      n.type === 'personal' &&
+      ((n.sourceType === 'canteen_request' && (unreadCounts?.canteen || 0) === 0) ||
+        (n.sourceType === 'leave_request' && (unreadCounts?.leaves || 0) === 0) ||
+        (n.sourceType === 'complaint' && (unreadCounts?.complaints || 0) === 0));
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal') || resolvedPendingAdminRow) {
       allNotifications.splice(i, 1);
     }
   }

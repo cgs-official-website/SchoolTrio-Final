@@ -223,7 +223,7 @@ export default function AdminDashboard() {
       (item.path !== '/admin' && item.path !== '/' && location.pathname.startsWith(item.path)) ||
       item.subItems?.some(sub => location.pathname === sub.path || location.pathname.startsWith(sub.path))
     );
-    if (matchedItem && matchedItem.moduleKey) {
+    if (matchedItem && matchedItem.moduleKey && !['canteen', 'leaves', 'complaints'].includes(matchedItem.moduleKey)) {
       clearBadge(matchedItem.moduleKey);
     }
   }, [location.pathname, customNavItems, clearBadge]);
@@ -466,7 +466,7 @@ export default function AdminDashboard() {
                           <item.icon size={20} className="shrink-0" />
                           <span>{item.name}</span>
                         </div>
-                        {unreadCounts[item.moduleKey] > 0 && !active && (
+                        {unreadCounts[item.moduleKey] > 0 && (['canteen', 'leaves'].includes(item.moduleKey) || !active) && (
                           <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto mr-1 animate-pulse">
                             {unreadCounts[item.moduleKey]}
                           </span>

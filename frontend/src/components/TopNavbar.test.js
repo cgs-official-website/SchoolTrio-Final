@@ -144,8 +144,12 @@ describe('TopNavbar Admin Notification Bell & Pending Alerts', () => {
       expect(contextSource).toContain("userProfile?.loginPanel === 'admin'");
       expect(contextSource).toContain('if (!isAdminAccount) return;');
       expect(contextSource).toContain('decrementBadge');
+      expect(contextSource).toContain('refreshModuleBadge');
       expect(contextSource).toContain('15000');
       expect(contextSource).toContain('visibilitychange');
+      expect(topNavbarSource).toContain("'canteen'");
+      expect(topNavbarSource).toContain("'leaves'");
+      expect(topNavbarSource).toContain("'substitution'");
     });
   });
 });

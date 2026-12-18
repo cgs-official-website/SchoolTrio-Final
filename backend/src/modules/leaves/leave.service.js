@@ -582,6 +582,14 @@ export async function updateLeaveStatus(schoolId, leaveId, newStatus, actor, opt
   });
 
   const formatted = formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
+  try {
+    const remainingPending = await leaveRepository.countPendingLeaves?.(schoolId);
+    if (remainingPending !== undefined) {
+      await notificationsRepository.syncSchoolPendingNotifications?.(schoolId, 'leave_request', remainingPending);
+    }
+  } catch {
+    // Non-blocking: notification sync failure must not fail status update
+  }
   const reasonSuffix = newStatus === 'Rejected' && trimmedRemarks
     ? `. Reason: ${truncateReason(trimmedRemarks)}`
     : '';
@@ -893,6 +901,15 @@ export async function cancelLeave(schoolId, leaveId, actor, cancelReason = null)
     leaveEndDate: updatedLeave.endDate
   });
 
+  try {
+    const remainingPending = await leaveRepository.countPendingLeaves?.(schoolId);
+    if (remainingPending !== undefined) {
+      await notificationsRepository.syncSchoolPendingNotifications?.(schoolId, 'leave_request', remainingPending);
+    }
+  } catch {
+    // Non-blocking
+  }
+
   return formatted;
 }
 
@@ -1042,6 +1059,15 @@ export async function deleteLeave(schoolId, leaveId, actor) {
       status: existing.status
     }
   });
+
+  try {
+    const remainingPending = await leaveRepository.countPendingLeaves?.(schoolId);
+    if (remainingPending !== undefined) {
+      await notificationsRepository.syncSchoolPendingNotifications?.(schoolId, 'leave_request', remainingPending);
+    }
+  } catch {
+    // Non-blocking
+  }
 
   return { success: true, message: 'Leave application deleted successfully' };
 }
@@ -1445,6 +1471,14 @@ export async function updateClassStudentLeaveStatus(schoolId, leaveId, newStatus
   });
 
   const formatted = formatTenantLeave(updatedLeave, applicantMap, actorNameMap);
+  try {
+    const remainingPending = await leaveRepository.countPendingLeaves?.(schoolId);
+    if (remainingPending !== undefined) {
+      await notificationsRepository.syncSchoolPendingNotifications?.(schoolId, 'leave_request', remainingPending);
+    }
+  } catch {
+    // Non-blocking: notification sync failure must not fail status update
+  }
   const reasonSuffix = newStatus === 'Rejected' && trimmedRemarks
     ? `. Reason: ${truncateReason(trimmedRemarks)}`
     : '';
