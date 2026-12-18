@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { isSameFee, periodOf } from './fee-period.js';
 
 /**
  * Fee Entry student matching and invoice generation.
@@ -97,18 +98,20 @@ export async function generateInvoicesForStructure(schoolId, structure, tx = pri
 
     // 2. Same fee category + due date already billed by another structure
     if (structure.feeCategoryId) {
-      const sameFee = await tx.invoice.findMany({
+      const sameCategory = await tx.invoice.findMany({
         where: {
           schoolId,
           studentId: { in: ids },
           status: { not: 'Cancelled' },
           feeStructureId: { not: structure.id },
-          dueDate: structure.dueDate,
           feeStructure: { feeCategoryId: structure.feeCategoryId }
         },
-        select: { studentId: true }
+        select: { studentId: true, dueDate: true, feeStructure: { select: { customData: true } } }
       });
-      sameFee.forEach((r) => blocked.add(r.studentId));
+      const mine = periodOf(structure.customData, structure.dueDate);
+      sameCategory
+        .filter((r) => isSameFee(mine, periodOf(r.feeStructure.customData, r.dueDate)))
+        .forEach((r) => blocked.add(r.studentId));
     }
   }
 
@@ -154,7 +157,6 @@ export async function syncStudentFeeInvoices(schoolId, studentId, tx = prisma) {
   const applies = [{ targetType: 'ALL_STUDENT' }, { targetType: 'STUDENT', targetIds: { has: student.id } }];
   if (student.classId) {
     applies.push({ targetType: 'CLASS', targetIds: { has: student.classId } });
-    // Structures created before Fee Entries: plain one-class fee with no targetIds
     applies.push({ targetType: 'CLASS', targetIds: { isEmpty: true }, classId: student.classId });
   }
   if (student.sectionId) {
@@ -173,18 +175,18 @@ export async function syncStudentFeeInvoices(schoolId, studentId, tx = prisma) {
     });
     if (own) continue;
 
-    if (fs.feeCategoryId) {
-      const duplicate = await tx.invoice.findFirst({
+        if (fs.feeCategoryId) {
+      const others = await tx.invoice.findMany({
         where: {
           schoolId,
           studentId: student.id,
           status: { not: 'Cancelled' },
-          dueDate: fs.dueDate,
           feeStructure: { feeCategoryId: fs.feeCategoryId }
         },
-        select: { id: true }
+        select: { dueDate: true, feeStructure: { select: { customData: true } } }
       });
-      if (duplicate) continue;
+      const mine = periodOf(fs.customData, fs.dueDate);
+      if (others.some((r) => isSameFee(mine, periodOf(r.feeStructure.customData, r.dueDate)))) continue;
     }
 
     await tx.invoice.create({

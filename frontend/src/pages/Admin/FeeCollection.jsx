@@ -25,6 +25,7 @@ import {
 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { buildLedgerStatement, printLedger, exportLedgerPdf, exportLedgerExcel } from '../../utils/studentLedgerStatement';
+import FeeCollectionImport from './FeeCollectionImport';
 
 /**
  * Payment modes accepted by POST /api/v1/invoices/:id/pay (see invoice.schemas.js).
@@ -422,7 +423,7 @@ export default function FeeCollection() {
     // ============================================================
     const ledger = useMemo(() => {
         const active = invoices.filter((i) => i.status !== 'Cancelled');
-        const monthKeys = Array.from(new Set(active.map((i) => String(i.dueDate || '').slice(0, 7)).filter(Boolean))).sort();
+        const monthKeys = Array.from(new Set(active.map((i) => i.periodKey).filter(Boolean))).sort();
 
         const firstDue = new Map();
         active.forEach((i) => {
@@ -433,7 +434,7 @@ export default function FeeCollection() {
 
         const cells = new Map();
         active.forEach((i) => {
-            const key = `${i.feeName}|${String(i.dueDate).slice(0, 7)}`;
+            const key = `${i.feeName}\|${i.periodKey}`;
             if (!cells.has(key)) cells.set(key, []);
             cells.get(key).push(i);
         });
@@ -441,7 +442,7 @@ export default function FeeCollection() {
         // Unpaid balance of earlier months carries forward into the next month's balance.
         let carried = 0;
         const perMonth = monthKeys.map((mk) => {
-            const inMonth = active.filter((i) => String(i.dueDate).slice(0, 7) === mk);
+            const inMonth = active.filter((i) => i.periodKey === mk);
             // Totals are after concession: what the student really has to pay
             const total = inMonth.reduce((s, i) => s + netOf(i), 0);
             const concession = inMonth.reduce((s, i) => s + concessionOf(i), 0);
@@ -459,7 +460,7 @@ export default function FeeCollection() {
         // per fee row (the separate Concession column in the ledger)
         const feeConcession = new Map();
         active.forEach((i) => feeConcession.set(i.feeName, (feeConcession.get(i.feeName) || 0) + concessionOf(i)));
-        const nextDue = pending.length ? pending.map((i) => i.dueDate).sort()[0] : null;
+        const nextDue = pending.map((i) => i.dueDate).filter(Boolean).sort()[0] || null;
 
         return { active, monthKeys, feeNames, cells, perMonth, pending, total, paid, concession, feeConcession, balance: total - paid, nextDue };
     }, [invoices]);
@@ -475,7 +476,7 @@ export default function FeeCollection() {
     const selectedConcession = selectedInvoices.reduce((s, i) => s + concessionOf(i), 0);
 
     // Late fee (penalty): optional, only offered when a selected fee is past its due date.
-    const hasOverdueSelected = selectedInvoices.some((i) => String(i.dueDate).slice(0, 10) < payDate);
+    const hasOverdueSelected = selectedInvoices.some((i) => i.dueDate && i.dueDate.slice(0, 10) < payDate);
     const lateFeeParsed = parseAmount(lateFeeText);
     const lateFeeValue = hasOverdueSelected && Number.isFinite(lateFeeParsed) && lateFeeParsed > 0 ? lateFeeParsed : 0;
     const lateFeeInvalid = lateFeeText.trim() !== '' && (!Number.isFinite(lateFeeParsed) || lateFeeParsed < 0);
@@ -547,8 +548,8 @@ export default function FeeCollection() {
             return next;
         });
     };
-
-    const selectOverdue = () => { setAmountText(null); setSelectedIds(new Set(ledger.pending.filter((i) => i.dueDate < todayStr).map((i) => i.id))); };
+    
+    const selectOverdue = () => { setAmountText(null); setSelectedIds(new Set(ledger.pending.filter((i) => i.dueDate && i.dueDate < todayStr).map((i) => i.id))); };
     const selectAllPending = () => { setAmountText(null); setSelectedIds(new Set(ledger.pending.map((i) => i.id))); };
     const clearSelection = () => { setAmountText(null); setSelectedIds(new Set()); };
 
@@ -803,7 +804,7 @@ export default function FeeCollection() {
                     Select a class and section, find the student, then collect the pending fees.
                 </p>
             </div>
-
+            {hasEditPermission && <FeeCollectionImport />}
             {/* Selector bar */}
             <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 sm:p-5">
                 <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_2fr_auto] gap-4 items-end">
@@ -1155,7 +1156,7 @@ export default function FeeCollection() {
                                     <table className="w-full text-sm text-left border-collapse min-w-max">
                                         <thead>
                                             <tr className="bg-slate-50 dark:bg-slate-800/60 text-xs font-bold uppercase tracking-wider text-slate-500">
-                                                <th className="px-4 py-3">Receipt no.</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Fees</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
+                                                <th className="px-4 py-3">Invoice no.</th><th className="px-4 py-3">Paid Date</th><th className="px-4 py-3">Fee Category</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Bank</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -1168,6 +1169,7 @@ export default function FeeCollection() {
                                                         <td className="px-4 py-3">{formatDate(g.paidAt)}</td>
                                                         <td className="px-4 py-3">{g.items.map((i) => i.feeName).join(', ')}</td>
                                                         <td className="px-4 py-3">{g.mode || '—'}</td>
+                                                        <td className="px-4 py-3">{g.items[0]?.customData?.bankName || '—'}</td>
                                                         <td className="px-4 py-3">{g.reference || '—'}</td>
                                                         <td className="px-4 py-3 text-right font-bold">
                                                             {formatMoney(amount)}
@@ -1238,7 +1240,7 @@ function LedgerCell({ inv, todayStr, selected, onToggle }) {
             </span>
         );
     }
-    const overdue = inv.dueDate < todayStr;
+    const overdue = Boolean(inv.dueDate) && inv.dueDate < todayStr;
     return (
         <span className="flex flex-col items-center gap-0.5">
             <button

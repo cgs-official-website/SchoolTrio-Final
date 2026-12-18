@@ -1,6 +1,16 @@
 import * as service from './fee-entry.service.js';
 import { ApiResponse } from '../../utils/api-response.js';
 import { HTTP_STATUS } from '../../config/constants.js';
+import { importFeeEntries } from './fee-import.service.js';
+
+export async function importEntries(req, res, next) {
+  try {
+    const result = await importFeeEntries(req.tenant.schoolId, req.body, req.user || req.auth);
+    return ApiResponse.success(res, result, 'Import processed');
+  } catch (error) {
+    return next(error);
+  }
+}
 
 export async function listFeeEntries(req, res, next) {
   try {

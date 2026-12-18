@@ -33,6 +33,15 @@ import { SYSTEM_ROLES } from '../../config/constants.js';
  */
 const toPaise = (v) => Math.round(Number(v || 0) * 100);
 
+const periodKey = (inv) => {
+  if (inv.dueDate) return inv.dueDate.slice(0, 7);
+  const { month, academicYear } = inv.feeStructure?.customData || {};
+  const n = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+    .indexOf(String(month).toLowerCase()) + 1;
+  if (!n || !academicYear) return '';
+  return `${Number(academicYear.slice(0, 4)) + (n < 4 ? 1 : 0)}-${String(n).padStart(2, '0')}`;
+};
+
 export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 10)) {
   if (!inv) return null;
 
@@ -53,7 +62,7 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
 
   // A fee with nothing left to pay (fully concessed) is never overdue
   const isOverdue =
-    inv.status === 'Pending' && typeof inv.dueDate === 'string' && inv.dueDate < todayStr && netPaise > 0;
+    inv.status === 'Pending' && Boolean(inv.dueDate) && inv.dueDate < todayStr && netPaise > 0;
 
   const lateFee = Math.max(Number(inv.customData?.lateFee) || 0, 0);
 
@@ -74,6 +83,7 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
     lateFee,
     concessions,
     dueDate: inv.dueDate,
+    periodKey: periodKey(inv),
     status: inv.status,
     isOverdue,
     paidAt: inv.paidAt || null,

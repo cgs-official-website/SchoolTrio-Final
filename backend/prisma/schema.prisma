@@ -52,6 +52,8 @@ model School {
   feeCategories          FeeCategory[]
   banks                  Bank[]
   concessionCategories   ConcessionCategory[]
+  studentTypes           StudentType[]
+  studentCategories      StudentCategory[]
   libraryCategories      LibraryCategory[]
   libraryBooks           LibraryBook[]
   transportVehicles      TransportVehicle[]
@@ -1811,3 +1813,4 @@ model FeeDeletion {
   @@index([schoolId, createdAt])
   @@map("fee_deletions")
 }
+

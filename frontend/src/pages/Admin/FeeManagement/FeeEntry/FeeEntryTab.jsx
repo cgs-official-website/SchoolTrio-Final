@@ -30,13 +30,22 @@ import FeeEntryTargetPicker from './FeeEntryTargetPicker';
 import ExportModal from '../../../../components/ExportModal';
 import useExcelExport from '../../../../hooks/useExcelExport';
 import { formatExportDate } from '../../../../utils/excelExport';
+import { studentTypesApi } from '../../../../api/studentTypes';
+import { studentCategoriesApi } from '../../../../api/studentCategories';
+import FeeImport from './FeeImport';
 
 const PAGE_SIZE = 20;
 const MAX_TARGETS = 1000;
 const MAX_AMOUNT = 99999999.99;
 const AMOUNT_RE = /^\d+(\.\d{1,2})?$/;
 
-const EMPTY_FORM = { feeType: '', targets: [], feeCategoryId: '', gender: '', amount: '', dueDate: '' };
+const EMPTY_FORM = {
+  feeType: '', targets: [], feeCategoryId: '', gender: '', amount: '', dueDate: '',
+  studentTypeId: '', studentCategoryId: ''
+};
+
+const MONTHS = ['April', 'May', 'June', 'July', 'August', 'September',
+  'October', 'November', 'December', 'January', 'February', 'March'];
 
 // ---------- filter config ----------
 const SEARCH_TYPE_OPTIONS = [
@@ -75,8 +84,11 @@ const EXPORT_COLUMNS = [
   { key: 'concessionAmount', label: 'Concession', value: (r) => r.concessionAmount },
   { key: 'balance', label: 'Balance', value: (r) => r.balance },
   { key: 'feeCategory', label: 'Fee Category', value: (r) => r.feeCategory },
-  { key: 'feeType', label: 'Student Type', value: (r) => FEE_TYPE_LABELS[r.feeType] || r.feeType },
-  { key: 'dueDate', label: 'Due Date', value: (r) => formatExportDate(r.dueDate) },
+  { key: 'feeType', label: 'Fee Type', value: (r) => FEE_TYPE_LABELS[r.feeType] || r.feeType },
+  { key: 'studentType', label: 'Student Type', value: (r) => r.studentType },
+  { key: 'studentCategory', label: 'Student Category', value: (r) => r.studentCategory },
+  { key: 'month', label: 'Month', value: (r) => r.month },
+  { key: 'dueDate', label: 'Due Date', value: (r) => (r.dueDate ? formatExportDate(r.dueDate) : '') },
   { key: 'status', label: 'Status', value: (r) => r.status }
 ];
 
@@ -259,6 +271,21 @@ export default function FeeEntryTab() {
   const [classOptions, setClassOptions] = useState([]);
   const [sectionOptions, setSectionOptions] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [studentTypes, setStudentTypes] = useState([]);
+  const [studentCategories, setStudentCategories] = useState([]);
+
+  useEffect(() => {
+    const query = { limit: 100, sortBy: 'name', order: 'asc' };
+    Promise.all([
+      studentTypesApi.listStudentTypes(query),
+      studentCategoriesApi.listStudentCategories(query)
+    ])
+      .then(([typeRes, categoryRes]) => {
+        setStudentTypes(typeRes?.data || []);
+        setStudentCategories(categoryRes?.data || []);
+      })
+      .catch((error) => toast.error(error.message || 'Failed to load student types and categories.'));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -389,25 +416,21 @@ export default function FeeEntryTab() {
       return;
     }
 
-    if (!form.dueDate) {
-      toast.error('Due date is required.');
-      return;
-    }
-    if (form.dueDate < getTodayDateString()) {
+    if (form.dueDate && form.dueDate < getTodayDateString()) {
       toast.error('Due date cannot be in the past.');
       return;
     }
 
     const category = categories.find((c) => c.id === form.feeCategoryId);
     const gender = form.feeType === 'STUDENT' ? null : form.gender || null;
-
+    
     // A wrong All Student / Class / Section entry creates many invoices, and each is removed one by one.
     if (form.feeType !== 'STUDENT') {
       const who = isAll
         ? 'ALL active students'
         : `${form.targets.length} ${form.targets.length === 1 ? noun : nounPlural}`;
       const ok = window.confirm(
-        `Create ${category?.name || 'this fee'} of ${formatMoney(amountText)} for ${who}${gender ? ` (${gender} only)` : ''}, due ${form.dueDate}?\n\nA pending fee is created for every matching active student.`
+        `Create ${category?.name || 'this fee'} of ${formatMoney(amountText)} for ${who}${gender ? ` (${gender} only)` : ''},${form.dueDate ? `, due ${form.dueDate}` : ''}?\n\nA pending fee is created for every matching active student.`
       );
       if (!ok) return;
     }
@@ -417,7 +440,10 @@ export default function FeeEntryTab() {
       targetIds: isAll ? [] : form.targets.map((t) => t.value),
       feeCategoryId: form.feeCategoryId,
       gender,
+      studentTypeId: form.studentTypeId || null,
+      studentCategoryId: form.studentCategoryId || null,
       amount: Number(amountText),
+      month: form.month || null,
       dueDate: form.dueDate
     };
 
@@ -479,18 +505,15 @@ export default function FeeEntryTab() {
       toast.error('Amount is too large.');
       return;
     }
-    if (!editForm.dueDate) {
-      toast.error('Due date is required.');
-      return;
-    }
-    if (editForm.dueDate !== editing.dueDate && editForm.dueDate < getTodayDateString()) {
+
+    if (editForm.dueDate && editForm.dueDate !== editing.dueDate && editForm.dueDate < getTodayDateString()) {
       toast.error('Due date cannot be in the past.');
       return;
     }
 
     const payload = {};
     if (Number(amountText) !== Number(editing.amount)) payload.amount = Number(amountText);
-    if (editForm.dueDate !== editing.dueDate) payload.dueDate = editForm.dueDate;
+    if (editForm.dueDate && editForm.dueDate !== editing.dueDate) payload.dueDate = editForm.dueDate;
 
     if (Object.keys(payload).length === 0) {
       toast('Nothing changed.');
@@ -511,63 +534,20 @@ export default function FeeEntryTab() {
     }
   };
 
-  // ---------- table ----------
+  const money = (v) => <span className="font-mono font-bold whitespace-nowrap">{formatMoney(v)}</span>;
+
   const columns = [
+    { key: 'admissionNumber', label: 'Admission No', sortable: true },
+    { key: 'studentName', label: 'Student Name', sortable: true, className: 'font-semibold' },
     { key: 'className', label: 'Class', sortable: true },
     { key: 'sectionName', label: 'Section', sortable: true },
-    { key: 'gender', label: 'Gender', sortable: true },
-    {
-      key: 'studentName',
-      label: 'Student Name',
-      sortable: true,
-      render: (row) => (
-        <div>
-          <div className="font-semibold">{row.studentName}</div>
-          {row.admissionNumber && (
-            <div className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">{row.admissionNumber}</div>
-          )}
-        </div>
-      )
-    },
-    {
-      key: 'amount',
-      label: 'Amount',
-      sortable: true,
-      render: (row) => <span className="font-mono font-bold whitespace-nowrap">{formatMoney(row.amount)}</span>
-    },
-    {
-      key: 'concessionAmount',
-      label: 'Concession',
-      sortable: false,
-      render: (row) => (
-        <span className="font-mono whitespace-nowrap">
-          {row.concessionAmount > 0 ? formatMoney(row.concessionAmount) : '-'}
-        </span>
-      )
-    },
-    {
-      key: 'balance',
-      label: 'Balance',
-      sortable: false,
-      render: (row) => (
-        <span className="font-mono font-bold whitespace-nowrap">{formatMoney(row.balance)}</span>
-      )
-    },
-    { key: 'feeCategory', label: 'Fee Category', sortable: true, className: 'font-semibold' },
-    {
-      key: 'feeType',
-      label: 'Student Type',
-      sortable: true,
-      render: (row) => (
-        <span
-          className={`inline-flex px-2.5 py-1 rounded-lg text-xs font-bold border ${
-            TYPE_BADGE[row.feeType] || TYPE_BADGE.CLASS
-          }`}
-        >
-          {FEE_TYPE_LABELS[row.feeType] || row.feeType}
-        </span>
-      )
-    },
+    { key: 'studentType', label: 'Student Type', render: (r) => r.studentType || '—' },
+    { key: 'feeCategory', label: 'Fee Category', sortable: true },
+    { key: 'studentCategory', label: 'Student Category', render: (r) => r.studentCategory || '—' },
+    { key: 'month', label: 'Month', render: (r) => r.month || '—' },
+    { key: 'amount', label: 'Amount', sortable: true, render: (r) => money(r.amount) },
+    { key: 'concessionAmount', label: 'Concession', render: (r) => (r.concessionAmount > 0 ? money(r.concessionAmount) : '-') },
+    { key: 'balance', label: 'Balance', render: (r) => money(r.balance) },
     {
       key: 'actions',
       label: 'Action',
@@ -615,6 +595,8 @@ export default function FeeEntryTab() {
         filterActive={hasActiveFilter}
         onExport={exporter.openModal}
       />
+      
+      {allowCreate && <FeeImport onDone={afterChange} />}
 
       {showFilters && (
         <div className="mb-4 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50">
@@ -716,6 +698,7 @@ export default function FeeEntryTab() {
           submitLabel="Save"
           columns={3}
         >
+          
           <FormField label="Fee Type Name" required>
             <select
               value={form.feeType}
@@ -727,6 +710,19 @@ export default function FeeEntryTab() {
                 <option key={o.value} value={o.value}>
                   {o.label}
                 </option>
+              ))}
+            </select>
+          </FormField>
+
+          <FormField label="Student Type">
+            <select
+              value={form.studentTypeId}
+              onChange={(e) => setForm({ ...form, studentTypeId: e.target.value })}
+              className={inputClass}
+            >
+              <option value="">Not specified</option>
+              {studentTypes.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
               ))}
             </select>
           </FormField>
@@ -750,6 +746,19 @@ export default function FeeEntryTab() {
             </select>
           </FormField>
 
+          <FormField label="Student Category">
+            <select
+              value={form.studentCategoryId}
+              onChange={(e) => setForm({ ...form, studentCategoryId: e.target.value })}
+              className={inputClass}
+            >
+              <option value="">Not specified</option>
+              {studentCategories.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}</option>
+              ))}
+            </select>
+          </FormField>
+
           {form.feeType !== 'STUDENT' ? (
             <FormField label="Gender">
               <select
@@ -768,6 +777,17 @@ export default function FeeEntryTab() {
           ) : (
             <div />
           )}
+
+          <FormField label="Month">
+            <select
+              value={form.month}
+              onChange={(e) => setForm({ ...form, month: e.target.value })}
+              className={inputClass}
+            >
+              <option value="">Select month</option>
+              {MONTHS.map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </FormField>
 
           {feeTypeNeedsTarget && (
             <div className="md:col-span-3">
@@ -809,6 +829,7 @@ export default function FeeEntryTab() {
               className={inputClass}
             />
           </FormField>
+
         </InlineFormPanel>
       )}
 
