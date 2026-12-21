@@ -1,4 +1,5 @@
 import * as admissionsRepository from './admissions.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { prisma, runWithTenantContext } from '../../database/prisma.client.js';
 import {
@@ -518,6 +519,17 @@ export async function submitPublicAdmission(schoolId, data) {
       photoUrl: data.photoUrl ? data.photoUrl.trim() : null,
       status: 'Pending'
     });
+
+    try {
+      await notificationsRepository.createNotification(schoolId, {
+        userId: null,
+        classId: created.classId || null,
+        type: 'admission_application',
+        message: `New admission application (${applicationNumber}) from ${created.studentName}`
+      });
+    } catch {
+      // Non-blocking: notification failure must not break admission submission
+    }
 
     return {
       id: created.id,

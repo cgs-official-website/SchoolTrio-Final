@@ -15,6 +15,11 @@ import { parsePagination, buildPaginationMetadata } from '../../utils/pagination
 import { logger } from '../../utils/logger.js';
 import { isTeacherActor, getTeacherScope, getAssessmentAccess } from '../../utils/teacher-scope.js';
 import { assertAssessmentWritable } from '../academic-years/academic-year.service.js';
+import {
+  notifyUsers,
+  parentUserIdsForStudent,
+  parentUserIdsForStudents
+} from '../notifications/notifications.helpers.js';
 
 /**
  * Assessment Grade Service
@@ -319,6 +324,84 @@ export async function getAssessmentGrade(schoolId, assessmentId, studentId, acto
 }
 
 /**
+ * Retrieves all recorded assessment grades for a student in a single batch query.
+ * Enforces the same parent, student, teacher, and exam publication rules as getAssessmentGrade.
+ *
+ * @param {string} schoolId - Tenant school UUID
+ * @param {string} studentId - Student UUID
+ * @param {Object} [query={}] - Optional filters ({ classId, limit })
+ * @param {Object} [actor=null] - Authenticated user identity
+ * @returns {Promise<Array<Object>>}
+ */
+export async function listStudentAssessmentGrades(schoolId, studentId, query = {}, actor = null) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required to list student grades');
+  }
+
+  const role = actor ? (actor.systemRole || actor.role || '').toUpperCase() : '';
+  const isParent = role === SYSTEM_ROLES.PARENT || role === 'PARENT';
+  const isStudent = role === SYSTEM_ROLES.STUDENT || role === 'STUDENT';
+
+  if (isParent) {
+    const userId = actor.id || actor.userId;
+    const parentProfile = await findParentByUserId(userId);
+    if (!parentProfile) {
+      throw new ForbiddenError('Parent profile not found');
+    }
+
+    const link = await findParentStudentLink(schoolId, studentId, parentProfile.id);
+    if (!link) {
+      throw new ForbiddenError('Access denied: You are not linked to this student');
+    }
+  }
+
+  if (isStudent) {
+    const actorStudentId = actor.studentId || actor.id;
+    if (actorStudentId !== studentId) {
+      throw new ForbiddenError('Access denied: Students can only view their own grades');
+    }
+  }
+
+  let teacherScope = null;
+  if (isTeacherActor(actor)) {
+    teacherScope = await getTeacherScope(schoolId, actor.id || actor.userId);
+    if (!teacherScope) {
+      throw new ForbiddenError('Staff profile not found for authenticated teacher');
+    }
+  }
+
+  const records = await assessmentGradeRepository.findGradesByStudent(schoolId, studentId, {
+    classId: query.classId,
+    publishedExamsOnly: isParent || isStudent,
+    limit: query.limit || 100
+  });
+
+  const visibleRecords = teacherScope
+    ? records.filter((g) => g.assessment && getAssessmentAccess(teacherScope, g.assessment).canView)
+    : records;
+
+  return visibleRecords.map((g) => ({
+    ...serializeGrade(g),
+    assessment: g.assessment
+      ? {
+          id: g.assessment.id,
+          title: g.assessment.title,
+          totalMarks: Number(g.assessment.totalMarks),
+          passingMarks: g.assessment.passingMarks !== null && g.assessment.passingMarks !== undefined
+            ? Number(g.assessment.passingMarks)
+            : null,
+          date: g.assessment.date,
+          createdAt: g.assessment.createdAt,
+          classId: g.assessment.classId,
+          sectionId: g.assessment.sectionId,
+          subjectId: g.assessment.subjectId,
+          examId: g.assessment.examId
+        }
+      : null
+  }));
+}
+
+/**
  * Creates or updates a single student's mark for an assessment.
  *
  * @param {string} schoolId - Tenant school UUID
@@ -471,6 +554,18 @@ export async function upsertSingleGrade(schoolId, assessmentId, studentId, data,
     }
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record grade update audit log', error: auditErr.message });
+  }
+
+  if (isLocked || assessment.exam?.status === 'PUBLISHED' || !assessment.examId) {
+    const parentUserIds = await parentUserIdsForStudent(schoolId, studentId);
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: actor ? (actor.id || actor.userId || null) : null,
+      type: 'report_card',
+      classId: assessment.classId || null,
+      message: `Grades updated for ${assessment.name || 'assessment'}`
+    });
   }
 
   return serializeGrade(savedGrade);
@@ -683,6 +778,21 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
     }
   } catch (auditErr) {
     logger.warn({ msg: '[AUDIT LOG WARNING] Failed to record bulk grades audit log', error: auditErr.message });
+  }
+
+  if (!data.isDraft && savedRecords.length > 0) {
+    const { allUserIds } = await parentUserIdsForStudents(
+      schoolId,
+      savedRecords.map((r) => r.studentId)
+    );
+    await notifyUsers({
+      schoolId,
+      userIds: allUserIds,
+      actorUserId: actor ? (actor.id || actor?.userId || null) : null,
+      type: 'report_card',
+      classId: assessment.classId || null,
+      message: `Assessment grades submitted for ${assessment.name || 'assessment'}`
+    });
   }
 
   return {

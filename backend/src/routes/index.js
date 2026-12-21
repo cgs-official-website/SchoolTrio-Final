@@ -35,6 +35,7 @@ import notificationRoutes from '../modules/notifications/notifications.routes.js
 import { canteenRoutes } from '../modules/canteen/canteen.routes.js';
 import { complaintRoutes } from '../modules/complaints/complaint.routes.js';
 import timetableRoutes from '../modules/timetables/timetable.routes.js';
+import substitutionRoutes from '../modules/substitution/substitution.routes.js';
 import transportRoutes from '../modules/transport/transport.routes.js';
 import calendarRoutes from '../modules/calendar/calendar.routes.js';
 import lessonPlanRoutes from '../modules/lesson-plans/lesson-plan.routes.js';
@@ -59,6 +60,7 @@ import { publicContactMessagesRouter, superAdminContactMessagesRouter } from '..
 import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
 import academicYearRoutes from '../modules/academic-years/academic-year.routes.js';
 import zunaSupportRoutes from '../modules/zuna-support/zuna-support.routes.js';
+import whatsappRoutes from '../modules/whatsapp/whatsapp.routes.js';
 
 const router = Router();
 
@@ -254,6 +256,11 @@ router.use('/complaints', complaintRoutes);
 router.use('/timetables', timetableRoutes);
 
 /**
+ * Substitution Timetable Endpoints mounted under /api/v1/substitution
+ */
+router.use('/substitution', substitutionRoutes);
+
+/**
  * Transport & Vehicle Fleet Endpoints mounted under /api/v1/transport
  */
 router.use('/transport', transportRoutes);
@@ -401,6 +408,11 @@ router.use('/emails', emailsRouter);
  */
 router.use('/dashboard', dashboardRoutes);
 router.use('/academic-years', academicYearRoutes);
+/**
+ * WhatsApp Cloud API Dispatch & Test Endpoints mounted under /api/v1/whatsapp-service
+ */
+router.use('/whatsapp-service', whatsappRoutes);
+
 /**
  * API v1 Foundation Root Status Endpoint
  */

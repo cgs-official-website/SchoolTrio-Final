@@ -1,5 +1,31 @@
 import { prisma } from '../../database/prisma.client.js';
 
+const HOMEWORK_BASE_SELECT = {
+  id: true,
+  schoolId: true,
+  title: true,
+  description: true,
+  classId: true,
+  sectionId: true,
+  subjectId: true,
+  dueDate: true,
+  attachments: true,
+  createdAt: true,
+  updatedAt: true
+};
+
+const HOMEWORK_RELATIONS_SELECT = {
+  class: { select: { id: true, name: true } },
+  section: { select: { id: true, name: true } },
+  subject: { select: { id: true, name: true, code: true } }
+};
+
+let skipCreatedByColumn = false;
+
+function isMissingCreatedByError(err) {
+  return err?.code === 'P2022' || /(created_by_id|createdById)/i.test(err?.message || '');
+}
+
 /**
  * HomeworkAssignment.subjectId is required (non-null), so drop the
  * `{ subjectId: null }` branches that the shared scope filter emits.
@@ -270,26 +296,9 @@ export async function findHomeworkList(schoolId, options = {}, tx = prisma) {
       skip,
       take: limit,
       orderBy: { [sortField]: sortOrder },
-      include: {
-        class: {
-          select: {
-            id: true,
-            name: true
-          }
-        },
-        section: { 
-          select: { 
-            id: true, 
-            name: true 
-          } 
-        },
-        subject: {
-          select: {
-            id: true,
-            name: true,
-            code: true
-          }
-        },
+      select: {
+        ...HOMEWORK_BASE_SELECT,
+        ...HOMEWORK_RELATIONS_SELECT,
         submissions: {
           select: {
             id: true,
@@ -313,34 +322,39 @@ export async function findHomeworkList(schoolId, options = {}, tx = prisma) {
  * @returns {Promise<Object|null>}
  */
 export async function findHomeworkById(schoolId, homeworkId, tx = prisma) {
-  return tx.homeworkAssignment.findFirst({
-    where: {
-      id: homeworkId,
-      schoolId
-    },
-    include: {
-      class: {
-        select: {
-          id: true,
-          name: true,
-          classTeacherId: true
-        }
-      },
-      section: { 
-        select: { 
-          id: true, 
-          name: true 
-        } 
-      },
-      subject: {
-        select: {
-          id: true,
-          name: true,
-          code: true
-        }
+  const baseSelect = {
+    ...HOMEWORK_BASE_SELECT,
+    class: {
+      select: {
+        id: true,
+        name: true,
+        classTeacherId: true
       }
-    }
-  });
+    },
+    section: HOMEWORK_RELATIONS_SELECT.section,
+    subject: HOMEWORK_RELATIONS_SELECT.subject
+  };
+
+  if (skipCreatedByColumn) {
+    return tx.homeworkAssignment.findFirst({
+      where: { id: homeworkId, schoolId },
+      select: baseSelect
+    });
+  }
+
+  try {
+    return await tx.homeworkAssignment.findFirst({
+      where: { id: homeworkId, schoolId },
+      select: { ...baseSelect, createdById: true }
+    });
+  } catch (err) {
+    if (!isMissingCreatedByError(err)) throw err;
+    skipCreatedByColumn = true;
+    return tx.homeworkAssignment.findFirst({
+      where: { id: homeworkId, schoolId },
+      select: baseSelect
+    });
+  }
 }
 
 /**
@@ -357,7 +371,8 @@ export async function findHomeworkWithRoster(schoolId, homeworkId, tx = prisma) 
       id: homeworkId,
       schoolId
     },
-    include: {
+    select: {
+      ...HOMEWORK_BASE_SELECT,
       class: {
         select: {
           id: true,
@@ -422,39 +437,35 @@ export async function findHomeworkWithRoster(schoolId, homeworkId, tx = prisma) 
  * @returns {Promise<Object>}
  */
 export async function createHomework(schoolId, data, tx = prisma) {
-  return tx.homeworkAssignment.create({
-    data: {
-      schoolId,
-      title: data.title,
-      description: data.description || null,
-      classId: data.classId,
-      sectionId: data.sectionId || null,
-      subjectId: data.subjectId,
-      dueDate: data.dueDate,
-      attachments: data.attachments || null
-    },
-    include: {
-      class: {
-        select: {
-          id: true,
-          name: true
-        }
-      },
-      section: { 
-        select: { 
-          id: true, 
-          name: true 
-        } 
-      },
-      subject: {
-        select: {
-          id: true,
-          name: true,
-          code: true
-        }
-      }
-    }
-  });
+  const baseData = {
+    schoolId,
+    title: data.title,
+    description: data.description || null,
+    classId: data.classId,
+    sectionId: data.sectionId || null,
+    subjectId: data.subjectId,
+    dueDate: data.dueDate,
+    attachments: data.attachments || null
+  };
+  const baseSelect = {
+    ...HOMEWORK_BASE_SELECT,
+    ...HOMEWORK_RELATIONS_SELECT
+  };
+
+  if (skipCreatedByColumn) {
+    return tx.homeworkAssignment.create({ data: baseData, select: baseSelect });
+  }
+
+  try {
+    return await tx.homeworkAssignment.create({
+      data: { ...baseData, createdById: data.createdById || null },
+      select: { ...baseSelect, createdById: true }
+    });
+  } catch (err) {
+    if (!isMissingCreatedByError(err)) throw err;
+    skipCreatedByColumn = true;
+    return tx.homeworkAssignment.create({ data: baseData, select: baseSelect });
+  }
 }
 
 /**
@@ -473,26 +484,9 @@ export async function updateHomework(schoolId, homeworkId, data, tx = prisma) {
       schoolId
     },
     data,
-    include: {
-      class: {
-        select: {
-          id: true,
-          name: true
-        }
-      },
-      section: { 
-        select: { 
-          id: true, 
-          name: true 
-        } 
-      },
-      subject: {
-        select: {
-          id: true,
-          name: true,
-          code: true
-        }
-      }
+    select: {
+      ...HOMEWORK_BASE_SELECT,
+      ...HOMEWORK_RELATIONS_SELECT
     }
   });
 }
@@ -510,6 +504,9 @@ export async function deleteHomework(schoolId, homeworkId, tx = prisma) {
     where: {
       id: homeworkId,
       schoolId
+    },
+    select: {
+      id: true
     }
   });
 }
@@ -645,26 +642,9 @@ export async function findStudentHomeworkList(schoolId, classId, studentId, opti
       skip,
       take: limit,
       orderBy: { [sortField]: sortOrder },
-      include: {
-        class: {
-          select: {
-            id: true,
-            name: true
-          }
-        },
-        section: { 
-          select: { 
-            id: true, 
-            name: true 
-          } 
-        },
-        subject: {
-          select: {
-            id: true,
-            name: true,
-            code: true
-          }
-        },
+      select: {
+        ...HOMEWORK_BASE_SELECT,
+        ...HOMEWORK_RELATIONS_SELECT,
         submissions: {
           where: {
             studentId
@@ -713,7 +693,41 @@ export async function countHomeworkSince(schoolId, options = {}, tx = prisma) {
     };
   }
 
-  return tx.homeworkAssignment.count({ where });
+  if (!options.excludeCreatorId) {
+    return tx.homeworkAssignment.count({ where });
+  }
+
+  const matching = await tx.homeworkAssignment.findMany({
+    where,
+    select: { id: true, attachments: true }
+  });
+  if (matching.length === 0) return 0;
+
+  const creatorId = String(options.excludeCreatorId);
+  const candidateIds = [];
+  for (const row of matching) {
+    const attCreator = row.attachments && typeof row.attachments === 'object' ? row.attachments.createdById : null;
+    if (attCreator && String(attCreator) === creatorId) continue;
+    candidateIds.push(row.id);
+  }
+  if (candidateIds.length === 0) return 0;
+
+  if (tx.auditLog?.findMany) {
+    const selfAuditLogs = await tx.auditLog.findMany({
+      where: {
+        schoolId,
+        action: 'homework.assignment.create',
+        entityType: 'HomeworkAssignment',
+        entityId: { in: candidateIds },
+        userId: creatorId
+      },
+      select: { entityId: true }
+    });
+    const selfCreatedIds = new Set(selfAuditLogs.map((l) => l.entityId));
+    return candidateIds.filter((id) => !selfCreatedIds.has(id)).length;
+  }
+
+  return candidateIds.length;
 }
 
 /**

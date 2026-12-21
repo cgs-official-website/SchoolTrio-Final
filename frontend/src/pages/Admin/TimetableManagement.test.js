@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   timeToMinutes,
   isEndTimeAfterStartTime,
-  areTimeIntervalsOverlapping
+  areTimeIntervalsOverlapping,
+  findSlotIdForTemplate,
+  findOverlappingUnmatchedSlot,
+  removeUnmatchedOldSlots
 } from './TimetableManagement.jsx';
 
 describe('Timetable Conflict Detection Frontend Suite', () => {
@@ -125,6 +128,47 @@ describe('Timetable Conflict Detection Frontend Suite', () => {
       }
 
       expect(teacherConflictFound).toBe(false);
+    });
+  });
+
+  describe('Old-Timing Unmatched Slot Helpers', () => {
+    const templateSlots = [
+      { id: 'slot-1', slotType: 'PERIOD', startTime: '09:00', endTime: '09:45' },
+      { id: 'slot-2', slotType: 'PERIOD', startTime: '09:45', endTime: '10:30' }
+    ];
+
+    it('detects legacy old-timing slot overlapping a new template slot', () => {
+      const tuesdaySlots = [
+        { id: 'old-1', startTime: '09:00', endTime: '10:00', subject: 'Mathematics', teacher: 'Anu A', templateSlotId: null }
+      ];
+      expect(findSlotIdForTemplate(tuesdaySlots[0], templateSlots)).toBeNull();
+      const overlap1 = findOverlappingUnmatchedSlot(tuesdaySlots, templateSlots[0], templateSlots);
+      const overlap2 = findOverlappingUnmatchedSlot(tuesdaySlots, templateSlots[1], templateSlots);
+      expect(overlap1?.id).toBe('old-1');
+      expect(overlap2?.id).toBe('old-1');
+    });
+
+    it('does not treat a slot already matched to a template slot as an old-timing blocker', () => {
+      const daySlots = [
+        { id: 'p1', startTime: '09:00', endTime: '09:45', subject: 'Tamil', templateSlotId: 'slot-1' }
+      ];
+      expect(findOverlappingUnmatchedSlot(daySlots, templateSlots[0], templateSlots)).toBeNull();
+    });
+
+    it('removes only unmatched old-timing slots when clearing old periods', () => {
+      const schedule = {
+        Monday: [
+          { id: 'old-m', startTime: '09:00', endTime: '10:00', subject: 'English', templateSlotId: null },
+          { id: 'new-m', startTime: '09:45', endTime: '10:30', subject: 'Science', templateSlotId: 'slot-2' }
+        ],
+        Tuesday: [
+          { id: 'old-t', startTime: '09:00', endTime: '10:00', subject: 'Mathematics', templateSlotId: null }
+        ]
+      };
+      const { nextSchedule, removedCount } = removeUnmatchedOldSlots(schedule, ['Monday', 'Tuesday'], templateSlots);
+      expect(removedCount).toBe(2);
+      expect(nextSchedule.Monday.map(s => s.id)).toEqual(['new-m']);
+      expect(nextSchedule.Tuesday).toEqual([]);
     });
   });
 });

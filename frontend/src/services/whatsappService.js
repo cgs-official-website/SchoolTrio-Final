@@ -5,18 +5,15 @@
  * Never stores or transmits the actual WhatsApp Access Token from the client.
  */
 
-import { getAccessToken } from './tokenService';
+import { apiClient } from '../api/client';
 
-const API_ENDPOINT = '/api/whatsapp-service';
+const API_ENDPOINT = '/api/v1/whatsapp-service';
 
-const getAuthHeaders = async () => {
-  const token = getAccessToken();
-  if (!token) throw new Error('Not authenticated');
-  return {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${token}`
-  };
-};
+function extractErrorMessage(error, fallback) {
+  if (!error) return fallback;
+  if (typeof error === 'string') return error;
+  return error.message || error?.details?.message || fallback;
+}
 
 export const whatsappService = {
   /**
@@ -25,21 +22,17 @@ export const whatsappService = {
    */
   async testConnection(schoolId, credentials) {
     try {
-      const response = await fetch(API_ENDPOINT, {
+      return await apiClient(API_ENDPOINT, {
         method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({
+        body: {
           action: 'test',
           schoolId,
-          credentials // Sent securely to the backend for testing before saving.
-        })
+          credentials
+        }
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Connection failed');
-      return data;
     } catch (error) {
       console.error('WhatsApp Test Connection Error:', error);
-      throw error;
+      throw new Error(extractErrorMessage(error, 'Connection failed'));
     }
   },
 
@@ -49,24 +42,19 @@ export const whatsappService = {
    */
   async sendPTMNotification(schoolId, ptmId, ptmData) {
     try {
-      const response = await fetch(API_ENDPOINT, {
+      return await apiClient(API_ENDPOINT, {
         method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({
+        body: {
           action: 'sendPTM',
           schoolId,
           ptmId,
           studentId: ptmData.studentId,
           ptmData
-        })
+        }
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to send PTM notification');
-      return data;
     } catch (error) {
       console.error('WhatsApp sendPTMNotification Error:', error);
-      // Suppress error so caller doesn't fail
-      return { success: false, error: error.message };
+      return { success: false, error: extractErrorMessage(error, 'Failed to send PTM notification') };
     }
   },
 
@@ -75,23 +63,18 @@ export const whatsappService = {
    */
   async sendNoticeNotification(schoolId, noticeId, noticeData) {
     try {
-      const response = await fetch(API_ENDPOINT, {
+      return await apiClient(API_ENDPOINT, {
         method: 'POST',
-        headers: await getAuthHeaders(),
-        body: JSON.stringify({
+        body: {
           action: 'sendNotice',
           schoolId,
           noticeId,
           noticeData
-        })
+        }
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Failed to send Notice notification');
-      return data;
     } catch (error) {
       console.error('WhatsApp sendNoticeNotification Error:', error);
-      // Suppress error so caller doesn't fail
-      return { success: false, error: error.message };
+      return { success: false, error: extractErrorMessage(error, 'Failed to send Notice notification') };
     }
   }
 };

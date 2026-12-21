@@ -220,11 +220,12 @@ export function formatBroadcastChannel(ch) {
  * Formats a raw ChannelPost record into a clean DTO.
  *
  * @param {Object} post - Prisma ChannelPost entity
+ * @param {{ readCount: number, totalRecipients: number }|null} [readStats=null] - Optional read-receipt counts (non-parents only)
  * @returns {Object|null}
  */
-export function formatChannelPost(post) {
+export function formatChannelPost(post, readStats = null) {
   if (!post) return null;
-  return {
+  const formatted = {
     id: post.id,
     schoolId: post.schoolId,
     channelId: post.channelId,
@@ -235,6 +236,11 @@ export function formatChannelPost(post) {
     mediaType: post.mediaType || null,
     createdAt: post.createdAt
   };
+  if (readStats && typeof readStats.readCount === 'number' && typeof readStats.totalRecipients === 'number') {
+    formatted.readCount = readStats.readCount;
+    formatted.totalRecipients = readStats.totalRecipients;
+  }
+  return formatted;
 }
 
 // ============================================================
@@ -246,6 +252,15 @@ export function formatChannelPost(post) {
  */
 export function isAdministrator(actor) {
   if (!actor) return false;
+
+  if (actor.hasAdminPanelRole === true) return true;
+
+  if (
+    Array.isArray(actor.roleAssignments) &&
+    actor.roleAssignments.some((a) => String(a?.schoolRole?.loginPanel || '').toLowerCase() === 'admin')
+  ) {
+    return true;
+  }
 
   const role = (actor.systemRole || actor.role || '').toUpperCase();
   const roles = Array.isArray(actor.roles) ? actor.roles.map((r) => String(r).toUpperCase()) : [];
@@ -280,7 +295,19 @@ export function isParent(actor) {
  */
 export function isTeacher(actor) {
   const role = (actor?.systemRole || actor?.role || '').toUpperCase();
-  return role === SYSTEM_ROLES.TEACHER || role === 'TEACHER' || role === SYSTEM_ROLES.STAFF || role === 'STAFF';
+  if (
+    role === SYSTEM_ROLES.TEACHER ||
+    role === 'TEACHER' ||
+    role === SYSTEM_ROLES.STAFF ||
+    role === 'STAFF' ||
+    role === 'TENANT_USER'
+  ) {
+    return true;
+  }
+  return (
+    Array.isArray(actor?.roleAssignments) &&
+    actor.roleAssignments.some((a) => String(a?.schoolRole?.loginPanel || '').toLowerCase() === 'teacher')
+  );
 }
 
 /**
@@ -467,9 +494,10 @@ export async function listRooms(schoolId, query = {}, actor) {
   let total = 0;
 
   if (isAdministrator(actor)) {
+    const adminOptions = { ...options, includeEmpty: true };
     [rooms, total] = await Promise.all([
-      chatsRepository.findAdminRooms(schoolId, options),
-      chatsRepository.countAdminRooms(schoolId, options)
+      chatsRepository.findAdminRooms(schoolId, adminOptions),
+      chatsRepository.countAdminRooms(schoolId, adminOptions)
     ]);
   } else if (isParent(actor)) {
     const studentIds = await resolveParentAuthorizedStudents(schoolId, actor);
@@ -541,28 +569,37 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
 
   await verifyRoomAccess(schoolId, roomId, actor);
 
+  const isAdmin = isAdministrator(actor);
   const actorId = actor?.id || actor?.userId || null;
   const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+  const defaultLimit = isAdmin ? 100 : 50;
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || defaultLimit));
   const skip = (page - 1) * limit;
+
+  // Admin monitoring fetches newest messages first per page and reverses them into chronological order
+  // unless the caller explicitly specifies sort order.
+  const useLatestWindowAsc = isAdmin && !query.order;
+  const fetchOrder = useLatestWindowAsc ? 'desc' : (query.order || 'asc');
+  const hiddenFilter = !isAdmin && actorId ? { hiddenForUserId: actorId } : {};
 
   const options = {
     skip,
     limit,
     sort: query.sort || 'createdAt',
-    order: query.order || 'asc',
-    ...(actorId ? { hiddenForUserId: actorId } : {})
+    order: fetchOrder,
+    ...hiddenFilter
   };
 
   const [messages, total] = await Promise.all([
     chatsRepository.findMessagesByRoom(schoolId, roomId, options),
-    chatsRepository.countMessagesByRoom(schoolId, roomId, { ...(actorId ? { hiddenForUserId: actorId } : {}) })
+    chatsRepository.countMessagesByRoom(schoolId, roomId, hiddenFilter)
   ]);
 
+  const orderedMessages = useLatestWindowAsc ? [...messages].reverse() : messages;
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    data: messages.map(formatChatMessage),
+    data: orderedMessages.map(formatChatMessage),
     pagination: {
       page,
       limit,
@@ -589,6 +626,10 @@ export async function sendMessage(schoolId, roomId, input, actor) {
   }
 
   const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot send messages');
+  }
 
   const senderId = actor.id || actor.userId;
   const senderRole = actorRole;
@@ -632,7 +673,7 @@ export async function sendMessage(schoolId, roomId, input, actor) {
     );
 
     return msg;
-  });
+  }, { maxWait: 15000, timeout: 30000 }); // default 5s is too short on a remote DB
 
   // Non-blocking audit log
   createAuditLog({
@@ -655,7 +696,11 @@ export async function editMessage(schoolId, roomId, messageId, input = {}, actor
     throw new TenantAccessError('Tenant context required');
   }
 
-  await verifyRoomAccess(schoolId, roomId, actor);
+  const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot edit messages');
+  }
 
   const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
   if (!message) {
@@ -722,7 +767,11 @@ export async function deleteMessage(schoolId, roomId, messageId, scope = 'me', a
     throw new ValidationError("Delete scope must be 'everyone' or 'me'");
   }
 
-  await verifyRoomAccess(schoolId, roomId, actor);
+  const { actorRole } = await verifyRoomAccess(schoolId, roomId, actor);
+
+  if (actorRole === SENDER_ROLES.ADMIN || isAdministrator(actor)) {
+    throw new ForbiddenError('Administrators have read-only audit access and cannot delete messages');
+  }
 
   const message = await chatsRepository.findMessageByIdInRoom(schoolId, roomId, messageId);
   if (!message) {
@@ -897,6 +946,7 @@ export async function adminListThreads(schoolId, query = {}, actor) {
     sectionId: query.sectionId,
     search: query.search,
     status: query.status,
+    includeEmpty: query.includeEmpty === true || query.includeEmpty === 'true',
     skip,
     limit,
     sort: query.sort || 'lastMessageTime',
@@ -1138,26 +1188,12 @@ export async function deleteChannel(schoolId, channelId, actor) {
   };
 }
 
-/**
- * Lists posts in a BroadcastChannel.
- *
- * @param {string} schoolId - Tenant UUID
- * @param {string} channelId - BroadcastChannel UUID
- * @param {Object} query - Pagination options
- * @param {Object} actor - Authenticated user context
- * @returns {Promise<{ data: Array, pagination: Object }>}
- */
-export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
-  if (!schoolId) {
-    throw new TenantAccessError('Tenant context required');
-  }
-
+async function verifyChannelAccess(schoolId, channelId, actor) {
   const channel = await chatsRepository.findBroadcastChannelById(schoolId, channelId);
   if (!channel) {
     throw new NotFoundError('Broadcast Channel');
   }
 
-  // Verify access to channel
   if (!isAdministrator(actor)) {
     if (channel.classId) {
       if (isParent(actor)) {
@@ -1183,15 +1219,36 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     }
   }
 
+  return channel;
+}
+
+/**
+ * Lists posts in a BroadcastChannel.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} query - Pagination options
+ * @param {Object} actor - Authenticated user context
+ * @returns {Promise<{ data: Array, pagination: Object }>}
+ */
+export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+
+  const channel = await verifyChannelAccess(schoolId, channelId, actor);
+
   const page = Math.max(1, Number(query.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
+  const limit = Math.min(100, Math.max(1, Number(query.limit) || 100));
   const skip = (page - 1) * limit;
+  const useLatestWindowAsc = !query.order;
+  const fetchOrder = useLatestWindowAsc ? 'desc' : query.order;
 
   const options = {
     skip,
     limit,
     sort: query.sort || 'createdAt',
-    order: query.order || 'asc'
+    order: fetchOrder
   };
 
   const [posts, total] = await Promise.all([
@@ -1199,10 +1256,33 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     chatsRepository.countChannelPosts(schoolId, channelId)
   ]);
 
+  const orderedPosts = useLatestWindowAsc ? [...posts].reverse() : posts;
   const totalPages = Math.ceil(total / limit) || 1;
 
+  let data;
+  if (!isParent(actor) && orderedPosts.length > 0 && typeof chatsRepository.findChannelAudienceUserIds === 'function') {
+    const audienceUserIds = await chatsRepository.findChannelAudienceUserIds(schoolId, channel.classId || null);
+    const totalRecipients = audienceUserIds.length;
+    const countsByPost =
+      typeof chatsRepository.countReadsByPost === 'function'
+        ? await chatsRepository.countReadsByPost(
+            schoolId,
+            orderedPosts.map((p) => p.id),
+            audienceUserIds
+          )
+        : new Map();
+    data = orderedPosts.map((post) =>
+      formatChannelPost(post, {
+        readCount: countsByPost.get(post.id) || 0,
+        totalRecipients
+      })
+    );
+  } else {
+    data = orderedPosts.map((post) => formatChannelPost(post));
+  }
+
   return {
-    data: posts.map(formatChannelPost),
+    data,
     pagination: {
       page,
       limit,
@@ -1212,6 +1292,29 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
       hasPrevPage: page > 1
     }
   };
+}
+
+/**
+ * Marks all unread posts in a BroadcastChannel as read for an authorized parent user.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {Object} actor - Authenticated parent user context
+ * @returns {Promise<{ marked: number }>}
+ */
+export async function markChannelRead(schoolId, channelId, actor) {
+  if (!schoolId) {
+    throw new TenantAccessError('Tenant context required');
+  }
+  if (!isParent(actor)) {
+    throw new ForbiddenError('Only parents can mark broadcast channel posts as read');
+  }
+
+  await verifyChannelAccess(schoolId, channelId, actor);
+
+  const userId = actor?.id || actor?.userId;
+  const marked = await chatsRepository.markUnreadPostsRead(schoolId, channelId, userId);
+  return { marked };
 }
 
 /**
@@ -1273,5 +1376,11 @@ export async function createChannelPost(schoolId, channelId, input, actor) {
     userRole: actor.systemRole || actor.role
   });
 
-  return formatChannelPost(post);
+  let readStats = null;
+  if (typeof chatsRepository.findChannelAudienceUserIds === 'function') {
+    const audienceUserIds = await chatsRepository.findChannelAudienceUserIds(schoolId, channel.classId || null);
+    readStats = { readCount: 0, totalRecipients: audienceUserIds.length };
+  }
+
+  return formatChannelPost(post, readStats);
 }

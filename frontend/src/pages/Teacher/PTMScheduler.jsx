@@ -308,9 +308,10 @@ export default function PTMScheduler() {
   const getStatusBadge = (status) => {
     const s = status?.toLowerCase();
     switch (s) {
-      case 'confirmed': return <span className="flex items-center gap-1 px-2.5 py-1 bg-green-100 text-green-700 rounded-lg text-xs font-bold uppercase tracking-wider"><LuCircleCheck size={14} /> Confirmed</span>;
-      case 'pending': return <span className="flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-700 rounded-lg text-xs font-bold uppercase tracking-wider"><LuClock size={14} /> Pending</span>;
-      case 'cancelled': return <span className="flex items-center gap-1 px-2.5 py-1 bg-red-100 text-red-700 rounded-lg text-xs font-bold uppercase tracking-wider"><LuCircleX size={14} /> Cancelled</span>;
+      case 'confirmed': return <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300 rounded-lg text-xs font-bold uppercase tracking-wider shrink-0 whitespace-nowrap"><LuCircleCheck size={14} /> Confirmed</span>;
+      case 'pending': return <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 rounded-lg text-xs font-bold uppercase tracking-wider shrink-0 whitespace-nowrap"><LuClock size={14} /> Pending</span>;
+      case 'reschedule requested': return <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 rounded-lg text-xs font-bold uppercase tracking-wider shrink-0 whitespace-nowrap"><LuCalendarClock size={14} /> Reschedule Requested</span>;
+      case 'cancelled': return <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 rounded-lg text-xs font-bold uppercase tracking-wider shrink-0 whitespace-nowrap"><LuCircleX size={14} /> Cancelled</span>;
       default: return null;
     }
   };
@@ -344,15 +345,15 @@ export default function PTMScheduler() {
   }
 
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto h-full flex flex-col relative">
-      <div className="mb-8 shrink-0 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-3">
-            <LuCalendarClock className="text-primary-600" /> PTM Scheduler
+    <div className="p-4 md:p-8 max-w-7xl mx-auto w-full min-w-0 pb-12 flex flex-col relative">
+      <div className="mb-6 shrink-0 flex flex-wrap justify-between items-start lg:items-center gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-3">
+            <LuCalendarClock className="text-primary-600 shrink-0" /> PTM Scheduler
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Manage Parent-Teacher Meetings and set your availability.</p>
         </div>
-        <div className="flex gap-3 flex-wrap items-center">
+        <div className="flex gap-3 flex-wrap items-center shrink-0">
           {showViewDropdown && (
             <select
               value={viewKey}
@@ -385,7 +386,7 @@ export default function PTMScheduler() {
         </div>
       )}
 
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col overflow-hidden">
         <div className="flex border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 px-6 pt-4 shrink-0">
           <button
             onClick={() => setActiveTab('upcoming')}
@@ -401,18 +402,18 @@ export default function PTMScheduler() {
           </button>
         </div>
 
-        <div className="flex-1 overflow-auto p-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
+        <div className="p-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-6">
             {displayedMeetings.map(meeting => (
-              <div key={meeting.id} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 hover:shadow-md transition-all flex flex-col group">
-                <div className="flex justify-between items-start mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-slate-400 dark:text-slate-300 shrink-0 group-hover:bg-primary-50 group-hover:text-primary-500 transition-colors">
-                      <LuUsers size={24} />
+              <div key={meeting.id} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 hover:shadow-md transition-all flex flex-col min-w-0 overflow-hidden group">
+                <div className="flex justify-between items-start gap-2 mb-4 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div className="w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-slate-400 dark:text-slate-300 shrink-0 group-hover:bg-primary-50 group-hover:text-primary-500 transition-colors">
+                      <LuUsers size={22} />
                     </div>
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight">{meeting.parentName}</h3>
-                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-0.5">Ref: {meeting.studentName}</p>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white leading-tight truncate" title={meeting.parentName}>{meeting.parentName}</h3>
+                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 mt-0.5 truncate" title={meeting.studentName}>Ref: {meeting.studentName}</p>
                     </div>
                   </div>
                   {getStatusBadge(meeting.status)}
@@ -438,13 +439,24 @@ export default function PTMScheduler() {
                   <span className="inline-block px-2.5 py-1 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg">
                     {meeting.className ? `${meeting.className} PTM` : 'Class PTM'}{meeting.canManage === false && meeting.teacherName ? ` · ${meeting.teacherName}` : ''}
                   </span>
+                  {meeting.status?.toLowerCase() === 'reschedule requested' && (
+                    <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">
+                      Parent requested a reschedule
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex justify-between items-center gap-2 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap justify-between items-center gap-2 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                   {hasEditPermission && meeting.canManage !== false && meeting.status?.toLowerCase() === 'pending' ? (
                     <div className="flex gap-2">
                       <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="px-4 py-1.5 bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-bold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">Decline</button>
                       <button onClick={() => updateMeetingStatus(meeting.id, 'confirmed')} className="px-4 py-1.5 bg-primary-600 text-white text-xs font-bold rounded-lg hover:bg-primary-700 transition-colors">Approve</button>
+                    </div>
+                  ) : hasEditPermission && meeting.canManage !== false && meeting.status?.toLowerCase() === 'reschedule requested' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" onClick={() => updateMeetingStatus(meeting.id, 'confirmed')} className="px-3 py-1.5 bg-primary-600 text-white text-xs font-bold rounded-lg hover:bg-primary-700 transition-colors">Keep Original</button>
+                      <button type="button" onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="px-3 py-1.5 bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-xs font-bold rounded-lg hover:bg-red-100 dark:hover:bg-red-950/60 transition-colors">Cancel Meeting</button>
+                      <button type="button" onClick={() => setViewingMeeting(meeting)} className="text-xs font-bold text-primary-600 hover:text-primary-700">View Details &rarr;</button>
                     </div>
                   ) : hasEditPermission && meeting.canManage !== false && meeting.status?.toLowerCase() === 'confirmed' && activeTab === 'upcoming' ? (
                     <button onClick={() => updateMeetingStatus(meeting.id, 'cancelled')} className="text-sm font-bold text-red-600 hover:text-red-700">Cancel</button>

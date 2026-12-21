@@ -14,6 +14,13 @@ import { PTM_STATUS, PTM_TYPES } from './ptm.schema.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
 import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
+import { logger } from '../../utils/logger.js';
+import {
+  notifyUsers,
+  parentUserIdsForStudent,
+  teacherUserIdForStaffProfile,
+  classTeacherUserIdsForSection
+} from '../notifications/notifications.helpers.js';
 
 function getTeacherHeadedScope(teacherProfile) {
   const sectionIds = new Set();
@@ -355,24 +362,35 @@ export async function createPtm(schoolId, inputData, actor) {
     throw new TenantAccessError('Tenant context required');
   }
 
+  const startedAt = Date.now();
   const isAdmin = isAdministrator(actor);
   const timeSlot = inputData.timeSlot || inputData.time;
+  const actorUserId = actor?.id || actor?.userId || null;
+  const actorRole = actor?.systemRole || actor?.role || null;
+  let teacherId = inputData.teacherId;
+  let classId = inputData.classId || null;
 
-  // Execute entire booking sequence in an isolated database transaction
-  const created = await prisma.$transaction(async (tx) => {
-    await assertPtmDateOpen(schoolId, inputData.date, tx);
-    // 1. Verify student exists in tenant
-    const student = await ptmRepository.findStudentById(schoolId, inputData.studentId, tx);
-    if (!student) {
-      throw new NotFoundError('Student');
-    }
+  try {
+    await assertPtmDateOpen(schoolId, inputData.date);
 
-    // 2. Resolve Teacher ID and verify assignment
-    let teacherId = inputData.teacherId;
-    let classId = inputData.classId || student.classId;
+    // 1. Verify student & authorize actor BEFORE opening an interactive transaction
+    //    so read-only queries do not hold transaction locks/connections across remote DB round-trips.
+    let student = null;
 
     if (!isAdmin) {
-      const teacherProfile = await resolveTeacherProfile(schoolId, actor, tx);
+      const [studentRes, teacherRes] = await Promise.allSettled([
+        ptmRepository.findStudentScopeById(schoolId, inputData.studentId),
+        resolveTeacherProfile(schoolId, actor)
+      ]);
+
+      if (studentRes.status === 'rejected') throw studentRes.reason;
+      student = studentRes.value;
+      if (!student) {
+        throw new NotFoundError('Student');
+      }
+
+      if (teacherRes.status === 'rejected') throw teacherRes.reason;
+      const teacherProfile = teacherRes.value;
       teacherId = teacherProfile.id;
 
       // Ensure student belongs to one of the teacher's headed sections or classes
@@ -382,91 +400,163 @@ export async function createPtm(schoolId, inputData, actor) {
 
       classId = student.classId;
     } else {
+      const [foundStudent, prefetchedTeacher] = await Promise.all([
+        ptmRepository.findStudentScopeById(schoolId, inputData.studentId),
+        teacherId ? ptmRepository.findStaffProfileById(schoolId, teacherId) : Promise.resolve(null)
+      ]);
+      student = foundStudent;
+      if (!student) {
+        throw new NotFoundError('Student');
+      }
+
+      classId = inputData.classId || student.classId;
+
       if (!teacherId) {
         // Fallback to student's section/class teacher (from SectionClassTeacher join table / legacy)
-        teacherId = await resolveClassTeacherForStudent(schoolId, student, tx);
+        teacherId = await resolveClassTeacherForStudent(schoolId, student);
       }
 
       if (!teacherId) {
         throw new ValidationError('teacherId is required when creating an appointment as administrator');
       }
 
-      // Verify teacher exists and is active
-      const teacherStaff = await ptmRepository.findStaffProfileById(schoolId, teacherId, tx);
+      const teacherStaff = prefetchedTeacher || await ptmRepository.findStaffProfileById(schoolId, teacherId);
       if (!teacherStaff || teacherStaff.status !== 'Active') {
         throw new ValidationError('Specified teacher profile is invalid or inactive');
       }
     }
 
-    // 3. Acquire row-level locks on Teacher & Student for strict concurrency serialization
-    await ptmRepository.lockTeacherAndStudentForBooking(schoolId, teacherId, student.id, tx);
+    // 2. Execute ONLY lock + conflict verification + insert inside the transaction
+    const created = await prisma.$transaction(
+      async (tx) => {
+        await ptmRepository.lockTeacherAndStudentForBooking(schoolId, teacherId, student.id, tx);
 
-    // 4. Concurrency & Double-Booking Verification
-    const conflicts = await ptmRepository.checkAppointmentConflicts(
+        const conflicts = await ptmRepository.checkAppointmentConflicts(
+          schoolId,
+          {
+            teacherId,
+            studentId: student.id,
+            date: inputData.date,
+            timeSlot
+          },
+          tx
+        );
+
+        if (conflicts.teacherConflict) {
+          throw new ConflictError('Teacher is already booked for an appointment at this date and time slot');
+        }
+
+        if (conflicts.studentConflict) {
+          throw new ConflictError('Student already has an appointment scheduled at this date and time slot');
+        }
+
+        return ptmRepository.createAppointment(
+          {
+            schoolId,
+            studentId: student.id,
+            teacherId,
+            classId,
+            date: inputData.date,
+            timeSlot,
+            type: inputData.type || PTM_TYPES.IN_PERSON,
+            status: inputData.status || PTM_STATUS.CONFIRMED,
+            notes: inputData.notes || null
+          },
+          tx
+        );
+      },
+      { maxWait: 5000, timeout: 15000 }
+    );
+
+    logger.info({
+      msg: '[PTM CREATE] Created PTM appointment',
       schoolId,
-      {
-        teacherId,
-        studentId: student.id,
-        date: inputData.date,
-        timeSlot
-      },
-      tx
-    );
-
-    if (conflicts.teacherConflict) {
-      throw new ConflictError('Teacher is already booked for an appointment at this date and time slot');
-    }
-
-    if (conflicts.studentConflict) {
-      throw new ConflictError('Student already has an appointment scheduled at this date and time slot');
-    }
-
-    // 4. Create record
-    return ptmRepository.createAppointment(
-      {
-        schoolId,
-        studentId: student.id,
-        teacherId,
-        classId,
-        date: inputData.date,
-        timeSlot,
-        type: inputData.type || PTM_TYPES.IN_PERSON,
-        status: inputData.status || PTM_STATUS.CONFIRMED,
-        notes: inputData.notes || null
-      },
-      tx
-    );
-  });
-
-  // Non-blocking Audit Log
-  createAuditLog({
-    schoolId,
-    entityType: 'PtmAppointment',
-    entityId: created.id,
-    actionPerformed: `CREATE_PTM: ${created.date} ${created.timeSlot}`,
-    userName: actor.name || actor.email || 'Teacher',
-    userRole: actor.systemRole || actor.role,
-    modifiedFields: {
+      appointmentId: created.id,
       studentId: created.studentId,
       teacherId: created.teacherId,
-      classId: created.classId,
-      date: created.date,
-      timeSlot: created.timeSlot,
-      type: created.type,
-      status: created.status
-    }
-  });
+      actorUserId,
+      actorRole,
+      durationMs: Date.now() - startedAt
+    });
 
-  return formatPtm(created);
+    // Non-blocking Audit Log
+    createAuditLog({
+      schoolId,
+      entityType: 'PtmAppointment',
+      entityId: created.id,
+      actionPerformed: `CREATE_PTM: ${created.date} ${created.timeSlot}`,
+      userName: actor.name || actor.email || 'Teacher',
+      userRole: actor.systemRole || actor.role,
+      modifiedFields: {
+        studentId: created.studentId,
+        teacherId: created.teacherId,
+        classId: created.classId,
+        date: created.date,
+        timeSlot: created.timeSlot,
+        type: created.type,
+        status: created.status
+      }
+    });
+
+    const studentName = created.student
+      ? `${created.student.firstName || ''} ${created.student.lastName || ''}`.trim() || 'your child'
+      : 'your child';
+    const parentUserIds = await parentUserIdsForStudent(schoolId, created.studentId);
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId,
+      type: 'ptm',
+      classId: created.classId || null,
+      date: created.date || null,
+      message: `New PTM scheduled on ${created.date}, ${created.timeSlot} for ${studentName}`
+    });
+
+    return formatPtm(created);
+  } catch (error) {
+    if (
+      error instanceof TenantAccessError ||
+      error instanceof NotFoundError ||
+      error instanceof ForbiddenError ||
+      error instanceof ValidationError ||
+      error instanceof ConflictError
+    ) {
+      logger.warn({
+        msg: '[PTM CREATE] Rejected appointment creation',
+        schoolId,
+        studentId: inputData.studentId,
+        teacherId,
+        actorUserId,
+        actorRole,
+        reason: error.message,
+        durationMs: Date.now() - startedAt
+      });
+      throw error;
+    }
+
+    logger.error({
+      msg: '[PTM CREATE] Unexpected database or transaction error',
+      schoolId,
+      studentId: inputData.studentId,
+      teacherId,
+      actorUserId,
+      actorRole,
+      errorCode: error?.code,
+      errorMessage: error?.message,
+      durationMs: Date.now() - startedAt
+    });
+    throw error;
+  }
 }
 
 /**
  * Allowed status state machine transitions
  */
 const ALLOWED_STATUS_TRANSITIONS = {
-  [PTM_STATUS.PENDING]: [PTM_STATUS.CONFIRMED, PTM_STATUS.CANCELLED],
-  [PTM_STATUS.SCHEDULED]: [PTM_STATUS.CONFIRMED, PTM_STATUS.CANCELLED, PTM_STATUS.COMPLETED],
-  [PTM_STATUS.CONFIRMED]: [PTM_STATUS.CANCELLED, PTM_STATUS.COMPLETED],
+  [PTM_STATUS.PENDING]: [PTM_STATUS.CONFIRMED, PTM_STATUS.CANCELLED, PTM_STATUS.RESCHEDULE_REQUESTED],
+  [PTM_STATUS.SCHEDULED]: [PTM_STATUS.CONFIRMED, PTM_STATUS.CANCELLED, PTM_STATUS.COMPLETED, PTM_STATUS.RESCHEDULE_REQUESTED],
+  [PTM_STATUS.CONFIRMED]: [PTM_STATUS.CANCELLED, PTM_STATUS.COMPLETED, PTM_STATUS.RESCHEDULE_REQUESTED],
+  [PTM_STATUS.RESCHEDULE_REQUESTED]: [PTM_STATUS.CONFIRMED, PTM_STATUS.CANCELLED, PTM_STATUS.COMPLETED],
   [PTM_STATUS.COMPLETED]: [], // Terminal
   [PTM_STATUS.CANCELLED]: []  // Terminal
 };
@@ -485,42 +575,75 @@ export async function updatePtmStatus(schoolId, id, inputData, actor) {
     throw new TenantAccessError('Tenant context required');
   }
 
+  const startedAt = Date.now();
   const newStatus = inputData.status;
+  const actorUserId = actor?.id || actor?.userId || null;
+  const actorRole = actor?.systemRole || actor?.role || null;
+  let currentStatus = null;
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const appointment = await ptmRepository.findAppointmentById(schoolId, id, tx);
-    if (!appointment) {
-      throw new NotFoundError('PTM Appointment');
-    }
+  try {
+    // 1. Fetch appointment & role scope outside an interactive transaction so slow/remote
+    //    DB round-trips do not hold a pool slot or hit Prisma's 5s P2028 transaction timeout.
+    let appointment = null;
 
-    const currentStatus = appointment.status;
-
-    // 1. Role Authorization and Custody Check
     if (isParent(actor)) {
-      const userId = actor.id || actor.userId;
-      const authorizedStudentIds = await ptmRepository.findAuthorizedStudentIdsForParent(schoolId, userId, tx);
+      const [foundAppointment, authorizedStudentIds] = await Promise.all([
+        ptmRepository.findAppointmentForStatusUpdate(schoolId, id),
+        ptmRepository.findAuthorizedStudentIdsForParent(schoolId, actorUserId)
+      ]);
+      appointment = foundAppointment;
+      if (!appointment) {
+        throw new NotFoundError('PTM Appointment');
+      }
       if (!authorizedStudentIds.includes(appointment.studentId)) {
         throw new NotFoundError('PTM Appointment');
       }
 
-      // Parents can only cancel appointments
-      if (newStatus !== PTM_STATUS.CANCELLED) {
-        throw new ForbiddenError('Parents are only permitted to cancel appointments');
+      // Parents can only request a reschedule
+      if (newStatus !== PTM_STATUS.RESCHEDULE_REQUESTED) {
+        throw new ForbiddenError('Parents can only request a reschedule');
       }
-    } else if (!isAdministrator(actor)) {
-      const teacherProfile = await resolveTeacherProfile(schoolId, actor, tx);
-      const matchesScope = isStudentInTeacherHeadedScope(teacherProfile, appointment.student);
-      if (appointment.teacherId !== teacherProfile.id && !matchesScope && appointment.classId !== teacherProfile.assignedClassId) {
-        throw new ForbiddenError('You are not authorized to update this appointment');
+      const trimmedReason = typeof inputData.notes === 'string' ? inputData.notes.trim() : '';
+      if (trimmedReason.length < 3) {
+        throw new ValidationError('Please enter a reason for the reschedule request');
+      }
+    } else {
+      if (newStatus === PTM_STATUS.RESCHEDULE_REQUESTED) {
+        throw new ForbiddenError('Only a parent can request a reschedule');
+      }
+
+      if (!isAdministrator(actor)) {
+        const [apptRes, teacherRes] = await Promise.allSettled([
+          ptmRepository.findAppointmentForStatusUpdate(schoolId, id),
+          resolveTeacherProfile(schoolId, actor)
+        ]);
+        if (apptRes.status === 'rejected') throw apptRes.reason;
+        appointment = apptRes.value;
+        if (!appointment) {
+          throw new NotFoundError('PTM Appointment');
+        }
+        if (teacherRes.status === 'rejected') throw teacherRes.reason;
+        const teacherProfile = teacherRes.value;
+        const matchesScope = isStudentInTeacherHeadedScope(teacherProfile, appointment.student);
+        if (appointment.teacherId !== teacherProfile.id && !matchesScope && appointment.classId !== teacherProfile.assignedClassId) {
+          throw new ForbiddenError('You are not authorized to update this appointment');
+        }
+      } else {
+        appointment = await ptmRepository.findAppointmentForStatusUpdate(schoolId, id);
+        if (!appointment) {
+          throw new NotFoundError('PTM Appointment');
+        }
       }
     }
 
-    await assertPtmDateOpen(schoolId, appointment.date, tx);
+    await assertPtmDateOpen(schoolId, appointment.date);
+    currentStatus = appointment.status;
 
     // 2. Status Transition Validation
     if (currentStatus === newStatus) {
       // No-op status change
-      return appointment;
+      const existingFull = await ptmRepository.findAppointmentById(schoolId, id);
+      return formatPtm(existingFull || appointment);
     }
 
     const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentStatus] || [];
@@ -530,33 +653,158 @@ export async function updatePtmStatus(schoolId, id, inputData, actor) {
       );
     }
 
-    // 3. Execute Update
-    return ptmRepository.updateAppointment(
+    // 3. Execute Single Atomic Update (optimistic status guard preserves concurrency safety without $transaction)
+    const nextNotes =
+      isParent(actor) && newStatus === PTM_STATUS.RESCHEDULE_REQUESTED
+        ? appointment.notes
+          ? `${appointment.notes}\nParent reschedule request: ${inputData.notes.trim()}`
+          : `Parent reschedule request: ${inputData.notes.trim()}`
+        : inputData.notes !== undefined
+          ? inputData.notes
+          : appointment.notes;
+
+    const updated = await ptmRepository.updateAppointment(schoolId, id, {
+      status: newStatus,
+      notes: nextNotes,
+      expectedStatus: currentStatus
+    });
+
+    logger.info({
+      msg: '[PTM STATUS UPDATE] Updated appointment status',
       schoolId,
-      id,
-      {
-        status: newStatus,
-        notes: inputData.notes !== undefined ? inputData.notes : appointment.notes
-      },
-      tx
-    );
-  });
+      appointmentId: id,
+      actorUserId,
+      actorRole,
+      fromStatus: currentStatus,
+      toStatus: updated.status,
+      durationMs: Date.now() - startedAt
+    });
 
-  // Non-blocking Audit Log
-  createAuditLog({
-    schoolId,
-    entityType: 'PtmAppointment',
-    entityId: updated.id,
-    actionPerformed: `UPDATE_PTM_STATUS: ${updated.status}`,
-    userName: actor.name || actor.email || 'User',
-    userRole: actor.systemRole || actor.role,
-    modifiedFields: {
-      status: { old: updated.status !== newStatus ? updated.status : null, new: newStatus },
-      notes: inputData.notes
+    // Non-blocking Audit Log
+    createAuditLog({
+      schoolId,
+      entityType: 'PtmAppointment',
+      entityId: updated.id,
+      actionPerformed: `UPDATE_PTM_STATUS: ${updated.status}`,
+      userName: actor.name || actor.email || 'User',
+      userRole: actor.systemRole || actor.role,
+      modifiedFields: {
+        status: { old: currentStatus, new: newStatus },
+        notes: nextNotes
+      }
+    });
+
+    const studentName = updated.student
+      ? `${updated.student.firstName || ''} ${updated.student.lastName || ''}`.trim() || 'Student'
+      : 'Student';
+
+    if (isParent(actor)) {
+      const [teacherUserId, sectionClassTeacherIds] = await Promise.all([
+        teacherUserIdForStaffProfile(schoolId, updated.teacherId),
+        classTeacherUserIdsForSection(
+          schoolId,
+          appointment.student?.sectionId || null,
+          appointment.student?.classId || updated.classId || null
+        )
+      ]);
+      const targetTeacherIds = [
+        ...(teacherUserId ? [teacherUserId] : []),
+        ...sectionClassTeacherIds
+      ];
+      if (targetTeacherIds.length > 0) {
+        const msg =
+          newStatus === PTM_STATUS.RESCHEDULE_REQUESTED
+            ? `Parent requested reschedule for ${studentName} (${updated.date}, ${updated.timeSlot}): ${inputData.notes.trim()}`
+            : newStatus === PTM_STATUS.CANCELLED
+              ? `Parent cancelled the meeting for ${studentName} (${updated.date}, ${updated.timeSlot})`
+              : `Parent updated meeting status to ${updated.status} for ${studentName} (${updated.date}, ${updated.timeSlot})`;
+        await notifyUsers({
+          schoolId,
+          userIds: targetTeacherIds,
+          actorUserId,
+          type: 'ptm',
+          classId: updated.classId || null,
+          date: updated.date || null,
+          message: msg
+        });
+      }
+    } else {
+      const [parentUserIds, ownerTeacherUserId] = await Promise.all([
+        parentUserIdsForStudent(schoolId, updated.studentId),
+        teacherUserIdForStaffProfile(schoolId, updated.teacherId)
+      ]);
+      const msg =
+        updated.status === PTM_STATUS.CANCELLED
+          ? `Meeting cancelled for ${studentName} (${updated.date}, ${updated.timeSlot})`
+          : updated.status === PTM_STATUS.CONFIRMED && currentStatus === PTM_STATUS.RESCHEDULE_REQUESTED
+            ? `Meeting confirmed on ${updated.date}, ${updated.timeSlot} for ${studentName}`
+            : `PTM status updated to ${updated.status} (${updated.date}, ${updated.timeSlot}) for ${studentName}`;
+      const recipientIds = [
+        ...parentUserIds,
+        ...(ownerTeacherUserId ? [ownerTeacherUserId] : [])
+      ];
+      if (recipientIds.length > 0) {
+        await notifyUsers({
+          schoolId,
+          userIds: recipientIds,
+          actorUserId,
+          type: 'ptm',
+          classId: updated.classId || null,
+          date: updated.date || null,
+          message: msg
+        });
+      }
     }
-  });
 
-  return formatPtm(updated);
+    return formatPtm(updated);
+  } catch (error) {
+    if (error?.code === 'P2025') {
+      logger.warn({
+        msg: '[PTM STATUS UPDATE] Concurrent status update detected',
+        schoolId,
+        appointmentId: id,
+        actorUserId,
+        expectedStatus: currentStatus,
+        toStatus: newStatus,
+        durationMs: Date.now() - startedAt
+      });
+      throw new ConflictError('Appointment status was updated by another user. Please refresh and retry.');
+    }
+
+    if (
+      error instanceof TenantAccessError ||
+      error instanceof NotFoundError ||
+      error instanceof ForbiddenError ||
+      error instanceof ValidationError ||
+      error instanceof ConflictError
+    ) {
+      logger.warn({
+        msg: '[PTM STATUS UPDATE] Rejected status update',
+        schoolId,
+        appointmentId: id,
+        actorUserId,
+        actorRole,
+        toStatus: newStatus,
+        reason: error.message,
+        durationMs: Date.now() - startedAt
+      });
+      throw error;
+    }
+
+    logger.error({
+      msg: '[PTM STATUS UPDATE] Unexpected database or runtime error',
+      schoolId,
+      appointmentId: id,
+      actorUserId,
+      actorRole,
+      fromStatus: currentStatus,
+      toStatus: newStatus,
+      errorCode: error?.code,
+      errorMessage: error?.message,
+      durationMs: Date.now() - startedAt
+    });
+    throw error;
+  }
 }
 
 /**
@@ -636,6 +884,35 @@ export async function deletePtm(schoolId, id, actor) {
       date: { old: appointment.date, new: null }
     }
   });
+
+  if (
+    appointment.status !== PTM_STATUS.COMPLETED &&
+    appointment.status !== PTM_STATUS.CANCELLED
+  ) {
+    const actorUserId = actor?.id || actor?.userId || null;
+    const [parentUserIds, ownerTeacherUserId] = await Promise.all([
+      parentUserIdsForStudent(schoolId, appointment.studentId),
+      teacherUserIdForStaffProfile(schoolId, appointment.teacherId)
+    ]);
+    const studentName = appointment.student
+      ? `${appointment.student.firstName || ''} ${appointment.student.lastName || ''}`.trim() || 'Student'
+      : 'Student';
+    const recipients = [
+      ...parentUserIds,
+      ...(ownerTeacherUserId ? [ownerTeacherUserId] : [])
+    ];
+    if (recipients.length > 0) {
+      await notifyUsers({
+        schoolId,
+        userIds: recipients,
+        actorUserId,
+        type: 'ptm',
+        classId: appointment.classId || null,
+        date: appointment.date || null,
+        message: `Meeting on ${appointment.date}, ${appointment.timeSlot} for ${studentName} was removed`
+      });
+    }
+  }
 
   return { message: 'PTM appointment deleted successfully', id };
 }

@@ -67,4 +67,19 @@ describe('Teacher & Parent Chat - Message Edit & Delete', () => {
     expect(parentChatContent).toContain('This message was deleted');
     expect(parentChatContent).toContain('edited ·');
   });
+
+  it('shows WhatsApp-style read ticks on Teacher channel posts and keeps Parent channels/posts synced & marked read', () => {
+    expect(teacherChatContent).not.toContain('<Clock size={10} />');
+    expect(teacherChatContent).toContain('<CheckCheck size={13} />');
+    expect(teacherChatContent).toContain('<Check size={13} />');
+    expect(teacherChatContent).toContain('Seen by ${readCount} / ${totalRecipients} parents');
+    expect(teacherChatContent).toContain('a.readCount !== b.readCount');
+    expect(teacherChatContent).toContain('a.totalRecipients !== b.totalRecipients');
+    expect(chatApiContent).toContain('export async function markChannelRead(channelId)');
+    expect(teacherChatContent).toContain('chatsApi.listChannelPosts(activeChannel.id, { limit: 100 })');
+    expect(parentChatContent).toContain('chatsApi.listChannelPosts(channelId, { limit: 100 })');
+    expect(parentChatContent).toContain('chatsApi.listChannelPosts(activeChannel.id, { limit: 100 })');
+    expect(parentChatContent).toContain('chatsApi.markChannelRead(activeChannelId)');
+    expect(parentChatContent).toContain("activeTab === 'channels' && activeChannel?.id");
+  });
 });

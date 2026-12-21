@@ -76,6 +76,7 @@ export default function ParentChat() {
 
   const mountedRef = useRef(true);
   const currentStudentRef = useRef(studentId);
+  const lastMarkedChannelPostRef = useRef({ channelId: null, postId: null });
 
   const handleDownload = async (url, customName = 'file') => {
     try {
@@ -198,7 +199,7 @@ export default function ParentChat() {
   const fetchChannels = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingChannels(true);
     try {
-      const res = await chatsApi.listChatChannels();
+      const res = await chatsApi.listChatChannels({ limit: 100 });
       if (!mountedRef.current) return;
       setChannels(Array.isArray(res?.data) ? res.data : []);
     } catch (err) {
@@ -249,6 +250,7 @@ export default function ParentChat() {
       // Mark room read
       try {
         await chatsApi.markChatRoomRead(roomId);
+        notifyDataChanged('chats-read');
         setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
       } catch (markErr) {
         console.warn("Failed to mark chat as read:", markErr);
@@ -275,7 +277,7 @@ export default function ParentChat() {
 
     setLoadingMessages(true);
     try {
-      const res = await chatsApi.listChannelPosts(channelId);
+      const res = await chatsApi.listChannelPosts(channelId, { limit: 100 });
       if (!mountedRef.current) return;
       setMessages(Array.isArray(res?.data) ? res.data : []);
     } catch (err) {
@@ -320,8 +322,16 @@ export default function ParentChat() {
           setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
         })
         .catch(() => { });
+    } else if (activeTab === 'channels' && activeChannel?.id) {
+      chatsApi.listChannelPosts(activeChannel.id, { limit: 100 })
+        .then(res => {
+          if (!mountedRef.current) return;
+          const newPosts = Array.isArray(res?.data) ? res.data : [];
+          setMessages(prev => areMessagesEqual(prev, newPosts) ? prev : newPosts);
+        })
+        .catch(() => { });
     }
-  }, [studentId, fetchConversations, fetchChannels, activeTab, activeConversation?.roomId]), [studentId, fetchConversations, fetchChannels, activeTab, activeConversation?.roomId], ['chats', 'all']);
+  }, [studentId, fetchConversations, fetchChannels, activeTab, activeConversation?.roomId, activeChannel?.id]), [studentId, fetchConversations, fetchChannels, activeTab, activeConversation?.roomId, activeChannel?.id], ['chats', 'all']);
 
   // Periodic message polling for active DM room
   useEffect(() => {
@@ -344,7 +354,7 @@ export default function ParentChat() {
         setMessages(newMsgs);
         // New message from teacher while this chat is open -> mark it read right away
         if (hasIncoming) {
-          chatsApi.markChatRoomRead(roomId).catch(() => { });
+          chatsApi.markChatRoomRead(roomId).then(() => notifyDataChanged('chats-read')).catch(() => { });
           setConversations(prev => prev.map(c => c.roomId === roomId ? { ...c, unreadCount: 0 } : c));
         }
       } catch (err) { /* ignore transient poll errors */ } finally { inFlight = false; }
@@ -366,7 +376,7 @@ export default function ParentChat() {
     const pollChannelPosts = async () => {
       if (document.visibilityState !== 'visible' || !mountedRef.current) return;
       try {
-        const res = await chatsApi.listChannelPosts(activeChannel.id);
+        const res = await chatsApi.listChannelPosts(activeChannel.id, { limit: 100 });
         if (isCancelled || !mountedRef.current) return;
         const newPosts = Array.isArray(res?.data) ? res.data : [];
         setMessages(prev => areMessagesEqual(prev, newPosts) ? prev : newPosts);
@@ -380,16 +390,44 @@ export default function ParentChat() {
     };
   }, [activeTab, activeChannel?.id]);
 
-  // Periodic polling for conversations list
+  // Mark unread channel posts read when visible and newest post changes
+  const activeChannelId = activeChannel?.id || null;
+  const newestChannelPostId =
+    activeTab === 'channels' && activeChannelId && messages.length > 0 && messages[0]?.channelId === activeChannelId
+      ? messages[messages.length - 1]?.id || null
+      : null;
+
+  useEffect(() => {
+    if (activeTab !== 'channels' || !activeChannelId || !newestChannelPostId || loadingMessages) return;
+
+    const markIfVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (
+        lastMarkedChannelPostRef.current.channelId === activeChannelId &&
+        lastMarkedChannelPostRef.current.postId === newestChannelPostId
+      ) {
+        return;
+      }
+      lastMarkedChannelPostRef.current = { channelId: activeChannelId, postId: newestChannelPostId };
+      chatsApi.markChannelRead(activeChannelId).catch(() => {});
+    };
+
+    markIfVisible();
+    document.addEventListener('visibilitychange', markIfVisible);
+    return () => document.removeEventListener('visibilitychange', markIfVisible);
+  }, [activeTab, activeChannelId, newestChannelPostId, loadingMessages]);
+
+  // Periodic polling for conversations & channels list
   useEffect(() => {
     if (!studentId) return;
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible' && mountedRef.current) {
         fetchConversations(studentId, { silent: true });
+        fetchChannels({ silent: true });
       }
     }, 6000);
     return () => clearInterval(interval);
-  }, [studentId, fetchConversations]);
+  }, [studentId, fetchConversations, fetchChannels]);
 
   // Auto-scroll to bottom on message change
   const lastMessageId = messages.length ? messages[messages.length - 1]?.id : null;
@@ -954,7 +992,7 @@ export default function ParentChat() {
                         </div>
                         <div className={`max-w-[85%] md:max-w-[75%] rounded-2xl p-4 ${isMe
                           ? 'bg-gradient-to-br from-primary-500 to-primary-600 text-white rounded-tr-sm shadow-md shadow-primary-500/20'
-                          : (isTeacher ? 'bg-primary-50 text-slate-900 dark:text-white rounded-tl-sm shadow-sm' : 'bg-white dark:bg-slate-900 border-0 text-slate-800 dark:text-slate-100 rounded-tl-sm shadow-md shadow-slate-200/50 dark:shadow-none')
+                          : (isTeacher ? 'bg-primary-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-tl-sm shadow-sm' : 'bg-white dark:bg-slate-900 border-0 text-slate-800 dark:text-slate-100 rounded-tl-sm shadow-md shadow-slate-200/50 dark:shadow-none')
                           } relative`}>
                           {renderMessageContent(msg, isMe)}
 

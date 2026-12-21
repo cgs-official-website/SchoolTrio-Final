@@ -53,6 +53,29 @@ export async function getGrade(req, res, next) {
 }
 
 /**
+ * Lists all recorded assessment grades for a student in a single batch response.
+ * GET /api/v1/assessments/students/:studentId/grades
+ */
+export async function listStudentGrades(req, res, next) {
+  try {
+    const schoolId = req.tenant.schoolId;
+    const { studentId } = req.params;
+    const actor = req.user || req.auth;
+
+    const grades = await assessmentGradeService.listStudentAssessmentGrades(
+      schoolId,
+      studentId,
+      req.query,
+      actor
+    );
+
+    return ApiResponse.success(res, grades, 'Student assessment grades retrieved successfully');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
  * Creates or updates a single student's grade for an assessment.
  * PUT /api/v1/assessments/:assessmentId/grades/:studentId
  */

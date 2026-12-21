@@ -483,5 +483,19 @@ describe('BUG-001: Homework Status Authorization & Management (Service Tests)', 
       expect(result.roster[1].rollNumber).toBe('14');
       expect(result.access).toEqual({ isClassTeacher: false, canEdit: true, canView: true });
     });
+
+    it('passes excludeCreatorId for teacher unread homework count so self-created homework does not trigger self-badges', async () => {
+      homeworkRepository.countHomeworkSince.mockResolvedValue(0);
+
+      const res = await homeworkService.getUnreadHomeworkCount(schoolId, '2026-12-14T00:00:00.000Z', teacherActor);
+
+      expect(res.count).toBe(0);
+      expect(homeworkRepository.countHomeworkSince).toHaveBeenCalledWith(
+        schoolId,
+        expect.objectContaining({
+          excludeCreatorId: teacherUserId
+        })
+      );
+    });
   });
 });

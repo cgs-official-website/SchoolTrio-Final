@@ -23,6 +23,7 @@ import {
   syncStudentModuleSetupState
 } from '../academic-years/year-setup.helper.js';
 import * as studentYearService from './student-year.service.js';
+import { notifyUsers, parentUserIdsForStudent } from '../notifications/notifications.helpers.js';
 
 /**
  * Student Business Logic Service Layer
@@ -702,6 +703,19 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
       }
     }
   }).catch(() => { });
+
+  const parentUserIds = await parentUserIdsForStudent(schoolId, studentId);
+  if (parentUserIds.length > 0) {
+    const studentName = `${updated.firstName || existingStudent.firstName || ''} ${updated.lastName || existingStudent.lastName || ''}`.trim() || 'your child';
+    await notifyUsers({
+      schoolId,
+      userIds: parentUserIds,
+      actorUserId: actor?.id || actor?.userId || null,
+      type: 'performance',
+      classId: updated.classId || existingStudent.classId || null,
+      message: `Performance status updated to '${status}' for ${studentName}`
+    });
+  }
 
   return updated;
 }

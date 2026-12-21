@@ -1,6 +1,15 @@
 import { ApiResponse } from '../../utils/api-response.js';
 import * as notificationsService from './notifications.service.js';
 
+function getActor(req) {
+  if (!req.auth && !req.user) return null;
+  return {
+    ...(req.user || {}),
+    ...(req.auth || {}),
+    id: req.user?.id || req.auth?.userId
+  };
+}
+
 /**
  * Lists notifications for the authenticated user.
  * GET /api/v1/notifications
@@ -8,7 +17,7 @@ import * as notificationsService from './notifications.service.js';
 export async function listNotifications(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.listNotifications(schoolId, req.query, actor);
 
@@ -30,7 +39,7 @@ export async function listNotifications(req, res, next) {
 export async function getUnreadCount(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.getUnreadCount(schoolId, req.query, actor);
 
@@ -52,7 +61,7 @@ export async function getNotificationById(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const notificationId = req.params.id;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.getNotificationById(schoolId, notificationId, actor);
 
@@ -74,7 +83,7 @@ export async function markAsRead(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const notificationId = req.params.id;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.markAsRead(schoolId, notificationId, actor);
 
@@ -95,7 +104,7 @@ export async function markAsRead(req, res, next) {
 export async function markAllAsRead(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.markAllAsRead(schoolId, req.body, actor);
 
@@ -117,7 +126,7 @@ export async function deleteNotification(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const notificationId = req.params.id;
-    const actor = req.auth || req.user;
+    const actor = getActor(req);
 
     const result = await notificationsService.deleteNotification(schoolId, notificationId, actor);
 

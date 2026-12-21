@@ -363,8 +363,11 @@ export async function updatePayroll(schoolId, id, body, actor = {}) {
       modifiedFields.customData = customData;
     }
 
-    return hrPayrollRepository.updatePayroll(schoolId, id, updateData, tx);
+    const updatedRecord = await hrPayrollRepository.updatePayroll(schoolId, id, updateData, tx);
+    return { updatedRecord, previousStatus: locked.status, staffProfileId: locked.teacher_id, month: locked.month };
   });
+
+  const { updatedRecord, previousStatus, staffProfileId, month } = updated;
 
   // Non-blocking Audit log
   createAuditLog({
@@ -377,7 +380,33 @@ export async function updatePayroll(schoolId, id, body, actor = {}) {
     modifiedFields
   }).catch(() => {});
 
-  return updated;
+  // Best-effort notification to the staff member when Admin releases their payslip
+  if (status === 'Payslip Released' && previousStatus !== 'Payslip Released' && staffProfileId) {
+    try {
+      const staffProfile = await prisma.staffProfile.findFirst({
+        where: { schoolId, id: staffProfileId },
+        select: { userId: true }
+      });
+      if (staffProfile?.userId) {
+        const netNum = Number(updatedRecord?.netPay);
+        const netTxt = Number.isFinite(netNum) && netNum > 0 ? ` (Net Rs.${netNum.toLocaleString()})` : '';
+        await prisma.notification.create({
+          data: {
+            schoolId,
+            userId: staffProfile.userId,
+            type: 'payslip_released',
+            message: `Payslip released for ${updatedRecord?.month || month || 'this month'}${netTxt}. Open My Salary to view & download.`,
+            date: new Date().toISOString().slice(0, 10),
+            read: false
+          }
+        });
+      }
+    } catch {
+      // Best-effort: payslip release succeeds even if notification fails
+    }
+  }
+
+  return updatedRecord;
 }
 
 /**

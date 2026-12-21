@@ -641,6 +641,7 @@ export async function listNotices(schoolId, rawQuery = {}, actor = {}, yearScope
       parentConditions.push({
         type: 'class',
         classId: { in: classIds },
+        audience: { in: ['all', 'parents', 'students_parents', 'specific_parents'] },
         OR: sectionOr
       });
     }
@@ -845,6 +846,9 @@ export async function verifyNoticeVisibility(schoolId, notice, actor = {}) {
         return false;
       }
       if (notice.sectionId && !sectionIds.includes(notice.sectionId)) {
+        return false;
+      }
+      if (!['all', 'parents', 'students_parents', 'specific_parents'].includes(notice.audience)) {
         return false;
       }
       if (notice.audience === 'specific_parents') {

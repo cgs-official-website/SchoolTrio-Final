@@ -241,6 +241,7 @@ export default function ExamManagement() {
       await updateExamStatus(examId, newStatus);
       toast.success(`Exam marked as ${newStatus}!`);
       notifyDataChanged('exams');
+      notifyDataChanged('notifications');
       await fetchExams();
       if (viewingProgressExam?.id === examId) {
         setViewingProgressExam(prev => prev ? { ...prev, status: newStatus } : null);

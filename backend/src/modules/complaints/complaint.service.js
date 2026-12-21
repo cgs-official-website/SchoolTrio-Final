@@ -1,5 +1,6 @@
 import { prisma } from '../../database/prisma.client.js';
 import * as complaintRepository from './complaint.repository.js';
+import * as notificationsRepository from '../notifications/notifications.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
@@ -62,16 +63,8 @@ export async function getPendingComplaintsCount(schoolId, _actor) {
     throw new ValidationError('Tenant context required: schoolId is missing');
   }
 
-  if (process.env.NODE_ENV === 'test') {
-    const count = await complaintRepository.countPendingComplaints(schoolId);
-    return { count };
-  }
-
-  const cacheKey = `complaints:pending-count:${schoolId}`;
-  return RedisCacheService.wrap(cacheKey, 30, async () => {
-    const count = await complaintRepository.countPendingComplaints(schoolId);
-    return { count };
-  });
+  const count = await complaintRepository.countPendingComplaints(schoolId);
+  return { count };
 }
 
 /**
@@ -191,7 +184,17 @@ export async function createComplaint(schoolId, actor, { title, description }) {
   });
 
   // Invalidate cached pending count
-  RedisCacheService.del(`complaints:pending-count:${schoolId}`).catch(() => {});
+  await RedisCacheService.del(`complaints:pending-count:${schoolId}`).catch(() => {});
+
+  try {
+    await notificationsRepository.createNotification(schoolId, {
+      userId: null,
+      type: 'complaint',
+      message: `New complaint submitted: ${complaint.title}`
+    });
+  } catch {
+    // Non-blocking: notification failure must not break complaint creation
+  }
 
   return formatComplaintDto(complaint);
 }
@@ -264,8 +267,18 @@ export async function updateComplaintStatus(schoolId, id, actor, { status, resol
     console.error('[AUDIT LOG WARNING] Failed to record complaint status update audit log:', err.message);
   });
 
-  // Invalidate cached pending count
-  RedisCacheService.del(`complaints:pending-count:${schoolId}`).catch(() => {});
+  // Invalidate cached pending count and sync school-wide pending complaint notifications
+  await RedisCacheService.del(`complaints:pending-count:${schoolId}`).catch(() => {});
+  try {
+    const remainingPending = await complaintRepository.countPendingComplaints(schoolId);
+    await notificationsRepository.syncSchoolPendingNotifications?.(
+      schoolId,
+      'complaint',
+      remainingPending
+    );
+  } catch {
+    // Non-blocking
+  }
 
   return formatComplaintDto(updatedRecord);
 }

@@ -5,7 +5,7 @@ import { listMyClasses } from '../../api/classes';
 import { studentsApi } from '../../api/students';
 import { useTeacherScope } from '../../hooks/useTeacherScope';
 import { flattenClassesWithSections } from '../../utils/classSorting';
-import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuPencil as Pencil, LuCircleCheck as CheckCircle, LuClock as Clock, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
+import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuPencil as Pencil, LuCheck as Check, LuCheckCheck as CheckCheck, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ChatInput from '../../components/ChatInput';
 import usePermissions from '../../hooks/usePermissions';
@@ -44,7 +44,9 @@ function areMessagesEqual(prev, next) {
       a.mediaType !== b.mediaType ||
       a.editedAt !== b.editedAt ||
       a.deleted !== b.deleted ||
-      a.isDeletedForEveryone !== b.isDeletedForEveryone
+      a.isDeletedForEveryone !== b.isDeletedForEveryone ||
+      a.readCount !== b.readCount ||
+      a.totalRecipients !== b.totalRecipients
     ) {
       return false;
     }
@@ -317,6 +319,9 @@ export default function TeacherChat() {
         })
         .catch(err => {
           console.error("Error loading channel posts:", err);
+          if (!isCancelled) {
+            toast.error(err?.message || "Failed to load channel posts");
+          }
         });
     }
     return () => {
@@ -369,6 +374,7 @@ export default function TeacherChat() {
           const needsRead = (room.unreadCountTeacher > 0 || activeStudent.unreadCount > 0);
           const readPromise = needsRead
             ? chatsApi.markChatRoomRead(room.id).then(() => {
+              notifyDataChanged('chats-read');
               if (!isCancelled) {
                 setStudents(prev => prev.map(s => s.id === activeStudent.id ? { ...s, unreadCount: 0 } : s));
                 setChatRoomData(prev => prev ? { ...prev, unreadCountTeacher: 0, unreadCount_teacher: 0 } : prev);
@@ -415,8 +421,15 @@ export default function TeacherChat() {
           setMessages(prev => areMessagesEqual(prev, newMsgs) ? prev : newMsgs);
         })
         .catch(() => { });
+    } else if (activeTab === 'channels' && activeChannel?.id) {
+      chatsApi.listChannelPosts(activeChannel.id, { limit: 100 })
+        .then(res => {
+          const newPosts = Array.isArray(res?.data) ? res.data : [];
+          setMessages(prev => areMessagesEqual(prev, newPosts) ? prev : newPosts);
+        })
+        .catch(() => { });
     }
-  }, [fetchStudentsAndChats, fetchChannels, activeTab, chatRoomData?.id]), [fetchStudentsAndChats, fetchChannels, activeTab, chatRoomData?.id], ['chats', 'all']);
+  }, [fetchStudentsAndChats, fetchChannels, activeTab, chatRoomData?.id, activeChannel?.id]), [fetchStudentsAndChats, fetchChannels, activeTab, chatRoomData?.id, activeChannel?.id], ['chats', 'all']);
 
   // Periodic message polling for active DM room
   useEffect(() => {
@@ -440,7 +453,7 @@ export default function TeacherChat() {
         setMessages(newMsgs);
         // New message from parent while this chat is open -> mark read immediately
         if (hasIncoming) {
-          chatsApi.markChatRoomRead(roomId).catch(() => { });
+          chatsApi.markChatRoomRead(roomId).then(() => notifyDataChanged('chats-read')).catch(() => { });
           setStudents(prev => prev.map(s => s.roomId === roomId ? { ...s, unreadCount: 0 } : s));
         }
       } catch (err) { /* ignore transient poll errors */ } finally { inFlight = false; }
@@ -1024,26 +1037,6 @@ export default function TeacherChat() {
                     </p>
                   </div>
                 </div>
-
-                {chatRoomData && (
-                  <button
-                    onClick={() => {
-                      const newStatus = chatRoomData?.status === 'completed' ? 'active' : 'completed';
-                      setChatRoomData(prev => ({ ...prev, status: newStatus }));
-                      toast.success(`Chat marked as ${newStatus}`);
-                    }}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-colors ${chatRoomData?.status === 'completed'
-                      ? 'bg-green-100 text-green-700 hover:bg-green-200'
-                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                  >
-                    {chatRoomData?.status === 'completed' ? (
-                      <><CheckCircle size={16} /> Completed</>
-                    ) : (
-                      <><Clock size={16} /> Mark Completed</>
-                    )}
-                  </button>
-                )}
               </div>
 
               {/* Messages Area */}
@@ -1253,6 +1246,11 @@ export default function TeacherChat() {
                 ) : (
                   messages.map((msg) => {
                     const isTeacher = msg.senderRole === 'teacher' || msg.senderId === currentUserId;
+                    const isOwnPost = Boolean(currentUserId && msg.senderId === currentUserId);
+                    const readCount = Number(msg.readCount) || 0;
+                    const totalRecipients = Number(msg.totalRecipients) || 0;
+                    const allSeen = totalRecipients > 0 && readCount === totalRecipients;
+                    const seenTooltip = `Seen by ${readCount} / ${totalRecipients} parents`;
                     return (
                       <div key={msg.id} className={`flex flex-col ${isTeacher ? 'items-end' : 'items-start'}`}>
                         <div className={`text-xs font-semibold mb-1 ${isTeacher ? 'text-primary-600' : 'text-slate-500 dark:text-slate-400'}`}>
@@ -1289,10 +1287,18 @@ export default function TeacherChat() {
                               )}
                             </div>
                           )}
-                          <div className={`text-[10px] mt-2 flex items-center gap-1 ${isTeacher ? 'text-primary-100' : 'text-slate-400 dark:text-slate-300'
+                          <div className={`text-[10px] mt-2 flex items-center gap-1 ${isTeacher ? 'text-primary-100 justify-end' : 'text-slate-400 dark:text-slate-300'
                             }`}>
-                            <Clock size={10} />
                             {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            {isOwnPost && (
+                              <span
+                                title={seenTooltip}
+                                aria-label={seenTooltip}
+                                className={`inline-flex items-center ml-0.5 ${allSeen ? 'text-sky-300' : 'text-primary-100/80'}`}
+                              >
+                                {allSeen ? <CheckCheck size={13} /> : <Check size={13} />}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1464,10 +1470,11 @@ export default function TeacherChat() {
                 setActiveChannel(newChannel);
                 setActiveTab('channels');
                 setShowCreateChannelModal(false);
+                notifyDataChanged('chats');
                 toast.success('Channel created successfully!');
               } catch (err) {
                 console.error("Error creating channel:", err);
-                toast.error('Failed to create channel');
+                toast.error(err?.message || 'Failed to create channel');
               }
             }} className="space-y-4">
               <div>

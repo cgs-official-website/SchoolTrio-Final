@@ -437,6 +437,97 @@ export async function getSessionById(schoolId, id, query = {}, actor = null) {
 }
 
 /**
+ * Dispatches in-app & mobile-polled Attendance notifications to linked parents
+ * for every student whose Present / Absent / Late attendance was saved.
+ * Non-fatal so notification failures never roll back attendance persistence.
+ */
+async function notifyParentsOfAttendance({
+  schoolId,
+  classId,
+  date,
+  session,
+  records,
+  studentsById,
+  actorUserId = null
+}) {
+  if (
+    !schoolId ||
+    !Array.isArray(records) ||
+    records.length === 0 ||
+    typeof prisma.parentStudentLink?.findMany !== 'function' ||
+    typeof prisma.notification?.createMany !== 'function'
+  ) {
+    return;
+  }
+
+  const latestByStudent = new Map();
+  for (const r of records) {
+    if (!r?.studentId || !r?.status) continue;
+    latestByStudent.set(r.studentId, String(r.status).trim());
+  }
+  const markedStudentIds = [...latestByStudent.keys()];
+  if (markedStudentIds.length === 0) return;
+
+  const links = await prisma.parentStudentLink.findMany({
+    where: {
+      schoolId,
+      studentId: { in: markedStudentIds }
+    },
+    select: {
+      studentId: true,
+      parent: {
+        select: { userId: true }
+      }
+    }
+  });
+  if (!Array.isArray(links) || links.length === 0) return;
+
+  const sessionLabel =
+    session === 'AN'
+      ? 'Afternoon'
+      : session === 'FN'
+        ? 'Forenoon'
+        : String(session || 'Daily');
+
+  const excludedActor = actorUserId ? String(actorUserId) : null;
+  const seenKeys = new Set();
+  const notificationsData = [];
+  for (const link of links) {
+    const parentUserId = link?.parent?.userId;
+    const studentId = link?.studentId;
+    if (!parentUserId || !studentId) continue;
+    if (link?.parent?.user?.isActive === false) continue;
+    if (excludedActor && String(parentUserId) === excludedActor) continue;
+
+    const dedupeKey = `${parentUserId}:${studentId}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const status = latestByStudent.get(studentId);
+    if (!status) continue;
+
+    const stu = studentsById?.get(studentId);
+    const studentName = stu
+      ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() || 'Student'
+      : 'Student';
+
+    notificationsData.push({
+      schoolId,
+      userId: parentUserId,
+      classId: classId || null,
+      type: 'attendance',
+      message: `Attendance Marked: ${studentName} was marked ${status} on ${date} (${sessionLabel})`,
+      date: date || null,
+      read: false
+    });
+  }
+
+  if (notificationsData.length > 0) {
+    await prisma.notification.createMany({ data: notificationsData });
+  }
+}
+
+/**
  * Creates or upserts an attendance session with atomic batch records and recalculates student stats.
  */
 export async function submitAttendanceSession(schoolId, data, actor = null) {
@@ -479,7 +570,7 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
       classId,
       ...(sectionId ? { sectionId } : {})
     },
-    select: { id: true }
+    select: { id: true, firstName: true, lastName: true }
   });
 
   const foundStudentIds = new Set(validStudents.map(s => s.id));
@@ -558,6 +649,22 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
     }
   });
 
+  // 8. Notify linked parents of Present/Absent/Late attendance status (non-blocking for save reliability)
+  try {
+    const studentsById = new Map(validStudents.map(s => [s.id, s]));
+    await notifyParentsOfAttendance({
+      schoolId,
+      classId,
+      date,
+      session,
+      records,
+      studentsById,
+      actorUserId: actor?.userId || actor?.id || null
+    });
+  } catch {
+    // Non-fatal: attendance records are already persisted
+  }
+
   return savedSession;
 }
 
@@ -590,7 +697,7 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
       classId: existingSession.classId,
       ...(existingSession.sectionId ? { sectionId: existingSession.sectionId } : {})
     },
-    select: { id: true }
+    select: { id: true, firstName: true, lastName: true }
   });
 
   const foundStudentIds = new Set(validStudents.map(s => s.id));
@@ -650,6 +757,21 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
       recordsUpdated: { old: null, new: records.length }
     }
   });
+
+  try {
+    const studentsById = new Map(validStudents.map(s => [s.id, s]));
+    await notifyParentsOfAttendance({
+      schoolId,
+      classId: existingSession.classId,
+      date: existingSession.date,
+      session: existingSession.session,
+      records,
+      studentsById,
+      actorUserId: actor?.userId || actor?.id || null
+    });
+  } catch {
+    // Non-fatal: updated attendance records are already persisted
+  }
 
   return updatedSession;
 }

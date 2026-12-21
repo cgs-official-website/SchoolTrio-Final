@@ -30,7 +30,8 @@ export async function getClassTimetable(req, res, next) {
     const actor = req.auth || req.user;
 
     const classTimetable = await timetableService.getClassTimetable(schoolId, classId, actor, {
-      sectionId: req.query?.sectionId || null
+      sectionId: req.query?.sectionId || null,
+      date: req.query?.date || null
     });
 
     res.status(200).json({
@@ -138,7 +139,9 @@ export async function getMySchedule(req, res, next) {
     const schoolId = req.tenant?.schoolId;
     const actor = req.auth || req.user;
 
-    const schedule = await timetableService.getMySchedule(schoolId, actor);
+    const schedule = await timetableService.getMySchedule(schoolId, actor, {
+      date: req.query?.date || null
+    });
 
     res.status(200).json({
       status: 'success',

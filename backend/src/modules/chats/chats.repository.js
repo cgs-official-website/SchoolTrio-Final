@@ -326,7 +326,7 @@ export async function findTeacherRooms(schoolId, teacherId, options = {}, tx = p
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -380,7 +380,7 @@ export async function findParentRooms(schoolId, studentIds, options = {}, tx = p
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -464,10 +464,19 @@ async function resolveClassInchargeScopes(schoolId, classId, sectionId, tx = pri
  * class / section and their class incharge are returned.
  */
 async function buildAdminRoomsWhere(schoolId, options = {}, tx = prisma) {
-  const { teacherId, studentId, classId, sectionId, search, status } = options;
+  const { teacherId, studentId, classId, sectionId, search, status, includeEmpty = false } = options;
   const targetSchoolId = schoolId || options.schoolId || null;
 
   const and = [];
+
+  if (!includeEmpty) {
+    and.push({
+      OR: [
+        { lastMessageTime: { not: null } },
+        { messages: { some: {} } }
+      ]
+    });
+  }
 
   if (classId) {
     const scopes = await resolveClassInchargeScopes(targetSchoolId, classId, sectionId, tx);
@@ -647,7 +656,7 @@ export async function findAdminRooms(schoolId, options = {}, tx = prisma) {
 
   const orderBy = [];
   if (sort === 'lastMessageTime') {
-    orderBy.push({ lastMessageTime: order });
+    orderBy.push({ lastMessageTime: { sort: order, nulls: 'last' } });
   }
   orderBy.push({ createdAt: 'desc' });
 
@@ -717,9 +726,10 @@ export async function findMessagesByRoom(schoolId, chatRoomId, options = {}, tx 
       chatRoomId,
       ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
     },
-    orderBy: {
-      [sort]: order
-    },
+    orderBy: [
+      { [sort]: order },
+      { id: order }
+    ],
     skip,
     take: limit
   });
@@ -1242,9 +1252,10 @@ export async function findChannelPosts(schoolId, channelId, options = {}, tx = p
       schoolId,
       channelId
     },
-    orderBy: {
-      [sort]: order
-    },
+    orderBy: [
+      { [sort]: order },
+      { id: order }
+    ],
     skip,
     take: limit
   });
@@ -1287,4 +1298,145 @@ export async function createChannelPost(postData, tx = prisma) {
       createdAt: postData.createdAt || new Date()
     }
   });
+}
+
+/**
+ * Finds distinct active parent userIds in a broadcast channel's audience within tenant context.
+ * - classId set: active parents linked to any student in that class.
+ * - classId null (school-wide): active parents linked to at least one student in the school.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string|null} [classId=null] - Optional Class UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Array<string>>} Distinct parent userIds
+ */
+export async function findChannelAudienceUserIds(schoolId, classId = null, tx = prisma) {
+  const links = await tx.parentStudentLink.findMany({
+    where: {
+      schoolId,
+      parent: {
+        user: {
+          isActive: true
+        }
+      },
+      ...(classId ? { student: { classId } } : {})
+    },
+    select: {
+      parent: {
+        select: {
+          userId: true
+        }
+      }
+    }
+  });
+
+  const userIds = new Set();
+  for (const link of links) {
+    const uid = link?.parent?.userId;
+    if (uid) {
+      userIds.add(uid);
+    }
+  }
+  return Array.from(userIds);
+}
+
+function isMissingChannelPostReadsTable(err) {
+  return err?.code === 'P2021' || /channel_post_reads/i.test(err?.message || '');
+}
+
+/**
+ * Counts distinct audience parent reads per ChannelPost ID.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {Array<string>} postIds - ChannelPost UUIDs
+ * @param {Array<string>} audienceUserIds - Distinct active parent userIds in channel audience
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<Map<string, number>>} Map of postId -> read count
+ */
+export async function countReadsByPost(schoolId, postIds = [], audienceUserIds = [], tx = prisma) {
+  const counts = new Map();
+  if (!Array.isArray(postIds) || postIds.length === 0) return counts;
+  if (!Array.isArray(audienceUserIds) || audienceUserIds.length === 0) return counts;
+  if (!tx.channelPostRead?.findMany) return counts;
+
+  let reads;
+  try {
+    reads = await tx.channelPostRead.findMany({
+      where: {
+        schoolId,
+        postId: { in: postIds },
+        readerUserId: { in: audienceUserIds }
+      },
+      select: {
+        postId: true,
+        readerUserId: true
+      }
+    });
+  } catch (err) {
+    if (isMissingChannelPostReadsTable(err)) return counts;
+    throw err;
+  }
+
+  const seenByPost = new Map();
+  for (const read of reads) {
+    if (!read?.postId || !read?.readerUserId) continue;
+    if (!seenByPost.has(read.postId)) {
+      seenByPost.set(read.postId, new Set());
+    }
+    seenByPost.get(read.postId).add(read.readerUserId);
+  }
+  for (const [pid, readers] of seenByPost.entries()) {
+    counts.set(pid, readers.size);
+  }
+  return counts;
+}
+
+/**
+ * Marks all unread ChannelPosts in a channel as read for the calling parent user.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} channelId - BroadcastChannel UUID
+ * @param {string} userId - Reader User UUID
+ * @param {Object} [tx=prisma]
+ * @returns {Promise<number>} Number of newly marked posts
+ */
+export async function markUnreadPostsRead(schoolId, channelId, userId, tx = prisma) {
+  if (!schoolId || !channelId || !userId || !tx.channelPostRead?.createMany) {
+    return 0;
+  }
+
+  try {
+    const unreadPosts = await tx.channelPost.findMany({
+      where: {
+        schoolId,
+        channelId,
+        reads: {
+          none: {
+            readerUserId: userId
+          }
+        }
+      },
+      select: {
+        id: true
+      }
+    });
+
+    if (unreadPosts.length === 0) {
+      return 0;
+    }
+
+    const res = await tx.channelPostRead.createMany({
+      data: unreadPosts.map((p) => ({
+        schoolId,
+        postId: p.id,
+        readerUserId: userId
+      })),
+      skipDuplicates: true
+    });
+
+    return res?.count ?? unreadPosts.length;
+  } catch (err) {
+    if (isMissingChannelPostReadsTable(err)) return 0;
+    throw err;
+  }
 }

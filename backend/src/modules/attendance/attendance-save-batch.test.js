@@ -28,6 +28,12 @@ vi.mock('../../database/prisma.client.js', () => {
       auditLog: {
         create: vi.fn()
       },
+      parentStudentLink: {
+        findMany: vi.fn()
+      },
+      notification: {
+        createMany: vi.fn()
+      },
       $transaction: vi.fn(async (cb) => cb(prisma))
     }
   };
@@ -55,10 +61,16 @@ describe('Attendance Save & Update Batch Recalculation', () => {
     });
 
     prisma.student.findMany.mockResolvedValue([
-      { id: 'std-1' },
-      { id: 'std-2' },
-      { id: 'std-3' }
+      { id: 'std-1', firstName: 'Aarav', lastName: 'K' },
+      { id: 'std-2', firstName: 'Diya', lastName: 'S' },
+      { id: 'std-3', firstName: 'Rohan', lastName: 'M' }
     ]);
+
+    prisma.parentStudentLink.findMany.mockResolvedValue([
+      { studentId: 'std-1', parent: { userId: 'parent-user-1' } },
+      { studentId: 'std-2', parent: { userId: 'parent-user-2' } }
+    ]);
+    prisma.notification.createMany.mockResolvedValue({ count: 2 });
 
     prisma.academicYear.findFirst.mockResolvedValue({
       id: 'ay-2026',
@@ -134,6 +146,34 @@ describe('Attendance Save & Update Batch Recalculation', () => {
     );
 
     expect(result.id).toBe(sessionId);
+
+    expect(prisma.parentStudentLink.findMany).toHaveBeenCalledWith({
+      where: { schoolId, studentId: { in: studentIds } },
+      select: { studentId: true, parent: { select: { userId: true } } }
+    });
+
+    expect(prisma.notification.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          schoolId,
+          userId: 'parent-user-1',
+          classId,
+          type: 'attendance',
+          message: 'Attendance Marked: Aarav K was marked Present on 2026-10-15 (Forenoon)',
+          date: '2026-10-15',
+          read: false
+        },
+        {
+          schoolId,
+          userId: 'parent-user-2',
+          classId,
+          type: 'attendance',
+          message: 'Attendance Marked: Diya S was marked Absent on 2026-10-15 (Forenoon)',
+          date: '2026-10-15',
+          read: false
+        }
+      ]
+    });
   });
 
   it('updateAttendanceSession uses batchUpsertRecords and batchRecalculateStudentStats', async () => {

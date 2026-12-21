@@ -49,6 +49,28 @@ export async function createStudentLeave(req, res, next) {
 }
 
 /**
+ * Edits a pending leave application for a specific student.
+ * PATCH /api/v1/students/:studentId/leaves/:id
+ */
+export async function updateStudentLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const { studentId, id } = req.params;
+    const requester = req.auth || req.user;
+
+    const result = await leaveService.updateStudentLeave(schoolId, studentId, id, req.body, requester);
+
+    return ApiResponse.success(
+      res,
+      result,
+      'Leave application updated successfully'
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
  * Retrieves the count of pending leave applications for administrative backlog.
  * GET /api/v1/leaves/pending-count
  */
@@ -119,22 +141,48 @@ export async function getLeaveById(req, res, next) {
 }
 
 /**
- * Updates status of a leave application ('Approved' | 'Rejected').
+ * Updates status of a leave application ('Approved' | 'Rejected' | 'Cancelled').
  * PATCH /api/v1/leaves/:id/status
  */
 export async function updateLeaveStatus(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const leaveId = req.params.id;
-    const { status } = req.body;
+    const { status, cancelReason, remarks } = req.body;
     const actor = req.auth || req.user;
 
-    const result = await leaveService.updateLeaveStatus(schoolId, leaveId, status, actor);
+    const result = await leaveService.updateLeaveStatus(schoolId, leaveId, status, actor, {
+      cancelReason,
+      remarks
+    });
 
     return ApiResponse.success(
       res,
       result,
       `Leave application ${status.toLowerCase()} successfully`
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Cancels an approved leave application (Admin).
+ * POST /api/v1/leaves/:id/cancel
+ */
+export async function cancelLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const leaveId = req.params.id;
+    const actor = req.auth || req.user;
+    const cancelReason = req.body?.cancelReason || req.body?.remarks || null;
+
+    const result = await leaveService.cancelLeave(schoolId, leaveId, actor, cancelReason);
+
+    return ApiResponse.success(
+      res,
+      result,
+      'Leave application cancelled successfully'
     );
   } catch (err) {
     next(err);
@@ -221,7 +269,8 @@ export async function updateClassStudentLeaveStatus(req, res, next) {
       schoolId,
       req.params.id,
       req.body.status,
-      actor
+      actor,
+      { remarks: req.body?.remarks }
     );
 
     return ApiResponse.success(
@@ -285,6 +334,24 @@ export async function deleteStaffLeave(req, res, next) {
     const result = await leaveService.deleteStaffLeave(schoolId, req.params.id, actor);
 
     return ApiResponse.success(res, null, result.message);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Cancels an approved leave application of the authenticated staff member.
+ * POST /api/v1/staff/me/leaves/:id/cancel
+ */
+export async function cancelStaffLeave(req, res, next) {
+  try {
+    const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
+    const actor = req.auth || req.user;
+    const cancelReason = req.body?.cancelReason || req.body?.remarks || null;
+
+    const result = await leaveService.cancelStaffLeave(schoolId, req.params.id, actor, cancelReason);
+
+    return ApiResponse.success(res, result, 'Leave request cancelled successfully');
   } catch (err) {
     next(err);
   }

@@ -184,17 +184,32 @@ export default function HRPayrollManagement() {
     }
   }, []);
 
-  // Fetch Staff List for Dropdowns
-  const fetchStaffList = useCallback(async () => {
-    try {
-      const res = await listStaff({ limit: 100 });
-      if (res?.data) {
-        setTeachers(res.data);
-      }
-    } catch (err) {
-      console.error("Failed to fetch staff list", err);
+  const isParentAccount = (s) => {
+  const systemRole = String(s.user?.systemRole || '').toLowerCase();
+  const roleText = (s.user?.roleAssignments || [])
+    .map((r) => `${r.schoolRole?.slug || ''} ${r.schoolRole?.name || ''}`.toLowerCase())
+    .join(' ');
+  const designation = String(s.designation || '').toLowerCase();
+  return (
+    systemRole.includes('parent') ||
+    roleText.includes('parent') ||
+    designation.includes('parent')
+  );
+};
+
+const fetchStaffList = useCallback(async () => {
+  try {
+    const res = await listStaff({ limit: 100 });
+    if (res?.data) {
+      const eligible = res.data.filter(
+        (s) => s.status !== 'Inactive' && !isParentAccount(s)
+      );
+      setTeachers(eligible);
     }
-  }, []);
+  } catch (err) {
+    console.error("Failed to fetch staff list", err);
+  }
+}, []);
 
   // Fetch Payroll Records
   const fetchPayrollList = useCallback(async () => {
@@ -316,6 +331,7 @@ export default function HRPayrollManagement() {
         });
         toast.success("Payroll updated successfully");
         notifyDataChanged('payroll');
+        notifyDataChanged('notifications');
       } else {
         // Generate new record via REST
         await generatePayroll({

@@ -223,6 +223,20 @@ export async function findStudentById(schoolId, studentId, tx = prisma) {
   });
 }
 
+export async function findStudentScopeById(schoolId, studentId, tx = prisma) {
+  return tx.student.findFirst({
+    where: {
+      id: studentId,
+      schoolId
+    },
+    select: {
+      id: true,
+      classId: true,
+      sectionId: true
+    }
+  });
+}
+
 /**
  * Finds a ParentProfile by User ID within tenant context.
  *
@@ -280,7 +294,26 @@ export async function findAuthorizedStudentIdsForParent(schoolId, userId, tx = p
 export async function lockTeacherAndStudentForBooking(schoolId, teacherId, studentId, tx = prisma) {
   if (!tx || typeof tx.$queryRaw !== 'function') return;
 
-  // 1. Lock Teacher StaffProfile
+  if (teacherId && studentId) {
+    await tx.$queryRaw`
+      WITH locked_teacher AS (
+        SELECT id FROM staff_profiles
+        WHERE school_id = ${schoolId}::uuid AND id = ${teacherId}::uuid
+        FOR UPDATE
+      ),
+      locked_student AS (
+        SELECT id FROM students
+        WHERE school_id = ${schoolId}::uuid AND id = ${studentId}::uuid
+        FOR UPDATE
+      )
+      SELECT
+        (SELECT id FROM locked_teacher LIMIT 1) AS teacher_id,
+        (SELECT id FROM locked_student LIMIT 1) AS student_id
+    `;
+    return;
+  }
+
+  // Fallback when only one entity ID is provided
   if (teacherId) {
     await tx.$queryRaw`
       SELECT id FROM staff_profiles
@@ -289,7 +322,6 @@ export async function lockTeacherAndStudentForBooking(schoolId, teacherId, stude
     `;
   }
 
-  // 2. Lock Student
   if (studentId) {
     await tx.$queryRaw`
       SELECT id FROM students
@@ -314,44 +346,34 @@ export async function lockTeacherAndStudentForBooking(schoolId, teacherId, stude
  */
 export async function checkAppointmentConflicts(schoolId, params, tx = prisma) {
   const { teacherId, studentId, date, timeSlot, excludeId } = params;
+  const orConditions = [];
+  if (teacherId) orConditions.push({ teacherId });
+  if (studentId) orConditions.push({ studentId });
 
-  const baseWhere = {
-    schoolId,
-    date,
-    timeSlot,
-    status: {
-      not: 'Cancelled'
-    }
-  };
-
-  if (excludeId) {
-    baseWhere.id = { not: excludeId };
+  if (orConditions.length === 0) {
+    return { teacherConflict: false, studentConflict: false };
   }
 
-  const [teacherExisting, studentExisting] = await Promise.all([
-    teacherId
-      ? tx.ptmAppointment.findFirst({
-        where: {
-          ...baseWhere,
-          teacherId
-        },
-        select: { id: true }
-      })
-      : null,
-    studentId
-      ? tx.ptmAppointment.findFirst({
-        where: {
-          ...baseWhere,
-          studentId
-        },
-        select: { id: true }
-      })
-      : null
-  ]);
+  const existing = await tx.ptmAppointment.findFirst({
+    where: {
+      schoolId,
+      date,
+      timeSlot,
+      status: {
+        not: 'Cancelled'
+      },
+      ...(excludeId && { id: { not: excludeId } }),
+      OR: orConditions
+    },
+    select: {
+      teacherId: true,
+      studentId: true
+    }
+  });
 
   return {
-    teacherConflict: Boolean(teacherExisting),
-    studentConflict: Boolean(studentExisting)
+    teacherConflict: Boolean(existing && teacherId && existing.teacherId === teacherId),
+    studentConflict: Boolean(existing && studentId && existing.studentId === studentId)
   };
 }
 
@@ -416,6 +438,39 @@ export async function createAppointment(data, tx = prisma) {
 }
 
 /**
+ * Lightweight appointment lookup used for status update authorization and state transitions.
+ * Avoids deep relation joins prior to mutation.
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {string} id - Appointment UUID
+ * @param {Object} [tx=prisma] - Prisma client or transaction client
+ * @returns {Promise<Object|null>}
+ */
+export async function findAppointmentForStatusUpdate(schoolId, id, tx = prisma) {
+  return tx.ptmAppointment.findFirst({
+    where: {
+      id,
+      schoolId
+    },
+    select: {
+      id: true,
+      schoolId: true,
+      studentId: true,
+      teacherId: true,
+      classId: true,
+      status: true,
+      notes: true,
+      student: {
+        select: {
+          classId: true,
+          sectionId: true
+        }
+      }
+    }
+  });
+}
+
+/**
  * Updates an existing PtmAppointment within tenant context.
  *
  * @param {string} schoolId - Tenant UUID
@@ -430,7 +485,8 @@ export async function updateAppointment(schoolId, id, data, tx = prisma) {
       schoolId_id: {
         schoolId,
         id
-      }
+      },
+      ...(data.expectedStatus !== undefined && { status: data.expectedStatus })
     },
     data: {
       ...(data.status !== undefined && { status: data.status }),

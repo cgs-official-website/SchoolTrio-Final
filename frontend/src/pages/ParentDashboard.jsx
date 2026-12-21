@@ -58,20 +58,20 @@ export function resolveActiveChild(enrolledChildren, activeStudentId, loadingChi
 const NAV_ITEMS = [
   { name: 'Student Overview', path: '/parent', icon: UserCircle, exact: true },
   { name: 'My Children', path: '/parent/children', icon: Users },
-  { name: 'Performance', path: '/parent/performance', icon: TrendingUp },
-  { name: 'PTM Meetings', path: '/parent/ptm', icon: CalendarClock },
+  { name: 'Performance', path: '/parent/performance', icon: TrendingUp, moduleKey: 'performance' },
+  { name: 'PTM Meetings', path: '/parent/ptm', icon: CalendarClock, moduleKey: 'ptm' },
   { name: 'Noticeboard', path: '/parent/notices', icon: Bell, moduleKey: 'noticeboard' },
   { name: 'Calendar', path: '/parent/calendar', icon: Calendar },
-  { name: 'Attendance', path: '/parent/attendance', icon: CheckSquare },
+  { name: 'Attendance', path: '/parent/attendance', icon: CheckSquare, moduleKey: 'attendance' },
   { name: 'Timetable', path: '/parent/timetable', icon: Clock },
   { name: 'Library', path: '/parent/library', icon: BookOpen, moduleKey: 'library' },
   { name: 'Transport', path: '/parent/transport', icon: Bus, moduleKey: 'transport' },
-  { name: 'Canteen', path: '/parent/canteen', icon: Coffee },
+  { name: 'Canteen', path: '/parent/canteen', icon: Coffee, moduleKey: 'canteen' },
   { name: 'Homework', path: '/parent/homework', icon: FileText, moduleKey: 'homework' },
   { name: 'Resources', path: '/parent/resources', icon: FolderDown, moduleKey: 'resources' },
-  { name: 'Report Card', path: '/parent/grades', icon: GraduationCap },
+  { name: 'Report Card', path: '/parent/grades', icon: GraduationCap, moduleKey: 'report_card' },
   { name: 'Fees & Payments', path: '/parent/fees', icon: CreditCard, moduleKey: 'fees' },
-  { name: 'Leave Requests', path: '/parent/leaves', icon: Calendar },
+  { name: 'Leave Requests', path: '/parent/leaves', icon: Calendar, moduleKey: 'leaves' },
   { name: 'Messages', path: '/parent/chat', icon: MessageSquare, moduleKey: 'chats' }
 ];
 
@@ -600,7 +600,7 @@ export default function ParentDashboard() {
                     </span>
                   ) : item.moduleKey && unreadCounts[item.moduleKey] > 0 && !isActive ? (
                     <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full select-none shrink-0 ml-auto animate-pulse">
-                      {unreadCounts[item.moduleKey]}
+                      {unreadCounts[item.moduleKey] > 99 ? '99+' : unreadCounts[item.moduleKey]}
                     </span>
                   ) : null}
                 </>

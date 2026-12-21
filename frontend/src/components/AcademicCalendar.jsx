@@ -35,9 +35,9 @@ const localizer = dateFnsLocalizer({
  * @param {string|Date} dateStr
  * @returns {Date}
  */
-const parseLocalDate = (dateStr) => {
+export const parseLocalDate = (dateStr) => {
   if (!dateStr) return new Date();
-  if (dateStr instanceof Date) return dateStr;
+  if (dateStr instanceof Date) return new Date(dateStr.getTime());
   const parts = String(dateStr).split('T')[0].split('-');
   if (parts.length === 3) {
     const [year, month, day] = parts.map(Number);
@@ -47,12 +47,25 @@ const parseLocalDate = (dateStr) => {
 };
 
 /**
+ * Returns a Date at the end of the same local calendar day (23:59:59.999).
+ * react-big-calendar treats `end` as exclusive at midnight, so setting 23:59:59.999
+ * ensures multi-day events include the selected end date.
+ *
+ * @param {Date|string} d
+ * @returns {Date}
+ */
+export const endOfLocalDay = (d) => {
+  const base = d instanceof Date ? new Date(d.getTime()) : parseLocalDate(d);
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate(), 23, 59, 59, 999);
+};
+
+/**
  * Formats a local Date object or string into YYYY-MM-DD.
  *
  * @param {Date|string} date
  * @returns {string}
  */
-const formatLocalDate = (date) => {
+export const formatLocalDate = (date) => {
   if (!date) return '';
   if (typeof date === 'string') {
     return date.split('T')[0];
@@ -61,6 +74,21 @@ const formatLocalDate = (date) => {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+};
+
+/**
+ * Maps an API calendar event into a react-big-calendar event object
+ * with an inclusive local end-of-day timestamp and endDate < startDate guard.
+ */
+export const mapApiEventToCalendarEvent = (ev) => {
+  const startDate = parseLocalDate(ev?.date || ev?.start);
+  const rawEnd = parseLocalDate(ev?.endDate || ev?.end || ev?.date || ev?.start);
+  const effectiveEnd = rawEnd < startDate ? startDate : rawEnd;
+  return {
+    ...ev,
+    start: startDate,
+    end: endOfLocalDay(effectiveEnd)
+  };
 };
 
 export default function AcademicCalendar({ isAdmin }) {
@@ -93,16 +121,20 @@ export default function AcademicCalendar({ isAdmin }) {
       const formattedEvents = [];
 
       data.forEach(ev => {
-        const startDate = parseLocalDate(ev.date || ev.start);
-        const endDate = parseLocalDate(ev.endDate || ev.end || ev.date || ev.start);
-        formattedEvents.push({
-          ...ev,
-          start: startDate,
-          end: endDate
-        });
+        formattedEvents.push(mapApiEventToCalendarEvent(ev));
       });
 
-      const eventDates = new Set(formattedEvents.map(e => e.start.toDateString()));
+      // Inject Virtual Sundays for +/- 1 Year
+      const eventDates = new Set();
+      formattedEvents.forEach(e => {
+        const cursor = new Date(e.start.getFullYear(), e.start.getMonth(), e.start.getDate());
+        const endDay = new Date(e.end.getFullYear(), e.end.getMonth(), e.end.getDate());
+        while (cursor <= endDay) {
+          eventDates.add(cursor.toDateString());
+          cursor.setDate(cursor.getDate() + 1);
+        }
+      });
+
       const restrictToYear = Boolean(selectedYear && currentYearRow && selectedYear.id !== currentYearRow.id);
       const inSelectedYear = (d) => {
         if (!restrictToYear) return true;
@@ -120,7 +152,7 @@ export default function AcademicCalendar({ isAdmin }) {
                 id: `virtual-sunday-${y}-${m}-${d}`,
                 title: 'Sunday (Holiday)',
                 start: date,
-                end: date,
+                end: endOfLocalDay(date),
                 type: 'holiday',
                 isVirtual: true,
                 isCustomDates: false,
@@ -399,7 +431,7 @@ export default function AcademicCalendar({ isAdmin }) {
                 <input
                   type="text" required
                   value={newEvent.title} onChange={e => setNewEvent({ ...newEvent, title: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white dark:[color-scheme:dark]"
                 />
               </div>
 
@@ -422,7 +454,7 @@ export default function AcademicCalendar({ isAdmin }) {
                       type="date" required={!newEvent.isCustomDates}
                       min={minDateForNew}
                       value={newEvent.start} onChange={e => setNewEvent({ ...newEvent, start: e.target.value })}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white dark:[color-scheme:dark]"
                     />
                   </div>
                   <div>
@@ -431,7 +463,7 @@ export default function AcademicCalendar({ isAdmin }) {
                       type="date" required={!newEvent.isCustomDates}
                       min={isCreating ? (newEvent.start && newEvent.start > todayStr ? newEvent.start : todayStr) : undefined}
                       value={newEvent.end} onChange={e => setNewEvent({ ...newEvent, end: e.target.value })}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white dark:[color-scheme:dark]"
                     />
                   </div>
                 </div>
@@ -443,7 +475,7 @@ export default function AcademicCalendar({ isAdmin }) {
                       type="date"
                       id="customDateInput"
                       min={minDateForNew}
-                      className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
+                      className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white dark:[color-scheme:dark]"
                     />
                     <button
                       type="button"
@@ -487,11 +519,11 @@ export default function AcademicCalendar({ isAdmin }) {
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Event Type</label>
                 <select
                   value={newEvent.type} onChange={e => setNewEvent({ ...newEvent, type: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white dark:[color-scheme:dark]"
                 >
-                  <option value="event">General Event</option>
-                  <option value="holiday">Holiday</option>
-                  <option value="exam">Examination</option>
+                  <option value="event" className="bg-white text-slate-900 dark:bg-slate-900 dark:text-white">General Event</option>
+                  <option value="holiday" className="bg-white text-slate-900 dark:bg-slate-900 dark:text-white">Holiday</option>
+                  <option value="exam" className="bg-white text-slate-900 dark:bg-slate-900 dark:text-white">Examination</option>
                 </select>
               </div>
 
