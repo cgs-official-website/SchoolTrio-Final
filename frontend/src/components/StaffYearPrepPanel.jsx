@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import {
   LuCalendar as Calendar,
   LuUsers as Users,
@@ -71,20 +72,25 @@ export default function StaffYearPrepPanel({
   busyAction = ''
 }) {
   const [selectedIds, setSelectedIds] = useState([]);
-  const [rosterFilter, setRosterFilter] = useState('all');
+  // Default to the "To Decide" queue (PENDING). Once a staff member is confirmed
+  // (Continuing / Not Continuing) they leave this queue and live under their own filter.
+  const [rosterFilter, setRosterFilter] = useState('PENDING');
   const [workspaceOpen, setWorkspaceOpen] = useState(true);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [confirmNotContinuingOpen, setConfirmNotContinuingOpen] = useState(false);
+  const [showMissingList, setShowMissingList] = useState(false);
 
   const isClosed = Boolean(setup?.isReadOnly || academicYear?.status === 'CLOSED');
   const isCurrent = Boolean(academicYear?.isCurrent);
   const isUpcomingUnprepared = !isCurrent && !isClosed && setup?.status === 'SETUP_REQUIRED';
   const showPrepWorkspace = !isCurrent && !isClosed && (setup?.total || 0) > 0 && (setup?.status !== 'COMPLETED' || workspaceOpen);
 
+  const effectiveFilter = rosterFilter;
+
   const filteredStaff = useMemo(() => {
     const list = Array.isArray(staffList) ? staffList : [];
-    if (rosterFilter === 'all') return list;
-    if (rosterFilter === 'missing_assignments') {
+    if (effectiveFilter === 'all') return list;
+    if (effectiveFilter === 'missing_assignments') {
       return list.filter((s) => {
         const rs = s.rosterStatus;
         if (rs !== 'CONTINUING' && rs !== 'NEW') return false;
@@ -93,8 +99,18 @@ export default function StaffYearPrepPanel({
         return (ya.classTeacherUnits?.length || 0) === 0 && (ya.subjects?.length || 0) === 0;
       });
     }
-    return list.filter((s) => s.rosterStatus === rosterFilter);
-  }, [staffList, rosterFilter]);
+    return list.filter((s) => s.rosterStatus === effectiveFilter);
+  }, [staffList, effectiveFilter]);
+
+  // Keep the selection in sync with what is actually visible: when a filter changes or
+  // staff get confirmed and disappear from the list, drop them from the selection.
+  useEffect(() => {
+    const visibleIds = new Set(filteredStaff.map((s) => s.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => visibleIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filteredStaff]);
 
   if (!academicYear || !setup) return null;
 
@@ -117,7 +133,15 @@ export default function StaffYearPrepPanel({
 
   const runBulkAction = async (rosterStatus) => {
     if (selectedIds.length === 0 || !onBulkRosterUpdate) return;
-    await onBulkRosterUpdate({ staffIds: selectedIds, rosterStatus });
+    // Only send staff whose decision actually changes (never re-submit already confirmed ones).
+    const byId = new Map((Array.isArray(staffList) ? staffList : []).map((s) => [s.id, s]));
+    const idsToUpdate = selectedIds.filter((id) => byId.get(id)?.rosterStatus !== rosterStatus);
+    if (idsToUpdate.length === 0) {
+      toast(`Selected staff are already marked ${rosterStatus === 'CONTINUING' ? 'Continuing' : 'Not Continuing'}.`);
+      setSelectedIds([]);
+      return;
+    }
+    await onBulkRosterUpdate({ staffIds: idsToUpdate, rosterStatus });
     setSelectedIds([]);
   };
 
@@ -158,9 +182,15 @@ export default function StaffYearPrepPanel({
                 </span>
               )}
               {(setup.missingAssignmentsCount || 0) > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setShowMissingList((v) => !v)}
+                  title="Click to see which staff have no class/subject assignment"
+                  className="px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300 font-semibold hover:bg-orange-100 underline decoration-dotted underline-offset-2 inline-flex items-center gap-1"
+                >
                   {setup.missingAssignmentsCount} Without Assignments
-                </span>
+                  {showMissingList ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
               )}
             </div>
           )}
@@ -191,6 +221,43 @@ export default function StaffYearPrepPanel({
           )}
         </div>
       </div>
+
+      {/* Staff Without Assignments (click the orange chip above) */}
+      {showMissingList && (setup.missingAssignmentsCount || 0) > 0 && (
+        <div className="bg-orange-50/80 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800 rounded-2xl p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-orange-900 dark:text-orange-200">
+                Teaching staff without class / subject assignment — {academicYear.label}
+              </p>
+              <p className="text-xs text-orange-800/90 dark:text-orange-300/90 mt-0.5">
+                Assign them in Class List (class teacher) or Subject Management (subject teacher).
+              </p>
+            </div>
+            <button type="button" onClick={() => setShowMissingList(false)} className="p-1 text-orange-700 hover:text-orange-900" aria-label="Close">
+              <X size={16} />
+            </button>
+          </div>
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {(setup.missingAssignments || []).map((m) => (
+              <li key={m.staffId} className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-orange-200 dark:border-orange-800 text-xs">
+                <div className="font-bold text-slate-900 dark:text-white">{m.name}</div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  {m.designation || 'Teaching staff'} · {ROSTER_BADGE[m.rosterStatus]?.label || m.rosterStatus}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <Link to="/admin/classes" className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-orange-300 text-xs font-bold text-orange-900 dark:text-orange-200 inline-flex items-center gap-1">
+              Class List <ExternalLink size={12} />
+            </Link>
+            <Link to="/admin/subjects" className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-orange-300 text-xs font-bold text-orange-900 dark:text-orange-200 inline-flex items-center gap-1">
+              Subjects <ExternalLink size={12} />
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Historical Read-Only Notice */}
       {isClosed && (
@@ -321,16 +388,19 @@ export default function StaffYearPrepPanel({
               </label>
 
               <select
-                value={rosterFilter}
-                onChange={(e) => setRosterFilter(e.target.value)}
+                value={effectiveFilter}
+                onChange={(e) => {
+                  setRosterFilter(e.target.value);
+                  setSelectedIds([]);
+                }}
                 className="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-700 dark:text-slate-200"
               >
-                <option value="all">All Staff ({staffList.length})</option>
-                <option value="PENDING">Pending ({setup.pending || 0})</option>
+                <option value="PENDING">To Decide / Pending ({setup.pending || 0})</option>
                 <option value="CONTINUING">Continuing ({setup.continuing || 0})</option>
                 <option value="NEW">New ({setup.newStaff || 0})</option>
                 <option value="NOT_CONTINUING">Not Continuing ({setup.notContinuing || 0})</option>
                 <option value="missing_assignments">Missing Teaching Assignments ({setup.missingAssignmentsCount || 0})</option>
+                <option value="all">All Staff ({staffList.length})</option>
               </select>
             </div>
           </div>
@@ -523,7 +593,11 @@ export default function StaffYearPrepPanel({
                 {filteredStaff.length === 0 && (
                   <tr>
                     <td colSpan={6} className="p-6 text-center text-slate-500">
-                      No staff records match this preparation filter.
+                      {effectiveFilter === 'PENDING'
+                        ? (setup.pending || 0) === 0
+                          ? 'All staff have been confirmed for this year. Use the filter above to review Continuing / Not Continuing staff.'
+                          : 'No pending staff.'
+                        : 'No staff records match this preparation filter.'}
                     </td>
                   </tr>
                 )}

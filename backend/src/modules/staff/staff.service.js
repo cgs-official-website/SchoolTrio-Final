@@ -25,7 +25,8 @@ import {
 import {
   applyYearEnrichmentToStaffDto,
   buildYearStaffEnrichmentMap,
-  listYearScopedStaff
+  listYearScopedStaff,
+  loadYearStaffAssignmentsMap
 } from './staff-year.service.js';
 
 /**
@@ -1421,9 +1422,56 @@ export async function deleteStaff(schoolId, id, actor = null, explicitYear = nul
     throw new TenantAccessError('Tenant context required to delete staff');
   }
 
+  let deleteYear = null;
   if (explicitYear) {
-    const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
-    assertAcademicYearWritable(targetYear);
+    deleteYear = await resolveServiceYearScope(schoolId, explicitYear);
+    assertAcademicYearWritable(deleteYear);
+  }
+
+  // UPCOMING YEAR: "delete" only removes the staff member from that year's roster.
+  // The permanent StaffProfile (and payroll / chat / timetable history of earlier years) is untouched,
+  // so their details can still be viewed by switching to the year they worked.
+  if (deleteYear && !deleteYear.isCurrent) {
+    const roster = await prisma.staffAcademicYear.findFirst({
+      where: { schoolId, academicYearId: deleteYear.id, staffProfileId: id }
+    });
+    if (!roster) {
+      throw new NotFoundError('Staff profile');
+    }
+    if (roster.rosterStatus === 'CONTINUING') {
+      throw new ConflictError(`This staff member is marked Continuing for ${deleteYear.label}. Mark them as Not Continuing first, then remove them.`);
+    }
+
+    const yearAssign = (await loadYearStaffAssignmentsMap(schoolId, deleteYear.id)).byStaffId.get(id);
+    if (yearAssign && (yearAssign.classTeacherUnits.length > 0 || yearAssign.subjects.length > 0)) {
+      throw new ConflictError(`This staff member still has class/subject assignments in ${deleteYear.label}. Remove those in Class List / Subject Management first.`);
+    }
+
+    const otherYearRosters = await prisma.staffAcademicYear.count({
+      where: { schoolId, staffProfileId: id, academicYearId: { not: deleteYear.id } }
+    });
+
+    // Staff who exist only in this upcoming year (newly added, no earlier history) fall through
+    // to the normal permanent delete below. Everyone else is just removed from this year's roster.
+    if (otherYearRosters > 0 || roster.rosterStatus !== 'NEW') {
+      await prisma.$transaction(async (tx) => {
+        await tx.staffAcademicYear.deleteMany({
+          where: { schoolId, academicYearId: deleteYear.id, staffProfileId: id }
+        });
+        await syncStaffModuleSetupState(schoolId, deleteYear.id, tx, { preserveCompleted: false });
+      }, { maxWait: 10000, timeout: 30000 });
+
+      await createAuditLog({
+        schoolId,
+        entityType: 'StaffAcademicYear',
+        entityId: id,
+        actionPerformed: `REMOVE_STAFF_FROM_YEAR_ROSTER: ${id} removed from ${deleteYear.label}`,
+        userName: actor?.email || actor?.userId || 'Administrator',
+        userRole: actor?.systemRole || null,
+        modifiedFields: { academicYear: deleteYear.label, staffId: id }
+      });
+      return null;
+    }
   }
 
   try {

@@ -624,7 +624,7 @@ export default function StaffAssignment() {
   const handleDeleteStaff = async (staffId) => {
     try {
       await deleteStaff(staffId);
-      toast.success("Staff member deleted successfully!");
+      toast.success(isCurrentYear ? "Staff member deleted successfully!" : `Staff member removed from ${(setupAcademicYear || selectedYear)?.label || 'this year'} roster.`);
       setConfirmDeleteState({ isOpen: false, id: null, name: '' });
       notifyDataChanged('staff');
       await fetchStaffData();
@@ -635,7 +635,11 @@ export default function StaffAssignment() {
         error.message?.toLowerCase().includes('cannot delete') ||
         error.message?.toLowerCase().includes('deactivate');
 
-      if (isConflict) {
+      if (!isCurrentYear) {
+        // Upcoming year: show the real reason (e.g. mark Not Continuing first / remove assignments first)
+        setConfirmDeleteState({ isOpen: false, id: null, name: '' });
+        toast.error(error.message || "Failed to remove staff member from this year.");
+      } else if (isConflict) {
         const targetMember = staff.find(s => s.id === staffId);
         const targetName = targetMember?.name || confirmDeleteState.name || 'this staff member';
         const isAlreadyInactive = (targetMember?.status || 'Active') === 'Inactive';
@@ -2375,10 +2379,10 @@ export default function StaffAssignment() {
                             (!member.subjectClassIds || member.subjectClassIds.length === 0) &&
                             (!member.yearAssignments?.classTeacherUnits?.length) &&
                             (!member.yearAssignments?.subjects?.length) && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200/60 bg-slate-50/50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 text-[11px] font-semibold uppercase tracking-wide">
-                              Unassigned
-                            </span>
-                          )}
+                              <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200/60 bg-slate-50/50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 text-[11px] font-semibold uppercase tracking-wide">
+                                Unassigned
+                              </span>
+                            )}
                         </div>
                       </td>
                       <td className="p-4 pr-6 text-right">
@@ -4352,12 +4356,14 @@ export default function StaffAssignment() {
 
       <ConfirmModal
         isOpen={confirmDeleteState.isOpen}
-        title="Delete Staff Member"
-        message={`Are you sure you want to delete the staff member "${confirmDeleteState.name}"? This action cannot be undone.`}
+        title={isCurrentYear ? "Delete Staff Member" : "Remove Staff Member from Upcoming Year"}
+        message={isCurrentYear
+          ? `Are you sure you want to delete the staff member "${confirmDeleteState.name}"? This action cannot be undone.`
+          : `Remove "${confirmDeleteState.name}" from the ${(setupAcademicYear || selectedYear)?.label || 'upcoming year'} roster? Their profile and previous-year records (payroll, timetable, chat) stay safe and can still be viewed from the year they worked.`}
         onConfirm={() => handleDeleteStaff(confirmDeleteState.id)}
         onClose={() => setConfirmDeleteState({ isOpen: false, id: null, name: '' })}
         onCancel={() => setConfirmDeleteState({ isOpen: false, id: null, name: '' })}
-        confirmText="Delete"
+        confirmText={isCurrentYear ? "Delete" : "Remove"}
         cancelText="Cancel"
         type="danger"
       />
