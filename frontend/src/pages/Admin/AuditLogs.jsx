@@ -378,6 +378,8 @@ export default function SchoolAdminAuditLogs() {
               <option value="Transport">Transport</option>
               <option value="Library">Library</option>
               <option value="Notice">Noticeboard</option>
+              <option value="CanteenRequest">Canteen Requests</option>
+              
             </select>
           </div>
 
