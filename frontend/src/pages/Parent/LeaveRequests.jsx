@@ -137,6 +137,23 @@ export default function LeaveRequests() {
       return;
     }
 
+    const clash = leaves.find((leave) => {
+      const status = String(leave.status || 'Pending').toLowerCase();
+      if (!['pending', 'approved'].includes(status)) return false;
+      if (leave.id === editingLeave?.id) return false; // ignore the one being edited
+
+      const start = String(leave.startDate || '').slice(0, 10);
+      const end = String(leave.endDate || '').slice(0, 10);
+      return formData.startDate <= end && formData.endDate >= start;
+    });
+
+  if (clash) {
+    toast.error(
+      `A ${String(clash.status || 'Pending').toLowerCase()} leave request already exists from ${formatDate(clash.startDate)} to ${formatDate(clash.endDate)}.`
+    );
+    return;
+  }
+
     setSubmitting(true);
     try {
       let finalLeaveType = formData.leaveType;

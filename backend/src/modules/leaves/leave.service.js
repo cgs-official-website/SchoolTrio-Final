@@ -226,12 +226,16 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
   }
 
   // 3. Create leave record with strictly enforced status: 'Pending'
-  const createdLeave = await leaveRepository.createLeave(schoolId, studentId, {
-    leaveType: data.leaveType,
-    startDate: data.startDate,
-    endDate: data.endDate,
-    reason: data.reason,
-    supportingDoc: data.supportingDoc || null
+    const createdLeave = await withLeaveTransaction(async (tx) => {
+    await assertNoOverlappingLeave(schoolId, studentId, data.startDate, data.endDate, null, tx);
+
+    return leaveRepository.createLeave(schoolId, studentId, {
+      leaveType: data.leaveType,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      reason: data.reason,
+      supportingDoc: data.supportingDoc || null
+    }, tx);
   });
 
   // 4. Non-blocking post-commit audit logging & school-wide admin notification
@@ -319,19 +323,17 @@ export async function updateStudentLeave(schoolId, studentId, leaveId, data, req
     throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
   }
 
-  const updated = await leaveRepository.updateStudentLeave(
-    schoolId,
-    studentId,
-    leaveId,
-    {
+    const updated = await withLeaveTransaction(async (tx) => {
+    await assertNoOverlappingLeave(schoolId, studentId, data.startDate, data.endDate, leaveId, tx);
+
+    return leaveRepository.updateStudentLeave(schoolId, studentId, leaveId, {
       leaveType: data.leaveType,
       startDate: data.startDate,
       endDate: data.endDate,
       reason: data.reason,
       supportingDoc: data.supportingDoc
-    },
-    existing
-  );
+    }, existing, tx);
+  });
   if (!updated) {
     throw new ConflictError('This leave request has already been reviewed and can no longer be edited');
   }
@@ -483,6 +485,17 @@ async function withLeaveTransaction(callback) {
     return prisma.$transaction(async (tx) => callback(tx), { maxWait: 10000, timeout: 30000 });
   }
   return callback(prisma);
+}
+
+async function assertNoOverlappingLeave(schoolId, studentId, startDate, endDate, excludeLeaveId, tx) {
+  const clash = await leaveRepository.findOverlappingStudentLeave(
+    schoolId, studentId, startDate, endDate, excludeLeaveId, tx
+  );
+  if (clash) {
+    throw new ConflictError(
+      `A ${clash.status.toLowerCase()} leave request already exists from ${String(clash.startDate).slice(0, 10)} to ${String(clash.endDate).slice(0, 10)}`
+    );
+  }
 }
 
 // Fallback timezone when School.timezone is unavailable; matches Schema default on School.timezone
