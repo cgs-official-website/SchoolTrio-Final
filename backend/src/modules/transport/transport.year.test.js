@@ -1303,6 +1303,26 @@ describe('Transport Academic-Year Workflow Tests (#1 - #31)', () => {
 
     mockPrisma.current.transportYearSetup.findFirst = origFindFirst;
     mockPrisma.current.transportYearAssignment.findMany = origAssignFindMany;
+
+    // 6. P2022 / P2021 on outdated transport_year_routes.draft_key or missing transport_year_stops returns 503 guidance (not 500)
+    const origYrRouteFindMany = mockPrisma.current.transportYearRoute.findMany;
+    const origYrStopFindMany = mockPrisma.current.transportYearStop.findMany;
+    const makeP2022 = (column) => Object.assign(new Error(`The column \`${column}\` does not exist in the current database`), { code: 'P2022', meta: { column } });
+    mockPrisma.current.transportYearRoute.findMany = async () => { throw makeP2022('draft_key'); };
+    await expect(yearTransportSvc.getTransportYearOverview(SCHOOL_A, YEAR_NEXT)).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining('20261223100000_transport_year_stops_and_draft_keys')
+    });
+    const currFallback = await yearTransportSvc.getTransportYearOverview(SCHOOL_A, YEAR_CURR);
+    expect(currFallback.status).toBe('NONE');
+
+    mockPrisma.current.transportYearRoute.findMany = origYrRouteFindMany;
+    mockPrisma.current.transportYearStop.findMany = async () => { throw makeP2021('transport_year_stops'); };
+    await expect(yearTransportSvc.getTransportYearOverview(SCHOOL_A, YEAR_NEXT)).rejects.toMatchObject({
+      statusCode: 503,
+      message: expect.stringContaining('20261223100000_transport_year_stops_and_draft_keys')
+    });
+    mockPrisma.current.transportYearStop.findMany = origYrStopFindMany;
     warnSpy.mockRestore();
   });
 

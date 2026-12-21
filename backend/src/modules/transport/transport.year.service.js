@@ -36,6 +36,22 @@ export function isMissingTransportYearTableError(err, expectedTable = 'transport
 }
 
 /**
+ * Checks whether a Prisma error is P2021 or P2022 specifically for transport_year_* tables/columns
+ * (for example, when 20261222100000 ran earlier without the additive 20261223100000 columns/table).
+ */
+export function isOutdatedTransportYearSchemaError(err) {
+  if (!err || (err.code !== 'P2021' && err.code !== 'P2022')) return false;
+  const ref = `${err.meta?.table || ''} ${err.meta?.column || ''} ${err.meta?.modelName || ''} ${err.message || ''}`.toLowerCase();
+  return (
+    ref.includes('transport_year_') ||
+    ref.includes('draft_key') ||
+    ref.includes('year_stop_id') ||
+    ref.includes('year_route_id') ||
+    ref.includes('transportyear')
+  );
+}
+
+/**
  * Executes a probe inside a PostgreSQL SAVEPOINT when tx supports SQL savepoints, so catching
  * P2021 inside an active transaction never leaves PostgreSQL in an aborted 25P02 transaction state.
  */
@@ -919,7 +935,37 @@ export async function getTransportYearOverview(schoolId, yearId, query = {}) {
       ERROR_CODES.SERVICE_UNAVAILABLE
     );
   }
-  const evalData = await evaluateYearReadiness(schoolId, targetYear, setup);
+  let evalData;
+  try {
+    evalData = await evaluateYearReadiness(schoolId, targetYear, setup);
+  } catch (err) {
+    if (isOutdatedTransportYearSchemaError(err)) {
+      if (targetYear.isCurrent) {
+        return {
+          academicYear: targetYear,
+          status: 'NONE',
+          hasActiveSetup: false,
+          setup: null,
+          counts: {},
+          blockers: [],
+          warnings: [],
+          unresolvedInvoices: [],
+          canStart: false,
+          canApprove: false,
+          canReopen: false,
+          canCancel: false,
+          canGenerateInvoices: false,
+          isReadOnly: false
+        };
+      }
+      throw new AppError(
+        'Transport academic-year database schema is missing the latest columns/tables (migration 20261223100000_transport_year_stops_and_draft_keys). Run "npx prisma migrate deploy" in backend and restart the backend.',
+        HTTP_STATUS.SERVICE_UNAVAILABLE,
+        ERROR_CODES.SERVICE_UNAVAILABLE
+      );
+    }
+    throw err;
+  }
 
   const effectiveStatus = setup ? setup.status : 'NONE';
   const activeSetup = setup && setup.status !== 'CANCELLED' ? setup : null;
