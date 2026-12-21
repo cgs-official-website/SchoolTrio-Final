@@ -168,6 +168,7 @@ export async function getSubstitutionHistory(query = {}) {
  */
 export async function getMySubstitutionClasses(query = {}) {
   const safeQuery = {
+    scope: query?.scope,
     dateFrom: query?.dateFrom,
     dateTo: query?.dateTo,
     page: query?.page,

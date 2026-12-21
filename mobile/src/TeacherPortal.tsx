@@ -423,6 +423,7 @@ export default function TeacherPortal({
   const [mySubUnseenMap, setMySubUnseenMap] = useState<Record<string, boolean>>({});
   const [unseenSubCount, setUnseenSubCount] = useState(0);
   const [mySubTotal, setMySubTotal] = useState(0);
+  const [mySubScope, setMySubScope] = useState<'upcoming' | 'history'>('upcoming');
   const subMarkInFlightRef = useRef<Record<string, boolean>>({});
 
   const toLocalIso = useCallback((dt = new Date()) => {
@@ -478,23 +479,28 @@ export default function TeacherPortal({
     } catch { }
   }, [toLocalIso]);
 
-  const fetchMySubstitutionsModule = useCallback(async () => {
+  const fetchMySubstitutionsModule = useCallback(async (scopeOverride?: 'upcoming' | 'history') => {
+    const activeScope = scopeOverride || mySubScope;
     setMySubLoading(true);
     setMySubError(null);
     try {
-      const res: any = await apiFetch('/api/v1/substitution/my-classes?limit=50');
+      const res: any = await apiFetch(`/api/v1/substitution/my-classes?scope=${activeScope}&limit=50`);
       const items = toArr(res);
       setMySubList(items);
       const total = Number(res?.pagination?.total ?? items.length) || 0;
       setMySubTotal(total);
-      const unseenIds = items.filter((r: any) => r?.id && !r?.seenAt).map((r: any) => String(r.id));
-      const unseenLookup: Record<string, boolean> = {};
-      unseenIds.forEach((id) => { unseenLookup[id] = true; });
-      setMySubUnseenMap(unseenLookup);
-      if (unseenIds.length > 0) {
-        await markSubIdsSeen(unseenIds);
+      if (activeScope === 'upcoming') {
+        const unseenIds = items.filter((r: any) => r?.id && !r?.seenAt).map((r: any) => String(r.id));
+        const unseenLookup: Record<string, boolean> = {};
+        unseenIds.forEach((id) => { unseenLookup[id] = true; });
+        setMySubUnseenMap(unseenLookup);
+        if (unseenIds.length > 0) {
+          await markSubIdsSeen(unseenIds);
+        } else {
+          await refreshSubUnseenCount();
+        }
       } else {
-        await refreshSubUnseenCount();
+        setMySubUnseenMap({});
       }
     } catch (err: any) {
       setMySubError(err?.message || 'Failed to load substitution classes.');
@@ -502,7 +508,7 @@ export default function TeacherPortal({
     } finally {
       setMySubLoading(false);
     }
-  }, [markSubIdsSeen, refreshSubUnseenCount]);
+  }, [mySubScope, markSubIdsSeen, refreshSubUnseenCount]);
 
   // ==========================================================================
   // HOMEWORK MANAGEMENT - STATE
@@ -8185,7 +8191,7 @@ export default function TeacherPortal({
       Attendance: dbCountFor('Attendance'),
       Homework: dbCountFor('Homework'),
       Timetable: dbCountFor('Timetable'),
-      'My Substitutions': unseenSubCount,
+      'My Substitutions': Math.max(dbCountFor('My Substitutions'), unseenSubCount),
       Settings: 0,
     } as Record<string, number>;
   }, [
@@ -15908,67 +15914,6 @@ export default function TeacherPortal({
                                         </Text>
                                       </View>
                                     </View>
-                                    <TouchableOpacity
-                                      style={[
-                                        Tl.chatMarkCompletedBtn,
-                                        {
-                                          flexShrink: 0,
-                                        },
-                                        'completed' === ju.status && Tl.chatMarkCompletedBtnDone,
-                                      ]}
-                                      activeOpacity={0.7}
-                                      onPress={() => {
-                                        var e = 'completed' === ju.status ? 'active' : 'completed';
-                                        Cu((t) => ({
-                                          ...t,
-                                          status: e,
-                                        })),
-                                          Uu((t) =>
-                                            t.map((t) =>
-                                              t.id === ju.id
-                                                ? {
-                                                  ...t,
-                                                  status: e,
-                                                }
-                                                : t
-                                            )
-                                          ),
-                                          showToast(`Chat marked as ${e}`),
-                                          ju.roomId &&
-                                          apiFetch(`/api/v1/chats/rooms/${ju.roomId}/status`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({
-                                              status: e,
-                                            }),
-                                          }).catch(() => { });
-                                      }}
-                                    >
-                                      <O
-                                        name={
-                                          'completed' === ju.status
-                                            ? 'checkmark-circle'
-                                            : 'time-outline'
-                                        }
-                                        size={14}
-                                        color={
-                                          'completed' === ju.status
-                                            ? fl
-                                              ? '#6EE7B7'
-                                              : '#15803D'
-                                            : fl
-                                              ? '#94A3B8'
-                                              : '#475569'
-                                        }
-                                      />
-                                      <Text
-                                        style={[
-                                          Tl.chatMarkCompletedText,
-                                          'completed' === ju.status && Tl.chatMarkCompletedTextDone,
-                                        ]}
-                                      >
-                                        {'completed' === ju.status ? 'Completed' : 'Mark Completed'}
-                                      </Text>
-                                    </TouchableOpacity>
                                   </View>
                                 </View>
                                 <ScrollView
@@ -17225,7 +17170,9 @@ export default function TeacherPortal({
                           <View style={{ flex: 1 }}>
                             <Text style={[Tl.sectionHeaderTitle, fl && Tl.textWhite]}>My Substitution Classes</Text>
                             <Text style={[Tl.sectionHeaderSubtitle, fl && Tl.textMuted]}>
-                              Published substitution periods assigned to you, ordered upcoming first.
+                              {mySubScope === 'history'
+                                ? 'Past published substitution periods assigned to you, ordered newest first.'
+                                : 'Published substitution periods assigned to you, ordered upcoming first.'}
                             </Text>
                             {!mySubLoading && !mySubError && (
                               <View
@@ -17239,7 +17186,7 @@ export default function TeacherPortal({
                                 }}
                               >
                                 <Text style={{ fontSize: 11, fontWeight: '800', color: fl ? '#D8B4D2' : '#8C5E85' }}>
-                                  {`${mySubTotal} upcoming period${mySubTotal === 1 ? '' : 's'}`}
+                                  {`${mySubTotal} ${mySubScope === 'history' ? 'past' : 'upcoming'} period${mySubTotal === 1 ? '' : 's'}`}
                                 </Text>
                               </View>
                             )}
@@ -17268,6 +17215,51 @@ export default function TeacherPortal({
                           </TouchableOpacity>
                         </View>
 
+                        {/* Upcoming / History Scope Tabs */}
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            backgroundColor: fl ? '#0F172A' : '#F1F5F9',
+                            borderRadius: 12,
+                            padding: 4,
+                            marginBottom: 14,
+                            borderWidth: 1,
+                            borderColor: fl ? '#334155' : '#E2E8F0',
+                            gap: 4,
+                          }}
+                        >
+                          {(['upcoming', 'history'] as const).map((tabKey) => {
+                            const active = mySubScope === tabKey;
+                            return (
+                              <TouchableOpacity
+                                key={tabKey}
+                                onPress={() => {
+                                  if (mySubScope !== tabKey) {
+                                    setMySubScope(tabKey);
+                                  }
+                                }}
+                                style={{
+                                  flex: 1,
+                                  paddingVertical: 8,
+                                  borderRadius: 9,
+                                  alignItems: 'center',
+                                  backgroundColor: active ? (fl ? '#1E293B' : '#FFFFFF') : 'transparent',
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: '800',
+                                    color: active ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#94A3B8' : '#64748B'),
+                                  }}
+                                >
+                                  {tabKey === 'upcoming' ? 'Upcoming' : 'History'}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
                         {mySubLoading ? (
                           <View style={{ paddingVertical: 48, alignItems: 'center' }}>
                             <ActivityIndicator size="large" color="#059669" />
@@ -17289,7 +17281,7 @@ export default function TeacherPortal({
                             </Text>
                             <TouchableOpacity
                               style={{ backgroundColor: '#B07FA8', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 }}
-                              onPress={fetchMySubstitutionsModule}
+                              onPress={() => fetchMySubstitutionsModule()}
                             >
                               <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Retry</Text>
                             </TouchableOpacity>
@@ -17308,10 +17300,12 @@ export default function TeacherPortal({
                           >
                             <O name="calendar-outline" size={38} color="#94A3B8" />
                             <Text style={{ fontSize: 15, fontWeight: '800', color: fl ? '#F8FAFC' : '#1E293B', textAlign: 'center' }}>
-                              No substitution classes assigned to you
+                              {mySubScope === 'history' ? 'No past substitution history found' : 'No substitution classes assigned to you'}
                             </Text>
                             <Text style={{ fontSize: 12, color: '#64748B', textAlign: 'center' }}>
-                              Published substitution schedules assigned to you will appear here.
+                              {mySubScope === 'history'
+                                ? 'Your past published substitution periods will appear here.'
+                                : 'Published substitution schedules assigned to you will appear here.'}
                             </Text>
                           </View>
                         ) : (
@@ -19429,18 +19423,6 @@ export default function TeacherPortal({
                                 </Text>
                               )}
                             </View>
-                            <TouchableOpacity
-                              style={Tl.hwRosterEvaluateBtn}
-                              onPress={() => {
-                                ha(r),
-                                  ma(e.grade || e.marks || 'A'),
-                                  ba(e.feedback || ''),
-                                  ja(e.status || 'Completed');
-                              }}
-                            >
-                              <O name="create-outline" size={13} color="#B07FA8" />
-                              <Text style={Tl.hwRosterEvaluateBtnText}>Evaluate</Text>
-                            </TouchableOpacity>
                           </View>
                         )}
                       </View>

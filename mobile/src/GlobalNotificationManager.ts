@@ -140,6 +140,9 @@ function inferBackendNotificationMeta(
     return { title: 'From Teacher / Parent • Leave Request', senderLabel: 'Leave Application', route: 'Leaves' };
   }
   if (t.includes('substitution')) {
+    if (recipientRole === 'Admin') {
+      return { title: 'From System • Substitution Alert', senderLabel: 'Substitution', route: 'Substitution' };
+    }
     return { title: 'From Admin • Substitution Assigned', senderLabel: 'My Substitutions', route: 'My Substitutions' };
   }
   if (t.includes('announcement')) {
@@ -865,19 +868,24 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
 
           tasks.push((async () => {
             try {
-              const subRes: any = await apiFetch('/api/v1/substitution/my-classes?limit=15');
+              const subRes: any = await apiFetch('/api/v1/substitution/my-classes?limit=25');
               const subs = toArr(subRes);
               for (const sub of subs) {
                 if (!sub?.id || sub.seenAt) continue;
                 const clsSec = [sub.className, sub.sectionName].filter(Boolean).join(' - ');
-                await notifyOrSeed(`t_sub_${sub.id}`, sub.updatedAt || sub.createdAt || sub.date, {
-                  title: 'From Admin • Substitution Assigned',
-                  body: `${sub.date || 'Upcoming'} · Period ${sub.periodNumber || ''}${sub.subjectName ? ` · ${sub.subjectName}` : ''}${clsSec ? ` (${clsSec})` : ''}`,
-                  senderLabel: 'My Substitutions',
-                  route: 'My Substitutions',
-                  module: 'My Substitutions',
-                  refId: String(sub.id),
-                });
+                await notifyOrSeed(
+                  `t_sub_${sub.id}`,
+                  sub.updatedAt || sub.createdAt || sub.date,
+                  {
+                    title: 'From Admin • Substitution Assigned',
+                    body: `${sub.date || 'Upcoming'} · Period ${sub.periodNumber || ''}${sub.subjectName ? ` · ${sub.subjectName}` : ''}${clsSec ? ` (${clsSec})` : ''}`,
+                    senderLabel: 'My Substitutions',
+                    route: 'My Substitutions',
+                    module: 'My Substitutions',
+                    refId: String(sub.id),
+                  },
+                  { alwaysNotifyIfUnseen: true },
+                );
               }
             } catch { }
           })());

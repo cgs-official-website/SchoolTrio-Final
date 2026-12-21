@@ -1855,6 +1855,22 @@ export default function SubstitutionTimetable() {
               </select>
             </label>
           </div>
+          {(historyFilters.dateFrom || historyFilters.dateTo || historyFilters.status !== 'ALL' || historyFilters.absentTeacherId || historyFilters.substituteTeacherId || !historyLoading) && (
+            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 bg-white dark:bg-slate-900">
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                {historyLoading ? 'Loading history...' : `${historyPagination.total || historyItems.length || 0} stored record${(historyPagination.total || historyItems.length || 0) === 1 ? '' : 's'}`}
+              </span>
+              {(historyFilters.dateFrom || historyFilters.dateTo || historyFilters.status !== 'ALL' || historyFilters.absentTeacherId || historyFilters.substituteTeacherId) && (
+                <button
+                  type="button"
+                  onClick={() => setHistoryFilters({ dateFrom: '', dateTo: '', status: 'ALL', absentTeacherId: '', substituteTeacherId: '', page: 1 })}
+                  className="text-xs font-bold text-primary-600 hover:text-primary-700 dark:text-primary-400"
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+          )}
 
           {historyLoading ? (
             <div className="p-6 space-y-3">

@@ -2066,15 +2066,30 @@ export async function getMyClasses(schoolId, actor = {}, query = {}) {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const skip = (page - 1) * limit;
-  const dateFrom = query.dateFrom || (await getSchoolToday(schoolId));
-  const dateTo = query.dateTo || null;
+  const scope = query.scope ? String(query.scope).toLowerCase() : 'upcoming';
+  const schoolToday = await getSchoolToday(schoolId);
+
+  let dateFrom = query.dateFrom || null;
+  let dateTo = query.dateTo || null;
+  let sortOrder = 'asc';
+
+  if (scope === 'history') {
+    const yesterday = addDaysIso(schoolToday, -1);
+    dateTo = dateTo && dateTo < yesterday ? dateTo : yesterday;
+    sortOrder = 'desc';
+  } else if (scope === 'all') {
+    sortOrder = 'desc';
+  } else {
+    dateFrom = dateFrom || schoolToday;
+  }
 
   const { total, items } = await substitutionRepository.findMyPublishedSubstitutions(schoolId, {
     substituteTeacherId: profile.id,
     dateFrom,
     dateTo,
     skip,
-    take: limit
+    take: limit,
+    sortOrder
   });
 
   return {
@@ -2092,7 +2107,7 @@ export async function getMyClasses(schoolId, actor = {}, query = {}) {
       status: row.status,
       seenAt: row.seenAt ? row.seenAt.toISOString() : null
     })),
-    pagination: buildPaginationMetadata(page, limit, total)
+    pagination: buildPaginationMetadata(total, page, limit)
   };
 }
 
@@ -2332,7 +2347,7 @@ export async function getSubstitutionHistory(schoolId, query = {}) {
         warnings: warningMap.get(row.id) || []
       })
     ),
-    pagination: buildPaginationMetadata(page, limit, total)
+    pagination: buildPaginationMetadata(total, page, limit)
   };
 }
 

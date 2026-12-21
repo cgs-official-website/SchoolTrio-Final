@@ -638,7 +638,7 @@ export async function findSchoolTimezone(schoolId, tx = prisma) {
  */
 export async function findMyPublishedSubstitutions(
   schoolId,
-  { substituteTeacherId, dateFrom, dateTo, skip = 0, take = 50 },
+  { substituteTeacherId, dateFrom, dateTo, skip = 0, take = 50, sortOrder = 'asc' },
   tx = prisma
 ) {
   const where = {
@@ -656,12 +656,16 @@ export async function findMyPublishedSubstitutions(
 
   const dbHasSeenCol = await hasSeenAtColumn(prisma);
   const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
+  const orderBy =
+    sortOrder === 'desc'
+      ? [{ date: 'desc' }, { periodNumber: 'desc' }, { id: 'asc' }]
+      : [{ date: 'asc' }, { periodNumber: 'asc' }, { id: 'asc' }];
 
   const [total, items] = await Promise.all([
     tx.substitutionAssignment.count({ where }),
     tx.substitutionAssignment.findMany({
       where,
-      orderBy: [{ date: 'asc' }, { periodNumber: 'asc' }, { id: 'asc' }],
+      orderBy,
       skip,
       take,
       select: {
