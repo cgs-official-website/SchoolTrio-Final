@@ -63,19 +63,98 @@ const studentSelect = {
     busStop: { select: { id: true, stopName: true, slabName: true } }
 };
 
-const routeFields = (s) => ({
-    routeId: s.transportRouteId || null,
-    routeName: s.transportRoute?.name || '',
-    busNumber: s.transportRoute?.vehicle?.registrationNumber || s.transportRoute?.routeNumber || '',
-    vehicleName: vehicleNameOf(s.transportRoute?.vehicle) || '',
-    busStopId: s.busStopId || null,
-    stopName: s.busStop?.stopName || '',
-    slabName: s.busStop?.slabName || ''
-});
+const routeFields = (s, yearAssignment = null) => {
+    if (yearAssignment) {
+        return {
+            routeId: yearAssignment.routeId || null,
+            routeName: yearAssignment.route?.name || '',
+            busNumber: yearAssignment.route?.vehicle?.registrationNumber || yearAssignment.route?.routeNumber || '',
+            vehicleName: vehicleNameOf(yearAssignment.route?.vehicle) || '',
+            busStopId: yearAssignment.busStopId || null,
+            stopName: yearAssignment.busStop?.stopName || '',
+            slabName: yearAssignment.busStop?.slabName || ''
+        };
+    }
+    return {
+        routeId: s.transportRouteId || null,
+        routeName: s.transportRoute?.name || '',
+        busNumber: s.transportRoute?.vehicle?.registrationNumber || s.transportRoute?.routeNumber || '',
+        vehicleName: vehicleNameOf(s.transportRoute?.vehicle) || '',
+        busStopId: s.busStopId || null,
+        stopName: s.busStop?.stopName || '',
+        slabName: s.busStop?.slabName || ''
+    };
+};
+
+let warnedMissingAssignmentTable = false;
+
+function isMissingYearAssignmentTableError(err) {
+    if (!err || err.code !== 'P2021') return false;
+    const t = String(err.meta?.table || err.meta?.modelName || err.message || '').toLowerCase();
+    return t.includes('transport_year_assignments');
+}
+
+async function loadYearAssignmentMap(schoolId, studentIds, yearIds) {
+    const cleanStudentIds = [...new Set((studentIds || []).filter(Boolean))];
+    const cleanYearIds = [...new Set((yearIds || []).filter(Boolean))];
+    if (!prisma.transportYearAssignment?.findMany || cleanStudentIds.length === 0 || cleanYearIds.length === 0) {
+        return new Map();
+    }
+    let rows = [];
+    try {
+        rows = await prisma.transportYearAssignment.findMany({
+            where: {
+                schoolId,
+                studentId: { in: cleanStudentIds },
+                academicYearId: { in: cleanYearIds },
+                status: { in: ['APPROVED', 'ENDED'] }
+            },
+            select: {
+                studentId: true,
+                academicYearId: true,
+                routeId: true,
+                busStopId: true,
+                status: true,
+                route: { select: { id: true, name: true, routeNumber: true, vehicle: { select: { registrationNumber: true, model: true, customData: true } } } },
+                busStop: { select: { id: true, stopName: true, slabName: true } }
+            }
+        });
+    } catch (err) {
+        if (isMissingYearAssignmentTableError(err)) {
+            if (!warnedMissingAssignmentTable) {
+                warnedMissingAssignmentTable = true;
+                console.warn('[Transport] transport_year_assignments table missing (P2021); falling back to live Student transport fields.');
+            }
+            return new Map();
+        }
+        throw err;
+    }
+    const map = new Map();
+    for (const r of rows) {
+        map.set(`${r.studentId}:${r.academicYearId}`, r);
+    }
+    return map;
+}
 
 /** Students on transport (or that have transport invoices) with fee totals. */
 export async function getTransportStudentReport(schoolId, query = {}, maybeYearCtx = null) {
     const yearCtx = maybeYearCtx || (await resolveReportYearContext(schoolId, query));
+    const targetYearId = yearCtx?.targetYear?.id || null;
+    const isUpcoming = yearCtx?.targetYear?.status === 'UPCOMING' && !yearCtx?.targetYear?.isCurrent;
+
+    // 4.8: Upcoming year never invents financial rows; report stays empty until invoices exist
+    if (isUpcoming) {
+        const invCount = await prisma.invoice.count({
+            where: {
+                schoolId,
+                academicYearId: targetYearId,
+                feeName: { startsWith: 'Transport', mode: 'insensitive' },
+                status: { not: 'Cancelled' }
+            }
+        });
+        if (invCount === 0) return { data: [] };
+    }
+
     const studentYearFilter = reportInvoiceYearWhere(
         yearCtx,
         yearCtx?.isCurrentYear !== false ? 'OWN_PLUS_PREV_PENDING' : 'OWN'
@@ -85,6 +164,7 @@ export async function getTransportStudentReport(schoolId, query = {}, maybeYearC
             ? { ...TRANSPORT_INVOICE, AND: [studentYearFilter] }
             : TRANSPORT_INVOICE;
 
+    const hasYearAssignTable = Boolean(prisma.transportYearAssignment?.findMany && targetYearId);
     const studentWhere =
         !yearCtx?.scopingActive || yearCtx?.isCurrentYear !== false
             ? {
@@ -93,11 +173,15 @@ export async function getTransportStudentReport(schoolId, query = {}, maybeYearC
               }
             : {
                   schoolId,
-                  invoices: { some: transportInvWhere }
+                  OR: [
+                      { invoices: { some: transportInvWhere } },
+                      ...(hasYearAssignTable
+                          ? [{ transportYearAssignments: { some: { schoolId, academicYearId: targetYearId, status: { in: ['APPROVED', 'ENDED'] } } } }]
+                          : [])
+                  ]
               };
 
-    const students = await prisma.student.findMany({
-        where: studentWhere,
+    const studentQueryOpts = {
         select: {
             ...studentSelect,
             parents: {
@@ -124,13 +208,31 @@ export async function getTransportStudentReport(schoolId, query = {}, maybeYearC
             }
         },
         orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }]
-    });
+    };
 
-    const placementMap = await loadStudentPlacementMap(
-        schoolId,
-        students.map((s) => s.id)
-    );
-    const targetYearId = yearCtx?.targetYear?.id || null;
+    let students;
+    try {
+        students = await prisma.student.findMany({ where: studentWhere, ...studentQueryOpts });
+    } catch (err) {
+        if (isMissingYearAssignmentTableError(err)) {
+            if (!warnedMissingAssignmentTable) {
+                warnedMissingAssignmentTable = true;
+                console.warn('[Transport] transport_year_assignments table missing (P2021); falling back to legacy transport report query.');
+            }
+            students = await prisma.student.findMany({
+                where: { schoolId, invoices: { some: transportInvWhere } },
+                ...studentQueryOpts
+            });
+        } else {
+            throw err;
+        }
+    }
+
+    const studentIds = students.map((s) => s.id);
+    const [placementMap, yearAssignMap] = await Promise.all([
+        loadStudentPlacementMap(schoolId, studentIds),
+        loadYearAssignmentMap(schoolId, studentIds, targetYearId ? [targetYearId] : [])
+    ]);
 
     const rows = students.map((s) => {
         const father = parentOf(s.parents, 'father') || s.parents?.[0]?.parent || null;
@@ -144,7 +246,8 @@ export async function getTransportStudentReport(schoolId, query = {}, maybeYearC
         const previousPending = s.invoices
             .filter((i) => i.status === 'Pending' && resolveInvoiceYearFields(i, yearCtx).isPreviousDue)
             .reduce((t, i) => t + Math.max(0, netOf(i)), 0);
-        const mapped = Boolean(s.transportRouteId);
+        const yrAssign = targetYearId ? yearAssignMap.get(`${s.id}:${targetYearId}`) || null : null;
+        const mapped = yearCtx?.isCurrentYear === false ? Boolean(yrAssign || s.transportRouteId) : Boolean(s.transportRouteId);
         const placement = resolveStudentPlacement(s, targetYearId, placementMap, yearCtx?.isCurrentYear ?? true);
         return {
             id: s.id,
@@ -165,7 +268,7 @@ export async function getTransportStudentReport(schoolId, query = {}, maybeYearC
             motherName: mother?.name || '',
             motherPhone: mother?.phone || '',
             address: father?.address || mother?.address || '',
-            ...routeFields(s),
+            ...routeFields(s, yrAssign),
             // "Withdraw" = no longer on a bus, or the student record itself is not Active
             transportStatus: mapped && s.status === 'Active' ? 'Active' : 'Withdraw',
             totalAmount: round2(total),
@@ -227,15 +330,18 @@ export async function getTransportPaymentReport(schoolId, query = {}, maybeYearC
         orderBy: [{ paidAt: 'asc' }, { id: 'asc' }]
     });
 
-    const placementMap = await loadStudentPlacementMap(
-        schoolId,
-        invoices.map((i) => i.studentId || i.student?.id)
-    );
+    const payStudentIds = invoices.map((i) => i.studentId || i.student?.id);
+    const payYearIds = invoices.map((i) => resolveInvoiceYearFields(i, yearCtx).academicYearId);
+    const [placementMap, yearAssignMap] = await Promise.all([
+        loadStudentPlacementMap(schoolId, payStudentIds),
+        loadYearAssignmentMap(schoolId, payStudentIds, payYearIds)
+    ]);
 
     const rows = invoices
         .filter((i) => i.student)
         .map((i) => {
             const yf = resolveInvoiceYearFields(i, yearCtx);
+            const yrAssign = yf.academicYearId ? yearAssignMap.get(`${i.student.id}:${yf.academicYearId}`) || null : null;
             const placement = resolveStudentPlacement(
                 i.student,
                 yf.academicYearId,
@@ -253,7 +359,7 @@ export async function getTransportPaymentReport(schoolId, query = {}, maybeYearC
                 sectionName: placement.sectionName || '',
                 rollNumber: placement.rollNumber ?? i.student.rollNumber ?? null,
                 placementYearLabel: placement.placementYearLabel ?? null,
-                ...routeFields(i.student),
+                ...routeFields(i.student, yrAssign),
                 feeName: i.feeName,
                 feeMonth: monthOf(i.dueDate),
                 dueDate: i.dueDate,

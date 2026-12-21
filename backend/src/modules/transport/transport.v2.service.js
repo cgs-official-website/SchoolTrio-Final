@@ -3,9 +3,22 @@ import * as baseRepo from './transport.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { parseSlab, formatSlab, slabsOverlap } from './transport.slab.js';
 import { syncTransportInvoices, findMappedStudentIds, syncAllTransportInvoices, resolveFees, loadYearContext } from './transport.billing.js';
-import { assertDateWritable } from '../academic-years/academic-year.service.js';
+import { assertDateWritable, findYearForDate } from '../academic-years/academic-year.service.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { TenantAccessError, NotFoundError, ConflictError, ValidationError, ForbiddenError } from '../../utils/app-error.js';
+
+// G3: ENABLED (change to false to allow upcoming-year due dates directly in live bus_fees)
+export const G3_BLOCK_UPCOMING_LIVE_FEE = true;
+
+async function assertDueDateNotUpcoming(schoolId, dueDate) {
+    if (!G3_BLOCK_UPCOMING_LIVE_FEE || !dueDate) return;
+    const year = await findYearForDate(schoolId, dueDate);
+    if (year && year.status === 'UPCOMING' && !year.isCurrent) {
+        throw new ConflictError(
+            `Due date ${dueDate} falls inside upcoming academic year ${year.label}. Configure upcoming-year transport fees in the Transport Academic Year Setup workflow instead.`
+        );
+    }
+}
 
 const who = (actor) => ({
     userName: actor?.name || actor?.email || 'Administrator',
@@ -234,6 +247,7 @@ export async function createBusFee(schoolId, data, actor = {}) {
     needTenant(schoolId, 'create bus fee');
     const clean = normalizeFee(data);
     await assertDateWritable(schoolId, clean.dueDate);
+    await assertDueDateNotUpcoming(schoolId, clean.dueDate);
     await validateFeeTarget(schoolId, clean);
     const fee = await baseRepo.runTransaction(async (tx) => {
         const created = await repo.createBusFee(schoolId, clean, tx);
@@ -253,6 +267,7 @@ export async function updateBusFee(schoolId, id, data, actor = {}) {
     const clean = normalizeFee(data);
     await assertDateWritable(schoolId, existing.dueDate);
     await assertDateWritable(schoolId, clean.dueDate);
+    await assertDueDateNotUpcoming(schoolId, clean.dueDate);
     await validateFeeTarget(schoolId, clean, id);
     const fee = await baseRepo.runTransaction(async (tx) => {
         const updated = await repo.updateBusFee(schoolId, id, clean, tx);

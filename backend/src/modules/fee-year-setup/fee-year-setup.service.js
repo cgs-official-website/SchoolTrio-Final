@@ -1785,11 +1785,62 @@ export async function checkTransportDependencies(schoolId, targetYear) {
     where: { schoolId, academicYearId: targetYear.id, feeCategory: { categoryType: 'Bus' } }
   });
 
+  // Read-only readiness from Transport Academic-Year workflow tables (if available)
+  let transportYearReadiness = null;
+  if (prisma.transportYearSetup?.findFirst) {
+    try {
+      const [trSetup, trRoutes, trFeeDrafts, trAssignments] = await Promise.all([
+        prisma.transportYearSetup.findFirst({ where: { schoolId, academicYearId: targetYear.id } }),
+        prisma.transportYearRoute?.findMany
+          ? prisma.transportYearRoute.findMany({ where: { schoolId, academicYearId: targetYear.id }, select: { id: true, isActive: true } })
+          : Promise.resolve([]),
+        prisma.transportYearBusFeeDraft?.findMany
+          ? prisma.transportYearBusFeeDraft.findMany({ where: { schoolId, academicYearId: targetYear.id }, select: { id: true, status: true } })
+          : Promise.resolve([]),
+        prisma.transportYearAssignment?.findMany
+          ? prisma.transportYearAssignment.findMany({ where: { schoolId, academicYearId: targetYear.id }, select: { id: true, status: true } })
+          : Promise.resolve([])
+      ]);
+
+      const approvedAssignmentsCount = trAssignments.filter((a) => a.status === 'APPROVED').length;
+      const proposedAssignmentsCount = trAssignments.filter((a) => a.status === 'PROPOSED').length;
+      const readyFeeDraftsCount = trFeeDrafts.filter((f) => f.status === 'READY' || f.status === 'PUBLISHED').length;
+      const pendingFeeDraftsCount = trFeeDrafts.length - readyFeeDraftsCount;
+      const activeYearRoutesCount = trRoutes.filter((r) => r.isActive).length;
+
+      transportYearReadiness = {
+        setupStatus: trSetup?.status || 'NONE',
+        approvedAt: trSetup?.approvedAt || null,
+        activatedAt: trSetup?.activatedAt || null,
+        activeYearRoutesCount,
+        feeDraftsTotal: trFeeDrafts.length,
+        readyFeeDraftsCount,
+        pendingFeeDraftsCount,
+        approvedAssignmentsCount,
+        proposedAssignmentsCount
+      };
+    } catch (err) {
+      const tableRef = String(err?.meta?.table || err?.message || '').toLowerCase();
+      if (err?.code === 'P2021' && tableRef.includes('transport_year_')) {
+        console.warn('[FeeYearSetup] Transport year tables not migrated yet (P2021); skipping transportYearReadiness.');
+      } else {
+        throw err;
+      }
+    }
+  }
+
   const warnings = [];
-  if (transportStudents.length > 0 && yearBusFees.length === 0 && busFeeStructureCount === 0) {
+  const hasTransportDraftFees = (transportYearReadiness?.readyFeeDraftsCount || 0) > 0;
+  if (transportStudents.length > 0 && yearBusFees.length === 0 && busFeeStructureCount === 0 && !hasTransportDraftFees) {
     warnings.push({
       code: 'TRANSPORT_FEES_NOT_CONFIGURED',
       message: `${transportStudents.length} enrolled student(s) use school transport, but no bus fee slabs or transport fee drafts cover ${targetYear.label} (${targetYear.startDate} to ${targetYear.endDate}).`
+    });
+  }
+  if (transportYearReadiness?.setupStatus === 'DRAFT') {
+    warnings.push({
+      code: 'TRANSPORT_SETUP_STILL_DRAFT',
+      message: `Transport setup for ${targetYear.label} is still in DRAFT (${transportYearReadiness.pendingFeeDraftsCount} unconfirmed fee draft(s), ${transportYearReadiness.proposedAssignmentsCount} proposed student assignment(s)).`
     });
   }
   if (busCategories.length > 0 && busCategoryConfigs.length === 0) {
@@ -1819,6 +1870,7 @@ export async function checkTransportDependencies(schoolId, targetYear) {
       className: e.class?.name || null,
       travelMode: e.student?.travelMode || null
     })),
+    transportYearReadiness,
     warnings
   };
 }

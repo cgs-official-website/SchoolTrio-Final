@@ -3,10 +3,10 @@ import toast from 'react-hot-toast';
 import { LuPlus as Plus, LuSearch as Search, LuMapPin as MapPin } from 'react-icons/lu';
 import { Edit, Trash2 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
-import { listBusStops, createBusStop, updateBusStop, deleteBusStop } from '../../../api/transport';
 import { useLiveDataRefresh } from '../../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../../utils/liveData';
 import { exportRowsToExcel, exportRowsToPdf } from '../../../utils/transportExport';
+import { createTransportDataAdapter } from './transportDataAdapter';
 import {
     inputCls, primaryBtn, ghostBtn, cardCls, thCls, tdCls, theadRowCls,
     Field, Modal, ExportButtons, EmptyState
@@ -17,7 +17,11 @@ const EMPTY = { id: null, stopName: '', routeIds: [], distanceKm: '', geocode: '
 // "TN-33-BU-8569 - thindal"
 const busLabel = (r) => `${r.vehicleName ? `${r.vehicleName} · ` : ''}${r.vehicleNumber && r.vehicleNumber !== 'N/A' ? r.vehicleNumber : 'No bus assigned'} - ${r.name}`;
 
-export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onChanged }) {
+export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onChanged, adapter = null, readOnly = false, highlightRowId = null }) {
+    const ops = useMemo(() => adapter || createTransportDataAdapter({ mode: 'live' }), [adapter]);
+    const allowCreate = canCreate && !readOnly;
+    const allowEdit = canEdit && !readOnly;
+    const allowDelete = canDelete && !readOnly;
     const [stops, setStops] = useState([]);
     const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
@@ -29,7 +33,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
 
     const load = useCallback(async () => {
         try {
-            const res = await listBusStops();
+            const res = await ops.listStops();
             setStops(Array.isArray(res?.data) ? res.data : []);
         } catch (err) {
             console.error(err);
@@ -37,7 +41,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [ops]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -92,7 +96,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
 
     const handleSave = async (e) => {
         e.preventDefault();
-        if (form.id ? !canEdit : !canCreate) {
+        if (form.id ? !allowEdit : !allowCreate) {
             toast.error('You do not have permission for this action.');
             return;
         }
@@ -111,8 +115,8 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                 distanceKm: Number(form.distanceKm),
                 geocode: form.geocode.trim() || null
             };
-            if (form.id) await updateBusStop(form.id, payload);
-            else await createBusStop(payload);
+            if (form.id) await ops.updateStop(form.id, payload);
+            else await ops.createStop(payload);
             toast.success(form.id ? 'Bus stop updated successfully!' : 'Bus stop added successfully!');
             notifyDataChanged('transport');
             setForm(null);
@@ -127,9 +131,9 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
     };
 
     const handleDelete = async () => {
-        if (!canDelete) return toast.error('You do not have permission to delete bus stops.');
+        if (!allowDelete) return toast.error('You do not have permission to delete bus stops.');
         try {
-            await deleteBusStop(confirmDelete.id);
+            await ops.deleteStop(confirmDelete.id);
             toast.success('Bus stop deleted successfully');
             setConfirmDelete({ isOpen: false, id: null, name: '' });
             notifyDataChanged('transport');
@@ -180,7 +184,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                         onExcel={() => exportRowsToExcel('Bus_Stops', headers, rowsForExport(), 'Bus Stops', 'BUS STOP LIST')}
                         onPdf={() => exportRowsToPdf('Bus_Stops', 'Bus Stops', headers, rowsForExport())}
                     />
-                    {canCreate && (
+                    {allowCreate && (
                         <button type="button" onClick={() => setForm({ ...EMPTY })} className={primaryBtn}>
                             <Plus size={18} /> Add Bus Stop
                         </button>
@@ -215,7 +219,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                 </tr>
                             ) : (
                                 filtered.map((s, i) => (
-                                    <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                                    <tr key={s.id} id={`transport-stop-row-${s.id}`} className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors ${highlightRowId === s.id ? 'bg-amber-50/70 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400' : ''}`}>
                                         <td className={tdCls}>{i + 1}</td>
                                         <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{s.stopName}</td>
                                         <td className="py-3 px-4 max-w-md">
@@ -239,13 +243,13 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                         <td className={tdCls}>{s.geocode || '-'}</td>
                                         <td className={tdCls}>{s.studentCount}</td>
                                         <td className={`${tdCls} text-right`}>
-                                            {canEdit && (
+                                            {allowEdit && (
                                                 <button type="button" onClick={() => openEdit(s)} title="Edit Bus Stop"
                                                     className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Edit size={18} />
                                                 </button>
                                             )}
-                                            {canDelete && (
+                                            {allowDelete && (
                                                 <button type="button" onClick={() => setConfirmDelete({ isOpen: true, id: s.id, name: s.stopName })} title="Delete Bus Stop"
                                                     className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Trash2 size={18} />

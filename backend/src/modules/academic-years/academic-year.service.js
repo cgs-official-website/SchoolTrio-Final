@@ -4,6 +4,7 @@ import { createAuditLog } from '../audit/audit.repository.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/app-error.js';
 import { REGEX } from '../../config/constants.js';
 import { syncOperationalAssignmentsForCurrentYear } from './year-setup.helper.js';
+import { guardTransportYearActivation, activateTransportYear } from '../transport/transport.year.service.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -133,7 +134,26 @@ async function getOwned(schoolId, id, tx = prisma) {
   return year;
 }
 
-async function makeCurrent(schoolId, year, tx, syncSetting = true) {
+async function makeCurrent(schoolId, year, tx, syncSetting = true, actor = null, inTx = false) {
+  // Ensure syncCurrentFromSetting / direct callers still execute inside an atomic transaction
+  // so a failed transport activation rolls back year flags and settings (A4).
+  if (!inTx && tx === prisma && typeof prisma.$transaction === 'function') {
+    return prisma.$transaction(
+      (innerTx) => makeCurrent(schoolId, year, innerTx, syncSetting, actor, true),
+      { maxWait: 10000, timeout: 45000 }
+    );
+  }
+
+  // A2 guard: reject DRAFT/incomplete transport setup BEFORE modifying any AcademicYear flags
+  if (tx.transportYearSetup?.findFirst) {
+    await guardTransportYearActivation(schoolId, year.id, tx);
+  }
+
+  const previousCurrent = await tx.academicYear.findFirst({
+    where: { schoolId, isCurrent: true, id: { not: year.id } },
+    select: { id: true }
+  });
+
   await tx.academicYear.updateMany({
     where: { schoolId, isCurrent: true, id: { not: year.id } },
     data: { isCurrent: false }
@@ -143,6 +163,12 @@ async function makeCurrent(schoolId, year, tx, syncSetting = true) {
     data: { isCurrent: true, status: 'ACTIVE', closedAt: null }
   });
   await syncOperationalAssignmentsForCurrentYear(schoolId, updated.id, tx);
+
+  // A1 / A3 / A5 / A6: run transport activation inside same transaction
+  if (tx.transportYearSetup?.findFirst) {
+    await activateTransportYear(schoolId, updated.id, tx, actor, previousCurrent?.id || null);
+  }
+
   if (syncSetting) {
     const setting = await settingsRepo.findSetting(schoolId, 'academicConfig', tx);
     await settingsRepo.upsertSetting(
@@ -197,7 +223,7 @@ export async function updateYear(schoolId, id, data, actor) {
 export async function setCurrentYear(schoolId, id, actor) {
   return prisma.$transaction(async (tx) => {
     const year = await getOwned(schoolId, id, tx);
-    const updated = await makeCurrent(schoolId, year, tx, true);
+    const updated = await makeCurrent(schoolId, year, tx, true, actor);
     await audit(schoolId, actor, 'SET_CURRENT_ACADEMIC_YEAR', updated, {}, tx);
     return toDto(updated);
   }, { maxWait: 10000, timeout: 45000 });
