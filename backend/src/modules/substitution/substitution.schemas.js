@@ -171,6 +171,7 @@ export const cancelSubstitutionSchema = {
 export const myClassesSchema = {
   query: z
     .object({
+      scope: z.enum(['upcoming', 'history', 'all']).optional(),
       dateFrom: optionalCalendarDate,
       dateTo: optionalCalendarDate,
       page: z.coerce.number().int().min(1).default(1),

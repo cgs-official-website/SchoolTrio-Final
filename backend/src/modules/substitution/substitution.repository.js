@@ -4,6 +4,36 @@ import { prisma } from '../../database/prisma.client.js';
 const HAS_PRISMA_SEEN_AT = Boolean(Prisma?.SubstitutionAssignmentScalarFieldEnum?.seenAt);
 let seenAtColumnExistsCache = false;
 
+function buildAssignmentSelect(canSelectPrismaSeenAt, relations = {}) {
+  return {
+    id: true,
+    schoolId: true,
+    leaveApplicationId: true,
+    timetablePeriodId: true,
+    date: true,
+    absentTeacherId: true,
+    substituteTeacherId: true,
+    classId: true,
+    sectionId: true,
+    subjectId: true,
+    periodNumber: true,
+    startTime: true,
+    endTime: true,
+    status: true,
+    assignmentType: true,
+    assignedBy: true,
+    assignedAt: true,
+    publishedBy: true,
+    publishedAt: true,
+    ...(canSelectPrismaSeenAt ? { seenAt: true } : {}),
+    cancelledAt: true,
+    cancelReason: true,
+    createdAt: true,
+    updatedAt: true,
+    ...relations
+  };
+}
+
 /**
  * Checks OUTSIDE any write transaction whether `substitution_assignments.seen_at` exists in PostgreSQL.
  * Caches `true` once confirmed; never caches `false` so applying the migration takes effect immediately.
@@ -156,12 +186,13 @@ export async function aggregateCountsByLeaveIds(schoolId, leaveIds, tx = prisma)
  * Fetches all SubstitutionAssignment rows for one leave within a tenant, ordered by date and periodNumber.
  */
 export async function findAssignmentsByLeaveId(schoolId, leaveId, tx = prisma) {
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && (await hasSeenAtColumn(prisma));
   return tx.substitutionAssignment.findMany({
     where: {
       schoolId,
       leaveApplicationId: leaveId
     },
-    include: {
+    select: buildAssignmentSelect(canSelectPrismaSeenAt, {
       class: {
         select: { id: true, name: true }
       },
@@ -174,7 +205,7 @@ export async function findAssignmentsByLeaveId(schoolId, leaveId, tx = prisma) {
       substituteTeacher: {
         select: { id: true, name: true, employeeId: true }
       }
-    },
+    }),
     orderBy: [
       { date: 'asc' },
       { periodNumber: 'asc' },
@@ -332,18 +363,19 @@ export async function findStaffCandidates(
  * Finds a single SubstitutionAssignment row in the tenant with leave & metadata relations.
  */
 export async function findSubstitutionById(schoolId, id, tx = prisma) {
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && (await hasSeenAtColumn(prisma));
   return tx.substitutionAssignment.findFirst({
     where: {
       id,
       schoolId
     },
-    include: {
+    select: buildAssignmentSelect(canSelectPrismaSeenAt, {
       leaveApplication: true,
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true, code: true } },
       substituteTeacher: { select: { id: true, name: true, employeeId: true } }
-    }
+    })
   });
 }
 
@@ -355,18 +387,19 @@ export async function findSubstitutionsByIds(schoolId, ids, tx = prisma) {
     return [];
   }
 
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && (await hasSeenAtColumn(prisma));
   return tx.substitutionAssignment.findMany({
     where: {
       schoolId,
       id: { in: ids }
     },
-    include: {
+    select: buildAssignmentSelect(canSelectPrismaSeenAt, {
       leaveApplication: true,
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true, code: true } },
       substituteTeacher: { select: { id: true, name: true, employeeId: true } }
-    }
+    })
   });
 }
 
@@ -553,7 +586,7 @@ export async function acquireSubstituteAdvisoryLocks(schoolId, pairs = [], tx = 
  */
 export async function updateSubstitutionAssignment(schoolId, id, data, tx = prisma) {
   const hasSeenField = Object.prototype.hasOwnProperty.call(data || {}, 'seenAt');
-  const dbHasSeenCol = hasSeenField ? await hasSeenAtColumn(prisma) : false;
+  const dbHasSeenCol = await hasSeenAtColumn(prisma);
   const canUsePrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
 
   const safeData = hasSeenField && !canUsePrismaSeenAt
@@ -568,13 +601,13 @@ export async function updateSubstitutionAssignment(schoolId, id, data, tx = pris
       }
     },
     data: safeData,
-    include: {
+    select: buildAssignmentSelect(canUsePrismaSeenAt, {
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true, code: true } },
       absentTeacher: { select: { id: true, name: true, employeeId: true } },
       substituteTeacher: { select: { id: true, name: true, employeeId: true } }
-    }
+    })
   });
 
   if (hasSeenField && !canUsePrismaSeenAt && dbHasSeenCol && typeof tx?.$executeRaw === 'function') {
@@ -605,7 +638,7 @@ export async function findSchoolTimezone(schoolId, tx = prisma) {
  */
 export async function findMyPublishedSubstitutions(
   schoolId,
-  { substituteTeacherId, dateFrom, dateTo, skip = 0, take = 50 },
+  { substituteTeacherId, dateFrom, dateTo, skip = 0, take = 50, sortOrder = 'asc' },
   tx = prisma
 ) {
   const where = {
@@ -623,12 +656,16 @@ export async function findMyPublishedSubstitutions(
 
   const dbHasSeenCol = await hasSeenAtColumn(prisma);
   const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && dbHasSeenCol;
+  const orderBy =
+    sortOrder === 'desc'
+      ? [{ date: 'desc' }, { periodNumber: 'desc' }, { id: 'asc' }]
+      : [{ date: 'asc' }, { periodNumber: 'asc' }, { id: 'asc' }];
 
   const [total, items] = await Promise.all([
     tx.substitutionAssignment.count({ where }),
     tx.substitutionAssignment.findMany({
       where,
-      orderBy: [{ date: 'asc' }, { periodNumber: 'asc' }, { id: 'asc' }],
+      orderBy,
       skip,
       take,
       select: {
@@ -781,17 +818,18 @@ export async function findDailySubstitutions(schoolId, { date, status = null }, 
     status: status || { not: 'CANCELLED' }
   };
 
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && (await hasSeenAtColumn(prisma));
   return tx.substitutionAssignment.findMany({
     where,
     orderBy: [{ periodNumber: 'asc' }, { createdAt: 'asc' }],
-    include: {
+    select: buildAssignmentSelect(canSelectPrismaSeenAt, {
       class: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       subject: { select: { id: true, name: true, code: true } },
       absentTeacher: { select: { id: true, name: true, employeeId: true } },
       substituteTeacher: { select: { id: true, name: true, employeeId: true } },
       leaveApplication: { select: { id: true, leaveType: true, status: true, startDate: true, endDate: true } }
-    }
+    })
   });
 }
 
@@ -833,6 +871,7 @@ export async function findSubstitutionHistory(
     where.leaveApplicationId = leaveId;
   }
 
+  const canSelectPrismaSeenAt = HAS_PRISMA_SEEN_AT && (await hasSeenAtColumn(prisma));
   const [total, items] = await Promise.all([
     tx.substitutionAssignment.count({ where }),
     tx.substitutionAssignment.findMany({
@@ -840,14 +879,14 @@ export async function findSubstitutionHistory(
       orderBy: [{ date: 'desc' }, { periodNumber: 'desc' }, { updatedAt: 'desc' }],
       skip,
       take,
-      include: {
+      select: buildAssignmentSelect(canSelectPrismaSeenAt, {
         class: { select: { id: true, name: true } },
         section: { select: { id: true, name: true } },
         subject: { select: { id: true, name: true, code: true } },
         absentTeacher: { select: { id: true, name: true, employeeId: true } },
         substituteTeacher: { select: { id: true, name: true, employeeId: true } },
         leaveApplication: { select: { id: true, leaveType: true, status: true, startDate: true, endDate: true } }
-      }
+      })
     })
   ]);
 

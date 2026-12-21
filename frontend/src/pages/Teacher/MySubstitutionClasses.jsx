@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Calendar, Clock, BookOpen, UserCheck, RotateCcw, RefreshCw } from 'lucide-react';
+import { Calendar, Clock, BookOpen, UserCheck, RotateCcw, RefreshCw, History } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { getMySubstitutionClasses, markMySubstitutionsSeen } from '../../api/substitution';
@@ -16,6 +16,9 @@ export default function MySubstitutionClasses() {
   const { setModuleBadgeCount, refreshSubstitutionBadge } = useNotifications() || {};
   const schoolId = userProfile?.schoolId;
 
+  const [scope, setScope] = useState('upcoming');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [items, setItems] = useState([]);
   const [unseenIds, setUnseenIds] = useState(() => new Set());
   const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
@@ -46,6 +49,9 @@ export default function MySubstitutionClasses() {
     setError(null);
     try {
       const res = await getMySubstitutionClasses({
+        scope,
+        dateFrom: scope === 'history' && dateFrom ? dateFrom : undefined,
+        dateTo: scope === 'history' && dateTo ? dateTo : undefined,
         page,
         limit: 20
       });
@@ -54,22 +60,26 @@ export default function MySubstitutionClasses() {
       setItems(loadedItems);
       setPagination(res?.pagination || { page: 1, totalPages: 1, total: 0 });
 
-      const newlyUnseenIds = loadedItems.filter((r) => r?.id && !r.seenAt).map((r) => r.id);
-      setUnseenIds(new Set(newlyUnseenIds));
+      if (scope === 'upcoming') {
+        const newlyUnseenIds = loadedItems.filter((r) => r?.id && !r.seenAt).map((r) => r.id);
+        setUnseenIds(new Set(newlyUnseenIds));
 
-      if (newlyUnseenIds.length > 0) {
-        markMySubstitutionsSeen({ ids: newlyUnseenIds })
-          .then((markRes) => {
-            if (!mountedRef.current) return;
-            if (typeof markRes?.data?.unseenCount === 'number') {
-              setModuleBadgeCount?.('substitution', markRes.data.unseenCount);
-            } else {
-              refreshSubstitutionBadge?.();
-            }
-          })
-          .catch(() => {});
+        if (newlyUnseenIds.length > 0) {
+          markMySubstitutionsSeen({ ids: newlyUnseenIds })
+            .then((markRes) => {
+              if (!mountedRef.current) return;
+              if (typeof markRes?.data?.unseenCount === 'number') {
+                setModuleBadgeCount?.('substitution', markRes.data.unseenCount);
+              } else {
+                refreshSubstitutionBadge?.();
+              }
+            })
+            .catch(() => {});
+        } else {
+          refreshSubstitutionBadge?.();
+        }
       } else {
-        refreshSubstitutionBadge?.();
+        setUnseenIds(new Set());
       }
     } catch (err) {
       if (!mountedRef.current || seq !== fetchSeqRef.current) return;
@@ -80,7 +90,7 @@ export default function MySubstitutionClasses() {
         setLoading(false);
       }
     }
-  }, [schoolId, page, setModuleBadgeCount, refreshSubstitutionBadge]);
+  }, [schoolId, scope, dateFrom, dateTo, page, setModuleBadgeCount, refreshSubstitutionBadge]);
 
   useEffect(() => {
     fetchMyClasses();
@@ -93,6 +103,12 @@ export default function MySubstitutionClasses() {
     refreshSubstitutionBadge?.();
   };
 
+  const switchScope = (nextScope) => {
+    if (nextScope === scope) return;
+    setScope(nextScope);
+    setPage(1);
+  };
+
   return (
     <div className="p-4 sm:p-8 max-w-6xl mx-auto pb-24 space-y-6 min-w-0 w-full">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
@@ -102,11 +118,13 @@ export default function MySubstitutionClasses() {
             My Substitution Classes
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Published substitution periods assigned to you, ordered upcoming first.
+            {scope === 'history'
+              ? 'Past published substitution periods assigned to you, ordered newest first.'
+              : 'Published substitution periods assigned to you, ordered upcoming first.'}
           </p>
           {!loading && !error && (
             <span className="inline-flex items-center gap-1.5 mt-2 px-3 py-1 rounded-full bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300 text-xs font-bold">
-              {pagination.total || 0} upcoming period{(pagination.total || 0) === 1 ? '' : 's'}
+              {pagination.total || 0} {scope === 'history' ? 'past' : 'upcoming'} period{(pagination.total || 0) === 1 ? '' : 's'}
             </span>
           )}
         </div>
@@ -118,6 +136,75 @@ export default function MySubstitutionClasses() {
         >
           <RefreshCw size={15} /> Refresh
         </button>
+      </div>
+
+      {/* Upcoming / History Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => switchScope('upcoming')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all ${
+              scope === 'upcoming'
+                ? 'bg-white dark:bg-slate-900 text-primary-700 dark:text-primary-300 shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Calendar size={15} /> Upcoming
+          </button>
+          <button
+            type="button"
+            onClick={() => switchScope('history')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-bold transition-all ${
+              scope === 'history'
+                ? 'bg-white dark:bg-slate-900 text-primary-700 dark:text-primary-300 shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <History size={15} /> History
+          </button>
+        </div>
+
+        {scope === 'history' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="date"
+              value={dateFrom}
+              max={todayIso}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+              }}
+              aria-label="History From Date"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200"
+            />
+            <span className="text-xs text-slate-400">to</span>
+            <input
+              type="date"
+              value={dateTo}
+              max={todayIso}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+              aria-label="History To Date"
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200"
+            />
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFrom('');
+                  setDateTo('');
+                  setPage(1);
+                }}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Content */}
@@ -142,8 +229,14 @@ export default function MySubstitutionClasses() {
         ) : items.length === 0 ? (
           <div className="p-12 text-center text-slate-400 dark:text-slate-500">
             <Calendar size={40} className="mx-auto mb-3 opacity-50" />
-            <p className="font-bold text-slate-700 dark:text-slate-200">No substitution classes assigned to you</p>
-            <p className="text-xs mt-1">Published substitution schedules assigned to you will appear here.</p>
+            <p className="font-bold text-slate-700 dark:text-slate-200">
+              {scope === 'history' ? 'No past substitution history found' : 'No substitution classes assigned to you'}
+            </p>
+            <p className="text-xs mt-1">
+              {scope === 'history'
+                ? 'Your completed past substitution periods will appear here.'
+                : 'Published substitution schedules assigned to you will appear here.'}
+            </p>
           </div>
         ) : (
           <>

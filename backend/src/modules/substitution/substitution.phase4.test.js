@@ -332,6 +332,56 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
       expect(res.items[0]).not.toHaveProperty('reason');
       expect(res.items[0]).not.toHaveProperty('leaveType');
     });
+
+    it('supports scope=history returning past published classes newest-first with accurate pagination', async () => {
+      timetableService.resolveTeacherProfile.mockResolvedValue({
+        id: teacherAId,
+        schoolId: schoolA,
+        staffType: 'teaching',
+        status: 'Active'
+      });
+      substitutionRepository.findMyPublishedSubstitutions.mockResolvedValue({
+        total: 9,
+        items: [
+          {
+            id: subRow1Id,
+            date: '2026-12-17',
+            periodNumber: 2,
+            startTime: '09:45',
+            endTime: '10:30',
+            status: 'PUBLISHED',
+            class: { id: classId, name: 'Grade 10' },
+            section: { id: sectionId, name: 'A' },
+            subject: { id: subjectMath, name: 'Math', code: 'MATH' },
+            absentTeacher: { id: absentTeacherId, name: 'Rita' }
+          }
+        ]
+      });
+
+      const res = await substitutionService.getMyClasses(
+        schoolA,
+        { id: 'user-t1', schoolId: schoolA, systemRole: 'TEACHER' },
+        { scope: 'history', page: 1, limit: 20 }
+      );
+
+      expect(substitutionRepository.findMyPublishedSubstitutions).toHaveBeenCalledWith(
+        schoolA,
+        expect.objectContaining({
+          substituteTeacherId: teacherAId,
+          dateFrom: null,
+          dateTo: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          sortOrder: 'desc'
+        })
+      );
+      expect(res.pagination).toEqual(
+        expect.objectContaining({
+          total: 9,
+          page: 1,
+          limit: 20,
+          totalPages: 1
+        })
+      );
+    });
   });
 
   describe('cancelSubstitution & updateSubstitution on PUBLISHED', () => {
@@ -442,17 +492,26 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
 
       // History
       substitutionRepository.findSubstitutionHistory.mockResolvedValueOnce({
-        total: 1,
+        total: 25,
         items: [assignedRow]
       });
       substitutionRepository.findUsersByIds.mockResolvedValueOnce([
         { id: adminUserId, email: 'principal@school.test', staffProfile: { name: 'Principal' } }
       ]);
-      const history = await substitutionService.getSubstitutionHistory(schoolA, { status: 'PUBLISHED' });
+      const history = await substitutionService.getSubstitutionHistory(schoolA, { status: 'PUBLISHED', page: 1, limit: 20 });
       expect(history.items[0].assignedByName).toBe('Principal');
       expect(history.items[0].publishedByName).toBe('Principal');
       expect(history.items[0].warnings).toEqual(
         expect.arrayContaining([expect.objectContaining({ code: 'SUBSTITUTE_ON_LEAVE' })])
+      );
+      expect(history.pagination).toEqual(
+        expect.objectContaining({
+          total: 25,
+          page: 1,
+          limit: 20,
+          totalPages: 2,
+          hasNextPage: true
+        })
       );
 
       // Absence Detail
@@ -716,6 +775,12 @@ describe('Substitution Module (Phase 4) - Publish, My Classes, Cancel, Edit Publ
         const updateData = fakeTx.substitutionAssignment.update.mock.calls[0][0].data;
         expect(updateData).toEqual({ substituteTeacherId: teacherBId });
         expect(Object.prototype.hasOwnProperty.call(updateData, 'seenAt')).toBe(false);
+        const updateSelect = fakeTx.substitutionAssignment.update.mock.calls[0][0].select;
+        expect(updateSelect.seenAt).toBeUndefined();
+
+        await actualRepo.findAssignmentsByLeaveId(schoolA, leaveId, fakeTx);
+        const leaveAssignmentsSelect = fakeTx.substitutionAssignment.findMany.mock.calls[1][0].select;
+        expect(leaveAssignmentsSelect.seenAt).toBeUndefined();
       } finally {
         if (prevQueryRaw === undefined) {
           delete prisma.$queryRaw;

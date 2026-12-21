@@ -346,6 +346,10 @@ export const adminApi = {
   listNotifications: (params: any = {}) => apiFetch(`/api/v1/notifications${qs(params)}`),
   markNotificationRead: (id: string) =>
     apiFetch(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH', body: JSON.stringify({}) }),
+  // --- Substitution ---
+  getSubstitutionSummary: (params: any = {}) => apiFetch(`/api/v1/substitution/summary${qs(params)}`),
+  getSubstitutionHistory: (params: any = {}) => apiFetch(`/api/v1/substitution/history${qs(params)}`),
+  getDailySubstitutions: (params: any = {}) => apiFetch(`/api/v1/substitution/daily${qs(params)}`),
 };
 
 export { toArr };

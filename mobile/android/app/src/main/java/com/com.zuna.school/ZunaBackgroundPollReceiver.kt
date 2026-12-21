@@ -386,6 +386,40 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
                         }
                     }
 
+                    // Published Substitution Classes (/api/v1/substitution/my-classes)
+                    val subRes = authorizedGet("/api/v1/substitution/my-classes?limit=25")
+                    if (subRes.json != null) {
+                        val subs = extractArray(subRes.json)
+                        for (i in 0 until subs.length()) {
+                            val sub = subs.optJSONObject(i) ?: continue
+                            val id = sub.optStr("id")
+                            if (id.isBlank() || sub.optStr("seenAt").isNotBlank()) continue
+                            val dateStr = sub.optStr("date").ifBlank { "Upcoming" }
+                            val pNum = sub.optInt("periodNumber", 0)
+                            val subj = sub.optStr("subjectName")
+                            val cls = sub.optStr("className")
+                            val sec = sub.optStr("sectionName")
+                            val clsSec = listOf(cls, sec).filter { it.isNotBlank() }.joinToString(" - ")
+                            val body = buildString {
+                                append(dateStr)
+                                if (pNum > 0) append(" · Period $pNum")
+                                if (subj.isNotEmpty()) append(" · $subj")
+                                if (clsSec.isNotEmpty()) append(" ($clsSec)")
+                            }
+                            ZunaNotificationHelper.showNotification(
+                                context = appCtx,
+                                userId = userId,
+                                uniqueKey = "t_sub_$id",
+                                title = "From Admin • Substitution Assigned",
+                                body = body,
+                                senderLabel = "My Substitutions",
+                                route = "My Substitutions",
+                                module = "My Substitutions",
+                                refId = id
+                            )
+                        }
+                    }
+
                     // Payslips Released (/api/v1/hr-payroll/my-salary)
                     if (payrollEnabled) {
                         val payRes = authorizedGet("/api/v1/hr-payroll/my-salary")
@@ -933,6 +967,10 @@ class ZunaBackgroundPollReceiver : BroadcastReceiver() {
                         "From Teacher • PTM Update" to "PTM Meetings"
                     else -> "From Teacher • PTM Meeting" to "PTM Meetings"
                 }
+            }
+            lowerType.contains("substitution") || lowerMsg.contains("substitution") -> {
+                if (recipientRole == "Admin") "From System • Substitution Alert" to "Substitution"
+                else "From Admin • Substitution Assigned" to "My Substitutions"
             }
             lowerType.contains("payroll") || lowerType.contains("salary") || lowerType.contains("payslip") -> "From Admin • Payslip Released" to "My Salary"
             lowerType.contains("leave") -> {
