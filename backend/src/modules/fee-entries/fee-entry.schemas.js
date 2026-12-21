@@ -96,6 +96,7 @@ export const importFeeEntriesSchema = {
   body: z.object({
     academicYear: z.string().regex(/^\d{4}-\d{2}$/),
     dryRun: z.boolean().default(true),
+    amountAfterConcession: z.boolean().default(false),
     rows: z.array(z.record(z.any())).min(1).max(200)
   })
 };
