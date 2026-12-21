@@ -6,6 +6,7 @@ import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * Custom Authorization Gate for Reading PTM:
@@ -57,6 +58,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('ptm', 'read'),
+  academicYearContext,
   validate(ptmSchemas.listTeacherPtmsSchema),
   ptmController.listTeacherPtms
 );
@@ -70,6 +72,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePtmReadOrParent,
+  academicYearContext,
   validate(ptmSchemas.listStudentPtmsSchema),
   ptmController.listStudentPtms
 );

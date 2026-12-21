@@ -595,3 +595,301 @@ export async function countSectionDependencies(schoolId, sectionId, tx = prisma)
     timetablePeriods
   };
 }
+
+// ============================================================
+// ACADEMIC YEAR SCOPED CLASS & SECTION REPOSITORY HELPERS
+// ============================================================
+
+const YEAR_SECTION_SELECT_CONFIG = {
+  id: true,
+  academicYearId: true,
+  yearClassId: true,
+  classId: true,
+  sectionId: true,
+  name: true,
+  classTeacherId: true,
+  suggestedTeacherIds: true,
+  createdAt: true,
+  updatedAt: true,
+  classTeacher: {
+    select: SECTION_TEACHER_STAFF_SELECT
+  },
+  classTeachers: {
+    select: {
+      staff: {
+        select: SECTION_TEACHER_STAFF_SELECT
+      }
+    },
+    orderBy: { createdAt: 'asc' }
+  },
+  section: {
+    select: {
+      id: true,
+      name: true,
+      _count: {
+        select: { students: true }
+      }
+    }
+  }
+};
+
+const YEAR_CLASS_INCLUDE_CONFIG = {
+  category: {
+    select: { id: true, name: true, displayOrder: true }
+  },
+  class: {
+    select: {
+      id: true,
+      name: true,
+      gradeLevel: true,
+      _count: { select: { students: true } }
+    }
+  },
+  classTeacher: {
+    select: {
+      id: true,
+      name: true,
+      employeeId: true,
+      designation: true,
+      staffType: true,
+      email: true,
+      phone: true
+    }
+  },
+  classTeachers: {
+    select: {
+      staff: {
+        select: SECTION_TEACHER_STAFF_SELECT
+      }
+    },
+    orderBy: { createdAt: 'asc' }
+  },
+  sections: {
+    select: YEAR_SECTION_SELECT_CONFIG,
+    orderBy: { name: 'asc' }
+  }
+};
+
+export function formatYearSectionRow(sec, isCurrentYear = true, staffLookup = null) {
+  if (!sec) return sec;
+  const joined = Array.isArray(sec.classTeachers)
+    ? sec.classTeachers.map((ct) => ct?.staff).filter(Boolean)
+    : [];
+  const classTeachers = joined.length > 0 ? joined : (sec.classTeacher ? [sec.classTeacher] : []);
+  const suggestedTeacherIds = Array.isArray(sec.suggestedTeacherIds) ? sec.suggestedTeacherIds : [];
+  const suggestedTeachers = staffLookup
+    ? suggestedTeacherIds.map((id) => staffLookup.get(id)).filter(Boolean)
+    : [];
+
+  return {
+    id: sec.sectionId,
+    yearSectionId: sec.id,
+    academicYearId: sec.academicYearId,
+    classId: sec.classId,
+    name: sec.name || sec.section?.name || '',
+    classTeacherId: classTeachers[0]?.id || sec.classTeacherId || null,
+    classTeacher: classTeachers[0] || sec.classTeacher || null,
+    classTeachers,
+    suggestedTeacherIds,
+    suggestedTeachers,
+    createdAt: sec.createdAt,
+    updatedAt: sec.updatedAt,
+    _count: {
+      students: isCurrentYear ? (sec.section?._count?.students ?? 0) : 0
+    }
+  };
+}
+
+export function formatYearClassRow(row, isCurrentYear = true, staffLookup = null) {
+  if (!row) return row;
+  const sections = Array.isArray(row.sections)
+    ? row.sections.map((s) => formatYearSectionRow(s, isCurrentYear, staffLookup))
+    : [];
+
+  const joinedClassTeachers = Array.isArray(row.classTeachers)
+    ? row.classTeachers.map((ct) => ct?.staff).filter(Boolean)
+    : [];
+  const classTeachers = sections.length === 0
+    ? (joinedClassTeachers.length > 0 ? joinedClassTeachers : (row.classTeacher ? [row.classTeacher] : []))
+    : [];
+
+  const firstSectionWithTeacher = sections.find((s) => s.classTeacherId || s.classTeachers.length > 0);
+  const primaryTeacher = sections.length > 0
+    ? (firstSectionWithTeacher?.classTeacher || row.classTeacher || null)
+    : (classTeachers[0] || row.classTeacher || null);
+
+  const suggestedTeacherIds = Array.isArray(row.suggestedTeacherIds) ? row.suggestedTeacherIds : [];
+  const suggestedTeachers = staffLookup
+    ? suggestedTeacherIds.map((id) => staffLookup.get(id)).filter(Boolean)
+    : [];
+
+  return {
+    id: row.classId,
+    yearClassId: row.id,
+    academicYearId: row.academicYearId,
+    schoolId: row.schoolId,
+    categoryId: row.categoryId || null,
+    category: row.category || null,
+    name: row.name || row.class?.name || '',
+    gradeLevel: row.gradeLevel ?? row.class?.gradeLevel ?? null,
+    classTeacherId: primaryTeacher?.id || row.classTeacherId || null,
+    classTeacher: primaryTeacher,
+    classTeachers,
+    suggestedTeacherIds,
+    suggestedTeachers,
+    carriedFromYearId: row.carriedFromYearId || null,
+    sections,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    _count: {
+      students: isCurrentYear ? (row.class?._count?.students ?? 0) : 0,
+      sections: sections.length
+    }
+  };
+}
+
+function buildYearClassWhere(schoolId, academicYearId, options = {}) {
+  const where = { schoolId, academicYearId };
+
+  if (options.categoryId) {
+    where.categoryId = options.categoryId;
+  }
+
+  if (options.search) {
+    const term = options.search;
+    where.OR = [
+      { name: { contains: term, mode: 'insensitive' } },
+      { class: { name: { contains: term, mode: 'insensitive' } } }
+    ];
+  }
+
+  if (options.hasTeacher === true) {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        OR: [
+          { classTeacherId: { not: null } },
+          { classTeachers: { some: {} } },
+          { sections: { some: { classTeachers: { some: {} } } } }
+        ]
+      }
+    ];
+  } else if (options.hasTeacher === false) {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        classTeacherId: null,
+        classTeachers: { none: {} },
+        sections: { none: { classTeachers: { some: {} } } }
+      }
+    ];
+  }
+
+  return where;
+}
+
+async function buildSuggestedStaffLookup(schoolId, rows = [], tx = prisma) {
+  const ids = new Set();
+  for (const r of rows) {
+    (r.suggestedTeacherIds || []).forEach((id) => ids.add(id));
+    (r.sections || []).forEach((s) => (s.suggestedTeacherIds || []).forEach((id) => ids.add(id)));
+  }
+  if (ids.size === 0) return null;
+
+  const staff = await tx.staffProfile.findMany({
+    where: { schoolId, id: { in: Array.from(ids) } },
+    select: SECTION_TEACHER_STAFF_SELECT
+  });
+  return new Map(staff.map((s) => [s.id, s]));
+}
+
+export async function findYearClasses(schoolId, academicYearId, options = {}, isCurrentYear = true, tx = prisma) {
+  const where = buildYearClassWhere(schoolId, academicYearId, options);
+  const orderBy = [];
+  if (options.sort === 'gradeLevel') {
+    orderBy.push({ gradeLevel: options.order || 'asc' });
+    orderBy.push({ name: 'asc' });
+  } else if (options.sort === 'createdAt') {
+    orderBy.push({ createdAt: options.order || 'desc' });
+  } else {
+    orderBy.push({ name: options.order || 'asc' });
+  }
+
+  const rows = await tx.academicYearClass.findMany({
+    where,
+    include: YEAR_CLASS_INCLUDE_CONFIG,
+    skip: options.skip,
+    take: options.take,
+    orderBy
+  });
+
+  const staffLookup = await buildSuggestedStaffLookup(schoolId, rows, tx);
+  return rows.map((r) => formatYearClassRow(r, isCurrentYear, staffLookup));
+}
+
+export async function countYearClasses(schoolId, academicYearId, options = {}, tx = prisma) {
+  const where = buildYearClassWhere(schoolId, academicYearId, options);
+  return tx.academicYearClass.count({ where });
+}
+
+export async function findYearClassById(schoolId, academicYearId, classId, isCurrentYear = true, tx = prisma) {
+  const row = await tx.academicYearClass.findFirst({
+    where: { schoolId, academicYearId, classId },
+    include: YEAR_CLASS_INCLUDE_CONFIG
+  });
+  if (!row) return null;
+  const staffLookup = await buildSuggestedStaffLookup(schoolId, [row], tx);
+  return formatYearClassRow(row, isCurrentYear, staffLookup);
+}
+
+export async function findYearClassByName(schoolId, academicYearId, name, tx = prisma) {
+  const row = await tx.academicYearClass.findFirst({
+    where: {
+      schoolId,
+      academicYearId,
+      OR: [
+        { name: { equals: name, mode: 'insensitive' } },
+        { name: null, class: { name: { equals: name, mode: 'insensitive' } } }
+      ]
+    },
+    include: YEAR_CLASS_INCLUDE_CONFIG
+  });
+  if (!row) return null;
+  const staffLookup = await buildSuggestedStaffLookup(schoolId, [row], tx);
+  return formatYearClassRow(row, true, staffLookup);
+}
+
+export async function findYearSectionById(schoolId, academicYearId, classId, sectionId, isCurrentYear = true, tx = prisma) {
+  const row = await tx.academicYearSection.findFirst({
+    where: { schoolId, academicYearId, classId, sectionId },
+    select: YEAR_SECTION_SELECT_CONFIG
+  });
+  if (!row) return null;
+  const staffLookup = await buildSuggestedStaffLookup(schoolId, [row], tx);
+  return formatYearSectionRow(row, isCurrentYear, staffLookup);
+}
+
+export async function findYearSectionByName(schoolId, academicYearId, classId, name, tx = prisma) {
+  return tx.academicYearSection.findFirst({
+    where: {
+      schoolId,
+      academicYearId,
+      classId,
+      OR: [
+        { name: { equals: name, mode: 'insensitive' } },
+        { name: null, section: { name: { equals: name, mode: 'insensitive' } } }
+      ]
+    },
+    select: YEAR_SECTION_SELECT_CONFIG
+  });
+}
+
+export async function findYearSectionsByClassId(schoolId, academicYearId, classId, isCurrentYear = true, tx = prisma) {
+  const rows = await tx.academicYearSection.findMany({
+    where: { schoolId, academicYearId, classId },
+    select: YEAR_SECTION_SELECT_CONFIG,
+    orderBy: { name: 'asc' }
+  });
+  const staffLookup = await buildSuggestedStaffLookup(schoolId, rows, tx);
+  return rows.map((r) => formatYearSectionRow(r, isCurrentYear, staffLookup));
+}

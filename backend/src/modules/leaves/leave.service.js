@@ -19,6 +19,7 @@ import {
   ConflictError,
   ValidationError
 } from '../../utils/app-error.js';
+import { getYearWindow, assertLeaveDateWritable } from './leave-year.js';
 
 function truncateReason(reason, max = 180) {
   if (typeof reason !== 'string') return '';
@@ -207,6 +208,8 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create leave application');
   }
+
+  await assertLeaveDateWritable(schoolId, data.startDate);
 
   // 1. Verify student exists in tenant
   const student = await leaveRepository.findStudentInTenant(schoolId, studentId);
@@ -406,7 +409,7 @@ export async function getPendingLeavesCount(schoolId, actor = null) {
  * @param {Object} [_actor=null] - Authenticated user context
  * @returns {Promise<{ leaves: Array, pagination: Object }>}
  */
-export async function listTenantLeaves(schoolId, query = {}, _actor = null) {
+export async function listTenantLeaves(schoolId, query = {}, _actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list leaves');
   }
@@ -414,13 +417,16 @@ export async function listTenantLeaves(schoolId, query = {}, _actor = null) {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(500, Math.max(1, Number(query.limit) || 50));
 
+  const yearWindow = await getYearWindow(schoolId, yearScope);
+
   const options = {
     page,
     limit,
     status: query.status,
     applicantRole: query.applicantRole,
     search: query.search,
-    order: query.order || 'desc'
+    order: query.order || 'desc',
+    yearWindow
   };
 
   const { leaves, total } = await leaveRepository.findTenantLeaves(schoolId, options);
@@ -1034,6 +1040,7 @@ export async function deleteLeave(schoolId, leaveId, actor) {
     if (!leave) {
       throw new NotFoundError('Leave application');
     }
+    await assertLeaveDateWritable(schoolId, leave.startDate, tx);
 
     if (leave.status === 'Approved' && hasSubTable) {
       const activeCount = await leaveRepository.countActiveSubstitutionsForLeave(schoolId, leaveId, tx);
@@ -1142,6 +1149,7 @@ export async function createStaffLeave(schoolId, actor, data) {
   if (!staffProfile) {
     throw new ForbiddenError('Staff profile not found for this user in current tenant');
   }
+  await assertLeaveDateWritable(schoolId, data.startDate);
 
   const createdLeave = await leaveRepository.createStaffLeave(schoolId, staffProfile.id, {
     leaveType: data.leaveType,
@@ -1217,6 +1225,8 @@ export async function updateStaffLeave(schoolId, leaveId, actor, data) {
   if (existing.status !== 'Pending') {
     throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
   }
+  await assertLeaveDateWritable(schoolId, existing.startDate);
+  if (data.startDate) await assertLeaveDateWritable(schoolId, data.startDate);
 
   const updated = await leaveRepository.updateStaffLeave(
     schoolId,
@@ -1286,6 +1296,7 @@ export async function deleteStaffLeave(schoolId, leaveId, actor) {
   if (existing.status !== 'Pending') {
     throw new ConflictError(`Only pending leave requests can be deleted (current status: ${existing.status})`);
   }
+  await assertLeaveDateWritable(schoolId, existing.startDate);
 
   const count = await leaveRepository.deleteStaffLeave(schoolId, staffProfile.id, leaveId);
   if (count === 0) {

@@ -13,6 +13,15 @@ export const invoiceParamsSchema = {
   })
 };
 
+const booleanQueryField = z.preprocess((val) => {
+  if (typeof val === 'string') {
+    const lower = val.toLowerCase().trim();
+    if (lower === 'true' || lower === '1') return true;
+    if (lower === 'false' || lower === '0') return false;
+  }
+  return val;
+}, z.boolean().optional());
+
 export const listInvoicesSchema = {
   query: z.object({
     page: z.coerce.number().int().min(1).default(1),
@@ -21,8 +30,10 @@ export const listInvoicesSchema = {
     studentId: z.string().regex(REGEX.UUID, 'Invalid student ID format').optional(),
     feeStructureId: z.string().regex(REGEX.UUID, 'Invalid fee structure ID format').optional(),
     collectionPeriodId: z.string().regex(REGEX.UUID, 'Invalid collection period ID format').optional(),
-    status: z.enum(['Pending', 'Paid', 'Cancelled'], {
-      errorMap: () => ({ message: "Status must be one of: 'Pending', 'Paid', 'Cancelled'" })
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional(),
+    includePreviousDues: booleanQueryField,
+    status: z.enum(['Pending', 'Paid', 'Cancelled', 'CarriedForward', 'WrittenOff'], {
+      errorMap: () => ({ message: "Status must be one of: 'Pending', 'Paid', 'Cancelled', 'CarriedForward', 'WrittenOff'" })
     }).optional(),
     overdue: z.preprocess((val) => {
       if (typeof val === 'string') {
@@ -42,7 +53,19 @@ export const invoiceStatsSchema = {
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     studentId: z.string().regex(REGEX.UUID, 'Invalid student ID format').optional(),
     feeStructureId: z.string().regex(REGEX.UUID, 'Invalid fee structure ID format').optional(),
-    collectionPeriodId: z.string().regex(REGEX.UUID, 'Invalid collection period ID format').optional()
+    collectionPeriodId: z.string().regex(REGEX.UUID, 'Invalid collection period ID format').optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional()
+  })
+};
+
+export const previousDuesStudentsSchema = {
+  query: z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    search: z.string().trim().max(100, 'Search query exceeds 100 characters').optional(),
+    classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
+    status: z.string().trim().max(30).optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional()
   })
 };
 
@@ -76,8 +99,11 @@ export const studentInvoiceParamsSchema = {
   query: z.object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(50),
-    status: z.enum(['Pending', 'Paid', 'Cancelled'], {
-      errorMap: () => ({ message: "Status must be one of: 'Pending', 'Paid', 'Cancelled'" })
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional(),
+    includePreviousDues: booleanQueryField,
+    includeHistorical: booleanQueryField,
+    status: z.enum(['Pending', 'Paid', 'Cancelled', 'CarriedForward', 'WrittenOff'], {
+      errorMap: () => ({ message: "Status must be one of: 'Pending', 'Paid', 'Cancelled', 'CarriedForward', 'WrittenOff'" })
     }).optional(),
     order: z.enum(['asc', 'desc']).default('desc')
   })

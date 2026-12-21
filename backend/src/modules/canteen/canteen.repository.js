@@ -31,6 +31,13 @@ export async function findCanteenRequests(schoolId, filters = {}, tx = prisma) {
     where.status = filters.status;
   }
 
+    if (filters.createdFrom || filters.createdTo) {
+    where.createdAt = {
+      ...(filters.createdFrom && { gte: filters.createdFrom }),
+      ...(filters.createdTo && { lt: filters.createdTo })
+    };
+  }
+
   if (filters.studentId) {
     where.studentId = filters.studentId;
   } else if (filters.studentIds && Array.isArray(filters.studentIds)) {

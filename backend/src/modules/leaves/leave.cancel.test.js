@@ -28,12 +28,13 @@ vi.mock('./leave.repository.js', async () => {
 });
 
 vi.mock('../../database/prisma.client.js', () => {
-  const txMock = { __isTx: true };
+  const txMock = { __isTx: true, academicYear: { findFirst: vi.fn().mockResolvedValue(null) } };
   return {
     prisma: {
       $transaction: vi.fn(async (cb) => cb(txMock)),
       staffProfile: { findFirst: vi.fn() },
-      substitutionAssignment: { findMany: vi.fn().mockResolvedValue([]) }
+      substitutionAssignment: { findMany: vi.fn().mockResolvedValue([]) },
+      academicYear: { findFirst: vi.fn().mockResolvedValue(null) }
     }
   };
 });

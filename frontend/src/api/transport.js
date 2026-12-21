@@ -369,3 +369,207 @@ export async function getTransportReportStudents() {
 export async function getTransportReportPayments(params = {}) {
   return apiClient(withQuery('/api/v1/transport/reports/payments', params, ['from', 'to']), { method: 'GET' });
 }
+
+// ============================================================
+// ACADEMIC-YEAR TRANSPORT WORKFLOW (PREPARE -> REVIEW -> APPROVE -> ACTIVATE)
+// ============================================================
+
+export async function getTransportYearOverview(yearId, params = {}) {
+  return apiClient(
+    withQuery(`/api/v1/transport/year/${encodeURIComponent(yearId)}/overview`, params, ['sourceYearId']),
+    { method: 'GET' }
+  );
+}
+
+export async function startTransportYearSetup(yearId, payload = {}) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/start`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function approveTransportYearSetup(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/approve`, { method: 'POST' });
+}
+
+export async function reopenTransportYearSetup(yearId, reason) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/reopen`, {
+    method: 'POST',
+    body: JSON.stringify({ reason })
+  });
+}
+
+export async function cancelTransportYearSetup(yearId, reason = null) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {})
+  });
+}
+
+export async function generateTransportYearInvoices(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/generate-invoices`, { method: 'POST' });
+}
+
+export async function stampLegacyTransportYears() {
+  return apiClient('/api/v1/transport/year/stamp-legacy-nulls', { method: 'POST' });
+}
+
+export async function listYearRoutes(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/routes`, { method: 'GET' });
+}
+
+export async function createYearRoute(yearId, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/routes`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateYearRoute(yearId, id, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/routes/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteYearRoute(yearId, id) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/routes/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function listYearStops(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stops`, { method: 'GET' });
+}
+
+export async function createYearStop(yearId, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stops`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateYearStop(yearId, id, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stops/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteYearStop(yearId, id) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stops/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function listYearStopLinks(yearId, params = {}) {
+  return apiClient(
+    withQuery(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stop-links`, params, ['routeId', 'busStopId']),
+    { method: 'GET' }
+  );
+}
+
+export async function createYearStopLink(yearId, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stop-links`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteYearStopLink(yearId, id) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/stop-links/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function listYearFeeDrafts(yearId, params = {}) {
+  return apiClient(
+    withQuery(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts`, params, ['kind', 'status']),
+    { method: 'GET' }
+  );
+}
+
+export async function createYearFeeDraft(yearId, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateYearFeeDraft(yearId, id, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteYearFeeDraft(yearId, id) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function confirmAllYearFeeDrafts(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts/confirm-all`, {
+    method: 'POST'
+  });
+}
+
+export async function listYearAssignments(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments`, { method: 'GET' });
+}
+
+export async function listYearNonContinuing(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/non-continuing`, { method: 'GET' });
+}
+
+export async function listYearStudents(yearId, params = {}) {
+  return apiClient(
+    withQuery(
+      `/api/v1/transport/year/${encodeURIComponent(yearId)}/students`,
+      params,
+      ['classId', 'sectionId', 'assignmentStatus', 'search']
+    ),
+    { method: 'GET' }
+  );
+}
+
+export async function createYearAssignments(yearId, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateYearAssignment(yearId, id, payload) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function deleteYearAssignment(yearId, id) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+}
+
+export async function approveYearAssignments(yearId, assignmentIds, notes = null) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ assignmentIds, ...(notes ? { notes } : {}) })
+  });
+}
+
+export async function rejectYearAssignments(yearId, assignmentIds, notes = null) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ assignmentIds, ...(notes ? { notes } : {}) })
+  });
+}
+
+export async function refreshYearProposals(yearId) {
+  return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/assignments/refresh-proposals`, {
+    method: 'POST'
+  });
+}

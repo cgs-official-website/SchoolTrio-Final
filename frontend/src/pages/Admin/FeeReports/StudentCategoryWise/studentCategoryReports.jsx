@@ -1,7 +1,8 @@
 import React from 'react';
 import {
     formatMoney, studentName, classSec, netAmount, concessionAmount, grossAmount, paidAmount,
-    termName, byNatural, isChequeMode, daysBetween, todayKey, toDateKey
+    termName, byNatural, isChequeMode, daysBetween, todayKey, toDateKey,
+    feeYearLabel, isPreviousYearDue, isCarryForwardFee
 } from '../shared/reportUtils';
 
 // ---------- small helpers ----------
@@ -42,9 +43,20 @@ const termsToShow = (invoices) => (invoices.some((i) => i.collectionPeriod) ? te
 
 const categoryList = (invoices) => [...new Set(invoices.map((i) => i.feeName))].sort(byNatural);
 
+const studentDisplayName = (s) => {
+    const base = studentName(s);
+    if (s?.status && s.status !== 'Active') return `${base} (${s.status})`;
+    return base;
+};
+
+const feeCategoryLabel = (inv) =>
+    isCarryForwardFee(inv) && inv?.carriedFromYearLabel
+        ? `${inv.feeName} (Opening balance from ${inv.carriedFromYearLabel})`
+        : inv.feeName;
+
 const studentIdentity = (list) => {
     const s = list[0].student;
-    return { admNo: s?.admissionNumber || '-', name: studentName(s), cls: classSec(s) };
+    return { admNo: s?.admissionNumber || '-', name: studentDisplayName(s), cls: classSec(s) };
 };
 
 const STUDENT_COLS = [text('admNo', 'Adm. No.'), text('name', 'Student Name'), text('cls', 'Class - Sec')];
@@ -61,13 +73,21 @@ export const REPORTS = [
             const out = [...groupBy(rows, studentKey)].map(([id, list]) => ({
                 id, ...studentIdentity(list),
                 receipts: distinct(list, (i) => i.receiptNumber || i.id),
-                categories: [...new Set(list.map((i) => i.feeName))].join(', '),
+                categories: [...new Set(list.map(feeCategoryLabel))].join(', '),
+                feeYears: [...new Set(list.map(feeYearLabel))].join(', '),
                 lastPaid: list.map((i) => i.paidAt).sort().pop(),
                 amount: sum(list, paidAmount)
             }));
+            const hasMultiYears = out.some((r) => r.feeYears && r.feeYears !== '-');
             return {
-                columns: [...STUDENT_COLS, text('receipts', 'Receipts', { align: 'right' }), text('categories', 'Fee Categories'),
-                { key: 'lastPaid', label: 'Last Paid Date', type: 'date' }, money('amount', 'Amount Paid')],
+                columns: [
+                    ...STUDENT_COLS,
+                    ...(hasMultiYears ? [text('feeYears', 'Fee Year')] : []),
+                    text('receipts', 'Receipts', { align: 'right' }),
+                    text('categories', 'Fee Categories'),
+                    { key: 'lastPaid', label: 'Last Paid Date', type: 'date' },
+                    money('amount', 'Amount Paid')
+                ],
                 rows: out.sort((a, b) => byNatural(a.name, b.name)),
                 total: { label: 'Total Amount', value: sum(out, (r) => r.amount) },
                 totals: { amount: sum(out, (r) => r.amount), receipts: sum(out, (r) => r.receipts) }
@@ -127,20 +147,38 @@ export const REPORTS = [
         dateField: 'dueDate', dateLabel: 'Due From',
         build: (rows) => {
             const out = rows.map((i) => ({
-                id: i.id, admNo: i.student?.admissionNumber || '-', name: studentName(i.student), cls: classSec(i.student),
-                category: i.feeName, term: termName(i), dueDate: i.dueDate, gross: grossAmount(i), concession: concessionAmount(i),
+                id: i.id, admNo: i.student?.admissionNumber || '-', name: studentDisplayName(i.student), cls: classSec(i.student),
+                category: feeCategoryLabel(i), feeYear: feeYearLabel(i), term: termName(i), dueDate: i.dueDate,
+                gross: grossAmount(i), concession: concessionAmount(i),
                 net: netAmount(i), status: i.status, receipt: i.receiptNumber || '-', paidAt: i.paidAt
             }));
             return {
-                columns: [...STUDENT_COLS, text('category', 'Fee Category'), ...(rows.some((i) => i.collectionPeriod) ? [text('term', 'Term')] : []), date('dueDate', 'Due Date'),
-                money('gross', 'Fee'), money('concession', 'Concession'), money('net', 'Net Fee'),
-                {
-                    key: 'status', label: 'Status',
-                    render: (r) => (
-                        <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${r.status === 'Paid' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{r.status}</span>
-                    )
-                },
-                text('receipt', 'Receipt No.'), date('paidAt', 'Paid Date')],
+                columns: [
+                    ...STUDENT_COLS,
+                    text('category', 'Fee Category'),
+                    text('feeYear', 'Fee Year'),
+                    ...(rows.some((i) => i.collectionPeriod) ? [text('term', 'Term')] : []),
+                    date('dueDate', 'Due Date'),
+                    money('gross', 'Fee'),
+                    money('concession', 'Concession'),
+                    money('net', 'Net Fee'),
+                    {
+                        key: 'status', label: 'Status',
+                        render: (r) => {
+                            const cls =
+                                r.status === 'Paid'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : r.status === 'CarriedForward'
+                                        ? 'bg-indigo-50 text-indigo-700'
+                                        : r.status === 'WrittenOff'
+                                            ? 'bg-rose-50 text-rose-700'
+                                            : 'bg-amber-50 text-amber-700';
+                            return <span className={`px-2 py-0.5 rounded-md text-xs font-bold ${cls}`}>{r.status}</span>;
+                        }
+                    },
+                    text('receipt', 'Receipt No.'),
+                    date('paidAt', 'Paid Date')
+                ],
                 rows: out.sort((a, b) => byNatural(a.name, b.name)),
                 total: { label: 'Total Net Fee', value: sum(out, (r) => r.net) },
                 totals: { gross: sum(out, (r) => r.gross), concession: sum(out, (r) => r.concession), net: sum(out, (r) => r.net) }
@@ -291,18 +329,36 @@ export const REPORTS = [
             const asOn = f.asOn || todayKey();
             const out = [...groupBy(rows, studentKey)].map(([id, list]) => {
                 const oldest = list.map((i) => i.dueDate).sort()[0];
+                const prevDue = sum(list.filter(isPreviousYearDue), netAmount);
+                const currDue = sum(list.filter((i) => !isPreviousYearDue(i)), netAmount);
                 return {
                     id, ...studentIdentity(list), count: list.length,
-                    categories: [...new Set(list.map((i) => i.feeName))].join(', '),
+                    feeYears: [...new Set(list.map(feeYearLabel))].join(', '),
+                    categories: [...new Set(list.map(feeCategoryLabel))].join(', '),
+                    prevDue,
+                    currDue,
                     oldest, days: daysBetween(oldest, asOn), amount: sum(list, netAmount)
                 };
             });
+            const hasPrev = out.some((r) => r.prevDue > 0);
             return {
-                columns: [...STUDENT_COLS, text('count', 'Pending Fees', { align: 'right' }), text('categories', 'Fee Categories'),
-                date('oldest', 'Oldest Due Date'), text('days', 'Days Overdue', { align: 'right' }), money('amount', 'Due Amount')],
+                columns: [
+                    ...STUDENT_COLS,
+                    text('feeYears', 'Fee Year(s)'),
+                    text('count', 'Pending Fees', { align: 'right' }),
+                    text('categories', 'Fee Categories'),
+                    date('oldest', 'Oldest Due Date'),
+                    text('days', 'Days Overdue', { align: 'right' }),
+                    ...(hasPrev ? [money('currDue', 'This Year Due'), money('prevDue', 'Prev. Year Due')] : []),
+                    money('amount', 'Due Amount')
+                ],
                 rows: out.sort((a, b) => b.amount - a.amount),
                 total: { label: 'Total Due', value: sum(out, (r) => r.amount) },
-                totals: { amount: sum(out, (r) => r.amount), count: sum(out, (r) => r.count) }
+                totals: {
+                    amount: sum(out, (r) => r.amount),
+                    count: sum(out, (r) => r.count),
+                    ...(hasPrev ? { currDue: sum(out, (r) => r.currDue), prevDue: sum(out, (r) => r.prevDue) } : {})
+                }
             };
         }
     },

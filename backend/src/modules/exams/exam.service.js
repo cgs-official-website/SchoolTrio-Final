@@ -2,6 +2,7 @@ import * as examRepository from './exam.repository.js';
 import { prisma, runWithTenantContext } from '../../database/prisma.client.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { resolveAcademicYear } from '../attendance/attendance.service.js';
+import { findYearByLabel, normalizeYearLabel, assertYearWritable } from '../academic-years/academic-year.service.js';
 import {
   NotFoundError,
   ConflictError,
@@ -181,7 +182,7 @@ export async function notifyExamPublished(schoolId, exam, actorUserId = null) {
  * @param {Object} query - Query parameters (search, term, academicYear, startDate, endDate, page, limit, sort, order)
  * @returns {Promise<{ exams: Array<Object>, pagination: Object }>}
  */
-export async function listExams(schoolId, query = {}, actor = null) {
+export async function listExams(schoolId, query = {}, actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list examinations');
   }
@@ -195,6 +196,7 @@ export async function listExams(schoolId, query = {}, actor = null) {
     search: query.search ? query.search.trim() : undefined,
     term: query.term ? query.term.trim() : undefined,
     academicYear: query.academicYear ? query.academicYear.trim() : undefined,
+    academicYearId: yearScope?.id,
     startDate: query.startDate,
     endDate: query.endDate,
     // Teachers/staff must not see DRAFT exams until admin publishes them for staff entry
@@ -346,11 +348,14 @@ async function createSingleExam(schoolId, data, userId = null) {
     );
   }
 
-  // 4. Create Examination
+   // 4. Create Examination
+  const yearRow = await findYearByLabel(schoolId, academicYear);
+  await assertYearWritable(schoolId, academicYear);
   const exam = await examRepository.createExam(schoolId, {
     name: data.name.trim(),
     term,
     academicYear,
+    academicYearId: yearRow?.id ?? null,
     examType: data.examType || 'Final',
     status: data.status || 'DRAFT',
     classId: data.classId || null,
@@ -501,6 +506,8 @@ export async function updateExam(schoolId, id, data, userId = null) {
     throw new NotFoundError(`Examination with ID '${id}' not found`);
   }
 
+  await assertYearWritable(schoolId, existing.academicYear);
+
   // Merge dates for validation if only one date is being updated
   const updatedStartDate = data.startDate !== undefined ? data.startDate : existing.startDate;
   const updatedEndDate = data.endDate !== undefined ? data.endDate : existing.endDate;
@@ -517,7 +524,12 @@ export async function updateExam(schoolId, id, data, userId = null) {
   const updatePayload = {};
   if (data.name !== undefined) updatePayload.name = data.name.trim();
   if (data.term !== undefined) updatePayload.term = data.term.trim();
-  if (data.academicYear !== undefined) updatePayload.academicYear = data.academicYear.trim();
+  if (data.academicYear !== undefined) {
+    updatePayload.academicYear = normalizeYearLabel(data.academicYear) || data.academicYear.trim();
+    await assertYearWritable(schoolId, updatePayload.academicYear);
+    const yearRow = await findYearByLabel(schoolId, updatePayload.academicYear);
+    updatePayload.academicYearId = yearRow?.id ?? null;
+  }
   if (data.examType !== undefined) updatePayload.examType = data.examType;
   if (data.status !== undefined) updatePayload.status = data.status;
   if (data.classId !== undefined) updatePayload.classId = data.classId;
@@ -619,6 +631,8 @@ export async function updateExamStatus(schoolId, id, status, userId = null) {
   if (!existing) {
     throw new NotFoundError(`Examination with ID '${id}' not found`);
   }
+  
+  await assertYearWritable(schoolId, existing.academicYear);
 
   const validStatuses = ['DRAFT', 'PUBLISHED', 'FINALIZED'];
   if (!validStatuses.includes(status)) {
@@ -842,6 +856,7 @@ export async function deleteExam(schoolId, id, userId = null) {
     throw new NotFoundError(`Examination with ID '${id}' not found`);
   }
 
+  await assertYearWritable(schoolId, existing.academicYear);
   // Only marks block deletion. Empty assessments are auto-generated from subjectsConfig.
   const linkedGradesCount = await examRepository.countDependentGrades(schoolId, id);
   if (linkedGradesCount > 0) {

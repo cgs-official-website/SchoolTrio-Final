@@ -27,6 +27,8 @@ export const studentConcessionSchema = {
       studentId: uuid('student ID').optional(),
       feeCategoryId: uuid('fee category ID').optional(),
       concessionCategoryId: uuid('concession category ID').optional(),
+      academicYearId: uuid('academic year ID').optional(),
+      feeYearFilter: z.enum(['THIS_YEAR', 'PREVIOUS_YEARS', 'ALL']).optional(),
       fromDate: dateField.optional(),
       toDate: dateField.optional(),
       sortBy: z.enum(STUDENT_CONCESSION_SORT_FIELDS).default('admissionNumber'),

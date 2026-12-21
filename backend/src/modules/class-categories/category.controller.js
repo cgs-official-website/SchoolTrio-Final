@@ -1,6 +1,7 @@
 import * as categoryService from './category.service.js';
 import { ApiResponse } from '../../utils/api-response.js';
 import { HTTP_STATUS } from '../../config/constants.js';
+import { resolveYearScopeFromRequest } from '../academic-years/year-setup.helper.js';
 
 /**
  * Class Category HTTP Request Controller Layer
@@ -27,7 +28,8 @@ export async function listCategories(req, res, next) {
 export async function createCategory(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    const created = await categoryService.createCategory(schoolId, req.body, req.user || req.auth);
+    const targetYear = await resolveYearScopeFromRequest(req);
+    const created = await categoryService.createCategory(schoolId, req.body, req.user || req.auth, targetYear);
     return ApiResponse.success(res, created, 'Category created successfully', HTTP_STATUS.CREATED);
   } catch (err) {
     next(err);
@@ -41,7 +43,8 @@ export async function createCategory(req, res, next) {
 export async function deleteCategory(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    await categoryService.deleteCategory(schoolId, req.params.id, req.user || req.auth);
+    const targetYear = await resolveYearScopeFromRequest(req);
+    await categoryService.deleteCategory(schoolId, req.params.id, req.user || req.auth, targetYear);
     return ApiResponse.success(res, null, 'Category deleted successfully');
   } catch (err) {
     next(err);

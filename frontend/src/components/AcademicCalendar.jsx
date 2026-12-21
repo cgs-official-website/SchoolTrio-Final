@@ -13,7 +13,7 @@ import { LuPlus as Plus, LuX as X, LuCalendarDays as CalendarIcon, LuTrash2 as T
 import usePermissions from '../hooks/usePermissions';
 import { useLiveDataRefresh } from '../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../utils/liveData';
-
+import { useAcademicYear } from '../context/AcademicYearContext';
 import enUS from 'date-fns/locale/en-US';
 import { LuChevronLeft, LuChevronRight } from 'react-icons/lu';
 
@@ -107,12 +107,13 @@ export default function AcademicCalendar({ isAdmin }) {
   const [newEvent, setNewEvent] = useState({ title: '', start: '', end: '', type: 'event', isCustomDates: false, customDates: [] });
   const [currentDate, setCurrentDate] = useState(new Date());
 
+  const { selected: selectedYear, current: currentYearRow } = useAcademicYear();
   // Past dates are blocked (greyed out in the date picker) when creating a NEW event.
   // Editing an existing event keeps its original dates untouched.
   const todayStr = formatLocalDate(new Date());
   const isCreating = !selectedEvent;
   const minDateForNew = isCreating ? todayStr : undefined;
-
+  
   const fetchEvents = useCallback(async () => {
     try {
       const res = await calendarApi.listEvents();
@@ -133,13 +134,19 @@ export default function AcademicCalendar({ isAdmin }) {
           cursor.setDate(cursor.getDate() + 1);
         }
       });
+      const restrictToYear = Boolean(selectedYear && currentYearRow && selectedYear.id !== currentYearRow.id);
+      const inSelectedYear = (d) => {
+        if (!restrictToYear) return true;
+        const s = formatLocalDate(d);
+        return s >= selectedYear.startDate && s <= selectedYear.endDate;
+      };
       const currentYear = new Date().getFullYear();
       for (let y = currentYear - 1; y <= currentYear + 2; y++) {
         for (let m = 0; m < 12; m++) {
           const daysInMonth = new Date(y, m + 1, 0).getDate();
           for (let d = 1; d <= daysInMonth; d++) {
             const date = new Date(y, m, d);
-            if (date.getDay() === 0 && !eventDates.has(date.toDateString())) {
+            if (date.getDay() === 0 && !eventDates.has(date.toDateString()) && inSelectedYear(date)) {
               formattedEvents.push({
                 id: `virtual-sunday-${y}-${m}-${d}`,
                 title: 'Sunday (Holiday)',
@@ -160,7 +167,7 @@ export default function AcademicCalendar({ isAdmin }) {
       console.error("Error fetching calendar events:", error);
       toast.error("Failed to fetch calendar events.");
     }
-  }, []);
+  }, [selectedYear, currentYearRow]);
 
   // Initial fetch on mount
   useEffect(() => {

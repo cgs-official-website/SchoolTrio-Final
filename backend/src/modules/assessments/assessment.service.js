@@ -14,6 +14,7 @@ import { prisma } from '../../database/prisma.client.js';
 import {
   isTeacherActor, getTeacherScope, getAssessmentAccess, buildScopeFilter, summarizeClasses
 } from '../../utils/teacher-scope.js';
+import { assertAssessmentWritable, assertAssessmentInputWritable } from '../academic-years/academic-year.service.js';
 
 /**
  * Assessment Service
@@ -245,9 +246,9 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
     subjectId: effectiveSubjectId,
     search: query.search ? query.search.trim() : undefined,
     date: query.date,
-    // Students, parents AND teachers only see assessments of exams the admin has published
     publishedExamsOnly: isStudentOrParent || isTeacherActor(actor),
-    scopeFilter
+    scopeFilter,
+    yearScope: query.yearScope || null
   };
 
   const paginationOptions = {
@@ -271,9 +272,7 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
     }
   }));
   return { assessments: items, pagination };
-
 }
-
 /**
  * Retrieves a single assessment record by ID.
  *
@@ -324,6 +323,7 @@ export async function getAssessmentById(schoolId, id, actor = null) {
  * @returns {Promise<Object>}
  */
 export async function createAssessment(schoolId, data, actor = null) {
+  await assertAssessmentInputWritable(schoolId, data);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create assessment');
   }
@@ -406,6 +406,8 @@ export async function createAssessment(schoolId, data, actor = null) {
  * @returns {Promise<Object>}
  */
 export async function updateAssessment(schoolId, id, data, actor = null) {
+  await assertAssessmentWritable(schoolId, id);
+  if (data.examId || data.date) await assertAssessmentInputWritable(schoolId, data);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update assessment');
   }
@@ -490,6 +492,7 @@ export async function updateAssessment(schoolId, id, data, actor = null) {
  * @returns {Promise<{ message: string, id: string }>}
  */
 export async function deleteAssessment(schoolId, id, actor = null) {
+  await assertAssessmentWritable(schoolId, id);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete assessment');
   }

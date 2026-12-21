@@ -65,10 +65,19 @@ if (query.sectionId) {
     ];
   }
 
-  if (query.scopeFilter) {
+    if (query.scopeFilter) {
     where.AND = [...(where.AND || []), { OR: query.scopeFilter }];
   }
 
+  if (query.yearScope && !query.examId) {
+    const { id, startDate, endDate, isCurrent } = query.yearScope;
+    const noExam = [{ date: { gte: startDate, lte: endDate } }];
+    if (isCurrent) noExam.push({ date: null });
+    where.AND = [
+      ...(where.AND || []),
+      { OR: [{ exam: { academicYearId: id } }, { examId: null, OR: noExam }] }
+    ];
+  }
 
   if (query.subjectId) {
     where.subjectId = query.subjectId;

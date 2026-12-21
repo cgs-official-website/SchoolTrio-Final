@@ -11,6 +11,7 @@
  */
 
 import { getAccessToken, setAccessToken, clearAccessToken } from '../services/tokenService.js';
+import { getSelectedAcademicYear } from '../utils/academicYearHeader.js';
 
 let refreshPromise = null;
 
@@ -138,6 +139,7 @@ export const apiClient = async (endpoint, options = {}) => {
     ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     'Pragma': 'no-cache',
+    ...(getSelectedAcademicYear() ? { 'X-Academic-Year': getSelectedAcademicYear() } : {}),
     ...options.headers
   };
 

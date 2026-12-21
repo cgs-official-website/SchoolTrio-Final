@@ -9,6 +9,7 @@ import {
 import {
     useFeeAnalysisRows, useFilterOptions, applyFilters, countActiveFilters, DEFAULT_FILTERS
 } from '../analysis/analysisData';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 import FeeDashboard from '../analysis/FeeDashboard';
 import {
     CategoryConsolidated, ClassConsolidated, StudentConsolidated, CollectionStatus,
@@ -67,6 +68,7 @@ const ALL_REPORTS = GROUPS.flatMap((g) => g.reports.map((r) => ({ ...r, group: g
 
 export default function FeeAnalysisTab() {
     const [searchParams, setSearchParams] = useSearchParams();
+    const { selected } = useAcademicYear();
     // an unknown / leftover `sub` (e.g. "route-wise" from the Transport tab) opens the dashboard
     const active = ALL_REPORTS.find((r) => r.key === searchParams.get('sub')) || ALL_REPORTS[0];
     const group = active.group;
@@ -77,8 +79,9 @@ export default function FeeAnalysisTab() {
         setSearchParams(next, { replace: true });
     };
 
-    // one data load + one set of filters shared by every report
-    const { rows: allRows, loading } = useFeeAnalysisRows();
+    // one data load per selected academic year + one set of filters shared by every report
+    const { rows: rawRows, meta, summaryByYear, reconciliation, projected, error, loading, reload } = useFeeAnalysisRows(selected?.id || null);
+    const allRows = useMemo(() => rawRows.filter((r) => !r.isCarryForward), [rawRows]);
     const [filters, setFilters] = useState(DEFAULT_FILTERS);
     const [filterOpen, setFilterOpen] = useState(false);
 
@@ -89,9 +92,11 @@ export default function FeeAnalysisTab() {
     const toggleFilter = useCallback(() => setFilterOpen((v) => !v), []);
 
     const ctx = useMemo(() => ({
-        rows, allRows, loading, filters, setFilters, setFilter, resetFilters, options,
+        rows, allRows, rawRows, loading, error, reload, selectedYear: selected,
+        meta, summaryByYear, reconciliation, projected,
+        filters, setFilters, setFilter, resetFilters, options,
         filterOpen, toggleFilter, filterCount: countActiveFilters(filters)
-    }), [rows, allRows, loading, filters, setFilter, resetFilters, options, filterOpen, toggleFilter]);
+    }), [rows, allRows, rawRows, loading, error, reload, selected, meta, summaryByYear, reconciliation, projected, filters, setFilter, resetFilters, options, filterOpen, toggleFilter]);
 
     const ActiveReport = active.Component;
 

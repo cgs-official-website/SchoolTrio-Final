@@ -1,16 +1,25 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import ReportView from './ReportView';
 import { REPORTS } from './studentCategoryReports';
 import { useAllInvoices } from '../shared/reportUtils';
 import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSectionOptions';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 
 export default function StudentCategoryWiseTab() {
     const [searchParams, setSearchParams] = useSearchParams();
+    const { selected } = useAcademicYear();
     const active = REPORTS.find((r) => r.key === searchParams.get('sub')) || REPORTS[0];
 
-    // loaded once and shared by every sub report, so switching between them is instant
-    const { invoices, loading } = useAllInvoices({});
+    const invoiceQuery = useMemo(() => {
+        const q = {};
+        if (selected?.id) q.academicYearId = selected.id;
+        if (!selected || selected.isCurrent) q.includePreviousDues = true;
+        return q;
+    }, [selected?.id, selected?.isCurrent]);
+
+    // loaded per selected academic year and shared by every sub report
+    const { invoices, meta, loading, error, reload } = useAllInvoices(invoiceQuery);
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
     const selectSub = (key) => {
@@ -38,13 +47,24 @@ export default function StudentCategoryWiseTab() {
                 </select>
             </div>
 
+            {error && (
+                <div className="mb-4 p-4 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-sm flex items-center justify-between gap-3">
+                    <span>{error}</span>
+                    <button type="button" onClick={reload} className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold">
+                        Retry
+                    </button>
+                </div>
+            )}
+
             <ReportView
-                key={active.key}
+                key={`${active.key}:${selected?.id || 'default'}`}
                 def={active}
                 invoices={invoices}
                 loading={loading}
                 classOptions={classOptions}
                 sectionOptions={sectionOptions}
+                selectedYear={selected}
+                meta={meta}
             />
         </div>
     );

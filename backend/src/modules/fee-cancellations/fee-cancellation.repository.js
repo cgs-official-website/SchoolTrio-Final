@@ -45,6 +45,9 @@ export async function findFeeCancellations(schoolId, options = {}, tx = prisma) 
   const skip = (page - 1) * limit;
 
   const and = [{ schoolId }];
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    and.push({ invoice: { feeStructure: options.yearWhere } });
+  }
 
   const studentFilter = {};
   if (options.classId) studentFilter.classId = options.classId;
@@ -90,9 +93,13 @@ export async function findFeeCancellations(schoolId, options = {}, tx = prisma) 
 }
 
 /** Paid fees of one student: the payments that can be cancelled. */
-export async function findPaidInvoicesForStudent(schoolId, studentId, tx = prisma) {
+export async function findPaidInvoicesForStudent(schoolId, studentId, tx = prisma, yearWhere = null) {
+  const and = [{ schoolId, studentId, status: { in: PAID_STATUSES } }];
+  if (yearWhere && Object.keys(yearWhere).length > 0) {
+    and.push({ feeStructure: yearWhere });
+  }
   return tx.invoice.findMany({
-    where: { schoolId, studentId, status: { in: PAID_STATUSES } },
+    where: and.length === 1 ? and[0] : { AND: and },
     orderBy: [{ paidAt: 'desc' }, { id: 'asc' }],
     select: {
       id: true,

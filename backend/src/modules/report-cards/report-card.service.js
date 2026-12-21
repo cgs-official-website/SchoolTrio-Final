@@ -19,6 +19,7 @@ import { parsePagination, buildPaginationMetadata } from '../../utils/pagination
 import { logger } from '../../utils/logger.js';
 import { computeColumns, resolveColumns, resolveTotalConfig } from './column-roles.js';
 import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
+import { assertExamWritable, reportCardYearWhere } from '../academic-years/academic-year.service.js';
 
 /**
  * Report Card Service
@@ -626,6 +627,7 @@ export async function generateReportCardPreview(schoolId, input = {}, actor = nu
  */
 export async function publishReportCards(schoolId, input = {}, actor = null) {
   const { classId, sectionId, examId, studentIds } = input;
+  await assertExamWritable(schoolId, examId);
   if (!classId) {
     throw new ValidationError('classId is required');
   }
@@ -823,7 +825,8 @@ export async function listStudentReportCards(schoolId, studentId, query = {}, ac
   });
 
   const filterOptions = {
-    examId: query.examId || undefined
+    examId: query.examId || undefined,
+    yearWhere: query.examId ? null : await reportCardYearWhere(schoolId, query.yearScope)
   };
 
   const paginationOptions = {
@@ -896,7 +899,8 @@ export async function listClassReportCards(schoolId, classId, query = {}, actor 
   });
 
   const filterOptions = {
-    examId: query.examId || undefined
+    examId: query.examId || undefined,
+    yearWhere: query.examId ? null : await reportCardYearWhere(schoolId, query.yearScope)
   };
 
   const paginationOptions = {

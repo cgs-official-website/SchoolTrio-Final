@@ -1,8 +1,13 @@
 import { prisma } from '../../database/prisma.client.js';
-import { buildWhere } from './concession-report.repository.js';
+import { buildWhere, resolveInvoiceYearMode } from './concession-report.repository.js';
+import { reportInvoiceYearWhere } from './report-year.helper.js';
+
+const YEAR_REL_SELECT = { select: { id: true, label: true } };
 
 const STUDENT_SELECT = {
   id: true,
+  status: true,
+  rollNumber: true,
   admissionNumber: true,
   firstName: true,
   lastName: true,
@@ -57,8 +62,14 @@ export async function findConcessionsForStudents(schoolId, studentIds, range, op
       invoice: {
         select: {
           feeName: true,
+          academicYearId: true,
+          carriedFromInvoiceId: true,
+          customData: true,
+          academicYear: YEAR_REL_SELECT,
           feeStructure: {
             select: {
+              academicYearId: true,
+              academicYear: YEAR_REL_SELECT,
               feeCategoryId: true,
               feeCategory: { select: { name: true } }
             }
@@ -70,9 +81,22 @@ export async function findConcessionsForStudents(schoolId, studentIds, range, op
 }
 
 /** Every fee (not deleted) of the students on one page, for the consolidated columns. */
-export async function findInvoicesForStudents(schoolId, studentIds, tx = prisma) {
+export async function findInvoicesForStudents(schoolId, studentIds, optionsOrTx = {}, maybeTx = prisma) {
+  const isTx = Boolean(optionsOrTx && (optionsOrTx.invoice || optionsOrTx.$transaction));
+  const options = isTx ? {} : optionsOrTx || {};
+  const tx = isTx ? optionsOrTx : maybeTx;
+
+  const where = { schoolId, studentId: { in: studentIds }, status: { not: 'Cancelled' } };
+  const yearMode = resolveInvoiceYearMode(options.feeYearFilter);
+  if (options.yearCtx && yearMode) {
+    const yearFilter = reportInvoiceYearWhere(options.yearCtx, yearMode);
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+      where.AND = [yearFilter];
+    }
+  }
+
   return tx.invoice.findMany({
-    where: { schoolId, studentId: { in: studentIds }, status: { not: 'Cancelled' } },
+    where,
     select: {
       studentId: true,
       amount: true,

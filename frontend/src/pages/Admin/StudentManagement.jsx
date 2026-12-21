@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { listStudents, getStudent, createStudent, updateStudent, deleteStudent, bulkImportStudents, getStudentHealth, updateStudentHealth } from '../../api/students';
+import { listStudents, getStudent, createStudent, updateStudent, deleteStudent, bulkImportStudents, getStudentHealth, updateStudentHealth, getStudentYearSetup } from '../../api/students';
 import { listClasses } from '../../api/classes';
 
 import { getStudentAttendance } from '../../api/attendance';
 import { admissionsApi } from '../../api/admissions';
 import { useAuth } from '../../context/AuthContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import StudentPromotionWizard, { ENROLLMENT_STATUS_BADGE } from '../../components/StudentPromotionWizard';
 import { uploadFileToCloudinaryOrFirebase, uploadCustomDataFiles } from '../../utils/cloudinary';
 import {
   LuSearch as Search, LuFilter as Filter, LuUserPlus as UserPlus, LuCircleCheck as CheckCircle2,
@@ -52,6 +54,7 @@ export const formatFeeDisplay = (val, cdVal) => {
 
 export default function StudentManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
   const schoolId = userProfile?.schoolId;
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('students');
@@ -60,9 +63,17 @@ export default function StudentManagement() {
 
   const [students, setStudents] = useState([]);
   const [classes, setClasses] = useState([]);
+  const [yearSetup, setYearSetup] = useState(null);
+  const [setupAcademicYear, setSetupAcademicYear] = useState(null);
   const [schoolName, setSchoolName] = useState('');
   const [schoolData, setSchoolData] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  const isReadOnly = Boolean(yearSetup?.isReadOnly || selectedYear?.status === 'CLOSED');
+  const isCurrentYear = Boolean((setupAcademicYear || selectedYear)?.isCurrent ?? true);
+  const effectiveCanCreate = hasCreatePermission && !isReadOnly;
+  const effectiveCanEdit = hasEditPermission && !isReadOnly;
+  const effectiveCanDelete = hasDeletePermission && !isReadOnly;
 
   // Directory Tabs & Admission Applications State
   const [activeDirectoryTab, setActiveDirectoryTab] = useState('enrolled'); // 'enrolled' | 'applications'
@@ -286,14 +297,19 @@ export default function StudentManagement() {
       if (!opts?.silent) {
         setLoading(true);
       }
-      const [studentsRes, classesRes, applicationsRes] = await Promise.all([
+      const [studentsRes, classesRes, applicationsRes, setupRes] = await Promise.all([
         listStudents({ limit: 1000 }),
         listClasses({ limit: 100 }),
         admissionsApi.getApplications({ limit: 500 }).catch(err => {
           console.warn("Could not load admission applications:", err);
           return { data: [] };
-        })
+        }),
+        getStudentYearSetup().catch(() => null)
       ]);
+
+      const setupPayload = setupRes?.data || null;
+      setYearSetup(setupPayload?.setup || null);
+      setSetupAcademicYear(setupPayload?.academicYear || selectedYear || null);
 
       const rawStudents = Array.isArray(studentsRes?.data) ? studentsRes.data : [];
       const normalizedStudents = rawStudents.map(s => {
@@ -416,22 +432,30 @@ export default function StudentManagement() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [selectedYear]);
+
+  const lastYearEffectAtRef = useRef(0);
 
   useEffect(() => {
+    lastYearEffectAtRef.current = Date.now();
+    setStudents([]);
+    setYearSetup(null);
+    setShowForm(false);
+    setClassFilter('all');
     fetchData();
-  }, [fetchData]);
+  }, [selectedYear?.id, fetchData]);
 
   const handleLiveRefresh = useCallback(() => {
+    if (Date.now() - lastYearEffectAtRef.current < 500) return;
     fetchData({ silent: true });
   }, [fetchData]);
 
-  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['students', 'classes', 'admissions']);
+  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['students', 'classes', 'admissions', 'academic_years']);
 
   // Handle Opening Application Review Modal
   const handleOpenReviewModal = (app) => {
     setSelectedAppForReview(app);
-    setAssigningAppClassId(app.targetClassId || (classes[0]?.id || ''));
+    setAssigningAppClassId(app.targetClassId || (selectableClassOptions[0]?.key || classes[0]?.id || ''));
 
     // Auto-generate a clean admission number if one isn't already assigned
     const year = new Date().getFullYear();
@@ -456,7 +480,10 @@ export default function StudentManagement() {
 
     setApprovingApp(true);
     try {
-      const targetClassId = assigningAppClassId || app.targetClassId || classes[0]?.id;
+      const selectedOpt = selectableClassOptions.find((o) => o.key === assigningAppClassId);
+      const rawKey = assigningAppClassId || app.targetClassId || classes[0]?.id;
+      const targetClassId = selectedOpt?.classId || (rawKey?.includes(':') ? rawKey.split(':')[0] : rawKey);
+      const targetSectionId = selectedOpt?.sectionId || null;
       if (!targetClassId) {
         toast.error("Please select a valid class for enrollment.");
         setApprovingApp(false);
@@ -465,7 +492,9 @@ export default function StudentManagement() {
 
       await admissionsApi.enrollApplication(app.id, {
         admissionNumber: finalAdmNumber,
-        classId: targetClassId
+        classId: targetClassId,
+        ...(targetSectionId ? { sectionId: targetSectionId } : {}),
+        ...(selectedYear?.id ? { academicYearId: selectedYear.id } : {})
       });
 
       setAdmissionApplications(prev => prev.map(a => a.id === app.id ? { ...a, status: 'Approved' } : a));
@@ -1747,7 +1776,7 @@ export default function StudentManagement() {
           >
             <FileDown size={18} /> Export
           </button>
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => {
                 setUploadFile(null);
@@ -1759,7 +1788,7 @@ export default function StudentManagement() {
               <UploadCloud size={18} /> Bulk Import
             </button>
           )}
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             showForm ? (
               <button
                 onClick={() => setShowForm(false)}
@@ -1806,6 +1835,16 @@ export default function StudentManagement() {
           )}
         </div>
       </div>
+
+      {/* Academic-Year Student Promotion & Allocation Wizard / Status Bar */}
+      {!showForm && (
+        <StudentPromotionWizard
+          academicYear={setupAcademicYear || selectedYear}
+          setup={yearSetup}
+          hasWritePermission={effectiveCanEdit || effectiveCanCreate}
+          onCompletedOrChanged={() => fetchData({ silent: true })}
+        />
+      )}
 
       {/* Directory Tab Selector */}
       {!showForm && (
@@ -2515,12 +2554,18 @@ export default function StudentManagement() {
                       <div className="flex flex-col items-center justify-center">
                         <GraduationCap size={44} className="text-slate-300 mb-2" />
                         <p className="font-semibold text-slate-700 dark:text-slate-200 text-base">
-                          {searchQuery ? `No students matching "${searchQuery}"` : 'No enrolled students found'}
+                          {searchQuery
+                            ? `No students matching "${searchQuery}"`
+                            : (!isCurrentYear && yearSetup?.status === 'SETUP_REQUIRED'
+                              ? `No students have been enrolled for ${(setupAcademicYear || selectedYear)?.label} yet.`
+                              : 'No enrolled students found')}
                         </p>
                         <p className="text-xs text-slate-400 dark:text-slate-300 mt-1">
                           {searchQuery
                             ? 'Check the spelling of the student name or admission number, or reset your search.'
-                            : 'Try adjusting your filters, or admit a new student.'}
+                            : (!isCurrentYear && yearSetup?.status === 'SETUP_REQUIRED'
+                              ? 'Use "Start Student Promotion" above or enroll new admissions for this upcoming academic year.'
+                              : 'Try adjusting your filters, or admit a new student.')}
                         </p>
                         {searchQuery && (
                           <button
@@ -2545,8 +2590,13 @@ export default function StudentManagement() {
                               <>{(student.firstName?.charAt(0) || student.name?.charAt(0) || 'S')}{(student.lastName?.charAt(0) || '')}</>
                             )}
                           </div>
-                          <div className="font-semibold text-slate-900 dark:text-white leading-snug">
-                            {student.firstName || student.name || student.fullName || ''} {student.lastName || ''}
+                          <div className="font-semibold text-slate-900 dark:text-white leading-snug flex flex-wrap items-center gap-1.5">
+                            <span>{student.firstName || student.name || student.fullName || ''} {student.lastName || ''}</span>
+                            {student.enrollmentStatus && (
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${ENROLLMENT_STATUS_BADGE[student.enrollmentStatus] || 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                                {student.isDraft ? 'Draft' : student.enrollmentStatus}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -2652,7 +2702,7 @@ export default function StudentManagement() {
                           >
                             <Eye size={18} />
                           </button>
-                          {hasDeletePermission && (
+                          {effectiveCanDelete && (
                             <button
                               onClick={() => setConfirmDeleteState({ isOpen: true, id: student.id, name: `${student.firstName} ${student.lastName}` })}
                               className="p-2 text-slate-500 dark:text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
@@ -2661,12 +2711,14 @@ export default function StudentManagement() {
                               <Trash size={18} />
                             </button>
                           )}
-                          <button
-                            onClick={() => openAssignModal(student)}
-                            className="px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors"
-                          >
-                            {student.classId ? 'Change Class' : 'Assign'}
-                          </button>
+                          {effectiveCanEdit && (
+                            <button
+                              onClick={() => openAssignModal(student)}
+                              className="px-3 py-1.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 rounded-lg transition-colors"
+                            >
+                              {student.classId ? 'Change Class' : 'Assign'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -4123,7 +4175,7 @@ export default function StudentManagement() {
                 </>
               ) : (
                 <>
-                  {hasEditPermission && (
+                  {effectiveCanEdit && (
                     <button
                       onClick={() => {
                         setEditStudentData({ ...selectedStudentToView });
@@ -4552,7 +4604,7 @@ export default function StudentManagement() {
             {/* Modal Footer */}
             <div className="p-6 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex flex-wrap justify-between items-center gap-3 shrink-0">
               <div>
-                {selectedAppForReview.status === 'Pending' && (
+                {selectedAppForReview.status === 'Pending' && effectiveCanEdit && (
                   <button
                     onClick={() => handleRejectApplication(selectedAppForReview.id)}
                     disabled={rejectingApp || approvingApp}
@@ -4574,7 +4626,7 @@ export default function StudentManagement() {
                   Close
                 </button>
 
-                {selectedAppForReview.status !== 'Approved' && (
+                {selectedAppForReview.status !== 'Approved' && effectiveCanCreate && (
                   <button
                     onClick={handleApproveApplication}
                     disabled={approvingApp || isSeatLimitReached}

@@ -10,6 +10,7 @@ import { getDayReport } from '../../../../api/feeReports';
 import { downloadWorkbook } from '../../../../utils/excelExport';
 import { Field, filterInputClass } from '../shared/ReportParts';
 import { formatMoney, todayKey } from '../shared/reportUtils';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 
 const TONES = {
     violet: { band: 'bg-violet-600 text-white' },
@@ -115,12 +116,19 @@ const arrowClass =
     'p-2.5 rounded-xl border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors';
 
 export default function DayDashboardReport() {
-    const [date, setDate] = useState(todayKey());
+    const { selected } = useAcademicYear();
+    const today = todayKey();
+    const defaultDateForYear =
+        selected && !selected.isCurrent
+            ? selected.endDate && selected.endDate < today
+                ? selected.endDate
+                : selected.startDate || today
+            : today;
+    const [date, setDate] = useState(defaultDateForYear);
     const [report, setReport] = useState(null);
     const [loading, setLoading] = useState(true);
     const requestRef = useRef(0);
 
-    const today = todayKey();
     const yesterday = addDays(today, -1);
 
     useEffect(() => {
@@ -130,7 +138,7 @@ export default function DayDashboardReport() {
 
         setLoading(true);
 
-        getDayReport(date)
+        getDayReport({ date, ...(selected?.id ? { academicYearId: selected.id } : {}) })
             .then((res) => {
                 if (requestId !== requestRef.current) return;
                 setReport(res?.data || null);
@@ -146,7 +154,7 @@ export default function DayDashboardReport() {
                 }
             });
 
-    }, [date]);
+    }, [date, selected?.id]);
 
     const total = report?.total ?? 0;
     const count = report?.paymentCount ?? 0;
@@ -174,7 +182,7 @@ export default function DayDashboardReport() {
 
     const handleExport = () => {
         downloadWorkbook({
-            fileName: `Day_Report_${date}`,
+            fileName: `Day_Report_${date}${selected?.label ? `_${selected.label}` : ''}`,
             sheets: groups.map((g) =>
                 sheetOf(g.sheet, g.rows, total, count)
             )
@@ -259,7 +267,7 @@ export default function DayDashboardReport() {
             </div>
 
             {/* Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
                 <StatCard
                     label="Total Collected"
                     value={formatMoney(total)}
@@ -270,6 +278,12 @@ export default function DayDashboardReport() {
                     label="Payments"
                     value={count.toLocaleString('en-IN')}
                     hint="Fees paid on this date"
+                />
+
+                <StatCard
+                    label="Arrears Collected"
+                    value={formatMoney(report?.arrearsCollected?.amount ?? 0)}
+                    hint={`${report?.arrearsCollected?.count ?? 0} prior-year / opening payment(s)`}
                 />
             </div>
 

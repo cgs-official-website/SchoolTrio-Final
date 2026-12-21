@@ -12,6 +12,7 @@ const columns = ({ feeCategories }) => [
     { key: 'studentName', label: 'Student Name', sortable: true, className: 'font-semibold' },
     { key: 'className', label: 'Class', sortable: true },
     { key: 'sectionName', label: 'Section', sortable: true },
+    { key: 'academicYearName', label: 'Fee Year', sortable: false, render: (row) => row.academicYearName || '-' },
     { key: 'parentName', label: 'Parent Name', sortable: false, render: (row) => row.parentName || '-' },
     ...feeCategories.map((c) => ({
         key: `fee-${c.id}`,
@@ -56,6 +57,7 @@ const exportColumns = ({ feeCategories }) => [
     { key: 'studentName', label: 'Student Name', value: (r) => r.studentName },
     { key: 'className', label: 'Class', value: (r) => r.className },
     { key: 'sectionName', label: 'Section', value: (r) => r.sectionName },
+    { key: 'academicYearName', label: 'Fee Year', value: (r) => r.academicYearName },
     { key: 'parentName', label: 'Parent Name', value: (r) => r.parentName },
     ...feeCategories.map((c) => ({
         key: `fee-${c.id}`,

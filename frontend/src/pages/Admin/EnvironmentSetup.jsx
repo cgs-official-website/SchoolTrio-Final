@@ -10,6 +10,7 @@ import { listRoles } from '../../api/staff';
 import { LuSave as Save, LuBuilding2 as Building2, LuMapPin as MapPin, LuPhone as Phone, LuGlobe as Globe, LuImage as ImageIcon, LuPalette as Palette, LuCalendar as Calendar, LuCircleCheck as CheckCircle2, LuSettings as Settings, LuPlus as Plus, LuPencil as Pencil, LuTrash as Trash, LuX as X, LuIndianRupee as IndianRupee, LuClock as Clock, LuTriangleAlert as AlertTriangle, LuUserCheck as UserCheck } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ConfirmModal from '../../components/ConfirmModal';
+import AcademicYearsManager from '../../components/AcademicYearsManager';
 import { notifyDataChanged } from '../../utils/liveData';
 
 export default function EnvironmentSetup() {
@@ -287,8 +288,8 @@ export default function EnvironmentSetup() {
     for (let i = 0; i < sorted.length - 1; i++) {
       const currentMin = Number(sorted[i].minDays);
       const currentMax = sorted[i].maxDays === null || sorted[i].maxDays === undefined ? Infinity : Number(sorted[i].maxDays);
-      const nextMin = Number(sorted[i+1].minDays);
-      const nextMax = sorted[i+1].maxDays === null || sorted[i+1].maxDays === undefined ? Infinity : Number(sorted[i+1].maxDays);
+      const nextMin = Number(sorted[i + 1].minDays);
+      const nextMax = sorted[i + 1].maxDays === null || sorted[i + 1].maxDays === undefined ? Infinity : Number(sorted[i + 1].maxDays);
 
       if (currentMax >= nextMin) {
         warnings.push(`Overlap detected: Band [${currentMin} - ${currentMax === Infinity ? 'and above' : currentMax}] overlaps with Band [${nextMin} - ${nextMax === Infinity ? 'and above' : nextMax}].`);
@@ -434,10 +435,10 @@ export default function EnvironmentSetup() {
       setSuccessMsg('Environment settings saved successfully!');
 
       updateFaviconInDom(branding.faviconUrl || branding.logoUrl);
-      
+
       // Update local profile context if branding changed
-      if (branding.logoUrl !== userProfile?.school?.branding?.logoUrl || 
-          formData.name !== userProfile?.schoolName) {
+      if (branding.logoUrl !== userProfile?.school?.branding?.logoUrl ||
+        formData.name !== userProfile?.schoolName) {
         updateProfileData({
           schoolName: formData.name,
           school: {
@@ -533,7 +534,7 @@ export default function EnvironmentSetup() {
           <h1 className="text-3xl font-bold text-slate-900 dark:text-white">Environment Setup</h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Configure your school's branding, contact info, and academic settings.</p>
         </div>
-        <button 
+        <button
           onClick={handleSave}
           disabled={saving}
           className="px-6 py-2.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-sm flex items-center gap-2 disabled:opacity-50 transition-colors"
@@ -560,26 +561,26 @@ export default function EnvironmentSetup() {
           <div className="p-8 grid md:grid-cols-2 gap-6">
             <div className="md:col-span-2">
               <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">School Name</label>
-              <input 
-                type="text" 
+              <input
+                type="text"
                 value={formData.name}
-                onChange={(e) => setFormData({...formData, name: e.target.value})}
+                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
               />
             </div>
             <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><MapPin size={16} className="text-slate-400 dark:text-slate-300"/> Location / Address</label>
-              <input 
-                type="text" 
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><MapPin size={16} className="text-slate-400 dark:text-slate-300" /> Location / Address</label>
+              <input
+                type="text"
                 value={formData.location}
-                onChange={(e) => setFormData({...formData, location: e.target.value})}
+                onChange={(e) => setFormData({ ...formData, location: e.target.value })}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
               />
             </div>
             <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><Phone size={16} className="text-slate-400 dark:text-slate-300"/> Contact Phone</label>
-              <input 
-                type="tel" 
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><Phone size={16} className="text-slate-400 dark:text-slate-300" /> Contact Phone</label>
+              <input
+                type="tel"
                 inputMode="numeric"
                 maxLength={10}
                 pattern="[0-9]{10}"
@@ -589,22 +590,21 @@ export default function EnvironmentSetup() {
                   const cleaned = e.target.value.replace(/\D/g, '').slice(0, 10);
                   setFormData({ ...formData, contactPhone: cleaned });
                 }}
-                className={`w-full px-4 py-2.5 rounded-xl border ${
-                  formData.contactPhone && formData.contactPhone.length > 0 && formData.contactPhone.length !== 10
+                className={`w-full px-4 py-2.5 rounded-xl border ${formData.contactPhone && formData.contactPhone.length > 0 && formData.contactPhone.length !== 10
                     ? 'border-rose-400 dark:border-rose-600 focus:ring-rose-500'
                     : 'border-slate-200 dark:border-slate-700 focus:ring-primary-500'
-                } focus:ring-2 focus:border-transparent transition-all`}
+                  } focus:ring-2 focus:border-transparent transition-all`}
               />
               {formData.contactPhone && formData.contactPhone.length > 0 && formData.contactPhone.length !== 10 && (
                 <p className="text-xs text-rose-500 dark:text-rose-400 mt-1">Contact phone must be exactly 10 digits ({formData.contactPhone.length}/10).</p>
               )}
             </div>
             <div className="md:col-span-2">
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><Globe size={16} className="text-slate-400 dark:text-slate-300"/> Official Website</label>
-              <input 
-                type="url" 
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><Globe size={16} className="text-slate-400 dark:text-slate-300" /> Official Website</label>
+              <input
+                type="url"
                 value={formData.website}
-                onChange={(e) => setFormData({...formData, website: e.target.value})}
+                onChange={(e) => setFormData({ ...formData, website: e.target.value })}
                 placeholder="https://www.yourschool.edu"
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
               />
@@ -620,21 +620,21 @@ export default function EnvironmentSetup() {
           </div>
           <div className="p-8 grid md:grid-cols-2 gap-8 items-start">
             <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><ImageIcon size={16} className="text-slate-400 dark:text-slate-300"/> Upload Logo</label>
+              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1 flex items-center gap-2"><ImageIcon size={16} className="text-slate-400 dark:text-slate-300" /> Upload Logo</label>
               <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Upload your school's logo image (PNG/JPG/SVG, max 2MB).</p>
-              <input 
-                type="file" 
+              <input
+                type="file"
                 accept="image/*"
                 onChange={handleLogoUpload}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100 transition-all cursor-pointer"
               />
-              
+
             </div>
-            
+
             <div className="bg-slate-50 dark:bg-slate-800 rounded-2xl p-6 border border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center min-h-[200px] text-center">
               <p className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-4 uppercase tracking-wider">Preview</p>
               {formData.branding.logoUrl ? (
-                <img src={formData.branding.logoUrl} alt="School Logo" className="h-16 object-contain" onError={(e) => { e.target.src = ''; e.target.className='hidden'; }} />
+                <img src={formData.branding.logoUrl} alt="School Logo" className="h-16 object-contain" onError={(e) => { e.target.src = ''; e.target.className = 'hidden'; }} />
               ) : (
                 <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
                   <ImageIcon size={32} className="mb-2" />
@@ -652,28 +652,34 @@ export default function EnvironmentSetup() {
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">Academic Configuration</h2>
           </div>
           <div className="p-8 grid md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Current Academic Year</label>
-              <select 
-                value={formData.academicConfig.currentYear}
-                onChange={(e) => setFormData({...formData, academicConfig: { ...formData.academicConfig, currentYear: e.target.value }})}
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
-              >
-                <option value="2025-2026">2025 - 2026</option>
-                <option value="2026-2027">2026 - 2027</option>
-                <option value="2027-2028">2027 - 2028</option>
-              </select>
+            <AcademicYearsManager
+              onCurrentYearChange={(label) =>
+                setFormData((prev) => ({
+                  ...prev,
+                  academicConfig: { ...prev.academicConfig, currentYear: label }
+                }))
+              }
+            />
+            <div className="md:col-span-2 space-y-3">
+              <label className="flex items-center gap-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={!!formData.academicConfig.yearScopingEnabled}
+                  onChange={(e) => setFormData({ ...formData, academicConfig: { ...formData.academicConfig, yearScopingEnabled: e.target.checked } })}
+                />
+                Filter Records by Academic Year
+              </label>
             </div>
             <div>
               <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Term Type</label>
-              <select 
+              <select
                 value={formData.academicConfig.termType}
                 onChange={(e) => {
                   const value = e.target.value;
                   if (value === 'ADD_NEW') {
                     setShowCustomTermInput(true);
                   } else {
-                    setFormData({...formData, academicConfig: { ...formData.academicConfig, termType: value }});
+                    setFormData({ ...formData, academicConfig: { ...formData.academicConfig, termType: value } });
                   }
                 }}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all"
@@ -704,7 +710,7 @@ export default function EnvironmentSetup() {
                       const trimmed = customTermName.trim();
                       if (trimmed) {
                         setTermTypes(prev => [...prev, trimmed]);
-                        setFormData({...formData, academicConfig: { ...formData.academicConfig, termType: trimmed }});
+                        setFormData({ ...formData, academicConfig: { ...formData.academicConfig, termType: trimmed } });
                         setCustomTermName('');
                         setShowCustomTermInput(false);
                       }
@@ -744,12 +750,12 @@ export default function EnvironmentSetup() {
                       {field.label} {field.required && <span className="text-red-500">*</span>}
                     </label>
                   )}
-                  
+
                   {field.type === 'select' ? (
                     <select
                       required={field.required}
                       value={customData[field.id] || ''}
-                      onChange={e => setCustomData({...customData, [field.id]: e.target.value})}
+                      onChange={e => setCustomData({ ...customData, [field.id]: e.target.value })}
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 transition-all"
                     >
                       <option value="">Select...</option>
@@ -763,7 +769,7 @@ export default function EnvironmentSetup() {
                         type="checkbox"
                         required={field.required}
                         checked={customData[field.id] || false}
-                        onChange={e => setCustomData({...customData, [field.id]: e.target.checked})}
+                        onChange={e => setCustomData({ ...customData, [field.id]: e.target.checked })}
                         className="w-5 h-5 rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500"
                       />
                       <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">{field.label} {field.required && <span className="text-red-500">*</span>}</span>
@@ -773,7 +779,7 @@ export default function EnvironmentSetup() {
                       type={field.type}
                       required={field.required}
                       value={customData[field.id] || ''}
-                      onChange={e => setCustomData({...customData, [field.id]: e.target.value})}
+                      onChange={e => setCustomData({ ...customData, [field.id]: e.target.value })}
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 transition-all"
                     />
                   )}

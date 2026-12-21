@@ -121,30 +121,48 @@ export function rollup(rows, today = todayString()) {
 // Data hook (one fetch shared by every report)
 // ------------------------------------------------------------------
 
-export function useFeeAnalysisRows() {
+export function useFeeAnalysisRows(academicYearId = null) {
     const [rows, setRows] = useState([]);
+    const [meta, setMeta] = useState(null);
+    const [summaryByYear, setSummaryByYear] = useState(null);
+    const [reconciliation, setReconciliation] = useState(null);
+    const [projected, setProjected] = useState(null);
+    const [error, setError] = useState('');
     const [loading, setLoading] = useState(true);
     const seq = useRef(0);
 
     const load = useCallback(async () => {
         const mine = ++seq.current;
         setLoading(true);
+        setError('');
         try {
-            const res = await getFeeAnalysisRows();
-            if (mine === seq.current) setRows(Array.isArray(res?.data) ? res.data : []);
+            const res = await getFeeAnalysisRows(academicYearId ? { academicYearId } : {});
+            if (mine === seq.current) {
+                setRows(Array.isArray(res?.data) ? res.data : []);
+                setMeta(res?.meta || null);
+                setSummaryByYear(res?.summaryByYear || null);
+                setReconciliation(res?.reconciliation || null);
+                setProjected(res?.projected || null);
+            }
         } catch (err) {
             if (mine === seq.current) {
+                const msg = err?.message || 'Failed to load fee analysis.';
                 setRows([]);
-                toast.error(err?.message || 'Failed to load fee analysis.');
+                setMeta(null);
+                setSummaryByYear(null);
+                setReconciliation(null);
+                setProjected(null);
+                setError(msg);
+                toast.error(msg);
             }
         } finally {
             if (mine === seq.current) setLoading(false);
         }
-    }, []);
+    }, [academicYearId]);
 
     useEffect(() => { load(); }, [load]);
     useLiveDataRefresh(load, [load], ['fees', 'students', 'invoices', 'concessions']);
-    return { rows, loading, reload: load };
+    return { rows, meta, summaryByYear, reconciliation, projected, error, loading, reload: load };
 }
 
 // ------------------------------------------------------------------

@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * Notice gates. Teachers are NOT exempt: they need the matching 'noticeboard' permission on their
@@ -27,6 +28,7 @@ router.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   validate(noticeSchemas.listNoticesSchema),
   noticeController.listNotices
 );

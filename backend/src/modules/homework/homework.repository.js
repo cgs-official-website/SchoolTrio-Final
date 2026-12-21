@@ -275,8 +275,12 @@ export async function findHomeworkList(schoolId, options = {}, tx = prisma) {
     and.push({ OR: [{ sectionId: null }, { sectionId: options.sectionId }] });
   }
 
-  if (options.scopeFilter) {
+    if (options.scopeFilter) {
     and.push({ OR: toHomeworkScopeFilter(options.scopeFilter) });
+  }
+
+  if (options.yearScope) {
+    and.push({ dueDate: { gte: options.yearScope.startDate, lte: options.yearScope.endDate } });
   }
 
   if (and.length) where.AND = and;
@@ -617,8 +621,15 @@ export async function findStudentHomeworkList(schoolId, classId, studentId, opti
     ];
   }
 
-  if (options.sectionId) {
+    if (options.sectionId) {
     where.AND = [{ OR: [{ sectionId: null }, { sectionId: options.sectionId }] }];
+  }
+
+  if (options.yearScope) {
+    where.AND = [
+      ...(where.AND || []),
+      { dueDate: { gte: options.yearScope.startDate, lte: options.yearScope.endDate } }
+    ];
   }
 
   const sortField = options.sort === 'createdAt' ? 'createdAt' : 'dueDate';

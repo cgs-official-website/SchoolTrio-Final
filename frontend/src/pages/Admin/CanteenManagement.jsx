@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import { listCanteenRequests, updateCanteenRequestStatus } from '../../api/canteen';
 import { listStudents } from '../../api/students';
 import { listClasses } from '../../api/classes';
@@ -26,7 +27,7 @@ export default function CanteenManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
   const { refreshModuleBadge } = useNotifications() || {};
-
+  const { selected } = useAcademicYear();
   // State Variables
   const [requests, setRequests] = useState([]);
   const [students, setStudents] = useState([]);
@@ -39,6 +40,10 @@ export default function CanteenManagement() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [mealFilter, setMealFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('Today'); // Today, All, Past
+
+  useEffect(() => {
+    setDateFilter(selected && !selected.isCurrent ? 'All' : 'Today');
+  }, [selected?.id, selected?.isCurrent]);
 
   // Keep sidebar & bell pending count in sync on mount (only hide when live count reaches 0)
   useEffect(() => {

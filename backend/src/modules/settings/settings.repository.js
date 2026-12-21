@@ -62,7 +62,7 @@ export async function executeTransaction(callback) {
     },
     {
       maxWait: 10000,
-      timeout: 30000
+      timeout: 45000
     }
   );
 }

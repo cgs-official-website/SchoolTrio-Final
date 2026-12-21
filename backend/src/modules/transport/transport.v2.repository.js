@@ -108,6 +108,9 @@ export async function findBusFees(schoolId, filters = {}, tx = prisma) {
             { busStop: { stopName: { contains: q, mode: 'insensitive' } } }
         ];
     }
+    if (filters.yearScope) {
+        where.dueDate = { gte: filters.yearScope.startDate, lte: filters.yearScope.endDate };
+    }
     return tx.busFee.findMany({
         where,
         include: feeInclude,

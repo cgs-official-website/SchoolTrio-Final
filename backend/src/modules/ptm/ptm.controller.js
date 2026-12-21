@@ -8,7 +8,8 @@ import { HTTP_STATUS } from '../../config/constants.js';
 export async function listTeacherPtms(req, res, next) {
   try {
     const actor = req.auth || req.user;
-    const result = await ptmService.listTeacherPtms(req.schoolId, req.query, actor);
+    const result = await ptmService.listTeacherPtms(req.schoolId, req.query, actor,
+      req.academicYearScoped ? req.academicYear : null);
     return res.status(HTTP_STATUS.OK).json({
       success: true,
       ...result
@@ -29,7 +30,8 @@ export async function listStudentPtms(req, res, next) {
       req.schoolId,
       req.params.studentId,
       req.query,
-      actor
+      actor,
+      req.academicYearScoped ? req.academicYear : null
     );
     return res.status(HTTP_STATUS.OK).json({
       success: true,

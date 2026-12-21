@@ -16,7 +16,7 @@ import { prisma } from '../../database/prisma.client.js';
  */
 export async function listCalendarEvents(
   schoolId,
-  { startDate, endDate, type, audience, skip = 0, take = 200 } = {},
+  { startDate, endDate, type, audience, yearScope = null, skip = 0, take = 200 } = {},
   tx = prisma
 ) {
   const where = {
@@ -56,6 +56,19 @@ export async function listCalendarEvents(
     ];
   } else if (endDate) {
     where.date = { lte: endDate };
+  }
+
+  if (yearScope) {
+    where.AND = [
+      ...(where.AND || []),
+      { date: { lte: yearScope.endDate } },
+      {
+        OR: [
+          { endDate: { gte: yearScope.startDate } },
+          { endDate: null, date: { gte: yearScope.startDate } }
+        ]
+      }
+    ];
   }
 
   const [data, total] = await Promise.all([

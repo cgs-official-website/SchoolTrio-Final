@@ -1,4 +1,5 @@
 import * as settingsRepo from './settings.repository.js';
+import { syncCurrentFromSetting } from '../academic-years/academic-year.service.js';
 import { NotFoundError, ValidationError } from '../../utils/app-error.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 
@@ -181,6 +182,9 @@ export async function updateSchoolSettings(schoolId, payload, actor = {}) {
       const existingAcademic = existingMap.academicConfig || {};
       const mergedAcademic = { ...existingAcademic, ...payload.academicConfig };
       await settingsRepo.upsertSetting(schoolId, 'academicConfig', mergedAcademic, tx);
+      if (payload.academicConfig?.currentYear) {
+        await syncCurrentFromSetting(schoolId, payload.academicConfig.currentYear, tx);
+      }
     }
 
     // 4b. Handle 'substitution' category (substitution.maxPeriodsPerDay)

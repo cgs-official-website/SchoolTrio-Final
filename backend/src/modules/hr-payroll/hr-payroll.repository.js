@@ -22,6 +22,9 @@ export const PAYROLL_SELECT_CONFIG = {
   status: true,
   paidAt: true,
   customData: true,
+  payPeriod: true,
+  academicYearId: true,
+  academicYearRef: { select: { label: true } },
   createdAt: true,
   updatedAt: true,
   staffProfile: {
@@ -36,6 +39,15 @@ export const PAYROLL_SELECT_CONFIG = {
     }
   }
 };
+
+function applyYearScope(where, yearScope) {
+  if (!yearScope) return where;
+  const clause = yearScope.isCurrent
+    ? { OR: [{ academicYearId: yearScope.id }, { academicYearId: null }] }
+    : { academicYearId: yearScope.id };
+  where.AND = [...(where.AND || []), clause];
+  return where;
+}
 
 /**
  * Finds paginated payroll records for a tenant matching query criteria.
@@ -69,6 +81,7 @@ export async function findPayrolls(schoolId, options = {}, tx = prisma) {
       ]
     };
   }
+  applyYearScope(where, options.yearScope);
 
   return tx.hRPayrollRecord.findMany({
     where,
@@ -114,7 +127,7 @@ export async function countPayrolls(schoolId, options = {}, tx = prisma) {
       ]
     };
   }
-
+  applyYearScope(where, options.yearScope);
   return tx.hRPayrollRecord.count({ where });
 }
 
@@ -146,7 +159,7 @@ export async function findPayrollById(schoolId, id, tx = prisma) {
  */
 export async function findPayrollByIdForUpdate(schoolId, id, tx) {
   const rows = await tx.$queryRaw`
-    SELECT id, school_id, teacher_id, month, base_salary, deductions, pf_calculated, esi_calculated, net_pay, status, paid_at
+    SELECT id, school_id, teacher_id, month, base_salary, deductions, pf_calculated, esi_calculated, net_pay, status, paid_at, academic_year_id
     FROM hr_payroll_records
     WHERE school_id = ${schoolId}::uuid AND id = ${id}::uuid
     FOR UPDATE

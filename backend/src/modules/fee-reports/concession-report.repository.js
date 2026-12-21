@@ -1,7 +1,14 @@
 import { prisma } from '../../database/prisma.client.js';
+import {
+  reportInvoiceYearWhere,
+  buildReportStudentClassFilter
+} from './report-year.helper.js';
+
+const YEAR_REL_SELECT = { select: { id: true, label: true } };
 
 const SELECT = {
   id: true,
+  studentId: true,
   amount: true,
   valueType: true,
   value: true,
@@ -14,11 +21,24 @@ const SELECT = {
       amount: true,
       dueDate: true,
       feeName: true,
-      feeStructure: { select: { feeCategory: { select: { id: true, name: true } } } }
+      academicYearId: true,
+      carriedFromInvoiceId: true,
+      customData: true,
+      academicYear: YEAR_REL_SELECT,
+      feeStructure: {
+        select: {
+          academicYearId: true,
+          academicYear: YEAR_REL_SELECT,
+          feeCategory: { select: { id: true, name: true } }
+        }
+      }
     }
   },
   student: {
     select: {
+      id: true,
+      status: true,
+      rollNumber: true,
       admissionNumber: true,
       firstName: true,
       lastName: true,
@@ -43,6 +63,12 @@ const SORTERS = {
   amount: (d) => [{ amount: d }]
 };
 
+export function resolveInvoiceYearMode(feeYearFilter) {
+  if (feeYearFilter === 'ALL') return null;
+  if (feeYearFilter === 'PREVIOUS_YEARS') return 'PREVIOUS_YEARS';
+  return 'OWN';
+}
+
 /**
  * Active concessions only, on fees that are not deleted.
  * range: { start, end } - the concession date window (either can be null).
@@ -50,10 +76,19 @@ const SORTERS = {
 export function buildWhere(schoolId, range, options = {}) {
   const and = [{ schoolId, status: 'Active', invoice: { status: { not: 'Cancelled' } } }];
 
-  const studentFilter = {};
-  if (options.classId) studentFilter.classId = options.classId;
-  if (options.sectionId) studentFilter.sectionId = options.sectionId;
-  if (Object.keys(studentFilter).length > 0) and.push({ student: studentFilter });
+  const yearMode = resolveInvoiceYearMode(options.feeYearFilter);
+  if (options.yearCtx && yearMode) {
+    const yearFilter = reportInvoiceYearWhere(options.yearCtx, yearMode);
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+      and.push({ invoice: yearFilter });
+    }
+  }
+
+  const studentClassFilter = buildReportStudentClassFilter(options.yearCtx, {
+    classId: options.classId,
+    sectionId: options.sectionId
+  });
+  if (studentClassFilter) and.push({ student: studentClassFilter });
 
   if (options.studentId) and.push({ studentId: options.studentId });
   if (options.concessionCategoryId) and.push({ concessionCategoryId: options.concessionCategoryId });
