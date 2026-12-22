@@ -420,6 +420,7 @@ export async function countStaffDependencies(schoolId, staffProfileId, tx = pris
     tx.hRPayrollRecord.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.chatRoom.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.ptmAppointment.count({ where: { schoolId, teacherId: staffProfileId } }),
+    // Intentionally all-years so a staff profile referenced by any academic year's timetable stays protected
     tx.timetablePeriod.count({ where: { schoolId, teacherId: staffProfileId } })
   ]);
 

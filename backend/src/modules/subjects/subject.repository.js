@@ -278,6 +278,7 @@ export async function countSubjectDependencies(schoolId, subjectId, tx = prisma)
     tx.assessment.count({ where: { schoolId, subjectId } }),
     tx.homeworkAssignment.count({ where: { schoolId, subjectId } }),
     tx.lessonPlan.count({ where: { schoolId, subjectId } }),
+    // Intentionally all-years so subjects referenced in any academic year's timetable stay protected
     tx.timetablePeriod.count({ where: { schoolId, subjectId } }),
     tx.academicResource.count({ where: { schoolId, subjectId } })
   ]);

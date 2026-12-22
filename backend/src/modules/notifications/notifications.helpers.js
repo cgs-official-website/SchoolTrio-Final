@@ -1,6 +1,7 @@
 import { prisma } from '../../database/prisma.client.js';
 import { logger } from '../../utils/logger.js';
 import { resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 /**
  * Bulk-creates per-user Notification rows non-blockingly.
@@ -283,9 +284,10 @@ export async function homeworkTeacherUserIds(schoolId, { classId = null, section
 
   if (classId && prisma.timetablePeriod?.findMany) {
     try {
+      const liveTtWhere = await liveTimetableWhere(schoolId);
       const periods = await prisma.timetablePeriod.findMany({
         where: {
-          schoolId,
+          ...liveTtWhere,
           classId,
           ...(subjectId ? { subjectId } : {}),
           ...(sectionId ? { OR: [{ sectionId }, { sectionId: null }] } : {}),

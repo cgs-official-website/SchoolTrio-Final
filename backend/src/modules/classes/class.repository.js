@@ -554,6 +554,7 @@ export async function countClassDependencies(schoolId, classId, tx = prisma) {
   ] = await Promise.all([
     tx.student.count({ where: { schoolId, classId } }),
     tx.attendanceSession.count({ where: { schoolId, classId } }),
+    // Intentionally all-years so classes referenced in any academic year's timetable cannot be silently orphaned
     tx.timetablePeriod.count({ where: { schoolId, classId } }),
     tx.feeStructure.count({ where: { schoolId, classId } }),
     tx.assessment.count({ where: { schoolId, classId } }),
@@ -586,6 +587,7 @@ export async function countSectionDependencies(schoolId, sectionId, tx = prisma)
   ] = await Promise.all([
     tx.student.count({ where: { schoolId, sectionId } }),
     tx.attendanceSession.count({ where: { schoolId, sectionId } }),
+    // Intentionally all-years so sections referenced in any academic year's timetable cannot be silently orphaned
     tx.timetablePeriod.count({ where: { schoolId, sectionId } })
   ]);
 

@@ -1,5 +1,6 @@
 import * as substitutionRepository from './substitution.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
+import { isStaffExitedForYear } from '../academic-years/year-setup.helper.js';
 import { getSubstitutionMaxPeriodsPerDay } from '../settings/settings.service.js';
 import { areTimeIntervalsOverlapping } from '../timetables/timetable.schemas.js';
 import { resolveTeacherProfile } from '../timetables/timetable.service.js';
@@ -136,12 +137,118 @@ export function groupPeriodsByDay(periods = []) {
   return byDay;
 }
 
+async function resolveDateYearMap(schoolId, dates = [], tx = undefined) {
+  const uniqueDates = [...new Set((dates || []).filter(isValidIsoDate))];
+  const map = new Map();
+  if (typeof substitutionRepository.resolveDateYearInfo !== 'function') {
+    for (const d of uniqueDates) {
+      map.set(d, { academicYear: null, outOfRange: false, isPublished: true, setupStatus: 'PUBLISHED', legacyNoYears: true });
+    }
+    return map;
+  }
+  await Promise.all(
+    uniqueDates.map(async (d) => {
+      const info = await substitutionRepository.resolveDateYearInfo(schoolId, d, tx);
+      map.set(d, info || { academicYear: null, outOfRange: false, isPublished: true, setupStatus: 'PUBLISHED', legacyNoYears: true });
+    })
+  );
+  return map;
+}
+
+export function isDateWithinWindow(dateStr, window) {
+  if (!window) return true;
+  if (!dateStr) return false;
+  if (window.startDate && dateStr < window.startDate) return false;
+  if (window.endDate && dateStr > window.endDate) return false;
+  return true;
+}
+
+export function intersectRangeWithWindow(startDate, endDate, window) {
+  if (!startDate || !endDate) {
+    return { startDate, endDate, empty: true };
+  }
+  if (!window) {
+    return { startDate, endDate, empty: endDate < startDate };
+  }
+  const effStart = window.startDate && window.startDate > startDate ? window.startDate : startDate;
+  const effEnd = window.endDate && window.endDate < endDate ? window.endDate : endDate;
+  return {
+    startDate: effStart,
+    endDate: effEnd,
+    empty: Boolean(effStart > effEnd)
+  };
+}
+
+async function getSelectedYearScope(schoolId, yearOptions = {}, tx = undefined) {
+  if (typeof substitutionRepository.resolveSubstitutionYearScope !== 'function') {
+    return { year: null, window: null, includeYearContext: false, legacyNoYears: true };
+  }
+  return (
+    (await substitutionRepository.resolveSubstitutionYearScope(schoolId, yearOptions, tx)) || {
+      year: null,
+      window: null,
+      includeYearContext: false,
+      legacyNoYears: true
+    }
+  );
+}
+
+function assertSelectedYearWritable(yearScope) {
+  if (!yearScope?.year || yearScope.legacyNoYears) return;
+  if (!yearScope.year.isCurrent) {
+    throw new AppError(
+      `Academic year ${yearScope.year.label} is ${yearScope.year.status === 'CLOSED' ? 'closed' : 'not currently active'}; substitutions cannot be modified`,
+      409,
+      SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE
+    );
+  }
+}
+
+const EVAL_RANGE_CAP_DAYS = 370;
+
+function clampDateRange(dateFrom, dateTo, window) {
+  if (!window) return { dateFrom, dateTo, empty: false };
+  const effectiveFrom = dateFrom && dateFrom > window.startDate ? dateFrom : window.startDate;
+  const effectiveTo = dateTo && dateTo < window.endDate ? dateTo : window.endDate;
+  return {
+    dateFrom: effectiveFrom,
+    dateTo: effectiveTo,
+    empty: Boolean(effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)
+  };
+}
+
+function isYearWriteBlockedError(yearInfo) {
+  if (!yearInfo || yearInfo.legacyNoYears) return null;
+  if (yearInfo.outOfRange) {
+    return 'This date falls outside any configured academic year';
+  }
+  if (yearInfo.academicYear?.status === 'CLOSED') {
+    return `Academic year ${yearInfo.academicYear.label} is closed; substitutions are read-only`;
+  }
+  if (!yearInfo.academicYear?.isCurrent) {
+    return `Academic year ${yearInfo.academicYear?.label || ''} is not currently active; substitutions can only be assigned once it becomes current`;
+  }
+  if (!yearInfo.isPublished) {
+    return `Timetable for ${yearInfo.academicYear?.label || 'this year'} is not published yet`;
+  }
+  return null;
+}
+
 /**
- * Evaluates each date in an expanded date list against Sundays, holidays, and teacher periods.
- * Produces skippedDates, workingDayCount, and planned candidate period entries.
+ * Evaluates each date in an expanded date list against academic-year boundaries, Sundays,
+ * holidays, and teacher periods. Supports both flat legacy period arrays and year-mapped period maps.
  */
-export function evaluateScheduleDates(allDates, periods = [], holidays = []) {
+export function evaluateScheduleDates(allDates, periods = [], holidays = [], options = {}) {
+  const dateYearMap = options?.dateYearMap || null;
+  const periodsByYearMap = options?.periodsByYearMap || null;
   const periodsByDay = groupPeriodsByDay(periods);
+  const periodsByDayAndYear = new Map();
+  if (periodsByYearMap instanceof Map) {
+    for (const [yId, yPeriods] of periodsByYearMap.entries()) {
+      periodsByDayAndYear.set(yId, groupPeriodsByDay(yPeriods));
+    }
+  }
+
   const skippedDates = [];
   const plannedSlots = [];
   let workingDays = 0;
@@ -156,7 +263,35 @@ export function evaluateScheduleDates(allDates, periods = [], holidays = []) {
       skippedDates.push({ date, reason: 'HOLIDAY' });
       continue;
     }
-    const dayPeriods = periodsByDay.get(dayOfWeek) || [];
+
+    let dayPeriods;
+    if (dateYearMap) {
+      const yInfo = dateYearMap.get(date);
+      if (yInfo?.outOfRange) {
+        skippedDates.push({ date, reason: 'OUTSIDE_ACADEMIC_YEAR' });
+        continue;
+      }
+      if (yInfo && !yInfo.legacyNoYears && yInfo.academicYear?.id) {
+        if (!yInfo.isPublished) {
+          skippedDates.push({
+            date,
+            reason: 'TIMETABLE_NOT_PUBLISHED',
+            academicYearId: yInfo.academicYear.id,
+            academicYearLabel: yInfo.academicYear.label
+          });
+          continue;
+        }
+        const yByDay = periodsByDayAndYear.get(yInfo.academicYear.id) || groupPeriodsByDay(
+          (periods || []).filter((p) => !p.academicYearId || p.academicYearId === yInfo.academicYear.id)
+        );
+        dayPeriods = yByDay.get(dayOfWeek) || [];
+      } else {
+        dayPeriods = periodsByDay.get(dayOfWeek) || [];
+      }
+    } else {
+      dayPeriods = periodsByDay.get(dayOfWeek) || [];
+    }
+
     if (dayPeriods.length === 0) {
       skippedDates.push({ date, reason: 'NO_PERIODS' });
       continue;
@@ -174,7 +309,7 @@ export function evaluateScheduleDates(allDates, periods = [], holidays = []) {
 /**
  * Lists Approved leaves for teaching staff with derived DB substitution status and counts.
  */
-export async function listAbsences(schoolId, query = {}) {
+export async function listAbsences(schoolId, query = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list teacher absences');
   }
@@ -188,16 +323,28 @@ export async function listAbsences(schoolId, query = {}) {
     ? query.search.trim().toLowerCase()
     : null;
 
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+
+  const ranged = clampDateRange(query.dateFrom, query.dateTo, yearScope.window);
+  if (ranged.empty) {
+    return {
+      absences: [],
+      pagination: buildPaginationMetadata(0, page, limit),
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
+    };
+  }
+
   // 1. Query Approved leaves for this tenant
   const approvedLeaves = await substitutionRepository.findApprovedLeaves(schoolId, {
-    dateFrom: query.dateFrom,
-    dateTo: query.dateTo
+    dateFrom: ranged.dateFrom,
+    dateTo: ranged.dateTo
   });
 
   if (approvedLeaves.length === 0) {
     return {
       absences: [],
-      pagination: buildPaginationMetadata(0, page, limit)
+      pagination: buildPaginationMetadata(0, page, limit),
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
     };
   }
 
@@ -218,29 +365,55 @@ export async function listAbsences(schoolId, query = {}) {
   if (teacherLeaves.length === 0) {
     return {
       absences: [],
-      pagination: buildPaginationMetadata(0, page, limit)
+      pagination: buildPaginationMetadata(0, page, limit),
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
     };
   }
 
   const matchedLeaveIds = teacherLeaves.map((l) => l.id);
   const matchedTeacherIds = [...new Set(teacherLeaves.map((l) => l.applicantId))];
 
-  // Determine overall valid date envelope for a single batch holiday lookup
+  // Determine overall valid date envelope and distinct dates strictly within selected year window
   let minStart = null;
   let maxEnd = null;
+  const allLeafDates = [];
+  const leafWindowDatesMap = new Map();
+  const maxEvalDays = yearScope.window ? EVAL_RANGE_CAP_DAYS : MAX_SUBSTITUTION_RANGE_DAYS;
   for (const leave of teacherLeaves) {
-    if (isValidIsoDate(leave.startDate) && (!minStart || leave.startDate < minStart)) {
-      minStart = leave.startDate;
-    }
-    if (isValidIsoDate(leave.endDate) && (!maxEnd || leave.endDate > maxEnd)) {
-      maxEnd = leave.endDate;
+    if (isValidIsoDate(leave.startDate) && isValidIsoDate(leave.endDate) && leave.startDate <= leave.endDate) {
+      const eff = intersectRangeWithWindow(leave.startDate, leave.endDate, yearScope.window);
+      if (!eff.empty) {
+        if (!minStart || eff.startDate < minStart) minStart = eff.startDate;
+        if (!maxEnd || eff.endDate > maxEnd) maxEnd = eff.endDate;
+        const cnt = countCalendarDaysInclusive(eff.startDate, eff.endDate);
+        if (cnt <= maxEvalDays) {
+          const expanded = expandIsoDateRange(eff.startDate, eff.endDate, maxEvalDays);
+          leafWindowDatesMap.set(leave.id, expanded);
+          allLeafDates.push(...expanded);
+        }
+      }
     }
   }
 
-  // 3. Batch aggregate substitution counts (one groupBy), teacher timetable periods, and holidays
+  const dateYearMap = await resolveDateYearMap(schoolId, allLeafDates);
+  const yearIdsNeeded = [...new Set(
+    [...dateYearMap.values()].map((y) => y.academicYear?.id).filter(Boolean)
+  )];
+
+  // 3. Batch aggregate substitution counts (scoped to selected year window), teacher timetable periods, and holidays
   const [groupByRows, allPeriods, allHolidays] = await Promise.all([
-    substitutionRepository.aggregateCountsByLeaveIds(schoolId, matchedLeaveIds),
-    substitutionRepository.findTeacherTimetablePeriods(schoolId, matchedTeacherIds),
+    substitutionRepository.aggregateCountsByLeaveIds(
+      schoolId,
+      matchedLeaveIds,
+      undefined,
+      yearScope.window ? { dateFrom: yearScope.window.startDate, dateTo: yearScope.window.endDate } : {}
+    ),
+    substitutionRepository.findTeacherTimetablePeriods(
+      schoolId,
+      matchedTeacherIds,
+      undefined,
+      yearIdsNeeded.length > 0 ? { academicYearWhere: { academicYearId: { in: yearIdsNeeded }, needsReview: false } } : {}
+    ),
     minStart && maxEnd && minStart <= maxEnd
       ? substitutionRepository.findHolidaysInRange(schoolId, minStart, maxEnd)
       : Promise.resolve([])
@@ -277,11 +450,37 @@ export async function listAbsences(schoolId, query = {}) {
     const leaveDays = validRange ? countCalendarDaysInclusive(leave.startDate, leave.endDate) : null;
 
     let workingDays = null;
-    if (validRange && leaveDays <= MAX_SUBSTITUTION_RANGE_DAYS) {
-      const dates = expandIsoDateRange(leave.startDate, leave.endDate, MAX_SUBSTITUTION_RANGE_DAYS);
+    let yearBreakdown = null;
+    const dates = leafWindowDatesMap.get(leave.id) || null;
+    if (dates) {
       const teacherPeriods = periodsByTeacherId.get(teacher.id) || [];
-      const evalRes = evaluateScheduleDates(dates, teacherPeriods, allHolidays);
+      const evalRes = evaluateScheduleDates(dates, teacherPeriods, allHolidays, { dateYearMap });
       workingDays = evalRes.workingDays;
+
+      const byYr = new Map();
+      let hasSpecial = false;
+      for (const d of dates) {
+        const yInfo = dateYearMap.get(d);
+        if (!yInfo || yInfo.legacyNoYears) continue;
+        if (yInfo.outOfRange || !yInfo.academicYear?.isCurrent || !yInfo.isPublished) {
+          hasSpecial = true;
+        }
+        const key = yInfo.academicYear?.id || 'GAP';
+        if (!byYr.has(key)) {
+          byYr.set(key, {
+            academicYearId: yInfo.academicYear?.id || null,
+            label: yInfo.academicYear?.label || 'Outside Academic Year',
+            status: yInfo.academicYear?.status || 'OUT_OF_RANGE',
+            isCurrent: Boolean(yInfo.academicYear?.isCurrent),
+            timetablePublished: Boolean(yInfo.isPublished),
+            dateCount: 0
+          });
+        }
+        byYr.get(key).dateCount += 1;
+      }
+      if (byYr.size > 1 || hasSpecial || yearScope.includeYearContext) {
+        yearBreakdown = Array.from(byYr.values());
+      }
     }
 
     items.push({
@@ -292,11 +491,12 @@ export async function listAbsences(schoolId, query = {}) {
       leaveType: leave.leaveType,
       startDate: leave.startDate,
       endDate: leave.endDate,
-      leaveDays,
+      leaveDays: dates ? dates.length : leaveDays,
       workingDays,
       leaveStatus: leave.status,
       substitutionStatus,
-      counts
+      counts,
+      ...(yearBreakdown ? { yearBreakdown } : {})
     });
   }
 
@@ -306,7 +506,8 @@ export async function listAbsences(schoolId, query = {}) {
 
   return {
     absences: paged,
-    pagination: buildPaginationMetadata(total, page, limit)
+    pagination: buildPaginationMetadata(total, page, limit),
+    ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
   };
 }
 
@@ -327,7 +528,7 @@ export function isDateAssignable(date, today) {
   return date >= from && date <= to;
 }
 
-export async function getAbsenceDetail(schoolId, leaveId) {
+export async function getAbsenceDetail(schoolId, leaveId, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to fetch absence detail');
   }
@@ -342,19 +543,80 @@ export async function getAbsenceDetail(schoolId, leaveId) {
     throw new NotFoundError('Approved teaching staff leave');
   }
 
-  const allDates = expandIsoDateRange(leave.startDate, leave.endDate, MAX_SUBSTITUTION_RANGE_DAYS);
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  const eff = intersectRangeWithWindow(leave.startDate, leave.endDate, yearScope.window);
+  const today = await getSchoolToday(schoolId);
 
-  const [assignments, periods, holidays] = await Promise.all([
+  if (eff.empty) {
+    return {
+      generated: false,
+      substitutionStatus: 'NOT_GENERATED',
+      counts: buildEmptyCounts(),
+      leave: {
+        leaveId: leave.id,
+        leaveType: leave.leaveType,
+        startDate: leave.startDate,
+        endDate: leave.endDate,
+        leaveDays: countCalendarDaysInclusive(leave.startDate, leave.endDate),
+        workingDays: 0,
+        reason: leave.reason || null,
+        status: leave.status
+      },
+      teacher: {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        employeeId: teacher.employeeId || null,
+        designation: teacher.designation || null,
+        department: teacher.customData?.department || null
+      },
+      skippedDates: [],
+      today,
+      leaveDates: [],
+      days: [],
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window,
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
+    };
+  }
+
+  const allDates = expandIsoDateRange(
+    eff.startDate,
+    eff.endDate,
+    yearScope.window ? EVAL_RANGE_CAP_DAYS : MAX_SUBSTITUTION_RANGE_DAYS
+  );
+  const dateYearMap = await resolveDateYearMap(schoolId, allDates);
+  const yearIdsNeeded = [...new Set(
+    [...dateYearMap.values()].map((y) => y.academicYear?.id).filter(Boolean)
+  )];
+
+  const [allAssignments, periods, holidays] = await Promise.all([
     substitutionRepository.findAssignmentsByLeaveId(schoolId, leave.id),
-    substitutionRepository.findTeacherTimetablePeriods(schoolId, teacher.id),
-    substitutionRepository.findHolidaysInRange(schoolId, leave.startDate, leave.endDate)
+    substitutionRepository.findTeacherTimetablePeriods(
+      schoolId,
+      teacher.id,
+      undefined,
+      yearIdsNeeded.length > 0 ? { academicYearWhere: { academicYearId: { in: yearIdsNeeded }, needsReview: false } } : {}
+    ),
+    substitutionRepository.findHolidaysInRange(schoolId, eff.startDate, eff.endDate)
   ]);
 
-  const { skippedDates, workingDays, plannedSlots } = evaluateScheduleDates(allDates, periods, holidays);
+  const assignments = yearScope.window
+    ? allAssignments.filter((row) => isDateWithinWindow(row.date, yearScope.window))
+    : allAssignments;
+
+  const { skippedDates, workingDays, plannedSlots } = evaluateScheduleDates(allDates, periods, holidays, { dateYearMap });
   const counts = summarizeCountsFromRows(assignments);
   const substitutionStatus = deriveSubstitutionStatus(counts);
   const warningMap = await attachSubstituteOnLeaveWarnings(schoolId, assignments);
-  const today = await getSchoolToday(schoolId);
+
+  const includeYearExtras = Boolean(
+    yearOptions?.requestedYearHeader ||
+    yearOptions?.yearScopingEnabled ||
+    yearIdsNeeded.length > 1 ||
+    [...dateYearMap.values()].some((y) => !y.legacyNoYears && (y.outOfRange || !y.academicYear?.isCurrent || !y.isPublished))
+  );
+
+  const selectedYearReadOnly = Boolean(yearScope.year && !yearScope.year.isCurrent);
 
   // One entry per working leave date (days with periods), with per-day state.
   const plannedByDate = new Map();
@@ -369,16 +631,35 @@ export async function getAbsenceDetail(schoolId, leaveId) {
   const leaveDates = [...plannedByDate.keys()].sort().map((date) => {
     const dayRows = rowsByDate.get(date) || [];
     const dayCounts = summarizeCountsFromRows(dayRows);
-    return {
+    const yInfo = dateYearMap.get(date);
+    const blockedMsg = selectedYearReadOnly
+      ? `Academic year ${yearScope.year.label} is ${yearScope.year.status === 'CLOSED' ? 'closed' : 'not currently active'}; substitutions are read-only`
+      : isYearWriteBlockedError(yInfo);
+    const assignable = blockedMsg ? false : isDateAssignable(date, today);
+
+    const baseEntry = {
       date,
       periodCount: plannedByDate.get(date),
       generated: dayRows.length > 0,
       counts: dayCounts,
       status: deriveSubstitutionStatus(dayCounts),
-      assignable: isDateAssignable(date, today),
+      assignable,
       isPast: date < today,
       opensOn: date > computeAssignableWindow(today).to ? addDaysIso(date, -1) : null
     };
+
+    if (includeYearExtras && yInfo && !yInfo.legacyNoYears) {
+      baseEntry.academicYearId = yInfo.academicYear?.id || null;
+      baseEntry.academicYearLabel = yInfo.academicYear?.label || null;
+      baseEntry.yearStatus = yInfo.academicYear?.status || null;
+      baseEntry.isCurrentYear = Boolean(yInfo.academicYear?.isCurrent);
+      baseEntry.timetablePublished = Boolean(yInfo.isPublished);
+      if (blockedMsg) {
+        baseEntry.nonAssignableReason = blockedMsg;
+      }
+    }
+
+    return baseEntry;
   });
 
   const daysMap = new Map();
@@ -448,6 +729,9 @@ export async function generateSubstitutions(schoolId, leaveId, actor = {}, optio
     throw new TenantAccessError('Tenant context required to generate substitution slots');
   }
 
+  const yearScope = await getSelectedYearScope(schoolId, options?.yearOptions || {});
+  assertSelectedYearWritable(yearScope);
+
   const leave = await substitutionRepository.findLeaveById(schoolId, leaveId);
   if (!leave) {
     throw new NotFoundError('Leave application');
@@ -488,13 +772,28 @@ export async function generateSubstitutions(schoolId, leaveId, actor = {}, optio
     );
   }
   const allDates = [targetDate];
+  const dateYearMap = await resolveDateYearMap(schoolId, allDates);
+  const targetYearInfo = dateYearMap.get(targetDate);
+  const writeBlock = isYearWriteBlockedError(targetYearInfo);
+  if (writeBlock) {
+    throw new AppError(writeBlock, 409, SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE);
+  }
+  if (typeof substitutionRepository.assertSubstitutionDateWritable === 'function') {
+    await substitutionRepository.assertSubstitutionDateWritable(schoolId, targetDate);
+  }
 
+  const targetYearId = targetYearInfo?.academicYear?.id || null;
   const [periods, holidays] = await Promise.all([
-    substitutionRepository.findTeacherTimetablePeriods(schoolId, teacher.id),
+    substitutionRepository.findTeacherTimetablePeriods(
+      schoolId,
+      teacher.id,
+      undefined,
+      targetYearId ? { academicYearId: targetYearId } : {}
+    ),
     substitutionRepository.findHolidaysInRange(schoolId, targetDate, targetDate)
   ]);
 
-  const { skippedDates, plannedSlots } = evaluateScheduleDates(allDates, periods, holidays);
+  const { skippedDates, plannedSlots } = evaluateScheduleDates(allDates, periods, holidays, { dateYearMap });
 
   const candidateRows = plannedSlots.map(({ date, period }) => ({
     schoolId,
@@ -693,11 +992,17 @@ async function buildEvaluationContext(
     if (!maxWeekEnd || weekEnd > maxWeekEnd) maxWeekEnd = weekEnd;
   }
 
-  const [candidates, periods, activeSubstitutions, approvedLeaves, maxPeriodsPerDay] = await Promise.all([
+  const dateYearMap = await resolveDateYearMap(schoolId, validDates, tx);
+  const yearIds = [...new Set([...dateYearMap.values()].map((y) => y.academicYear?.id).filter(Boolean))];
+
+  const [candidates, periods, activeSubstitutions, approvedLeaves, maxPeriodsPerDay, rosterRows] = await Promise.all([
     substitutionRepository.findStaffCandidates(schoolId, { staffType, candidateIds }, tx),
     substitutionRepository.findSchoolTimetablePeriods(
       schoolId,
-      { teacherIds: candidateIds || null },
+      {
+        teacherIds: candidateIds || null,
+        ...(yearIds.length > 0 ? { academicYearIds: yearIds } : {})
+      },
       tx
     ),
     minWeekStart && maxWeekEnd
@@ -718,14 +1023,30 @@ async function buildEvaluationContext(
         tx
       )
       : Promise.resolve([]),
-    getSubstitutionMaxPeriodsPerDay(schoolId)
+    getSubstitutionMaxPeriodsPerDay(schoolId),
+    typeof substitutionRepository.findStaffRosterStatusesForYears === 'function' && yearIds.length > 0
+      ? substitutionRepository.findStaffRosterStatusesForYears(schoolId, yearIds, tx)
+      : Promise.resolve([])
   ]);
 
   const candidateMap = new Map(candidates.map((c) => [c.id, c]));
   const periodsByTeacherId = new Map();
+  const periodsByYearAndTeacher = new Map();
   for (const p of periods) {
     if (!periodsByTeacherId.has(p.teacherId)) periodsByTeacherId.set(p.teacherId, []);
     periodsByTeacherId.get(p.teacherId).push(p);
+    if (p.academicYearId) {
+      const yKey = `${p.academicYearId}:${p.teacherId}`;
+      if (!periodsByYearAndTeacher.has(yKey)) periodsByYearAndTeacher.set(yKey, []);
+      periodsByYearAndTeacher.get(yKey).push(p);
+    }
+  }
+
+  const rosterStatusByYearAndStaff = new Map();
+  const yearsWithRoster = new Set();
+  for (const r of rosterRows || []) {
+    yearsWithRoster.add(r.academicYearId);
+    rosterStatusByYearAndStaff.set(`${r.academicYearId}:${r.staffProfileId}`, r.rosterStatus);
   }
 
   const substitutionsByTeacherId = new Map();
@@ -749,6 +1070,10 @@ async function buildEvaluationContext(
     candidates,
     candidateMap,
     periodsByTeacherId,
+    periodsByYearAndTeacher,
+    dateYearMap,
+    rosterStatusByYearAndStaff,
+    yearsWithRoster,
     substitutionsByTeacherId,
     approvedLeavesByApplicantId,
     maxPeriodsPerDay
@@ -830,8 +1155,30 @@ export async function evaluateCandidate({
     });
   }
 
+  const dateYearInfo = effectiveContext.dateYearMap?.get(date);
+  if (dateYearInfo && !dateYearInfo.legacyNoYears && dateYearInfo.academicYear) {
+    const exitCheck = isStaffExitedForYear(candidate, dateYearInfo.academicYear);
+    if (exitCheck.exited) {
+      hardBlocks.push({
+        code: SUBSTITUTION_ERROR_CODES.INACTIVE,
+        message: exitCheck.reason || `${candidate.name} exited prior to ${dateYearInfo.academicYear.label}`
+      });
+    } else if (effectiveContext.yearsWithRoster?.has(dateYearInfo.academicYear.id)) {
+      const rStatus = effectiveContext.rosterStatusByYearAndStaff?.get(`${dateYearInfo.academicYear.id}:${candidate.id}`);
+      if (!rStatus || rStatus === 'NOT_CONTINUING') {
+        hardBlocks.push({
+          code: SUBSTITUTION_ERROR_CODES.INACTIVE,
+          message: `${candidate.name} is not active in the ${dateYearInfo.academicYear.label} staff roster`
+        });
+      }
+    }
+  }
+
   const targetDayOfWeek = getDayOfWeekIso(date);
-  const allCandidatePeriods = effectiveContext.periodsByTeacherId.get(candidate.id) || [];
+  const allCandidatePeriods =
+    dateYearInfo && !dateYearInfo.legacyNoYears && dateYearInfo.academicYear?.id && effectiveContext.periodsByYearAndTeacher
+      ? (effectiveContext.periodsByYearAndTeacher.get(`${dateYearInfo.academicYear.id}:${candidate.id}`) || [])
+      : (effectiveContext.periodsByTeacherId.get(candidate.id) || []);
   const dayPeriods = allCandidatePeriods.filter((p) => Number(p.dayOfWeek) === targetDayOfWeek);
 
   const regularConflict = dayPeriods.find((p) => doSlotPeriodsOverlap(slot, p));
@@ -1012,9 +1359,18 @@ async function resolveSlotFromAvailableQuery(schoolId, query) {
     absentTeacherId = leave.applicantId;
   }
 
+  const queryDateYearMap = await resolveDateYearMap(schoolId, [query.date]);
+  const queryYearInfo = queryDateYearMap.get(query.date);
+  const queryYearId = queryYearInfo?.academicYear?.id || null;
+
   if ((!startTime || !endTime) && absentTeacherId) {
     const targetDow = getDayOfWeekIso(query.date);
-    const absentPeriods = await substitutionRepository.findTeacherTimetablePeriods(schoolId, absentTeacherId);
+    const absentPeriods = await substitutionRepository.findTeacherTimetablePeriods(
+      schoolId,
+      absentTeacherId,
+      undefined,
+      queryYearId ? { academicYearId: queryYearId } : {}
+    );
     const matched = absentPeriods.find(
       (p) =>
         Number(p.dayOfWeek) === targetDow &&
@@ -1028,7 +1384,12 @@ async function resolveSlotFromAvailableQuery(schoolId, query) {
   }
 
   if (!startTime || !endTime) {
-    const templateSlot = await substitutionRepository.findTemplatePeriodTiming(schoolId, Number(query.periodNumber));
+    const templateSlot = await substitutionRepository.findTemplatePeriodTiming(
+      schoolId,
+      Number(query.periodNumber),
+      undefined,
+      queryYearId || undefined
+    );
     if (templateSlot) {
       startTime = startTime || templateSlot.startTime;
       endTime = endTime || templateSlot.endTime;
@@ -1055,12 +1416,61 @@ async function resolveSlotFromAvailableQuery(schoolId, query) {
  * Lists every teaching candidate in the school for a slot, split into `eligible` (ranked)
  * and `ineligible` (with hardBlock reasons). Returns HTTP 200 with NO_TEACHER_AVAILABLE warning if empty.
  */
-export async function getAvailableTeachers(schoolId, query = {}) {
+export async function getAvailableTeachers(schoolId, query = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to query available teachers');
   }
 
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  if (query.date && yearScope.window && !isDateWithinWindow(query.date, yearScope.window)) {
+    return {
+      slot: {
+        substitutionId: query.substitutionId || null,
+        leaveId: query.leaveId || null,
+        date: query.date,
+        classId: query.classId || null,
+        sectionId: query.sectionId || null,
+        subjectId: query.subjectId || null,
+        periodNumber: query.periodNumber !== undefined ? Number(query.periodNumber) : null,
+        startTime: query.startTime || null,
+        endTime: query.endTime || null
+      },
+      maxPeriodsPerDay: null,
+      eligible: [],
+      ineligible: [],
+      warnings: [
+        {
+          code: 'DATE_OUTSIDE_SELECTED_YEAR',
+          message: 'Selected date falls outside the selected academic year window'
+        }
+      ],
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window
+    };
+  }
+
   const resolved = await resolveSlotFromAvailableQuery(schoolId, query);
+  if (yearScope.window && !isDateWithinWindow(resolved.date, yearScope.window)) {
+    return {
+      slot: {
+        substitutionId: resolved.substitutionId,
+        leaveId: resolved.leaveId,
+        date: resolved.date,
+        ...resolved.slot
+      },
+      maxPeriodsPerDay: null,
+      eligible: [],
+      ineligible: [],
+      warnings: [
+        {
+          code: 'DATE_OUTSIDE_SELECTED_YEAR',
+          message: 'Selected date falls outside the selected academic year window'
+        }
+      ],
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window
+    };
+  }
   const context = await buildEvaluationContext(schoolId, {
     dates: [resolved.date],
     staffType: 'teaching'
@@ -1131,12 +1541,21 @@ export async function getAvailableTeachers(schoolId, query = {}) {
  * Computes greedy, conflict-free top-5 suggestions across PENDING/ASSIGNED slots of an Approved leave.
  * Does NOT persist anything.
  */
-export async function suggestSubstitutions(schoolId, payload = {}) {
+export async function suggestSubstitutions(schoolId, payload = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to suggest substitutes');
   }
 
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
   const { leaveId, dates, substitutionIds } = payload;
+  if (yearScope.year && !yearScope.year.isCurrent) {
+    return {
+      leaveId,
+      suggestions: [],
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window
+    };
+  }
   const leave = await substitutionRepository.findLeaveById(schoolId, leaveId);
   if (!leave) {
     throw new NotFoundError('Leave application');
@@ -1160,6 +1579,7 @@ export async function suggestSubstitutions(schoolId, payload = {}) {
 
   const targetRows = allRows
     .filter((row) => row.status === 'PENDING' || row.status === 'ASSIGNED')
+    .filter((row) => isDateWithinWindow(row.date, yearScope.window))
     .filter((row) => (!dateFilterSet || dateFilterSet.has(row.date)))
     .filter((row) => (!idFilterSet || idFilterSet.has(row.id)))
     .sort((a, b) => a.date.localeCompare(b.date) || a.periodNumber - b.periodNumber || a.id.localeCompare(b.id));
@@ -1269,10 +1689,13 @@ export async function suggestSubstitutions(schoolId, payload = {}) {
  * Atomically assigns substitute teachers to a batch of PENDING or ASSIGNED slots (all-or-nothing)
  * with row locking, deterministic advisory locking, server-side assignmentType verification, and P2002 translation.
  */
-export async function assignSubstitutions(schoolId, payload = {}, actor = {}) {
+export async function assignSubstitutions(schoolId, payload = {}, actor = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to assign substitutions');
   }
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  assertSelectedYearWritable(yearScope);
 
   const items = Array.isArray(payload.assignments) ? payload.assignments : [];
   const actorId = actor?.id || actor?.userId || null;
@@ -1328,6 +1751,17 @@ export async function assignSubstitutions(schoolId, payload = {}, actor = {}) {
         preErrors[0].code,
         preErrors
       );
+    }
+
+    const rowDateMap = await resolveDateYearMap(schoolId, lockedRows.map((r) => r.date), tx);
+    for (const r of lockedRows) {
+      const blockMsg = isYearWriteBlockedError(rowDateMap.get(r.date));
+      if (blockMsg) {
+        throw new AppError(blockMsg, 409, SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE);
+      }
+      if (typeof substitutionRepository.assertSubstitutionDateWritable === 'function') {
+        await substitutionRepository.assertSubstitutionDateWritable(schoolId, r.date, tx);
+      }
     }
 
     // Acquire advisory locks per (schoolId, substituteTeacherId, date) in sorted order to prevent deadlocks
@@ -1525,10 +1959,13 @@ export async function assignSubstitutions(schoolId, payload = {}, actor = {}) {
  * Updates a single PENDING/ASSIGNED substitution row (change teacher or pass null to clear back to PENDING).
  * PUBLISHED and CANCELLED rows are rejected with 409.
  */
-export async function updateSubstitution(schoolId, id, payload = {}, actor = {}) {
+export async function updateSubstitution(schoolId, id, payload = {}, actor = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update substitution');
   }
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  assertSelectedYearWritable(yearScope);
 
   const { substituteTeacherId } = payload;
   const actorId = actor?.id || actor?.userId || null;
@@ -1557,6 +1994,15 @@ export async function updateSubstitution(schoolId, id, payload = {}, actor = {})
         409,
         SUBSTITUTION_ERROR_CODES.ROW_NOT_EDITABLE
       );
+    }
+
+    const dateYMap = await resolveDateYearMap(schoolId, [row.date], tx);
+    const blockMsg = isYearWriteBlockedError(dateYMap.get(row.date));
+    if (blockMsg) {
+      throw new AppError(blockMsg, 409, SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE);
+    }
+    if (typeof substitutionRepository.assertSubstitutionDateWritable === 'function') {
+      await substitutionRepository.assertSubstitutionDateWritable(schoolId, row.date, tx);
     }
 
     const rowWasPublished = row.status === 'PUBLISHED';
@@ -1846,10 +2292,13 @@ function formatSubstitutionDetailDto(row, extra = {}) {
  * Re-validates every row inside a locked transaction, leaves PENDING untouched, ignores PUBLISHED/CANCELLED,
  * writes PUBLISH_SUBSTITUTIONS audit log, and dispatches grouped non-blocking notifications post-commit.
  */
-export async function publishSubstitutions(schoolId, payload = {}, actor = {}) {
+export async function publishSubstitutions(schoolId, payload = {}, actor = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to publish substitutions');
   }
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  assertSelectedYearWritable(yearScope);
 
   const { leaveId, substitutionIds } = payload;
   const actorId = actor?.id || actor?.userId || null;
@@ -1931,7 +2380,15 @@ export async function publishSubstitutions(schoolId, payload = {}, actor = {}) {
     }
 
     const schoolToday = await getSchoolToday(schoolId, tx);
+    const pubDateMap = await resolveDateYearMap(schoolId, assignedToPublish.map((r) => r.date), tx);
     for (const row of assignedToPublish) {
+      const blockMsg = isYearWriteBlockedError(pubDateMap.get(row.date));
+      if (blockMsg) {
+        throw new AppError(blockMsg, 409, SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE);
+      }
+      if (typeof substitutionRepository.assertSubstitutionDateWritable === 'function') {
+        await substitutionRepository.assertSubstitutionDateWritable(schoolId, row.date, tx);
+      }
       if (row.date < schoolToday) {
         throw new AppError(
           `Cannot publish substitution for past date ${row.date}`,
@@ -2183,10 +2640,13 @@ export async function markMySubstitutionsSeen(schoolId, actor = {}, payload = {}
  * Cancels a PENDING, ASSIGNED, or PUBLISHED substitution slot. Already-CANCELLED rows return 409.
  * Notifies the substitute teacher post-commit when cancelling a PUBLISHED slot.
  */
-export async function cancelSubstitution(schoolId, id, payload = {}, actor = {}) {
+export async function cancelSubstitution(schoolId, id, payload = {}, actor = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to cancel substitution');
   }
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  assertSelectedYearWritable(yearScope);
 
   const actorId = actor?.id || actor?.userId || null;
   const trimmedReason = typeof payload.reason === 'string' && payload.reason.trim()
@@ -2206,6 +2666,15 @@ export async function cancelSubstitution(schoolId, id, payload = {}, actor = {})
         409,
         SUBSTITUTION_ERROR_CODES.ROW_NOT_EDITABLE
       );
+    }
+
+    const cancelDateMap = await resolveDateYearMap(schoolId, [row.date], tx);
+    const blockMsg = isYearWriteBlockedError(cancelDateMap.get(row.date));
+    if (blockMsg) {
+      throw new AppError(blockMsg, 409, SUBSTITUTION_ERROR_CODES.DATE_NOT_ASSIGNABLE);
+    }
+    if (typeof substitutionRepository.assertSubstitutionDateWritable === 'function') {
+      await substitutionRepository.assertSubstitutionDateWritable(schoolId, row.date, tx);
     }
 
     const updated = await substitutionRepository.updateSubstitutionAssignment(
@@ -2257,7 +2726,7 @@ export async function cancelSubstitution(schoolId, id, payload = {}, actor = {})
 /**
  * Lists daily substitutions (non-CANCELLED by default) with computed SUBSTITUTE_ON_LEAVE warnings.
  */
-export async function getDailySubstitutions(schoolId, query = {}) {
+export async function getDailySubstitutions(schoolId, query = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to fetch daily substitutions');
   }
@@ -2265,6 +2734,19 @@ export async function getDailySubstitutions(schoolId, query = {}) {
   const date = query.date || (await getSchoolToday(schoolId));
   const rawStatus = query.status ? String(query.status).toUpperCase() : null;
   const status = rawStatus && rawStatus !== 'ALL' ? rawStatus : null;
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  if (yearScope.window && !isDateWithinWindow(date, yearScope.window)) {
+    return {
+      date,
+      counts: buildEmptyCounts(),
+      items: [],
+      warnings: [],
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window,
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year, dateYear: null } : {})
+    };
+  }
 
   const rows = await substitutionRepository.findDailySubstitutions(schoolId, { date, status });
   const warningMap = await attachSubstituteOnLeaveWarnings(schoolId, rows);
@@ -2289,18 +2771,22 @@ export async function getDailySubstitutions(schoolId, query = {}) {
     }
   }
 
+  const dateYearMap = yearScope.includeYearContext ? await resolveDateYearMap(schoolId, [date]) : null;
+  const dateYear = dateYearMap?.get(date) || null;
+
   return {
     date,
     counts,
     items,
-    warnings: topWarnings
+    warnings: topWarnings,
+    ...(yearScope.includeYearContext ? { yearContext: yearScope.year, dateYear } : {})
   };
 }
 
 /**
  * Lists paginated historical substitution records (including CANCELLED) with batch-resolved actor names.
  */
-export async function getSubstitutionHistory(schoolId, query = {}) {
+export async function getSubstitutionHistory(schoolId, query = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to fetch substitution history');
   }
@@ -2312,9 +2798,22 @@ export async function getSubstitutionHistory(schoolId, query = {}) {
   const rawStatus = query.status ? String(query.status).toUpperCase() : null;
   const statusFilter = rawStatus && rawStatus !== 'ALL' ? rawStatus : null;
 
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  const ranged = clampDateRange(query.dateFrom, query.dateTo, yearScope.window);
+
+  if (ranged.empty) {
+    return {
+      items: [],
+      pagination: buildPaginationMetadata(0, page, limit),
+      reason: 'DATE_OUTSIDE_SELECTED_YEAR',
+      window: yearScope.window,
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
+    };
+  }
+
   const { total, items } = await substitutionRepository.findSubstitutionHistory(schoolId, {
-    dateFrom: query.dateFrom || null,
-    dateTo: query.dateTo || null,
+    dateFrom: ranged.dateFrom || null,
+    dateTo: ranged.dateTo || null,
     status: statusFilter,
     absentTeacherId: query.absentTeacherId || null,
     substituteTeacherId: query.substituteTeacherId || null,
@@ -2354,9 +2853,27 @@ export async function getSubstitutionHistory(schoolId, query = {}) {
 /**
  * Returns DB-computed aggregate counts for the school's substitution workflow.
  */
-export async function getSubstitutionSummary(schoolId, query = {}) {
+export async function getSubstitutionSummary(schoolId, query = {}, yearOptions = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to fetch substitution summary');
+  }
+
+  const yearScope = await getSelectedYearScope(schoolId, yearOptions);
+  const ranged = clampDateRange(query.dateFrom, query.dateTo, yearScope.window);
+
+  if (ranged.empty) {
+    return {
+      dateFrom: ranged.dateFrom || null,
+      dateTo: ranged.dateTo || null,
+      approvedTeacherAbsences: 0,
+      totalRows: 0,
+      pending: 0,
+      assigned: 0,
+      published: 0,
+      cancelled: 0,
+      absencesWithUnassignedPeriods: 0,
+      ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
+    };
   }
 
   const {
@@ -2364,22 +2881,23 @@ export async function getSubstitutionSummary(schoolId, query = {}) {
     statusBuckets,
     absencesWithUnassignedPeriods
   } = await substitutionRepository.findSubstitutionSummaryData(schoolId, {
-    dateFrom: query.dateFrom || null,
-    dateTo: query.dateTo || null
+    dateFrom: ranged.dateFrom || null,
+    dateTo: ranged.dateTo || null
   });
 
   const counts = summarizeCountsFromRows(statusBuckets);
 
   return {
-    dateFrom: query.dateFrom || null,
-    dateTo: query.dateTo || null,
+    dateFrom: ranged.dateFrom || null,
+    dateTo: ranged.dateTo || null,
     approvedTeacherAbsences,
     totalRows: counts.total,
     pending: counts.pending,
     assigned: counts.assigned,
     published: counts.published,
     cancelled: counts.cancelled,
-    absencesWithUnassignedPeriods
+    absencesWithUnassignedPeriods,
+    ...(yearScope.includeYearContext ? { yearContext: yearScope.year } : {})
   };
 }
 

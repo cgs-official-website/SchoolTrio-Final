@@ -100,8 +100,97 @@ const FRIENDLY_ERROR_MESSAGES = Object.freeze({
   ROW_NOT_EDITABLE: 'This substitution row can no longer be edited in its current status.',
   LEAVE_NOT_APPROVED: 'Parent leave is not in Approved status.',
   DATE_IN_PAST: 'Cannot publish substitutions for dates in the past.',
-  NO_SUBSTITUTE_ASSIGNED: 'Cannot publish a period without an assigned substitute.'
+  NO_SUBSTITUTE_ASSIGNED: 'Cannot publish a period without an assigned substitute.',
+  OUTSIDE_ACADEMIC_YEAR: 'Outside any configured academic year calendar range.',
+  TIMETABLE_NOT_PUBLISHED: 'Timetable has not been published for this academic year.',
+  DATE_OUTSIDE_SELECTED_YEAR: 'Selected date falls outside the selected academic year.'
 });
+
+/**
+ * Returns valid YYYY-MM-DD bounds for an AcademicYear object, or null when missing.
+ */
+export function getAcademicYearDateWindow(selectedYear) {
+  if (!selectedYear || !selectedYear.startDate || !selectedYear.endDate) return null;
+  const startDate = String(selectedYear.startDate).slice(0, 10);
+  const endDate = String(selectedYear.endDate).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return null;
+  return { startDate, endDate };
+}
+
+/**
+ * Returns the default Daily Substitution date for the selected academic year:
+ * - Current (or null): local today
+ * - Non-current (Upcoming / Closed): the selected year's startDate (never defaults to today)
+ */
+export function getDefaultDailyDateForYear(selectedYear, todayIso = getLocalTodayIso()) {
+  if (selectedYear && !selectedYear.isCurrent) {
+    return getAcademicYearDateWindow(selectedYear)?.startDate || '';
+  }
+  return todayIso;
+}
+
+/**
+ * Returns true if dateStr lies within [selectedYear.startDate, selectedYear.endDate], or when bounds are absent.
+ */
+export function isDateWithinYearWindow(dateStr, selectedYear) {
+  const win = getAcademicYearDateWindow(selectedYear);
+  if (!win || !dateStr) return true;
+  return dateStr >= win.startDate && dateStr <= win.endDate;
+}
+
+export function getUpcomingYearSubstitutionMessage(yearLabel) {
+  return `Substitutions can be assigned only after ${yearLabel || 'this academic year'} starts and its timetable is published`;
+}
+
+export function getOutOfWindowDateMessage(yearLabel) {
+  return `No substitution data for ${yearLabel || 'selected academic year'}. Substitution starts once the year begins.`;
+}
+
+/**
+ * Race-condition guard used by SubstitutionTimetable to ignore late responses
+ * from an earlier request sequence, academic year, or daily date filter.
+ */
+export function shouldApplyYearScopedResponse({
+  reqSeq,
+  currentSeq,
+  reqYearId = null,
+  activeYearId = null,
+  reqDate = undefined,
+  activeDate = undefined
+}) {
+  if (reqSeq !== currentSeq) return false;
+  if ((reqYearId || null) !== (activeYearId || null)) return false;
+  if (reqDate !== undefined && reqDate !== activeDate) return false;
+  return true;
+}
+
+/**
+ * Resolves the Daily Substitution empty state strictly from selected year, chosen date, and backend payload.
+ */
+export function getDailySubstitutionEmptyState({ selectedYear = null, dailyDate = '', dailyData = null } = {}) {
+  const outsideWindow =
+    dailyData?.reason === 'DATE_OUTSIDE_SELECTED_YEAR' ||
+    Boolean(dailyDate && !isDateWithinYearWindow(dailyDate, selectedYear));
+  if (outsideWindow) {
+    return {
+      isEmpty: true,
+      outsideWindow: true,
+      title: getOutOfWindowDateMessage(selectedYear?.label),
+      subtitle: formatIsoDateDisplay(dailyDate)
+    };
+  }
+  if (!(dailyData?.items?.length)) {
+    return {
+      isEmpty: true,
+      outsideWindow: false,
+      title: selectedYear?.status === 'UPCOMING'
+        ? getUpcomingYearSubstitutionMessage(selectedYear?.label)
+        : 'No substitutions for this date',
+      subtitle: formatIsoDateDisplay(dailyDate)
+    };
+  }
+  return { isEmpty: false, outsideWindow: false, title: '', subtitle: '' };
+}
 
 /**
  * Maps a substitution error code + fallback message to a concise human-readable explanation.

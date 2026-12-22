@@ -1,5 +1,6 @@
 import { prisma } from '../../database/prisma.client.js';
 import { resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 /**
  * Notification fan-out for shared academic resources.
@@ -41,9 +42,10 @@ export async function notifyResourceRecipients(schoolId, items, meta) {
 
     const classIds = [...new Set(items.map(i => i.classId))];
 
+    const liveTtWhere = await liveTimetableWhere(schoolId);
     const [periods, staffList] = await Promise.all([
         prisma.timetablePeriod.findMany({
-            where: { schoolId, classId: { in: classIds }, teacherId: { not: null } },
+            where: { ...liveTtWhere, classId: { in: classIds }, teacherId: { not: null } },
             select: { classId: true, sectionId: true, subjectId: true, teacherId: true }
         }),
         prisma.staffProfile.findMany({
