@@ -96,7 +96,7 @@ export function createTransportDataAdapter({ mode = 'live', yearId = null } = {}
     createFee: (payload) => createYearFeeDraft(yearId, payload),
     updateFee: (id, payload) => updateYearFeeDraft(yearId, id, payload),
     deleteFee: (id) => deleteYearFeeDraft(yearId, id),
-    confirmAllFees: () => confirmAllYearFeeDrafts(yearId),
+    confirmAllFees: (dueDate) => confirmAllYearFeeDrafts(yearId, dueDate),
     listAssignments: () => listYearAssignments(yearId),
     listNonContinuing: () => listYearNonContinuing(yearId),
     listEligibleStudents: (params) => listYearStudents(yearId, params),

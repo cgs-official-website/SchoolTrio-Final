@@ -215,11 +215,23 @@ export async function findYearFeeDrafts(schoolId, academicYearId, filters = {}, 
   const where = { schoolId, academicYearId };
   if (filters.kind) where.kind = filters.kind;
   if (filters.status) where.status = filters.status;
-  return tx.transportYearBusFeeDraft.findMany({
+  const drafts = await tx.transportYearBusFeeDraft.findMany({
     where,
     include: feeDraftInclude,
     orderBy: [{ kind: 'asc' }, { createdAt: 'asc' }]
   });
+  // A carried draft with no amount uses last year's amount (saved copy, else the original fee)
+  const isBlank = (d) => d.status === 'DRAFT' && d.amount == null;
+  const ids = drafts
+    .filter((d) => isBlank(d) && d.referenceAmount == null && d.sourceBusFeeId)
+    .map((d) => d.sourceBusFeeId);
+  const originals = ids.length
+    ? await tx.busFee.findMany({ where: { schoolId, id: { in: ids } }, select: { id: true, twoWayAmount: true } })
+    : [];
+  const originalAmount = new Map(originals.map((f) => [f.id, f.twoWayAmount]));
+  return drafts.map((d) =>
+    isBlank(d) ? { ...d, amount: d.referenceAmount ?? originalAmount.get(d.sourceBusFeeId) ?? null } : d
+  );
 }
 
 export async function findYearFeeDraftById(schoolId, academicYearId, id, tx = prisma) {
