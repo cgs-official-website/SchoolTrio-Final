@@ -416,7 +416,11 @@ export default function FeeEntryTab() {
       return;
     }
 
-    if (form.dueDate && form.dueDate < getTodayDateString()) {
+    if (!form.dueDate) {
+      toast.error('Select a due date.');
+      return;
+    }
+    if (form.dueDate < getTodayDateString()) {
       toast.error('Due date cannot be in the past.');
       return;
     }
@@ -506,7 +510,11 @@ export default function FeeEntryTab() {
       return;
     }
 
-    if (editForm.dueDate && editForm.dueDate !== editing.dueDate && editForm.dueDate < getTodayDateString()) {
+    if (!editForm.dueDate) {
+      toast.error('Select a due date.');
+      return;
+    }
+    if (editForm.dueDate !== editing.dueDate && editForm.dueDate < getTodayDateString()) {
       toast.error('Due date cannot be in the past.');
       return;
     }
@@ -596,7 +604,7 @@ export default function FeeEntryTab() {
         onExport={exporter.openModal}
       />
       
-      {allowCreate && <FeeImport onDone={afterChange} />}
+      {/* {allowCreate && <FeeImport onDone={afterChange} />} */}
 
       {showFilters && (
         <div className="mb-4 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50">

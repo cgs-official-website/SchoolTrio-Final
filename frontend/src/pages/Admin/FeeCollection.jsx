@@ -804,7 +804,7 @@ export default function FeeCollection() {
                     Select a class and section, find the student, then collect the pending fees.
                 </p>
             </div>
-            {hasEditPermission && <FeeCollectionImport />}
+            {/* {hasEditPermission && <FeeCollectionImport />} */}
             {/* Selector bar */}
             <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 sm:p-5">
                 <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_2fr_auto] gap-4 items-end">
