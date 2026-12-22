@@ -70,13 +70,13 @@ async function findSetupSafelyForLegacyDeploy(schoolId, yearId, tx) {
   try {
     const row = await repo.findSetup(schoolId, yearId, tx);
     if (canSavepoint) {
-      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_transport_year_guard').catch(() => {});
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_transport_year_guard').catch(() => { });
     }
     return { missingTable: false, setup: row };
   } catch (err) {
     if (canSavepoint) {
-      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_transport_year_guard').catch(() => {});
-      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_transport_year_guard').catch(() => {});
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_transport_year_guard').catch(() => { });
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_transport_year_guard').catch(() => { });
     }
     if (isMissingTransportYearTableError(err, 'transport_year_setups')) {
       if (!warnedMissingSetupTable) {
@@ -593,7 +593,9 @@ async function evaluateYearReadiness(schoolId, targetYear, setup, tx = prisma) {
           message: `Route '${a.yearRoute?.name || a.route?.name || rKey}' is inactive or missing in ${targetYear.label}.`
         });
       }
-      if (!stopLinkKeySet.has(`${sKey}:${rKey}`)) {
+      const stopIds = [a.yearStopId, a.busStopId].filter(Boolean);
+      const routeIds = [rKey, rMatch?.routeId, a.yearRouteId, a.routeId].filter(Boolean);
+      if (!stopIds.some((s) => routeIds.some((r) => stopLinkKeySet.has(`${s}:${r}`)))) {
         blockers.push({
           code: 'STOP_NOT_LINKED_TO_ROUTE',
           tab: 'stops',
@@ -1019,17 +1021,17 @@ export async function getTransportYearOverview(schoolId, yearId, query = {}) {
     preview,
     setup: setup
       ? {
-          id: setup.id,
-          status: setup.status,
-          sourceYearId: setup.sourceYearId,
-          approvedAt: setup.approvedAt,
-          activatedAt: setup.activatedAt,
-          reopenedAt: setup.reopenedAt,
-          reopenReason: setup.reopenReason,
-          cancelledAt: setup.cancelledAt,
-          cancelReason: setup.cancelReason,
-          notes: setup.notes
-        }
+        id: setup.id,
+        status: setup.status,
+        sourceYearId: setup.sourceYearId,
+        approvedAt: setup.approvedAt,
+        activatedAt: setup.activatedAt,
+        reopenedAt: setup.reopenedAt,
+        reopenReason: setup.reopenReason,
+        cancelledAt: setup.cancelledAt,
+        cancelReason: setup.cancelReason,
+        notes: setup.notes
+      }
       : null,
     counts: {
       routesTotal: evalData.routes.length,
@@ -1130,27 +1132,27 @@ export async function startTransportYearSetup(schoolId, yearId, body = {}, actor
 
     const routesToSeed = useSourceYearDrafts
       ? sourceYearRoutes.map((r) => ({
-          oldYearRouteId: r.id,
-          routeId: r.routeId || null,
-          vehicleId: r.vehicleId,
-          driverName: r.driverName,
-          driverPhone: r.driverPhone,
-          capacity: r.capacity,
-          name: r.name || r.route?.name || null,
-          routeNumber: r.routeNumber ?? r.route?.routeNumber ?? null,
-          isActive: true
-        }))
+        oldYearRouteId: r.id,
+        routeId: r.routeId || null,
+        vehicleId: r.vehicleId,
+        driverName: r.driverName,
+        driverPhone: r.driverPhone,
+        capacity: r.capacity,
+        name: r.name || r.route?.name || null,
+        routeNumber: r.routeNumber ?? r.route?.routeNumber ?? null,
+        isActive: true
+      }))
       : liveRoutes.map((r) => ({
-          oldYearRouteId: null,
-          routeId: r.id,
-          vehicleId: r.vehicleId,
-          driverName: r.driverName,
-          driverPhone: r.driverPhone,
-          capacity: r.capacity,
-          name: r.name,
-          routeNumber: r.routeNumber,
-          isActive: true
-        }));
+        oldYearRouteId: null,
+        routeId: r.id,
+        vehicleId: r.vehicleId,
+        driverName: r.driverName,
+        driverPhone: r.driverPhone,
+        capacity: r.capacity,
+        name: r.name,
+        routeNumber: r.routeNumber,
+        isActive: true
+      }));
 
     const newYearRouteByOldKey = new Map();
     for (const r of routesToSeed) {
@@ -1797,12 +1799,12 @@ export async function listYearStops(schoolId, yearId) {
   const stopEntities = yearStops.length > 0
     ? yearStops
     : liveStops.map((s) => ({
-        id: s.id,
-        busStopId: s.id,
-        stopName: s.stopName,
-        slabName: s.slabName,
-        geocode: s.geocode
-      }));
+      id: s.id,
+      busStopId: s.id,
+      stopName: s.stopName,
+      slabName: s.slabName,
+      geocode: s.geocode
+    }));
 
   return stopEntities.map((ys) => shapeYearStop(ys, links, routeByAnyId, assignmentCountByStop));
 }
@@ -2405,7 +2407,7 @@ export async function updateYearFeeDraft(schoolId, yearId, id, data, actor = {})
  * Confirms all unconfirmed carried fee drafts that have valid amounts and shifted due dates in targetYear.
  * Stops atomically if any DRAFT row is missing dueDate/amount or violates fee rules.
  */
-export async function confirmAllYearFeeDrafts(schoolId, yearId, actor = {}) {
+export async function confirmAllYearFeeDrafts(schoolId, yearId, actor = {}, dueDate = null) {
   const { targetYear } = await requireDraftSetup(schoolId, yearId);
 
   const summary = await baseRepo.runTransaction(async (tx) => {
@@ -2415,6 +2417,11 @@ export async function confirmAllYearFeeDrafts(schoolId, yearId, actor = {}) {
     ]);
 
     const pending = allDrafts.filter((d) => d.status === 'DRAFT');
+    // the chosen date fills only the rows that have none
+    if (dueDate) {
+      const date = assertDueDateBelongsUnambiguouslyToYear(dueDate, targetYear, allYears);
+      for (const d of pending) d.dueDate = d.dueDate || date;
+    }
     if (pending.length === 0) {
       return { confirmed: 0 };
     }
@@ -2434,10 +2441,12 @@ export async function confirmAllYearFeeDrafts(schoolId, yearId, actor = {}) {
       throw new ConflictError(errors[0].message);
     }
 
-    await tx.transportYearBusFeeDraft.updateMany({
-      where: { schoolId, academicYearId: yearId, id: { in: pending.map((d) => d.id) } },
-      data: { status: 'READY' }
-    });
+    for (const d of pending) {
+      await tx.transportYearBusFeeDraft.updateMany({
+        where: { schoolId, academicYearId: yearId, id: d.id },
+        data: { status: 'READY', dueDate: d.dueDate, amount: d.amount }
+      });
+    }
 
     await writeAudit(
       schoolId,
@@ -2816,7 +2825,8 @@ export async function decideYearAssignments(schoolId, yearId, assignmentIds, dec
           throw new ConflictError(`Route is inactive or missing in ${targetYear.label}`);
         }
         const sKey = t.yearStopId || t.busStopId;
-        if (!linkSet.has(`${sKey}:${yr.id}`) && !(yr.routeId && linkSet.has(`${sKey}:${yr.routeId}`))) {
+        const stopIds = [a.yearStopId, a.busStopId].filter(Boolean);
+        if (!stopIds.some((s) => linkSet.has(`${s}:${yr.id}`) || (yr.routeId && linkSet.has(`${s}:${yr.routeId}`)))) {
           throw new ValidationError('Stop is not linked to route in this academic year');
         }
         if (!byYearRouteId.has(yr.id)) byYearRouteId.set(yr.id, []);
@@ -3233,7 +3243,8 @@ export async function activateTransportYear(schoolId, yearId, tx, actor = {}, ou
       throw new ConflictError(`Activation blocked: route '${yr?.name || a.yearRouteId || a.routeId}' is inactive or missing.`);
     }
     const sKey = a.yearStopId || a.busStopId;
-    if (!linkSet.has(`${sKey}:${yr.id}`) && !(yr.routeId && linkSet.has(`${sKey}:${yr.routeId}`))) {
+    const stopIds = [a.yearStopId, a.busStopId].filter(Boolean);
+    if (!stopIds.some((s) => linkSet.has(`${s}:${yr.id}`) || (yr.routeId && linkSet.has(`${s}:${yr.routeId}`)))) {
       throw new ConflictError(`Activation blocked: stop ${sKey} is not linked to route ${yr.name || yr.id}.`);
     }
     const nextOcc = (routeOccupancy.get(yr.id) || 0) + 1;

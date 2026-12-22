@@ -47,6 +47,7 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
     const [form, setForm] = useState(null);
     const [saving, setSaving] = useState(false);
     const [confirmingAll, setConfirmingAll] = useState(false);
+    const [bulkDueDate, setBulkDueDate] = useState('');
     const [confirmDelete, setConfirmDelete] = useState({ isOpen: false, id: null, name: '' });
 
     const load = useCallback(async () => {
@@ -116,7 +117,8 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
 
     const handleConfirmOne = async (f) => {
         if (!allowEdit) return;
-        if (!f.dueDate || f.amount === null || f.amount === undefined) {
+        const dueDate = f.dueDate || bulkDueDate;
+        if (!dueDate || f.amount === null || f.amount === undefined) {
             openEdit(f);
             toast('Please set due date and amount to confirm this carried fee.');
             return;
@@ -128,7 +130,7 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
                 busStopId: f.kind === 'STOP' ? f.busStopId : null,
                 distanceFromKm: f.kind === 'SLAB' ? (f.distanceFromKm ?? f.distanceKm ?? null) : null,
                 distanceToKm: f.kind === 'SLAB' ? (f.distanceToKm ?? f.distanceKm ?? null) : null,
-                dueDate: f.dueDate,
+                dueDate,
                 amount: Number(f.amount)
             };
             await ops.updateFee(f.id, payload);
@@ -147,7 +149,7 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
         if (!allowEdit || !ops.confirmAllFees) return;
         setConfirmingAll(true);
         try {
-            const res = await ops.confirmAllFees();
+            const res = await ops.confirmAllFees(bulkDueDate || undefined);
             const confirmed = res?.data?.confirmed ?? 0;
             toast.success(confirmed > 0 ? `Confirmed ${confirmed} carried fee entry(s).` : 'All fee entries are already confirmed.');
             notifyDataChanged('transport');
@@ -269,14 +271,24 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
                         onPdf={() => exportRowsToPdf('Bus_Fee_Entries', 'Bus Fee Entries', headers, rowsForExport())}
                     />
                     {isYearMode && allowEdit && unconfirmedCarriedCount > 0 && (
-                        <button
-                            type="button"
-                            disabled={confirmingAll}
-                            onClick={handleConfirmAll}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap transition-colors"
-                        >
-                            <Check size={18} /> {confirmingAll ? 'Confirming...' : `Confirm all carried fees (${unconfirmedCarriedCount})`}
-                        </button>
+                        <>
+                            <input
+                                type="date"
+                                value={bulkDueDate}
+                                onChange={(e) => setBulkDueDate(e.target.value)}
+                                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                                title="Due date for rows marked Date needed"
+                                aria-label="Due date for rows marked Date needed"
+                            />
+                            <button
+                                type="button"
+                                disabled={confirmingAll}
+                                onClick={handleConfirmAll}
+                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap transition-colors"
+                            >
+                                <Check size={18} /> {confirmingAll ? 'Confirming...' : `Confirm all carried fees (${unconfirmedCarriedCount})`}
+                            </button>
+                        </>
                     )}
                     {allowCreate && (
                         <>
@@ -482,6 +494,19 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = nul
                         </div>
 
                         <div className="pt-4 flex justify-end gap-3">
+                            {form.id && allowDelete && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const fee = fees.find((f) => f.id === form.id);
+                                        setConfirmDelete({ isOpen: true, id: form.id, name: fee ? appliesTo(fee) : '' });
+                                        setForm(null);
+                                    }}
+                                    className="mr-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-red-200 text-red-600 font-semibold hover:bg-red-50"
+                                >
+                                    <Trash2 size={18} /> Remove fee
+                                </button>
+                            )}
                             <button type="submit" disabled={saving} className={primaryBtn}>{saving ? 'Saving...' : (form.kind === 'STOP' && form.busStopId && slabsReplacedFor(form.busStopId).length > 0 && !stopsWithOwnFee.has(form.busStopId) ? 'Save & Override Slab Fee' : 'Save')}</button>
                             <button type="button" onClick={() => setForm(null)} className={ghostBtn}>Close</button>
                         </div>
