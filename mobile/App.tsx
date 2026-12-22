@@ -29,7 +29,7 @@ import { StaffDirectoryScreen, StaffItem as StaffDirectoryItem, ALL_ROLES_LIST }
 import { KeyboardAwareFormScrollView } from './src/KeyboardAwareFormScrollView';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { TransportManagementModule } from './src/TransportManagementModule';
-import { apiFetch, toArr, primeAuthToken } from './src/api';
+import { apiFetch, toArr, primeAuthToken, uploadFile, BASE_URL } from './src/api';
 import { adminApi } from './src/adminApi';
 import TeacherPortal from './src/TeacherPortal';
 import {
@@ -2942,11 +2942,76 @@ function App() {
   const [attendanceSubTab, setAttendanceSubTab] = useState<'dashboard' | 'marking' | 'analytics'>('dashboard');
   const [attendanceArchiveDate, setAttendanceArchiveDate] = useState(() => getTodayFormattedStr());
 
+  const adminClassCatalog = useMemo(() => {
+    const natCmp = (a: string, b: string) =>
+      String(a || '').localeCompare(String(b || ''), undefined, { numeric: true, sensitivity: 'base' });
+    const src = Array.isArray(rawClassesList) && rawClassesList.length > 0 ? rawClassesList : [];
+    const mapped = src
+      .filter((c: any) => c && c.id)
+      .map((c: any) => {
+        const rawSections = Array.isArray(c.sections) ? c.sections : [];
+        const sections = [...rawSections]
+          .sort((a: any, b: any) => {
+            const cleanA = String(a?.name || '').replace(/^section\s+/i, '').trim();
+            const cleanB = String(b?.name || '').replace(/^section\s+/i, '').trim();
+            return natCmp(cleanA, cleanB);
+          })
+          .map((sec: any) => ({
+            ...sec,
+            cleanName: String(sec?.name || '').replace(/^section\s+/i, '').trim() || String(sec?.name || ''),
+          }));
+        return {
+          ...c,
+          displayName: String(c.name || ''),
+          sections,
+        };
+      })
+      .sort((a: any, b: any) => natCmp(a.displayName, b.displayName));
+    return mapped;
+  }, [rawClassesList]);
+
+  const adminClassSectionOptions = useMemo(() => {
+    const opts: Array<{ key: string; classId: string; sectionId: string | null; label: string; isWholeClass: boolean }> = [];
+    adminClassCatalog.forEach((cls: any) => {
+      opts.push({
+        key: `${cls.id}:all`,
+        classId: cls.id,
+        sectionId: null,
+        label: cls.sections.length > 0 ? `${cls.displayName} (All Sections)` : cls.displayName,
+        isWholeClass: true,
+      });
+      cls.sections.forEach((sec: any) => {
+        opts.push({
+          key: `${cls.id}:${sec.id}`,
+          classId: cls.id,
+          sectionId: sec.id,
+          label: `${cls.displayName} - ${sec.cleanName}`,
+          isWholeClass: false,
+        });
+      });
+    });
+    return opts;
+  }, [adminClassCatalog]);
+
+  const adminAllClassTargetKeys = useMemo(
+    () => adminClassSectionOptions.map(o => o.key),
+    [adminClassSectionOptions]
+  );
+
   // --- Noticeboard State ---
   const [noticeboardTab, setNoticeboardTab] = useState<'Global' | 'Class'>('Global');
+  const [adminNoticeClassFilterKey, setAdminNoticeClassFilterKey] = useState<string>('all');
+  const [showAdminNoticeClassFilterDropdown, setShowAdminNoticeClassFilterDropdown] = useState<boolean>(false);
+  const [modalNoticeType, setModalNoticeType] = useState<'global' | 'class'>('global');
+  const [noticeSelectedTargetKeys, setNoticeSelectedTargetKeys] = useState<string[]>([]);
+  const [noticeEditTargetKey, setNoticeEditTargetKey] = useState<string>('');
+  const [showNoticeEditClassDropdown, setShowNoticeEditClassDropdown] = useState<boolean>(false);
+  const [noticeTargetStudentIds, setNoticeTargetStudentIds] = useState<string[]>([]);
+  const [noticeTargetClassError, setNoticeTargetClassError] = useState<string>('');
+  const [isUploadingNoticeAttachment, setIsUploadingNoticeAttachment] = useState<boolean>(false);
   const [showCreateNoticeModal, setShowCreateNoticeModal] = useState<boolean>(false);
   const [noticeTitleInput, setNoticeTitleInput] = useState<string>('');
-  const [noticeAudience, setNoticeAudience] = useState<'all' | 'teachers' | 'parents'>('all');
+  const [noticeAudience, setNoticeAudience] = useState<'all' | 'teachers' | 'parents' | 'specific_parents'>('all');
   const [noticePriority, setNoticePriority] = useState<'normal' | 'high'>('normal');
   const [showNoticeAudienceDropdown, setShowNoticeAudienceDropdown] = useState<boolean>(false);
   const [showNoticePriorityDropdown, setShowNoticePriorityDropdown] = useState<boolean>(false);
@@ -4877,6 +4942,38 @@ function App() {
   const [showAdminHwClassDropdown, setShowAdminHwClassDropdown] = useState<boolean>(false);
   const [hwTrackingModal, setHwTrackingModal] = useState(false);
   const [hwSelected, setHwSelected] = useState<any>(null);
+  const [adminHwRefreshing, setAdminHwRefreshing] = useState(false);
+  const [adminHwTrackingLoading, setAdminHwTrackingLoading] = useState(false);
+  const [showAdminHwFormModal, setShowAdminHwFormModal] = useState(false);
+  const [editingAdminHwId, setEditingAdminHwId] = useState<string | null>(null);
+  const [editingAdminHwOriginalTargetKey, setEditingAdminHwOriginalTargetKey] = useState<string>('');
+  const [adminHwSaving, setAdminHwSaving] = useState(false);
+  const [adminHwUploadingFile, setAdminHwUploadingFile] = useState(false);
+  const [showAdminHwFormClassDropdown, setShowAdminHwFormClassDropdown] = useState(false);
+  const [showAdminHwFormSubjectDropdown, setShowAdminHwFormSubjectDropdown] = useState(false);
+  const [adminHwForm, setAdminHwForm] = useState<{
+    title: string;
+    description: string;
+    targetKey: string;
+    subjectId: string;
+    dueDate: string;
+    maxMarks: string;
+    remarks: string;
+    attachment: { name: string; size?: any; url: string; type?: string } | null;
+    attachments: any[];
+    attachmentUrl: string;
+  }>({
+    title: '',
+    description: '',
+    targetKey: '',
+    subjectId: '',
+    dueDate: '',
+    maxMarks: '100',
+    remarks: '',
+    attachment: null,
+    attachments: [],
+    attachmentUrl: '',
+  });
   const adminHomeworkList: any[] = []; // Empty — matches web "No homework found" empty state
 
   // --- Fee Management (Full) Module State ---
@@ -6375,20 +6472,97 @@ function App() {
     loadDashboardConfig();
   }, [isLoggedIn]);
 
-  // --- Load & Subscribe Saved Global Notices (Deduplicated & Clean Lifecycle) ---
-  useEffect(() => {
-    let unsubNotices: any = null;
-    let isMounted = true;
-
+  const mapAndSetAdminNotices = useCallback((allNotices: any[]) => {
     const deduplicateItems = (items: any[]) => {
       return items.filter((item, idx, self) =>
         self.findIndex(n =>
           (item.id && n.id && n.id === item.id) ||
-          ((item.title || '').trim().toLowerCase() === (n.title || '').trim().toLowerCase() &&
+          (item.type === n.type &&
+            (item.classId || '') === (n.classId || '') &&
+            (item.sectionId || '') === (n.sectionId || '') &&
+            (item.title || '').trim().toLowerCase() === (n.title || '').trim().toLowerCase() &&
             (item.message || '').trim().toLowerCase() === (n.message || '').trim().toLowerCase())
         ) === idx
       );
     };
+
+    const rawGlobal: any[] = [];
+    const rawClass: any[] = [];
+    allNotices.forEach((d: any) => {
+      const baseFields = {
+        id: d.id,
+        title: d.title || '',
+        message: d.message || d.content || '',
+        content: d.content || d.message || '',
+        rawAudience: d.audience || 'all',
+        priority: d.priority === 'high' ? 'High (Urgent)' : 'Normal',
+        rawPriority: d.priority || 'normal',
+        date: d.date || (d.createdAt ? new Date(d.createdAt).toLocaleDateString() : 'Today'),
+        createdAt: d.createdAt,
+        viewedBy: Array.isArray(d.viewedBy) ? d.viewedBy : [],
+        categoryIds: Array.isArray(d.categoryIds) ? d.categoryIds : [],
+        categories: Array.isArray(d.categories) ? d.categories : [],
+        attachments: Array.isArray(d.attachments) ? d.attachments : [],
+        classId: d.classId || null,
+        className: d.className || d.class?.name || '',
+        sectionId: d.sectionId || null,
+        sectionName: d.sectionName || d.section?.name || '',
+        targetStudentIds: Array.isArray(d.targetStudentIds) ? d.targetStudentIds : [],
+        type: d.type || (d.classId ? 'class' : 'global'),
+      };
+      if (baseFields.type === 'class') {
+        rawClass.push({
+          ...baseFields,
+          audience:
+            d.audience === 'teachers'
+              ? 'Teachers Only'
+              : d.audience === 'parents'
+                ? 'All Parents'
+                : d.audience === 'specific_parents'
+                  ? 'Specific Parents'
+                  : 'Everyone in Class',
+          authorName: d.authorName || d.author?.name || 'Administrator',
+        });
+      } else {
+        rawGlobal.push({
+          ...baseFields,
+          audience:
+            d.audience === 'teachers'
+              ? 'Teachers Only'
+              : d.audience === 'parents'
+                ? 'Parents Only'
+                : 'Everyone (Teachers, Parents)',
+          authorName: d.authorName || d.author?.name || 'Administrator',
+        });
+      }
+    });
+    const sortFn = (a: any, b: any) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tB - tA;
+    };
+    rawGlobal.sort(sortFn);
+    rawClass.sort(sortFn);
+    const fetchedGlobal = deduplicateItems(rawGlobal);
+    const fetchedClass = deduplicateItems(rawClass);
+    setGlobalNoticesList(fetchedGlobal);
+    AsyncStorage.setItem('@zuna_global_notices', JSON.stringify(fetchedGlobal)).catch(() => { });
+    setClassNoticesList(fetchedClass);
+  }, []);
+
+  const refreshAdminNotices = useCallback(async () => {
+    try {
+      const noticesRes = await adminApi.listNotices();
+      mapAndSetAdminNotices(toArr(noticesRes));
+    } catch (e) {
+      console.warn('Backend notices refresh err:', e);
+    }
+  }, [mapAndSetAdminNotices]);
+
+  // --- Load & Subscribe Saved Global & Class Notices ---
+  useEffect(() => {
+    let unsubNotices: any = null;
+    let isMounted = true;
 
     const loadSavedNotices = async () => {
       try {
@@ -6396,7 +6570,7 @@ function App() {
         if (cached && isMounted) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setGlobalNoticesList(deduplicateItems(parsed));
+            setGlobalNoticesList(parsed);
           }
         }
       } catch (e) { }
@@ -6404,60 +6578,8 @@ function App() {
       if (isLoggedIn && activeRole === 'Admin' && isMounted) {
         try {
           const noticesRes = await adminApi.listNotices();
-          const allNotices = toArr(noticesRes);
           if (!isMounted) return;
-          const rawGlobal: any[] = [];
-          const rawClass: any[] = [];
-          allNotices.forEach((d: any) => {
-            const baseFields = {
-              id: d.id,
-              title: d.title || '',
-              message: d.message || d.content || '',
-              content: d.content || d.message || '',
-              rawAudience: d.audience || 'all',
-              priority: d.priority === 'high' ? 'High (Urgent)' : 'Normal',
-              rawPriority: d.priority || 'normal',
-              date: d.date || (d.createdAt ? new Date(d.createdAt).toLocaleDateString() : 'Today'),
-              createdAt: d.createdAt,
-              viewedBy: Array.isArray(d.viewedBy) ? d.viewedBy : [],
-              categoryIds: Array.isArray(d.categoryIds) ? d.categoryIds : [],
-              categories: Array.isArray(d.categories) ? d.categories : [],
-              attachments: Array.isArray(d.attachments) ? d.attachments : [],
-              classId: d.classId,
-              className: d.className || d.class?.name || '',
-              type: d.type || (d.classId ? 'class' : 'global'),
-            };
-            if (baseFields.type === 'class') {
-              rawClass.push({
-                ...baseFields,
-                audience: d.audience === 'parents' ? 'All Parents' : d.audience === 'specific_parents' ? 'Specific Parents' : 'Everyone in Class',
-                authorName: d.authorName || d.author?.name || 'Teacher',
-              });
-            } else {
-              rawGlobal.push({
-                ...baseFields,
-                audience:
-                  d.audience === 'teachers'
-                    ? 'Teachers Only'
-                    : d.audience === 'parents'
-                      ? 'Parents Only'
-                      : 'Everyone (Teachers, Parents)',
-                authorName: d.authorName || d.author?.name || 'Administrator',
-              });
-            }
-          });
-          const sortFn = (a: any, b: any) => {
-            const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-            const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-            return tB - tA;
-          };
-          rawGlobal.sort(sortFn);
-          rawClass.sort(sortFn);
-          const fetchedGlobal = deduplicateItems(rawGlobal);
-          const fetchedClass = deduplicateItems(rawClass);
-          setGlobalNoticesList(fetchedGlobal);
-          AsyncStorage.setItem('@zuna_global_notices', JSON.stringify(fetchedGlobal)).catch(() => { });
-          setClassNoticesList(fetchedClass);
+          mapAndSetAdminNotices(toArr(noticesRes));
         } catch (e) {
           console.warn('Backend notices load err:', e);
         }
@@ -6472,7 +6594,7 @@ function App() {
         unsubNotices();
       }
     };
-  }, [adminSchoolId, isLoggedIn, activeRole]);
+  }, [adminSchoolId, isLoggedIn, activeRole, mapAndSetAdminNotices]);
 
   const handleSaveDashboardConfig = async () => {
     try {
@@ -6489,6 +6611,24 @@ function App() {
     }
   };
 
+  const resetNoticeModalState = () => {
+    setShowNoticeAudienceDropdown(false);
+    setShowNoticePriorityDropdown(false);
+    setShowNoticeEditClassDropdown(false);
+    setShowCreateNoticeModal(false);
+    setEditingNotice(null);
+    setNoticeTitleInput('');
+    setNoticeMessageInput('');
+    setNoticeAudience('all');
+    setNoticePriority('normal');
+    setNoticeCategoryIds([]);
+    setNoticeAttachments([]);
+    setNoticeSelectedTargetKeys([]);
+    setNoticeEditTargetKey('');
+    setNoticeTargetStudentIds([]);
+    setNoticeTargetClassError('');
+  };
+
   const handleBroadcastNotice = async () => {
     if (!noticeTitleInput.trim()) {
       Alert.alert('Required Field', 'Please enter a notice title.');
@@ -6498,22 +6638,51 @@ function App() {
       Alert.alert('Required Field', 'Please enter a message for the notice.');
       return;
     }
+    if (isUploadingNoticeAttachment) {
+      Alert.alert('Please Wait', 'Attachment upload is still in progress.');
+      return;
+    }
+
+    const isClassMode = modalNoticeType === 'class' || editingNotice?.type === 'class';
+
+    if (isClassMode && !editingNotice && noticeSelectedTargetKeys.length === 0) {
+      setNoticeTargetClassError('Please select at least one target class.');
+      Alert.alert('Target Class Required', 'Please select at least one target class or section.');
+      return;
+    }
+
+    if (isClassMode && editingNotice) {
+      const editOpt = adminClassSectionOptions.find(o => o.key === noticeEditTargetKey);
+      if (!editOpt) {
+        setNoticeTargetClassError('Please select a target class.');
+        Alert.alert('Target Class Required', 'Please select a target class.');
+        return;
+      }
+      if (noticeAudience === 'specific_parents' && noticeTargetStudentIds.length === 0) {
+        Alert.alert('Required Field', 'Please select at least one student for Specific Parents.');
+        return;
+      }
+    }
 
     setIsPublishingNotice(true);
     try {
       const audienceDisplay =
         noticeAudience === 'all'
-          ? 'Everyone (Teachers, Parents)'
+          ? isClassMode ? 'Everyone in Class' : 'Everyone (Teachers, Parents)'
           : noticeAudience === 'teachers'
             ? 'Teachers Only'
-            : 'Parents Only';
+            : noticeAudience === 'specific_parents'
+              ? 'Specific Parents'
+              : 'Parents Only';
 
       const priorityDisplay = noticePriority === 'high' ? 'High (Urgent)' : 'Normal';
-
       const now = new Date();
       const dateStr = 'Today, ' + now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
       if (editingNotice) {
+        const editTarget = isClassMode
+          ? adminClassSectionOptions.find(o => o.key === noticeEditTargetKey)
+          : null;
         const updatePayload: any = {
           title: noticeTitleInput.trim(),
           content: noticeMessageInput.trim(),
@@ -6522,36 +6691,71 @@ function App() {
           priority: noticePriority,
           attachments: noticeAttachments,
         };
-        if (editingNotice.type !== 'class') {
+        if (isClassMode && editTarget) {
+          updatePayload.classId = editTarget.classId;
+          updatePayload.sectionId = editTarget.sectionId || null;
+          updatePayload.targetStudentIds =
+            noticeAudience === 'specific_parents' ? noticeTargetStudentIds : [];
+        } else {
           updatePayload.categoryIds = noticeCategoryIds;
         }
         await adminApi.updateNotice(editingNotice.id, updatePayload);
-        const updatedFields = {
-          ...editingNotice,
-          title: noticeTitleInput.trim(),
-          message: noticeMessageInput.trim(),
-          content: noticeMessageInput.trim(),
-          audience: audienceDisplay,
-          rawAudience: noticeAudience,
-          priority: priorityDisplay,
-          rawPriority: noticePriority,
-          categoryIds: noticeCategoryIds,
-          categories: categoriesList.filter((c: any) => noticeCategoryIds.includes(c.id)),
-          attachments: noticeAttachments,
-        };
-        setGlobalNoticesList(prev => prev.map(n => (n.id === editingNotice.id ? updatedFields : n)));
-        setClassNoticesList(prev => prev.map(n => (n.id === editingNotice.id ? updatedFields : n)));
-        setShowNoticeAudienceDropdown(false);
-        setShowNoticePriorityDropdown(false);
-        setShowCreateNoticeModal(false);
-        setEditingNotice(null);
-        setNoticeTitleInput('');
-        setNoticeMessageInput('');
-        setNoticeAudience('all');
-        setNoticePriority('normal');
-        setNoticeCategoryIds([]);
-        setNoticeAttachments([]);
+        await refreshAdminNotices();
+        resetNoticeModalState();
         showToast('Notice updated successfully!');
+        return;
+      }
+
+      if (isClassMode) {
+        const selectedSet = new Set(noticeSelectedTargetKeys);
+        const dedupedKeys = noticeSelectedTargetKeys.filter(key => {
+          const [cid, sid] = key.split(':');
+          return sid === 'all' || !selectedSet.has(`${cid}:all`);
+        });
+        const targets = dedupedKeys
+          .map(k => adminClassSectionOptions.find(o => o.key === k))
+          .filter(Boolean) as Array<{ key: string; classId: string; sectionId: string | null; label: string }>;
+
+        if (targets.length === 0) {
+          setNoticeTargetClassError('Please select at least one target class.');
+          setIsPublishingNotice(false);
+          return;
+        }
+
+        if (targets.length === 1 && noticeAudience === 'specific_parents' && noticeTargetStudentIds.length === 0) {
+          Alert.alert('Required Field', 'Please select at least one student for Specific Parents.');
+          setIsPublishingNotice(false);
+          return;
+        }
+
+        const effectiveAudience =
+          targets.length > 1 && noticeAudience === 'specific_parents' ? 'parents' : noticeAudience;
+
+        await Promise.all(
+          targets.map(t =>
+            adminApi.createNotice({
+              title: noticeTitleInput.trim(),
+              message: noticeMessageInput.trim(),
+              content: noticeMessageInput.trim(),
+              audience: effectiveAudience,
+              priority: noticePriority,
+              type: 'class',
+              classId: t.classId,
+              ...(t.sectionId ? { sectionId: t.sectionId } : {}),
+              ...(targets.length === 1 && effectiveAudience === 'specific_parents'
+                ? { targetStudentIds: noticeTargetStudentIds }
+                : {}),
+              attachments: noticeAttachments,
+            })
+          )
+        );
+        await refreshAdminNotices();
+        resetNoticeModalState();
+        showToast(
+          targets.length > 1
+            ? `Class notice sent to ${targets.length} targets!`
+            : 'Class notice published successfully!'
+        );
         return;
       }
 
@@ -6575,49 +6779,23 @@ function App() {
         createdAt: now.toISOString(),
       };
 
-      const updatedList = [
-        newNoticeItem,
-        ...globalNoticesList.filter(n => n.id !== newNoticeItem.id && !(n.title === newNoticeItem.title && n.message === newNoticeItem.message))
-      ];
-      setGlobalNoticesList(updatedList);
+      await adminApi.createNotice({
+        title: newNoticeItem.title,
+        message: newNoticeItem.message,
+        content: newNoticeItem.message,
+        audience: noticeAudience,
+        priority: noticePriority,
+        type: 'global',
+        categoryIds: noticeCategoryIds,
+        attachments: noticeAttachments,
+      });
+      await refreshAdminNotices();
 
-      try {
-        await AsyncStorage.setItem('@zuna_global_notices', JSON.stringify(updatedList));
-      } catch (e) { }
-
-      try {
-        const created: any = await adminApi.createNotice({
-          title: newNoticeItem.title,
-          message: newNoticeItem.message,
-          content: newNoticeItem.message,
-          audience: noticeAudience,
-          priority: noticePriority,
-          type: 'global',
-          categoryIds: noticeCategoryIds,
-          attachments: noticeAttachments,
-        });
-        const createdId = created?.data?.id || created?.id;
-        if (createdId) {
-          setGlobalNoticesList(prev => prev.map(n => n.id === newNoticeItem.id ? { ...n, id: createdId } : n));
-        }
-      } catch (apiErr) {
-        console.warn('Failed to add notice to backend:', apiErr);
-      }
-
-      setShowNoticeAudienceDropdown(false);
-      setShowNoticePriorityDropdown(false);
-      setShowCreateNoticeModal(false);
-      setEditingNotice(null);
-      setNoticeTitleInput('');
-      setNoticeMessageInput('');
-      setNoticeAudience('all');
-      setNoticePriority('normal');
-      setNoticeCategoryIds([]);
-      setNoticeAttachments([]);
+      resetNoticeModalState();
       showToast('Global Notice published successfully!');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error broadcasting notice:', err);
-      showToast('Failed to save notice');
+      Alert.alert('Save Failed', err?.message || 'Failed to publish notice. Please try again.');
     } finally {
       setIsPublishingNotice(false);
     }
@@ -6642,6 +6820,232 @@ function App() {
             } catch (err) {
               console.warn('Failed to delete notice:', err);
               showToast('Failed to delete notice.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  // --- Admin Homework Handlers ---
+  const refreshAdminHomework = useCallback(async (silent = false) => {
+    if (!silent) setAdminHwRefreshing(true);
+    try {
+      const res = await adminApi.listHomework({ limit: 100 });
+      setRealHomeworksList(toArr(res));
+      if (!silent) showToast('Homework list refreshed');
+    } catch (err: any) {
+      if (!silent) showToast(err?.message || 'Failed to refresh homework.');
+    } finally {
+      setAdminHwRefreshing(false);
+    }
+  }, []);
+
+  const openAdminCreateHomework = () => {
+    const defaultTarget = hwClassFilter || adminClassSectionOptions[0]?.key || '';
+    const defaultSubId = subjectList[0]?.id || '';
+    setEditingAdminHwId(null);
+    setEditingAdminHwOriginalTargetKey('');
+    setShowAdminHwFormClassDropdown(false);
+    setShowAdminHwFormSubjectDropdown(false);
+    setAdminHwForm({
+      title: '',
+      description: '',
+      targetKey: defaultTarget,
+      subjectId: defaultSubId,
+      dueDate: new Date().toISOString().split('T')[0],
+      maxMarks: '100',
+      remarks: '',
+      attachment: null,
+      attachments: [],
+      attachmentUrl: '',
+    });
+    setShowAdminHwFormModal(true);
+  };
+
+  const openAdminEditHomework = (hw: any) => {
+    const attachments = Array.isArray(hw.attachments) ? hw.attachments : [];
+    const firstAtt = attachments[0] || null;
+    const attachmentUrl = hw.attachmentUrl || firstAtt?.url || '';
+    const targetKey = hw.classId ? `${hw.classId}:${hw.sectionId || 'all'}` : '';
+    setEditingAdminHwId(hw.id);
+    setEditingAdminHwOriginalTargetKey(targetKey);
+    setShowAdminHwFormClassDropdown(false);
+    setShowAdminHwFormSubjectDropdown(false);
+    setAdminHwForm({
+      title: hw.title || '',
+      description: hw.description || '',
+      targetKey,
+      subjectId: hw.subjectId || hw.subject?.id || '',
+      dueDate: hw.dueDate ? String(hw.dueDate).slice(0, 10) : '',
+      maxMarks: hw.maxMarks !== undefined && hw.maxMarks !== null ? String(hw.maxMarks) : '100',
+      remarks: hw.remarks || '',
+      attachment: firstAtt ? { ...firstAtt } : attachmentUrl ? { name: 'Attachment', url: attachmentUrl } : null,
+      attachments,
+      attachmentUrl,
+    });
+    setShowAdminHwFormModal(true);
+  };
+
+  const handleAdminHwAttachmentPick = async () => {
+    const picked = await pickDocument('all');
+    if (!picked) return;
+    const allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'];
+    const ext = String(picked.name || '').split('.').pop()?.toLowerCase() || '';
+    if (!allowedExt.includes(ext)) {
+      Alert.alert('Invalid File Type', 'Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.');
+      return;
+    }
+    const rawSize = typeof picked.size === 'number' ? picked.size : parseInt(String(picked.size || '0'), 10);
+    if (!Number.isNaN(rawSize) && rawSize > 3 * 1024 * 1024) {
+      Alert.alert('File Too Large', 'Maximum file size is 3MB.');
+      return;
+    }
+
+    setAdminHwUploadingFile(true);
+    try {
+      const uploaded = await uploadFile({
+        uri: picked.uri,
+        name: picked.name || 'attachment',
+        type: picked.type,
+      });
+      const rawUrl = String(uploaded.url || '');
+      const fullUrl = rawUrl.startsWith('/') ? `${BASE_URL}${rawUrl}` : rawUrl;
+      const att = {
+        name: uploaded.name || picked.name || 'Attachment',
+        url: fullUrl,
+        size: uploaded.size ?? picked.size,
+        type: uploaded.type || picked.type || 'application/octet-stream',
+      };
+      setAdminHwForm(prev => ({
+        ...prev,
+        attachment: att,
+        attachments: [att],
+        attachmentUrl: fullUrl,
+      }));
+      showToast('File attached');
+    } catch (err: any) {
+      Alert.alert('Upload Failed', err?.message || 'Failed to upload attachment.');
+    } finally {
+      setAdminHwUploadingFile(false);
+    }
+  };
+
+  const handleSaveAdminHomework = async () => {
+    if (!adminHwForm.title.trim()) {
+      Alert.alert('Required Field', 'Please enter a homework title.');
+      return;
+    }
+    const target = adminClassSectionOptions.find(o => o.key === adminHwForm.targetKey);
+    if (!target?.classId) {
+      Alert.alert('Required Field', 'Please select a target class.');
+      return;
+    }
+    if (!adminHwForm.subjectId) {
+      Alert.alert('Required Field', 'Please select a subject.');
+      return;
+    }
+    if (!adminHwForm.dueDate) {
+      Alert.alert('Required Field', 'Please choose a due date.');
+      return;
+    }
+    if (adminHwUploadingFile) {
+      Alert.alert('Please Wait', 'File upload is still finishing.');
+      return;
+    }
+
+    const isEdit = Boolean(editingAdminHwId);
+    setAdminHwSaving(true);
+    try {
+      let attachments = Array.isArray(adminHwForm.attachments) ? [...adminHwForm.attachments] : [];
+      if (adminHwForm.attachment?.url) {
+        attachments = [{
+          name: adminHwForm.attachment.name,
+          url: adminHwForm.attachment.url,
+          size: adminHwForm.attachment.size,
+          ...(adminHwForm.attachment.type ? { type: adminHwForm.attachment.type } : {}),
+        }];
+      } else if (isEdit && !adminHwForm.attachmentUrl) {
+        attachments = [];
+      }
+
+      if (isEdit && editingAdminHwId) {
+        await adminApi.updateHomework(editingAdminHwId, {
+          title: adminHwForm.title.trim(),
+          description: adminHwForm.description?.trim() || null,
+          ...(adminHwForm.targetKey !== editingAdminHwOriginalTargetKey
+            ? { classId: target.classId, sectionId: target.sectionId || null }
+            : {}),
+          subjectId: adminHwForm.subjectId,
+          dueDate: adminHwForm.dueDate,
+          remarks: adminHwForm.remarks?.trim() || '',
+          maxMarks: Number(adminHwForm.maxMarks) || 0,
+          attachments,
+        });
+        showToast('Homework updated successfully!');
+      } else {
+        await adminApi.createHomework({
+          title: adminHwForm.title.trim(),
+          description: adminHwForm.description?.trim() || null,
+          classId: target.classId,
+          sectionId: target.sectionId || null,
+          subjectId: adminHwForm.subjectId,
+          dueDate: adminHwForm.dueDate,
+          remarks: adminHwForm.remarks?.trim() || '',
+          maxMarks: Number(adminHwForm.maxMarks) || 0,
+          attachments,
+        });
+        showToast('Homework assigned successfully!');
+      }
+
+      setShowAdminHwFormModal(false);
+      setEditingAdminHwId(null);
+      await refreshAdminHomework(true);
+    } catch (err: any) {
+      Alert.alert('Save Failed', err?.message || `Failed to ${isEdit ? 'update' : 'assign'} homework.`);
+    } finally {
+      setAdminHwSaving(false);
+    }
+  };
+
+  const openAdminHomeworkTracking = async (hw: any) => {
+    setHwSelected(hw);
+    setHwTrackingModal(true);
+    setAdminHwTrackingLoading(true);
+    try {
+      const res: any = await adminApi.getHomework(hw.id);
+      const full = res?.data || res;
+      if (full && full.id) {
+        setHwSelected(full);
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to load student progress.');
+    } finally {
+      setAdminHwTrackingLoading(false);
+    }
+  };
+
+  const handleDeleteAdminHomework = (hwId: string) => {
+    if (!hwId) return;
+    Alert.alert(
+      'Delete Homework',
+      'Are you sure you want to delete this homework assignment? All student submission tracking records for this assignment will also be permanently deleted.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await adminApi.deleteHomework(hwId);
+              setRealHomeworksList(prev => prev.filter((h: any) => h.id !== hwId));
+              if (hwSelected?.id === hwId) {
+                setHwTrackingModal(false);
+                setHwSelected(null);
+              }
+              showToast('Homework assignment deleted successfully!');
+            } catch (err: any) {
+              Alert.alert('Delete Failed', err?.message || 'Failed to delete homework.');
             }
           },
         },
@@ -21954,8 +22358,22 @@ function App() {
 
             {/* --- MODULE: NOTICEBOARD --- */}
             {activeModuleModal === 'Noticeboard' && (() => {
-              const displayedNotices = noticeboardTab === 'Global' ? globalNoticesList : classNoticesList;
-              const openCreateGlobalNotice = () => {
+              const filteredClassNotices = adminNoticeClassFilterKey === 'all'
+                ? classNoticesList
+                : classNoticesList.filter((n: any) => {
+                  const filterOpt = adminClassSectionOptions.find(o => o.key === adminNoticeClassFilterKey);
+                  if (!filterOpt) return true;
+                  if (filterOpt.isWholeClass) return n.classId === filterOpt.classId;
+                  return n.classId === filterOpt.classId && (!n.sectionId || n.sectionId === filterOpt.sectionId);
+                });
+              const displayedNotices = noticeboardTab === 'Global' ? globalNoticesList : filteredClassNotices;
+              const selectedNoticeFilterLabel =
+                adminNoticeClassFilterKey === 'all'
+                  ? 'All Classes'
+                  : adminClassSectionOptions.find(o => o.key === adminNoticeClassFilterKey)?.label || 'All Classes';
+
+              const openCreateNotice = (type: 'global' | 'class') => {
+                setModalNoticeType(type);
                 setEditingNotice(null);
                 setNoticeTitleInput('');
                 setNoticeMessageInput('');
@@ -21963,21 +22381,39 @@ function App() {
                 setNoticePriority('normal');
                 setNoticeCategoryIds([]);
                 setNoticeAttachments([]);
+                setNoticeSelectedTargetKeys(
+                  type === 'class' && adminNoticeClassFilterKey !== 'all' ? [adminNoticeClassFilterKey] : []
+                );
+                setNoticeEditTargetKey('');
+                setNoticeTargetStudentIds([]);
+                setNoticeTargetClassError('');
                 setShowNoticeAudienceDropdown(false);
                 setShowNoticePriorityDropdown(false);
+                setShowNoticeEditClassDropdown(false);
                 setShowCreateNoticeModal(true);
               };
               const openEditAdminNotice = (notice: any) => {
+                const nType = notice.type === 'class' || notice.classId ? 'class' : 'global';
+                setModalNoticeType(nType);
                 setEditingNotice(notice);
                 setNoticeTitleInput(notice.title || '');
                 setNoticeMessageInput(notice.content || notice.message || '');
                 const aud = notice.rawAudience || 'all';
-                setNoticeAudience(aud === 'teachers' || aud === 'parents' ? aud : 'all');
+                setNoticeAudience(
+                  aud === 'teachers' || aud === 'parents' || aud === 'specific_parents' ? aud : 'all'
+                );
                 setNoticePriority((notice.rawPriority === 'high' || notice.priority === 'high') ? 'high' : 'normal');
                 setNoticeCategoryIds(Array.isArray(notice.categoryIds) ? notice.categoryIds : []);
                 setNoticeAttachments(Array.isArray(notice.attachments) ? notice.attachments : []);
+                setNoticeEditTargetKey(
+                  notice.classId ? `${notice.classId}:${notice.sectionId || 'all'}` : ''
+                );
+                setNoticeSelectedTargetKeys([]);
+                setNoticeTargetStudentIds(Array.isArray(notice.targetStudentIds) ? notice.targetStudentIds : []);
+                setNoticeTargetClassError('');
                 setShowNoticeAudienceDropdown(false);
                 setShowNoticePriorityDropdown(false);
+                setShowNoticeEditClassDropdown(false);
                 setShowCreateNoticeModal(true);
               };
 
@@ -21986,22 +22422,29 @@ function App() {
                   <ModuleHeaderCard
                     icon="megaphone-outline"
                     title="Noticeboard"
-                    subtitle="Broadcast global announcements and oversee class notices."
+                    subtitle="Broadcast global announcements and class notices across all classes."
                     primaryButton={
                       noticeboardTab === 'Global'
                         ? {
                           label: 'Create Global Notice',
                           icon: 'add-outline',
-                          onPress: openCreateGlobalNotice,
+                          onPress: () => openCreateNotice('global'),
                         }
-                        : undefined
+                        : {
+                          label: 'Create Class Notice',
+                          icon: 'add-outline',
+                          onPress: () => openCreateNotice('class'),
+                        }
                     }
                   />
 
                   <View style={styles.moduleTabRow}>
                     <TouchableOpacity
                       style={[styles.moduleTabBtn, noticeboardTab === 'Global' && styles.moduleTabBtnActive]}
-                      onPress={() => setNoticeboardTab('Global')}>
+                      onPress={() => {
+                        setNoticeboardTab('Global');
+                        setShowAdminNoticeClassFilterDropdown(false);
+                      }}>
                       <Text style={[styles.moduleTabText, noticeboardTab === 'Global' && styles.moduleTabTextActive]}>
                         Global Notices
                       </Text>
@@ -22010,10 +22453,97 @@ function App() {
                       style={[styles.moduleTabBtn, noticeboardTab === 'Class' && styles.moduleTabBtnActive]}
                       onPress={() => setNoticeboardTab('Class')}>
                       <Text style={[styles.moduleTabText, noticeboardTab === 'Class' && styles.moduleTabTextActive]}>
-                        Class Notices (From Teachers)
+                        Class Notices
                       </Text>
                     </TouchableOpacity>
                   </View>
+
+                  {noticeboardTab === 'Class' && (
+                    <View style={{ marginBottom: 14, zIndex: 40 }}>
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          backgroundColor: '#FFFFFF',
+                          borderWidth: 1,
+                          borderColor: showAdminNoticeClassFilterDropdown ? '#b07fa8' : '#E2E8F0',
+                          borderRadius: 12,
+                          paddingHorizontal: 14,
+                          paddingVertical: 11,
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => setShowAdminNoticeClassFilterDropdown(!showAdminNoticeClassFilterDropdown)}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <IconComp name="filter-outline" size={16} color="#b07fa8" />
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
+                            {selectedNoticeFilterLabel}
+                          </Text>
+                        </View>
+                        <IconComp name={showAdminNoticeClassFilterDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                      </TouchableOpacity>
+
+                      {showAdminNoticeClassFilterDropdown && (
+                        <ScrollView
+                          nestedScrollEnabled
+                          style={{
+                            maxHeight: 240,
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#E2E8F0',
+                            borderRadius: 12,
+                            marginTop: 6,
+                          }}>
+                          <TouchableOpacity
+                            style={{
+                              paddingVertical: 11,
+                              paddingHorizontal: 14,
+                              backgroundColor: adminNoticeClassFilterKey === 'all' ? '#faedf7' : '#FFFFFF',
+                              borderBottomWidth: 1,
+                              borderBottomColor: '#F1F5F9',
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                            }}
+                            onPress={() => {
+                              setAdminNoticeClassFilterKey('all');
+                              setShowAdminNoticeClassFilterDropdown(false);
+                            }}>
+                            <Text style={{ fontSize: 13, fontWeight: adminNoticeClassFilterKey === 'all' ? '800' : '600', color: adminNoticeClassFilterKey === 'all' ? '#b07fa8' : '#334155' }}>
+                              All Classes
+                            </Text>
+                            {adminNoticeClassFilterKey === 'all' && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                          </TouchableOpacity>
+                          {adminClassSectionOptions.map(opt => {
+                            const selected = adminNoticeClassFilterKey === opt.key;
+                            return (
+                              <TouchableOpacity
+                                key={opt.key}
+                                style={{
+                                  paddingVertical: 11,
+                                  paddingHorizontal: 14,
+                                  backgroundColor: selected ? '#faedf7' : '#FFFFFF',
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: '#F1F5F9',
+                                  flexDirection: 'row',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                }}
+                                onPress={() => {
+                                  setAdminNoticeClassFilterKey(opt.key);
+                                  setShowAdminNoticeClassFilterDropdown(false);
+                                }}>
+                                <Text style={{ fontSize: 13, fontWeight: selected ? '800' : '600', color: selected ? '#b07fa8' : '#334155' }}>
+                                  {opt.label}
+                                </Text>
+                                {selected && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </ScrollView>
+                      )}
+                    </View>
+                  )}
 
                   {displayedNotices.length === 0 ? (
                     <View style={styles.emptyModuleCardContainer}>
@@ -22021,19 +22551,23 @@ function App() {
                         <IconComp name={noticeboardTab === 'Global' ? 'notifications-outline' : 'school-outline'} size={40} color="#94A3B8" />
                       </View>
                       <Text style={styles.emptyModuleTitle}>
-                        {noticeboardTab === 'Global' ? 'No active notices' : 'No class notices posted yet'}
+                        {noticeboardTab === 'Global' ? 'No active notices' : 'No active notices'}
                       </Text>
                       <Text style={styles.emptyModuleSub}>
                         {noticeboardTab === 'Global'
                           ? "Click 'Create Global Notice' to broadcast an announcement."
-                          : 'No class notices have been posted by teachers yet.'}
+                          : adminNoticeClassFilterKey !== 'all'
+                            ? 'No class notices found for this class/section.'
+                            : "Click 'Create Class Notice' to send a notice to any class."}
                       </Text>
-                      {noticeboardTab === 'Global' && (
-                        <TouchableOpacity style={styles.emptyActionPurpleBtn} onPress={openCreateGlobalNotice}>
-                          <IconComp name="add-outline" size={16} color="#FFFFFF" />
-                          <Text style={styles.emptyActionBtnText}>Create Global Notice</Text>
-                        </TouchableOpacity>
-                      )}
+                      <TouchableOpacity
+                        style={styles.emptyActionPurpleBtn}
+                        onPress={() => openCreateNotice(noticeboardTab === 'Global' ? 'global' : 'class')}>
+                        <IconComp name="add-outline" size={16} color="#FFFFFF" />
+                        <Text style={styles.emptyActionBtnText}>
+                          {noticeboardTab === 'Global' ? 'Create Global Notice' : 'Create Class Notice'}
+                        </Text>
+                      </TouchableOpacity>
                     </View>
                   ) : (
                     <View style={{ gap: 14 }}>
@@ -22050,10 +22584,18 @@ function App() {
                                 : rawAud === 'students_parents'
                                   ? { bg: '#CCFBF1', text: '#0F766E' }
                                   : { bg: '#DCFCE7', text: '#15803D' };
-                        const matchedClass = notice.classId
-                          ? classList.find((c: any) => c.id === notice.classId)
+                        const matchedRawClass = notice.classId
+                          ? rawClassesList.find((c: any) => c.id === notice.classId)
                           : null;
-                        const classLabel = matchedClass?.name || notice.className || notice.classId || '';
+                        const matchedClass = matchedRawClass || (notice.classId
+                          ? classList.find((c: any) => c.classId === notice.classId || c.id === notice.classId)
+                          : null);
+                        const matchedSection = notice.sectionId && matchedRawClass && Array.isArray(matchedRawClass.sections)
+                          ? matchedRawClass.sections.find((s: any) => s.id === notice.sectionId)
+                          : null;
+                        const baseClassLabel = matchedClass?.name || notice.className || notice.classId || '';
+                        const secName = notice.sectionName || matchedSection?.name || '';
+                        const classLabel = secName && baseClassLabel ? `${baseClassLabel} - ${secName}` : baseClassLabel;
                         const audText = `TO: ${rawAud.replace('_', ' & ').toUpperCase()}${noticeboardTab === 'Class' && classLabel ? ` (CLASS: ${String(classLabel).toUpperCase()})` : ''
                           }`;
                         const viewsList = Array.isArray(notice.viewedBy) ? notice.viewedBy : [];
@@ -24147,157 +24689,249 @@ function App() {
 
 
             {/* --- MODULE: HOMEWORK --- */}
-            {activeModuleModal === 'Homework' && (
-              <ScrollView contentContainerStyle={{ padding: 16 }} showsVerticalScrollIndicator={false}>
-                <ModuleHeaderCard
-                  icon="book-outline"
-                  title="Homework Overview"
-                  subtitle="View class-wise homework and student submissions."
-                />
+            {activeModuleModal === 'Homework' && (() => {
+              const selectedFilterOpt = adminClassSectionOptions.find(o => o.key === hwClassFilter);
+              const selectedHwFilterLabel = selectedFilterOpt?.label || 'All Classes';
+              const filteredHwList = (realHomeworksList.length > 0 ? realHomeworksList : adminHomeworkList).filter((hw: any) => {
+                if (!hwClassFilter || !selectedFilterOpt) return true;
+                if (selectedFilterOpt.isWholeClass) {
+                  return hw.classId === selectedFilterOpt.classId;
+                }
+                return hw.classId === selectedFilterOpt.classId && (!hw.sectionId || hw.sectionId === selectedFilterOpt.sectionId);
+              });
 
-                {/* Class Filter Dropdown (Real Working Dropdown using existing classes) */}
-                <View style={{ marginBottom: 16, zIndex: 50 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 6, textTransform: 'uppercase' }}>
-                    Filter by Class
-                  </Text>
-                  <TouchableOpacity
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: '#FFFFFF',
-                      borderWidth: 1.5,
-                      borderColor: showAdminHwClassDropdown ? '#b07fa8' : '#E2E8F0',
-                      borderRadius: 12,
-                      paddingHorizontal: 14,
-                      paddingVertical: 12,
+              return (
+                <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
+                  <ModuleHeaderCard
+                    icon="book-outline"
+                    title="Homework Overview"
+                    subtitle="View class-wise homework and student submissions across the institution."
+                    primaryButton={{
+                      label: 'Assign Homework',
+                      icon: 'add-outline',
+                      onPress: openAdminCreateHomework,
                     }}
-                    activeOpacity={0.8}
-                    onPress={() => setShowAdminHwClassDropdown(!showAdminHwClassDropdown)}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <IconComp name="filter-outline" size={16} color="#b07fa8" />
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
-                        {hwClassFilter ? hwClassFilter : 'All Classes'}
-                      </Text>
-                    </View>
-                    <IconComp name={showAdminHwClassDropdown ? "chevron-up" : "chevron-down"} size={16} color="#64748B" />
-                  </TouchableOpacity>
+                  />
 
-                  {showAdminHwClassDropdown && (
-                    <View style={{
-                      backgroundColor: '#FFFFFF',
-                      borderWidth: 1,
-                      borderColor: '#E2E8F0',
-                      borderRadius: 12,
-                      marginTop: 6,
-                      overflow: 'hidden',
-                    }}>
+                  {/* Icon-only Refresh Button BEFORE All Classes Dropdown */}
+                  <View style={{ marginBottom: 16, zIndex: 50 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                       <TouchableOpacity
+                        onPress={() => refreshAdminHomework(false)}
+                        disabled={adminHwRefreshing}
+                        accessibilityLabel="Refresh homework"
                         style={{
-                          paddingVertical: 12,
-                          paddingHorizontal: 14,
-                          backgroundColor: hwClassFilter === '' ? '#faedf7' : '#FFFFFF',
-                          borderBottomWidth: 1,
-                          borderBottomColor: '#F1F5F9',
-                          flexDirection: 'row',
-                          justifyContent: 'space-between',
+                          width: 46,
+                          height: 46,
+                          borderRadius: 12,
+                          backgroundColor: '#F1F5F9',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
                           alignItems: 'center',
-                        }}
-                        onPress={() => {
-                          setHwClassFilter('');
-                          setShowAdminHwClassDropdown(false);
+                          justifyContent: 'center',
                         }}>
-                        <Text style={{ fontSize: 13, fontWeight: hwClassFilter === '' ? '800' : '600', color: hwClassFilter === '' ? '#b07fa8' : '#334155' }}>
-                          All Classes
-                        </Text>
-                        {hwClassFilter === '' && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                        {adminHwRefreshing ? (
+                          <ActivityIndicator size="small" color="#475569" />
+                        ) : (
+                          <IconComp name="refresh-outline" size={20} color="#475569" />
+                        )}
                       </TouchableOpacity>
 
-                      {classList.map(c => {
-                        const fullClassName = `${c.name} - ${c.section}`;
-                        const isSelected = hwClassFilter === fullClassName || hwClassFilter === c.name || hwClassFilter === c.id;
+                      <TouchableOpacity
+                        style={{
+                          flex: 1,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          backgroundColor: '#FFFFFF',
+                          borderWidth: 1.5,
+                          borderColor: showAdminHwClassDropdown ? '#b07fa8' : '#E2E8F0',
+                          borderRadius: 12,
+                          paddingHorizontal: 14,
+                          paddingVertical: 12,
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => setShowAdminHwClassDropdown(!showAdminHwClassDropdown)}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                          <IconComp name="filter-outline" size={16} color="#b07fa8" />
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }} numberOfLines={1}>
+                            {selectedHwFilterLabel}
+                          </Text>
+                        </View>
+                        <IconComp name={showAdminHwClassDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                      </TouchableOpacity>
+                    </View>
+
+                    {showAdminHwClassDropdown && (
+                      <ScrollView
+                        nestedScrollEnabled
+                        style={{
+                          maxHeight: 240,
+                          backgroundColor: '#FFFFFF',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          borderRadius: 12,
+                          marginTop: 6,
+                        }}>
+                        <TouchableOpacity
+                          style={{
+                            paddingVertical: 12,
+                            paddingHorizontal: 14,
+                            backgroundColor: hwClassFilter === '' ? '#faedf7' : '#FFFFFF',
+                            borderBottomWidth: 1,
+                            borderBottomColor: '#F1F5F9',
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                          }}
+                          onPress={() => {
+                            setHwClassFilter('');
+                            setShowAdminHwClassDropdown(false);
+                          }}>
+                          <Text style={{ fontSize: 13, fontWeight: hwClassFilter === '' ? '800' : '600', color: hwClassFilter === '' ? '#b07fa8' : '#334155' }}>
+                            All Classes
+                          </Text>
+                          {hwClassFilter === '' && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                        </TouchableOpacity>
+
+                        {adminClassSectionOptions.map(opt => {
+                          const isSelected = hwClassFilter === opt.key;
+                          return (
+                            <TouchableOpacity
+                              key={opt.key}
+                              style={{
+                                paddingVertical: 12,
+                                paddingHorizontal: 14,
+                                backgroundColor: isSelected ? '#faedf7' : '#FFFFFF',
+                                borderBottomWidth: 1,
+                                borderBottomColor: '#F1F5F9',
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                              }}
+                              onPress={() => {
+                                setHwClassFilter(opt.key);
+                                setShowAdminHwClassDropdown(false);
+                              }}>
+                              <Text style={{ fontSize: 13, fontWeight: isSelected ? '800' : '600', color: isSelected ? '#b07fa8' : '#334155' }}>
+                                {opt.label}
+                              </Text>
+                              {isSelected && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+                    )}
+                  </View>
+
+                  {/* Homework Cards or Empty State */}
+                  {filteredHwList.length === 0 ? (
+                    <View style={styles.emptyModuleCardContainer}>
+                      <View style={styles.emptyIconCircleLarge}>
+                        <IconComp name="book-outline" size={40} color="#94A3B8" />
+                      </View>
+                      <Text style={styles.emptyModuleTitle}>No homework found</Text>
+                      <Text style={styles.emptyModuleSub}>
+                        {hwClassFilter
+                          ? `No homework has been assigned to ${selectedHwFilterLabel} yet.`
+                          : 'No homework has been assigned in the school.'}
+                      </Text>
+                      <TouchableOpacity style={styles.emptyActionPurpleBtn} onPress={openAdminCreateHomework}>
+                        <IconComp name="add-outline" size={16} color="#FFFFFF" />
+                        <Text style={styles.emptyActionBtnText}>Assign Homework</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <View style={{ gap: 12 }}>
+                      {filteredHwList.map((hw: any) => {
+                        const matchedSub = subjectList.find(s => s.id === (hw.subjectId || hw.subject?.id));
+                        const subjectLabel = hw.subjectName || hw.subject?.name || matchedSub?.name || (typeof hw.subject === 'string' ? hw.subject : '') || 'General';
+                        const matchedRawCls = rawClassesList.find((c: any) => c.id === hw.classId);
+                        const baseClsName = hw.className || matchedRawCls?.name || hw.class || 'Class';
+                        const secName = hw.sectionName || hw.section?.name || '';
+                        const classLabel = secName ? `${baseClsName} - ${secName}` : baseClsName;
+                        const attCount = Array.isArray(hw.attachments) ? hw.attachments.length : (hw.attachmentUrl ? 1 : 0);
+                        const submittedCnt = hw.submittedCount ?? 0;
+                        const completedCnt = hw.completedCount ?? 0;
+                        const maxMarks = Number(hw.maxMarks || 0);
+
                         return (
                           <TouchableOpacity
-                            key={c.id}
-                            style={{
-                              paddingVertical: 12,
-                              paddingHorizontal: 14,
-                              backgroundColor: isSelected ? '#faedf7' : '#FFFFFF',
-                              borderBottomWidth: 1,
-                              borderBottomColor: '#F1F5F9',
-                              flexDirection: 'row',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                            }}
-                            onPress={() => {
-                              setHwClassFilter(fullClassName);
-                              setShowAdminHwClassDropdown(false);
-                            }}>
-                            <Text style={{ fontSize: 13, fontWeight: isSelected ? '800' : '600', color: isSelected ? '#b07fa8' : '#334155' }}>
-                              {fullClassName}
-                            </Text>
-                            {isSelected && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                            key={hw.id}
+                            style={styles.noticeCardItem}
+                            activeOpacity={0.85}
+                            onPress={() => openAdminHomeworkTracking(hw)}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
+                              <View style={[styles.priorityPill, { backgroundColor: '#faedf7', flexShrink: 1 }]}>
+                                <Text style={[styles.priorityPillText, { color: '#b07fa8' }]} numberOfLines={1}>
+                                  {classLabel} • {subjectLabel}
+                                </Text>
+                              </View>
+                              <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
+                                Due: {hw.dueDate ? String(hw.dueDate).slice(0, 10) : '—'}
+                              </Text>
+                            </View>
+                            <Text style={styles.noticeItemTitle}>{hw.title}</Text>
+                            {hw.description ? (
+                              <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }} numberOfLines={2}>
+                                {hw.description}
+                              </Text>
+                            ) : null}
+
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                              {maxMarks > 0 && (
+                                <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>{maxMarks} Marks</Text>
+                                </View>
+                              )}
+                              {attCount > 0 && (
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                                  <IconComp name="attach-outline" size={12} color="#475569" />
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>
+                                    {attCount} Attachment{attCount > 1 ? 's' : ''}
+                                  </Text>
+                                </View>
+                              )}
+                              <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: '#15803D' }}>{submittedCnt} Submitted</Text>
+                              </View>
+                              <View style={{ backgroundColor: '#DBEAFE', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}>
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>{completedCnt} Completed</Text>
+                              </View>
+                            </View>
+
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
+                              <Text style={{ fontSize: 12, color: '#059669', fontWeight: '700' }}>✓ Active</Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                                <TouchableOpacity
+                                  onPress={(e) => {
+                                    e?.stopPropagation?.();
+                                    openAdminEditHomework(hw);
+                                  }}
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2, paddingHorizontal: 4 }}>
+                                  <IconComp name="pencil-outline" size={14} color="#64748B" />
+                                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>Edit</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  onPress={(e) => {
+                                    e?.stopPropagation?.();
+                                    handleDeleteAdminHomework(hw.id);
+                                  }}
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2, paddingHorizontal: 4 }}>
+                                  <IconComp name="trash-outline" size={14} color="#EF4444" />
+                                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#EF4444' }}>Delete</Text>
+                                </TouchableOpacity>
+                                <Text style={{ fontSize: 12, color: '#b07fa8', fontWeight: '700' }}>View Tracking →</Text>
+                              </View>
+                            </View>
                           </TouchableOpacity>
                         );
                       })}
                     </View>
                   )}
-                </View>
-
-                {/* Homework Cards or Empty State */}
-                {(() => {
-                  const filteredHwList = (realHomeworksList.length > 0 ? realHomeworksList : adminHomeworkList).filter((hw: any) => {
-                    if (!hwClassFilter) return true;
-                    const cFilter = hwClassFilter.toLowerCase();
-                    return (
-                      (hw.className && hw.className.toLowerCase().includes(cFilter)) ||
-                      (hw.classId && hw.classId.toLowerCase() === cFilter) ||
-                      (hw.class && hw.class.toLowerCase().includes(cFilter))
-                    );
-                  });
-
-                  if (filteredHwList.length === 0) {
-                    return (
-                      <View style={styles.emptyModuleCardContainer}>
-                        <View style={styles.emptyIconCircleLarge}>
-                          <IconComp name="book-open-outline" size={40} color="#94A3B8" />
-                        </View>
-                        <Text style={styles.emptyModuleTitle}>No homework found</Text>
-                        <Text style={styles.emptyModuleSub}>
-                          {hwClassFilter ? `No homework has been assigned to ${hwClassFilter} yet.` : 'No homework has been assigned in the school.'}
-                        </Text>
-                      </View>
-                    );
-                  }
-
-                  return (
-                    <View style={{ gap: 12 }}>
-                      {filteredHwList.map((hw: any) => (
-                        <TouchableOpacity
-                          key={hw.id}
-                          style={styles.noticeCardItem}
-                          onPress={() => { setHwSelected(hw); setHwTrackingModal(true); }}>
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                            <View style={[styles.priorityPill, { backgroundColor: '#faedf7' }]}>
-                              <Text style={[styles.priorityPillText, { color: '#b07fa8' }]}>
-                                {hw.className || hw.class || 'Class'} • {hw.subject || (hw.selectedSubjects && hw.selectedSubjects.join(', ')) || 'General'}
-                              </Text>
-                            </View>
-                            <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>Due: {hw.dueDate}</Text>
-                          </View>
-                          <Text style={styles.noticeItemTitle}>{hw.title}</Text>
-                          {hw.description ? <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>{hw.description}</Text> : null}
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
-                            <Text style={{ fontSize: 12, color: '#059669', fontWeight: '700' }}>✓ Active</Text>
-                            <Text style={{ fontSize: 12, color: '#b07fa8', fontWeight: '700' }}>View Tracking →</Text>
-                          </View>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  );
-                })()}
-              </ScrollView>
-            )}
+                </ScrollView>
+              );
+            })()}
 
             {/* --- MODULE: FEE MANAGEMENT (Full) (Image 3 Matching) --- */}
             {activeModuleModal === 'Fee Management' && renderFeeManagementContent()}
@@ -28869,26 +29503,23 @@ function App() {
           </View>
         </Modal>
 
-        {/* ===== BROADCAST GLOBAL NOTICE / EDIT NOTICE MODAL ===== */}
+        {/* ===== BROADCAST GLOBAL OR CLASS NOTICE / EDIT NOTICE MODAL ===== */}
         <Modal visible={showCreateNoticeModal} transparent animationType="fade">
           <View style={styles.confirmModalOverlay}>
-            <View style={styles.noticeModalCard}>
+            <View style={[styles.noticeModalCard, { maxHeight: '90%' }]}>
               {/* Modal Header */}
               <View style={styles.noticeModalHeaderRow}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                   <IconComp name="megaphone-outline" size={20} color="#b07fa8" />
                   <Text style={styles.noticeModalHeaderTitle}>
-                    {editingNotice ? 'Edit Notice' : 'Broadcast Global Notice'}
+                    {editingNotice
+                      ? (modalNoticeType === 'class' ? 'Edit Class Notice' : 'Edit Notice')
+                      : (modalNoticeType === 'class' ? 'Broadcast Class Notice' : 'Broadcast Global Notice')}
                   </Text>
                 </View>
                 <TouchableOpacity
                   style={styles.confirmModalCloseBtn}
-                  onPress={() => {
-                    setShowNoticeAudienceDropdown(false);
-                    setShowNoticePriorityDropdown(false);
-                    setEditingNotice(null);
-                    setShowCreateNoticeModal(false);
-                  }}>
+                  onPress={resetNoticeModalState}>
                   <IconComp name="close-outline" size={22} color="#94A3B8" />
                 </TouchableOpacity>
               </View>
@@ -28901,7 +29532,7 @@ function App() {
                 <Text style={styles.noticeFieldLabel}>Notice Title</Text>
                 <TextInput
                   style={styles.noticeModalInput}
-                  placeholder="e.g. School closed tomorrow"
+                  placeholder={modalNoticeType === 'class' ? 'e.g. Tomorrow Bring Lab Coat' : 'e.g. School closed tomorrow'}
                   placeholderTextColor="#94A3B8"
                   value={noticeTitleInput}
                   onChangeText={setNoticeTitleInput}
@@ -28918,62 +29549,335 @@ function App() {
                   onChangeText={setNoticeMessageInput}
                 />
 
-                {/* Field 3: Target Audience */}
-                <View style={{ marginTop: 14 }}>
-                  <Text style={styles.noticeFieldLabel}>Target Audience</Text>
-                  <TouchableOpacity
-                    style={[
-                      styles.noticeDropdownTrigger,
-                      showNoticeAudienceDropdown && styles.noticeDropdownTriggerActive,
-                    ]}
-                    activeOpacity={0.8}
-                    onPress={() => {
-                      setShowNoticeAudienceDropdown(!showNoticeAudienceDropdown);
-                      setShowNoticePriorityDropdown(false);
-                    }}>
-                    <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
-                      {noticeAudience === 'all'
-                        ? 'Everyone (Teachers, Parents)'
-                        : noticeAudience === 'teachers'
-                          ? 'Teachers Only'
-                          : 'Parents Only'}
-                    </Text>
-                    <IconComp name={showNoticeAudienceDropdown ? "chevron-up" : "chevron-down"} size={16} color="#475569" />
-                  </TouchableOpacity>
-
-                  {showNoticeAudienceDropdown && (
-                    <View style={styles.noticeInflowDropdownMenu}>
-                      {[
-                        { key: 'all', label: 'Everyone (Teachers, Parents)' },
-                        { key: 'teachers', label: 'Teachers Only' },
-                        { key: 'parents', label: 'Parents Only' },
-                      ].map(item => (
-                        <TouchableOpacity
-                          key={item.key}
-                          style={[
-                            styles.noticeDropdownItem,
-                            noticeAudience === item.key && styles.noticeDropdownItemActive,
-                            { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }
-                          ]}
-                          onPress={() => {
-                            setNoticeAudience(item.key as any);
-                            setShowNoticeAudienceDropdown(false);
-                          }}>
-                          <Text
-                            style={[
-                              styles.noticeDropdownItemText,
-                              noticeAudience === item.key && styles.noticeDropdownItemTextActive,
-                            ]}>
-                            {item.label}
-                          </Text>
-                          {noticeAudience === item.key && (
-                            <IconComp name="checkmark" size={16} color="#b07fa8" />
-                          )}
-                        </TouchableOpacity>
-                      ))}
+                {/* Class Notice Target Classes / Sections Selector */}
+                {modalNoticeType === 'class' && (
+                  editingNotice ? (
+                    <View style={{ marginTop: 14 }}>
+                      <Text style={styles.noticeFieldLabel}>Target Class / Section *</Text>
+                      <TouchableOpacity
+                        style={[
+                          styles.noticeDropdownTrigger,
+                          showNoticeEditClassDropdown && styles.noticeDropdownTriggerActive,
+                        ]}
+                        activeOpacity={0.8}
+                        onPress={() => {
+                          setShowNoticeEditClassDropdown(!showNoticeEditClassDropdown);
+                          setShowNoticeAudienceDropdown(false);
+                          setShowNoticePriorityDropdown(false);
+                        }}>
+                        <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
+                          {adminClassSectionOptions.find(o => o.key === noticeEditTargetKey)?.label || '-- Select Class --'}
+                        </Text>
+                        <IconComp name={showNoticeEditClassDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#475569" />
+                      </TouchableOpacity>
+                      {showNoticeEditClassDropdown && (
+                        <ScrollView nestedScrollEnabled style={[styles.noticeInflowDropdownMenu, { maxHeight: 200 }]}>
+                          {adminClassSectionOptions.map(opt => (
+                            <TouchableOpacity
+                              key={opt.key}
+                              style={[
+                                styles.noticeDropdownItem,
+                                noticeEditTargetKey === opt.key && styles.noticeDropdownItemActive,
+                                { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+                              ]}
+                              onPress={() => {
+                                setNoticeEditTargetKey(opt.key);
+                                setNoticeTargetStudentIds([]);
+                                setNoticeTargetClassError('');
+                                setShowNoticeEditClassDropdown(false);
+                              }}>
+                              <Text
+                                style={[
+                                  styles.noticeDropdownItemText,
+                                  noticeEditTargetKey === opt.key && styles.noticeDropdownItemTextActive,
+                                ]}>
+                                {opt.label}
+                              </Text>
+                              {noticeEditTargetKey === opt.key && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      )}
                     </View>
-                  )}
-                </View>
+                  ) : (
+                    <View style={{ marginTop: 14 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <Text style={styles.noticeFieldLabel}>Target Classes / Sections *</Text>
+                        {adminAllClassTargetKeys.length > 0 && (
+                          <TouchableOpacity
+                            onPress={() => {
+                              setNoticeTargetClassError('');
+                              if (noticeSelectedTargetKeys.length === adminAllClassTargetKeys.length) {
+                                setNoticeSelectedTargetKeys([]);
+                              } else {
+                                setNoticeSelectedTargetKeys(adminAllClassTargetKeys);
+                                if (noticeAudience === 'specific_parents' && adminAllClassTargetKeys.length > 1) {
+                                  setNoticeAudience('all');
+                                  setNoticeTargetStudentIds([]);
+                                }
+                              }
+                            }}
+                            style={{
+                              paddingHorizontal: 10,
+                              paddingVertical: 4,
+                              borderRadius: 8,
+                              backgroundColor: noticeSelectedTargetKeys.length === adminAllClassTargetKeys.length ? '#b07fa8' : '#F1F5F9',
+                            }}>
+                            <Text style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: noticeSelectedTargetKeys.length === adminAllClassTargetKeys.length ? '#FFFFFF' : '#475569',
+                            }}>
+                              {noticeSelectedTargetKeys.length === adminAllClassTargetKeys.length
+                                ? 'Clear All'
+                                : 'All Classes & Sections'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      <ScrollView
+                        nestedScrollEnabled
+                        style={{
+                          maxHeight: 200,
+                          borderWidth: 1,
+                          borderColor: noticeTargetClassError ? '#FCA5A5' : '#E2E8F0',
+                          borderRadius: 12,
+                          backgroundColor: '#F8FAFC',
+                          padding: 10,
+                        }}>
+                        {adminClassCatalog.length === 0 ? (
+                          <Text style={{ fontSize: 12, color: '#64748B', padding: 6 }}>
+                            No classes found. Please create a class first.
+                          </Text>
+                        ) : (
+                          adminClassCatalog.map((cls: any) => {
+                            const wholeKey = `${cls.id}:all`;
+                            const wholeSelected = noticeSelectedTargetKeys.includes(wholeKey);
+                            const toggleNoticeTargetKey = (key: string) => {
+                              setNoticeTargetClassError('');
+                              setNoticeSelectedTargetKeys(prev => {
+                                const next = prev.includes(key)
+                                  ? prev.filter(k => k !== key)
+                                  : [...prev, key];
+                                if (next.length !== 1 && noticeAudience === 'specific_parents') {
+                                  setNoticeAudience('all');
+                                  setNoticeTargetStudentIds([]);
+                                }
+                                return next;
+                              });
+                            };
+                            return (
+                              <View
+                                key={cls.id}
+                                style={{
+                                  backgroundColor: '#FFFFFF',
+                                  borderRadius: 10,
+                                  padding: 10,
+                                  marginBottom: 8,
+                                  borderWidth: 1,
+                                  borderColor: '#E2E8F0',
+                                }}>
+                                <TouchableOpacity
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                                  onPress={() => toggleNoticeTargetKey(wholeKey)}>
+                                  <View
+                                    style={{
+                                      width: 18,
+                                      height: 18,
+                                      borderRadius: 5,
+                                      borderWidth: 1.5,
+                                      borderColor: wholeSelected ? '#b07fa8' : '#CBD5E1',
+                                      backgroundColor: wholeSelected ? '#b07fa8' : '#FFFFFF',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                    }}>
+                                    {wholeSelected && <IconComp name="checkmark" size={12} color="#FFFFFF" />}
+                                  </View>
+                                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
+                                    {cls.displayName} {cls.sections.length > 0 ? '(All Sections)' : ''}
+                                  </Text>
+                                </TouchableOpacity>
+
+                                {cls.sections.length > 0 && (
+                                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, paddingLeft: 26 }}>
+                                    {cls.sections.map((sec: any) => {
+                                      const secKey = `${cls.id}:${sec.id}`;
+                                      const secSelected = noticeSelectedTargetKeys.includes(secKey);
+                                      return (
+                                        <TouchableOpacity
+                                          key={sec.id}
+                                          onPress={() => toggleNoticeTargetKey(secKey)}
+                                          style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 5,
+                                            borderRadius: 8,
+                                            backgroundColor: secSelected ? '#faedf7' : '#F8FAFC',
+                                            borderWidth: 1,
+                                            borderColor: secSelected ? '#b07fa8' : '#E2E8F0',
+                                          }}>
+                                          <Text style={{
+                                            fontSize: 11,
+                                            fontWeight: '700',
+                                            color: secSelected ? '#7E22CE' : '#475569',
+                                          }}>
+                                            {secSelected ? '✓ ' : ''}{sec.cleanName}
+                                          </Text>
+                                        </TouchableOpacity>
+                                      );
+                                    })}
+                                  </View>
+                                )}
+                              </View>
+                            );
+                          })
+                        )}
+                      </ScrollView>
+                      {!!noticeTargetClassError && (
+                        <Text style={{ fontSize: 11, fontWeight: '600', color: '#DC2626', marginTop: 4 }}>
+                          {noticeTargetClassError}
+                        </Text>
+                      )}
+                      {noticeSelectedTargetKeys.length > 0 && (
+                        <Text style={{ fontSize: 11, color: '#64748B', marginTop: 4 }}>
+                          Selected ({noticeSelectedTargetKeys.length}): {noticeSelectedTargetKeys.map(k => adminClassSectionOptions.find(o => o.key === k)?.label).filter(Boolean).join(', ')}
+                        </Text>
+                      )}
+                    </View>
+                  )
+                )}
+
+                {/* Field 3: Target Audience */}
+                {(() => {
+                  const activeSingleTargetKey =
+                    modalNoticeType === 'class'
+                      ? (editingNotice ? noticeEditTargetKey : noticeSelectedTargetKeys.length === 1 ? noticeSelectedTargetKeys[0] : '')
+                      : '';
+                  const activeSingleTarget = activeSingleTargetKey
+                    ? adminClassSectionOptions.find(o => o.key === activeSingleTargetKey) || null
+                    : null;
+                  const audienceOptions = [
+                    { key: 'all', label: 'Everyone (Teachers, Parents)' },
+                    { key: 'parents', label: 'Parents Only' },
+                    { key: 'teachers', label: 'Teachers Only' },
+                    ...(modalNoticeType === 'class' && activeSingleTarget
+                      ? [{ key: 'specific_parents', label: 'Specific Parents' }]
+                      : []),
+                  ];
+                  const activeAudienceLabel =
+                    audienceOptions.find(a => a.key === noticeAudience)?.label || 'Everyone (Teachers, Parents)';
+                  const filteredModalStudents = activeSingleTarget
+                    ? directoryStudents.filter((s: any) => {
+                      const clsMatch = s.classId === activeSingleTarget.classId;
+                      if (!clsMatch) return false;
+                      if (activeSingleTarget.sectionId && s.sectionId) {
+                        return s.sectionId === activeSingleTarget.sectionId;
+                      }
+                      return true;
+                    })
+                    : [];
+
+                  return (
+                    <>
+                      <View style={{ marginTop: 14 }}>
+                        <Text style={styles.noticeFieldLabel}>Target Audience</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.noticeDropdownTrigger,
+                            showNoticeAudienceDropdown && styles.noticeDropdownTriggerActive,
+                          ]}
+                          activeOpacity={0.8}
+                          onPress={() => {
+                            setShowNoticeAudienceDropdown(!showNoticeAudienceDropdown);
+                            setShowNoticePriorityDropdown(false);
+                            setShowNoticeEditClassDropdown(false);
+                          }}>
+                          <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
+                            {activeAudienceLabel}
+                          </Text>
+                          <IconComp name={showNoticeAudienceDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#475569" />
+                        </TouchableOpacity>
+
+                        {showNoticeAudienceDropdown && (
+                          <View style={styles.noticeInflowDropdownMenu}>
+                            {audienceOptions.map(item => (
+                              <TouchableOpacity
+                                key={item.key}
+                                style={[
+                                  styles.noticeDropdownItem,
+                                  noticeAudience === item.key && styles.noticeDropdownItemActive,
+                                  { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+                                ]}
+                                onPress={() => {
+                                  setNoticeAudience(item.key as any);
+                                  if (item.key !== 'specific_parents') setNoticeTargetStudentIds([]);
+                                  setShowNoticeAudienceDropdown(false);
+                                }}>
+                                <Text
+                                  style={[
+                                    styles.noticeDropdownItemText,
+                                    noticeAudience === item.key && styles.noticeDropdownItemTextActive,
+                                  ]}>
+                                  {item.label}
+                                </Text>
+                                {noticeAudience === item.key && (
+                                  <IconComp name="checkmark" size={16} color="#b07fa8" />
+                                )}
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Specific Parents Student Checklist */}
+                      {modalNoticeType === 'class' && noticeAudience === 'specific_parents' && activeSingleTarget && (
+                        <View style={{ marginTop: 12, backgroundColor: '#F8FAFC', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                          <Text style={[styles.noticeFieldLabel, { marginBottom: 6 }]}>
+                            Select Students (Parents will receive this notice)
+                          </Text>
+                          <ScrollView nestedScrollEnabled style={{ maxHeight: 160 }}>
+                            {filteredModalStudents.length === 0 ? (
+                              <Text style={{ fontSize: 12, color: '#64748B', paddingVertical: 6 }}>
+                                No students found in this class/section.
+                              </Text>
+                            ) : (
+                              filteredModalStudents.map((stu: any) => {
+                                const checked = noticeTargetStudentIds.includes(stu.id);
+                                return (
+                                  <TouchableOpacity
+                                    key={stu.id}
+                                    onPress={() =>
+                                      setNoticeTargetStudentIds(prev =>
+                                        prev.includes(stu.id) ? prev.filter(id => id !== stu.id) : [...prev, stu.id]
+                                      )
+                                    }
+                                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 }}>
+                                    <View
+                                      style={{
+                                        width: 18,
+                                        height: 18,
+                                        borderRadius: 5,
+                                        borderWidth: 1.5,
+                                        borderColor: checked ? '#b07fa8' : '#CBD5E1',
+                                        backgroundColor: checked ? '#b07fa8' : '#FFFFFF',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                      }}>
+                                      {checked && <IconComp name="checkmark" size={12} color="#FFFFFF" />}
+                                    </View>
+                                    <Text style={{ fontSize: 13, fontWeight: '600', color: '#0F172A' }}>
+                                      {stu.name || `${stu.firstName || ''} ${stu.lastName || ''}`.trim()}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })
+                            )}
+                          </ScrollView>
+                        </View>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {/* Field 4: Priority */}
                 <View style={{ marginTop: 14 }}>
@@ -28987,6 +29891,7 @@ function App() {
                     onPress={() => {
                       setShowNoticePriorityDropdown(!showNoticePriorityDropdown);
                       setShowNoticeAudienceDropdown(false);
+                      setShowNoticeEditClassDropdown(false);
                     }}>
                     <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
                       {noticePriority === 'normal' ? 'Normal' : 'High (Urgent)'}
@@ -29027,8 +29932,8 @@ function App() {
                   )}
                 </View>
 
-                {/* Field 5: Category (optional) */}
-                {!(editingNotice && editingNotice.type === 'class') && (
+                {/* Field 5: Category (optional - global notices only) */}
+                {modalNoticeType !== 'class' && !(editingNotice && editingNotice.type === 'class') && (
                   <View style={{ marginTop: 14 }}>
                     <Text style={styles.noticeFieldLabel}>
                       Category <Text style={{ color: '#94A3B8', fontWeight: '500' }}>(optional)</Text>
@@ -29087,6 +29992,7 @@ function App() {
                     Attachments <Text style={{ color: '#94A3B8', fontWeight: '500' }}>(optional)</Text>
                   </Text>
                   <TouchableOpacity
+                    disabled={isUploadingNoticeAttachment}
                     onPress={async () => {
                       if (noticeAttachments.length >= 5) {
                         showToast('Maximum 5 attachments allowed');
@@ -29094,10 +30000,30 @@ function App() {
                       }
                       const picked = await pickDocument('all');
                       if (picked) {
-                        setNoticeAttachments(prev => [
-                          ...prev,
-                          { name: picked.name || 'Attachment', url: picked.uri, type: picked.type || 'application/octet-stream' },
-                        ]);
+                        setIsUploadingNoticeAttachment(true);
+                        try {
+                          const uploaded = await uploadFile({
+                            uri: picked.uri,
+                            name: picked.name || 'Attachment',
+                            type: picked.type,
+                          });
+                          const rawU = String(uploaded.url || '');
+                          const fullUrl = rawU.startsWith('/') ? `${BASE_URL}${rawU}` : rawU;
+                          setNoticeAttachments(prev => [
+                            ...prev,
+                            {
+                              name: uploaded.name || picked.name || 'Attachment',
+                              url: fullUrl,
+                              size: uploaded.size ?? picked.size,
+                              type: uploaded.type || picked.type || 'application/octet-stream',
+                            },
+                          ]);
+                          showToast('Attachment uploaded');
+                        } catch (upErr: any) {
+                          Alert.alert('Upload Failed', upErr?.message || 'Could not upload attachment.');
+                        } finally {
+                          setIsUploadingNoticeAttachment(false);
+                        }
                       }
                     }}
                     style={{
@@ -29114,9 +30040,15 @@ function App() {
                       gap: 8,
                       backgroundColor: '#F8FAFC',
                     }}>
-                    <IconComp name="attach-outline" size={16} color="#64748B" />
+                    {isUploadingNoticeAttachment ? (
+                      <ActivityIndicator size="small" color="#64748B" />
+                    ) : (
+                      <IconComp name="attach-outline" size={16} color="#64748B" />
+                    )}
                     <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569' }}>
-                      Add images, PDF or documents (max 5, 3 MB each)
+                      {isUploadingNoticeAttachment
+                        ? 'Uploading attachment...'
+                        : 'Add images, PDF or documents (max 5, 3 MB each)'}
                     </Text>
                   </TouchableOpacity>
                   {noticeAttachments.length > 0 && (
@@ -29149,17 +30081,12 @@ function App() {
                 <View style={styles.noticeModalFooterRow}>
                   <TouchableOpacity
                     style={styles.noticeModalCancelBtn}
-                    onPress={() => {
-                      setShowNoticeAudienceDropdown(false);
-                      setShowNoticePriorityDropdown(false);
-                      setEditingNotice(null);
-                      setShowCreateNoticeModal(false);
-                    }}>
+                    onPress={resetNoticeModalState}>
                     <Text style={styles.noticeModalCancelText}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={styles.noticeModalBroadcastBtn}
-                    disabled={isPublishingNotice}
+                    disabled={isPublishingNotice || isUploadingNoticeAttachment}
                     onPress={handleBroadcastNotice}>
                     <IconComp name="paper-plane-outline" size={16} color="#FFFFFF" />
                     <Text style={styles.noticeModalBroadcastText}>
@@ -29169,6 +30096,442 @@ function App() {
                     </Text>
                   </TouchableOpacity>
                 </View>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* ===== ADMIN ASSIGN / EDIT HOMEWORK MODAL ===== */}
+        <Modal visible={showAdminHwFormModal} transparent animationType="fade">
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.confirmModalOverlay}>
+            <View style={[styles.noticeModalCard, { maxHeight: '90%' }]}>
+              <View style={styles.noticeModalHeaderRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <IconComp name="book-outline" size={20} color="#b07fa8" />
+                  <Text style={styles.noticeModalHeaderTitle}>
+                    {editingAdminHwId ? 'Edit Homework Assignment' : 'New Homework Assignment'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.confirmModalCloseBtn}
+                  onPress={() => {
+                    setShowAdminHwFormModal(false);
+                    setEditingAdminHwId(null);
+                  }}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                contentContainerStyle={{ padding: 20, gap: 12 }}
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}>
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Homework Title *</Text>
+                  <TextInput
+                    style={styles.noticeModalInput}
+                    placeholder="e.g. Chapter 4 Exercise Problems"
+                    placeholderTextColor="#94A3B8"
+                    value={adminHwForm.title}
+                    onChangeText={txt => setAdminHwForm(prev => ({ ...prev, title: txt }))}
+                  />
+                </View>
+
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Description</Text>
+                  <TextInput
+                    style={[styles.noticeModalInput, { height: 84, textAlignVertical: 'top' }]}
+                    placeholder="Detailed instructions for students..."
+                    placeholderTextColor="#94A3B8"
+                    multiline
+                    value={adminHwForm.description}
+                    onChangeText={txt => setAdminHwForm(prev => ({ ...prev, description: txt }))}
+                  />
+                </View>
+
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Class / Section *</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.noticeDropdownTrigger,
+                      showAdminHwFormClassDropdown && styles.noticeDropdownTriggerActive,
+                    ]}
+                    onPress={() => {
+                      setShowAdminHwFormClassDropdown(!showAdminHwFormClassDropdown);
+                      setShowAdminHwFormSubjectDropdown(false);
+                    }}>
+                    <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
+                      {adminClassSectionOptions.find(o => o.key === adminHwForm.targetKey)?.label || 'Select Class'}
+                    </Text>
+                    <IconComp name={showAdminHwFormClassDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#475569" />
+                  </TouchableOpacity>
+                  {showAdminHwFormClassDropdown && (
+                    <ScrollView nestedScrollEnabled style={[styles.noticeInflowDropdownMenu, { maxHeight: 180 }]}>
+                      {adminClassSectionOptions.map(opt => (
+                        <TouchableOpacity
+                          key={opt.key}
+                          style={[
+                            styles.noticeDropdownItem,
+                            adminHwForm.targetKey === opt.key && styles.noticeDropdownItemActive,
+                            { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+                          ]}
+                          onPress={() => {
+                            setAdminHwForm(prev => ({ ...prev, targetKey: opt.key }));
+                            setShowAdminHwFormClassDropdown(false);
+                          }}>
+                          <Text style={[
+                            styles.noticeDropdownItemText,
+                            adminHwForm.targetKey === opt.key && styles.noticeDropdownItemTextActive,
+                          ]}>
+                            {opt.label}
+                          </Text>
+                          {adminHwForm.targetKey === opt.key && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  )}
+                </View>
+
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Subject *</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.noticeDropdownTrigger,
+                      showAdminHwFormSubjectDropdown && styles.noticeDropdownTriggerActive,
+                    ]}
+                    onPress={() => {
+                      setShowAdminHwFormSubjectDropdown(!showAdminHwFormSubjectDropdown);
+                      setShowAdminHwFormClassDropdown(false);
+                    }}>
+                    <Text style={styles.noticeDropdownTriggerText} numberOfLines={1}>
+                      {subjectList.find(s => s.id === adminHwForm.subjectId)?.name || 'Select Subject'}
+                    </Text>
+                    <IconComp name={showAdminHwFormSubjectDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#475569" />
+                  </TouchableOpacity>
+                  {showAdminHwFormSubjectDropdown && (
+                    <ScrollView nestedScrollEnabled style={[styles.noticeInflowDropdownMenu, { maxHeight: 180 }]}>
+                      {subjectList.map(sub => (
+                        <TouchableOpacity
+                          key={sub.id}
+                          style={[
+                            styles.noticeDropdownItem,
+                            adminHwForm.subjectId === sub.id && styles.noticeDropdownItemActive,
+                            { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+                          ]}
+                          onPress={() => {
+                            setAdminHwForm(prev => ({ ...prev, subjectId: sub.id }));
+                            setShowAdminHwFormSubjectDropdown(false);
+                          }}>
+                          <Text style={[
+                            styles.noticeDropdownItemText,
+                            adminHwForm.subjectId === sub.id && styles.noticeDropdownItemTextActive,
+                          ]}>
+                            {sub.name}{sub.code ? ` (${sub.code})` : ''}
+                          </Text>
+                          {adminHwForm.subjectId === sub.id && <IconComp name="checkmark" size={16} color="#b07fa8" />}
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  )}
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.noticeFieldLabel}>Due Date *</Text>
+                    <TouchableOpacity
+                      style={styles.noticeDropdownTrigger}
+                      onPress={() =>
+                        openDatePicker('adminHomework', adminHwForm.dueDate, 'Select Due Date', (dStr: string) => {
+                          const parts = dStr.split('-');
+                          const iso = parts.length === 3 && parts[2].length === 4 ? `${parts[2]}-${parts[1]}-${parts[0]}` : dStr;
+                          setAdminHwForm(prev => ({ ...prev, dueDate: iso }));
+                        })
+                      }>
+                      <Text style={styles.noticeDropdownTriggerText}>
+                        {adminHwForm.dueDate || 'YYYY-MM-DD'}
+                      </Text>
+                      <IconComp name="calendar-outline" size={16} color="#b07fa8" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.noticeFieldLabel}>Max Marks</Text>
+                    <TextInput
+                      style={styles.noticeModalInput}
+                      placeholder="100"
+                      placeholderTextColor="#94A3B8"
+                      keyboardType="number-pad"
+                      value={adminHwForm.maxMarks}
+                      onChangeText={txt => setAdminHwForm(prev => ({ ...prev, maxMarks: sanitizeNumeric(txt) }))}
+                    />
+                  </View>
+                </View>
+
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Remarks / Instructions</Text>
+                  <TextInput
+                    style={styles.noticeModalInput}
+                    placeholder="e.g. Bring notebooks on Monday"
+                    placeholderTextColor="#94A3B8"
+                    value={adminHwForm.remarks}
+                    onChangeText={txt => setAdminHwForm(prev => ({ ...prev, remarks: txt }))}
+                  />
+                </View>
+
+                <View>
+                  <Text style={styles.noticeFieldLabel}>Attachment (Optional)</Text>
+                  <Text style={{ fontSize: 11, color: '#94A3B8', marginBottom: 6 }}>
+                    Max size: 3MB. Allowed: PDF, JPG, PNG, WEBP, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT.
+                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <TouchableOpacity
+                      disabled={adminHwUploadingFile}
+                      onPress={handleAdminHwAttachmentPick}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: '#F1F5F9',
+                        borderWidth: 1,
+                        borderColor: '#CBD5E1',
+                        borderRadius: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                      }}>
+                      {adminHwUploadingFile ? (
+                        <ActivityIndicator size="small" color="#475569" />
+                      ) : (
+                        <IconComp name="cloud-upload-outline" size={15} color="#475569" />
+                      )}
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>
+                        {adminHwUploadingFile ? 'Uploading...' : adminHwForm.attachment ? 'Replace File' : 'Choose File'}
+                      </Text>
+                    </TouchableOpacity>
+                    {adminHwForm.attachment ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                        <Text style={{ fontSize: 12, color: '#334155', flex: 1 }} numberOfLines={1}>
+                          {adminHwForm.attachment.name}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setAdminHwForm(prev => ({
+                              ...prev,
+                              attachment: null,
+                              attachments: [],
+                              attachmentUrl: '',
+                            }))
+                          }>
+                          <IconComp name="close-circle" size={18} color="#EF4444" />
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <Text style={{ fontSize: 12, color: '#94A3B8' }}>No file chosen</Text>
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.noticeModalFooterRow}>
+                  <TouchableOpacity
+                    style={styles.noticeModalCancelBtn}
+                    onPress={() => {
+                      setShowAdminHwFormModal(false);
+                      setEditingAdminHwId(null);
+                    }}>
+                    <Text style={styles.noticeModalCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.noticeModalBroadcastBtn, { opacity: adminHwSaving || adminHwUploadingFile ? 0.65 : 1 }]}
+                    disabled={adminHwSaving || adminHwUploadingFile}
+                    onPress={handleSaveAdminHomework}>
+                    <Text style={styles.noticeModalBroadcastText}>
+                      {adminHwSaving ? 'Saving...' : editingAdminHwId ? 'Save Changes' : 'Create Assignment'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </Modal>
+
+        {/* ===== ADMIN HOMEWORK SUBMISSION TRACKING MODAL ===== */}
+        <Modal visible={hwTrackingModal} transparent animationType="fade">
+          <View style={styles.confirmModalOverlay}>
+            <View style={[styles.noticeModalCard, { maxHeight: '88%' }]}>
+              <View style={styles.noticeModalHeaderRow}>
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <Text style={styles.noticeModalHeaderTitle} numberOfLines={2}>
+                    {hwSelected?.title || 'Homework Tracking'}
+                  </Text>
+                  {hwSelected && (
+                    <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                      {(hwSelected.className || 'Class') + (hwSelected.sectionName ? ` - ${hwSelected.sectionName}` : '')} •{' '}
+                      {hwSelected.subjectName || hwSelected.subject?.name || 'General'} • Due {hwSelected.dueDate ? String(hwSelected.dueDate).slice(0, 10) : '—'}
+                    </Text>
+                  )}
+                </View>
+                <TouchableOpacity
+                  style={styles.confirmModalCloseBtn}
+                  onPress={() => {
+                    setHwTrackingModal(false);
+                    setHwSelected(null);
+                  }}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+                {hwSelected?.description ? (
+                  <Text style={{ fontSize: 13, color: '#475569', lineHeight: 19 }}>{hwSelected.description}</Text>
+                ) : null}
+
+                {Array.isArray(hwSelected?.attachments) && hwSelected.attachments.length > 0 && (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {hwSelected.attachments.map((att: any, idx: number) => (
+                      <TouchableOpacity
+                        key={idx}
+                        onPress={() => {
+                          if (att?.url) Linking.openURL(att.url).catch(() => { });
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          backgroundColor: '#F8FAFC',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                        }}>
+                        <IconComp name="attach-outline" size={14} color="#64748B" />
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#334155' }} numberOfLines={1}>
+                          {att.name || `Attachment ${idx + 1}`}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+
+                {adminHwTrackingLoading ? (
+                  <View style={{ alignItems: 'center', paddingVertical: 24 }}>
+                    <ActivityIndicator size="small" color="#b07fa8" />
+                    <Text style={{ fontSize: 12, color: '#64748B', marginTop: 8 }}>Loading student roster...</Text>
+                  </View>
+                ) : (() => {
+                  const submissions = Array.isArray(hwSelected?.submissions) ? hwSelected.submissions : [];
+                  const total = hwSelected?.totalStudents ?? submissions.length;
+                  const completed = hwSelected?.completedCount ?? submissions.filter((s: any) => s.status === 'Completed').length;
+                  const submitted = hwSelected?.submittedCount ?? submissions.filter((s: any) => s.status === 'Submitted').length;
+                  const inProgress = hwSelected?.inProgressCount ?? submissions.filter((s: any) => s.status === 'In Progress').length;
+                  const notStarted = hwSelected?.notStartedCount ?? Math.max(0, total - completed - submitted - inProgress);
+
+                  return (
+                    <>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ backgroundColor: '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>Total: {total}</Text>
+                        </View>
+                        <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#15803D' }}>Completed: {completed}</Text>
+                        </View>
+                        <View style={{ backgroundColor: '#DBEAFE', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>Submitted: {submitted}</Text>
+                        </View>
+                        <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>In Progress: {inProgress}</Text>
+                        </View>
+                        <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>Not Started: {notStarted}</Text>
+                        </View>
+                      </View>
+
+                      {submissions.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#64748B', paddingVertical: 12 }}>
+                          No student submission records available yet.
+                        </Text>
+                      ) : (
+                        <View style={{ gap: 8 }}>
+                          {submissions.map((sub: any, idx: number) => {
+                            const status = sub.status || 'Not Started';
+                            const statusStyle =
+                              status === 'Completed'
+                                ? { bg: '#DCFCE7', text: '#15803D' }
+                                : status === 'Submitted'
+                                  ? { bg: '#DBEAFE', text: '#1D4ED8' }
+                                  : status === 'In Progress'
+                                    ? { bg: '#FEF3C7', text: '#B45309' }
+                                    : { bg: '#F1F5F9', text: '#64748B' };
+                            return (
+                              <View
+                                key={sub.studentId || sub.id || idx}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  backgroundColor: '#F8FAFC',
+                                  borderRadius: 10,
+                                  padding: 10,
+                                  borderWidth: 1,
+                                  borderColor: '#E2E8F0',
+                                }}>
+                                <View style={{ flex: 1, paddingRight: 8 }}>
+                                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
+                                    {sub.studentName || `${sub.firstName || ''} ${sub.lastName || ''}`.trim() || 'Student'}
+                                  </Text>
+                                  {!!sub.admissionNumber && (
+                                    <Text style={{ fontSize: 11, color: '#64748B' }}>Adm: {sub.admissionNumber}</Text>
+                                  )}
+                                </View>
+                                <View style={{ backgroundColor: statusStyle.bg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: statusStyle.text }}>{status}</Text>
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {hwSelected?.id && (
+                  <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#F1F5F9' }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        const targetHw = hwSelected;
+                        setHwTrackingModal(false);
+                        openAdminEditHomework(targetHw);
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: '#F1F5F9',
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                      }}>
+                      <IconComp name="pencil-outline" size={14} color="#334155" />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleDeleteAdminHomework(hwSelected.id)}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: '#FEF2F2',
+                        paddingHorizontal: 14,
+                        paddingVertical: 8,
+                        borderRadius: 10,
+                      }}>
+                      <IconComp name="trash-outline" size={14} color="#DC2626" />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626' }}>Delete</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </ScrollView>
             </View>
           </View>
