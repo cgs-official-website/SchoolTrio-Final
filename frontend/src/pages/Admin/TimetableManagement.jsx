@@ -776,18 +776,13 @@ export default function TimetableManagement() {
   };
 
   const handleDeleteClick = (day, slotId) => {
-<<<<<<< HEAD
     if (!hasDeletePermission || isOverlayActive) return;
-    setConfirmModalState({ isOpen: true, day, slotId });
-=======
-    if (!hasDeletePermission) return;
     setConfirmModalState({ isOpen: true, day, slotId, clearAllOld: false });
   };
 
   const handleClearOldPeriodsClick = () => {
-    if (!hasDeletePermission) return;
+    if (!hasDeletePermission || isOverlayActive) return;
     setConfirmModalState({ isOpen: true, day: null, slotId: null, clearAllOld: true });
->>>>>>> fcec2ebba0c98051e1dc6184ec7b1969c602a2a5
   };
 
   const executeDelete = () => {
@@ -1391,9 +1386,6 @@ export default function TimetableManagement() {
                                     </div>
                                   )}
                                 </div>
-<<<<<<< HEAD
-                              ) : hasCreatePermission && !isOverlayActive ? (
-=======
                               ) : overlappingOldSlot ? (
                                 <div className="bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-300 dark:border-amber-800 p-2.5 h-full min-h-[80px] flex flex-col justify-between gap-1.5">
                                   <div className="flex items-start justify-between gap-1">
@@ -1408,7 +1400,7 @@ export default function TimetableManagement() {
                                         {formatTime12hr(overlappingOldSlot.startTime)} - {formatTime12hr(overlappingOldSlot.endTime)}
                                       </div>
                                     </div>
-                                    {hasDeletePermission && (
+                                    {hasDeletePermission && !isOverlayActive && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeleteClick(day, overlappingOldSlot.id)}
@@ -1423,8 +1415,7 @@ export default function TimetableManagement() {
                                     {formatTeacherDisplay(overlappingOldSlot.teacher, 'Not Assigned')}
                                   </div>
                                 </div>
-                              ) : hasCreatePermission ? (
->>>>>>> fcec2ebba0c98051e1dc6184ec7b1969c602a2a5
+                              ) : hasCreatePermission && !isOverlayActive ? (
                                 <button
                                   onClick={() => openAssignModal(day, tSlot)}
                                   className="w-full h-full min-h-[80px] flex items-center justify-center gap-1.5 text-xs font-bold text-slate-400 dark:text-slate-300 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl hover:text-primary-600 hover:border-primary-300 hover:bg-primary-50 dark:hover:bg-slate-800 transition-colors"
