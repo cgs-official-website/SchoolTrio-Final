@@ -6,7 +6,8 @@ import {
   NotFoundError,
   ConflictError,
   TenantAccessError,
-  ValidationError
+  ValidationError,
+  ForbiddenError
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
@@ -222,6 +223,7 @@ export async function listStaff(schoolId, query = {}, requester = null, explicit
     status: query.status,
     roleId: query.roleId,
     classId: query.classId,
+    excludeNonStaff: query.excludeNonStaff === true || query.excludeNonStaff === 'true',
     skip,
     take: limit,
     sort: query.sort,
@@ -296,6 +298,10 @@ export async function ensureStaffProfile(schoolId, userId) {
 
   if (!user) {
     throw new NotFoundError('User account');
+  }
+
+  if (user.systemRole === SYSTEM_ROLES.PARENT || user.systemRole === SYSTEM_ROLES.STUDENT) {
+    throw new ForbiddenError('Only staff accounts can have a staff profile');
   }
 
   const userEmail = user.email ? user.email.trim().toLowerCase() : null;

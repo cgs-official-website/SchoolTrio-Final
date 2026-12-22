@@ -149,6 +149,21 @@ export async function generatePayroll(schoolId, body, actor = {}) {
   const createdRecords = await prisma.$transaction(async (tx) => {
     let staffList = [];
 
+    const staffInclude = {
+      user: {
+        select: {
+          systemRole: true,
+          roleAssignments: {
+            select: {
+              schoolRole: {
+                select: { name: true, slug: true }
+              }
+            }
+          }
+        }
+      }
+    };
+
     if (body.records && body.records.length > 0) {
       // Overrides provided: validate all staff IDs belong to this tenant
       const staffIds = body.records.map((r) => r.staffId);
@@ -156,11 +171,16 @@ export async function generatePayroll(schoolId, body, actor = {}) {
         where: {
           schoolId,
           id: { in: staffIds }
-        }
+        },
+        include: staffInclude
       });
 
       if (fetchedStaff.length !== staffIds.length) {
         throw new ValidationError('One or more staff members not found in this tenant');
+      }
+
+      if (fetchedStaff.some((s) => staffRepository.isNonStaffProfile(s))) {
+        throw new ValidationError('Parent or non-staff accounts cannot be included in payroll generation');
       }
 
       staffList = body.records.map((rec) => {
@@ -177,28 +197,35 @@ export async function generatePayroll(schoolId, body, actor = {}) {
           schoolId,
           id: { in: body.staffIds },
           status: 'Active'
-        }
+        },
+        include: staffInclude
       });
 
       if (fetchedStaff.length !== body.staffIds.length) {
         throw new ValidationError('One or more selected staff members not found or inactive');
       }
 
+      if (fetchedStaff.some((s) => staffRepository.isNonStaffProfile(s))) {
+        throw new ValidationError('Parent or non-staff accounts cannot be included in payroll generation');
+      }
+
       staffList = fetchedStaff.map((staff) => ({ staff, override: null }));
     } else {
-      // All active staff in tenant
+      // All active staff in tenant (excluding any non-staff/parent profiles)
       const fetchedStaff = await tx.staffProfile.findMany({
         where: {
           schoolId,
           status: 'Active'
-        }
+        },
+        include: staffInclude
       });
 
-      if (fetchedStaff.length === 0) {
+      const eligibleStaff = fetchedStaff.filter((s) => !staffRepository.isNonStaffProfile(s));
+      if (eligibleStaff.length === 0) {
         throw new ValidationError('No active staff members found in this tenant to generate payroll');
       }
 
-      staffList = fetchedStaff.map((staff) => ({ staff, override: null }));
+      staffList = eligibleStaff.map((staff) => ({ staff, override: null }));
     }
 
     const results = [];

@@ -20,8 +20,11 @@ import {
   correctConfirmedEnrollment,
   listYearScopedStudents
 } from '../students/student-year.service.js';
-import { createStudent } from '../students/student.service.js';
-import { syncOperationalAssignmentsForCurrentYear } from '../academic-years/year-setup.helper.js';
+import { createStudent, updateStudent } from '../students/student.service.js';
+import {
+  syncOperationalAssignmentsForCurrentYear,
+  ensureCurrentYearStudentsInitialized
+} from '../academic-years/year-setup.helper.js';
 
 vi.mock('../../database/prisma.client.js', () => ({
   basePrisma: { $transaction: vi.fn() },
@@ -38,7 +41,7 @@ vi.mock('../../database/prisma.client.js', () => ({
     academicYearSubjectTeacher: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
     academicYearClassProgression: { findMany: vi.fn(), upsert: vi.fn() },
     staffAcademicYear: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), createMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
-    studentAcademicYearEnrollment: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), createMany: vi.fn(), upsert: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
+    studentAcademicYearEnrollment: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), createMany: vi.fn(), upsert: vi.fn(), update: vi.fn(), deleteMany: vi.fn() },
     staffProfile: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     student: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     user: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
@@ -439,6 +442,80 @@ describe('Academic Year-Wise Staff Directory & Student Directory (Phase E)', () 
       const emptyFuture = await listYearScopedStudents(SCHOOL_ID, {}, {}, YEAR_FUTURE);
       expect(emptyFuture.students).toEqual([]);
       expect(emptyFuture.total).toBe(0);
+    });
+
+    it('backfills master students missing from current-year enrollments and creates upcoming enrollment when assigning', async () => {
+      prisma.academicYearModuleSetup.findFirst.mockResolvedValue({ id: 'setup-1', status: 'COMPLETED' });
+      prisma.studentAcademicYearEnrollment.count.mockResolvedValue(1);
+      prisma.student.count.mockResolvedValue(2);
+      prisma.student.findMany.mockResolvedValue([
+        { id: 'stu-1', classId: CLASS_G1, sectionId: SEC_G1_A, rollNumber: '1', status: 'Active' },
+        { id: 'stu-2', classId: null, sectionId: null, rollNumber: null, status: 'Active' }
+      ]);
+      prisma.studentAcademicYearEnrollment.createMany.mockResolvedValue({ count: 1 });
+
+      await ensureCurrentYearStudentsInitialized(SCHOOL_ID, YEAR_CURRENT, prisma);
+      expect(prisma.studentAcademicYearEnrollment.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skipDuplicates: true,
+          data: expect.arrayContaining([
+            expect.objectContaining({ studentId: 'stu-2', classId: null })
+          ])
+        })
+      );
+
+      prisma.student.findFirst.mockResolvedValue({
+        id: 'stu-2',
+        schoolId: SCHOOL_ID,
+        admissionNumber: 'ADM-NEW',
+        firstName: 'Kavya',
+        lastName: 'R',
+        classId: null,
+        sectionId: null,
+        rollNumber: null,
+        status: 'Active',
+        customData: {}
+      });
+      prisma.studentAcademicYearEnrollment.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'enr-new',
+          academicYearId: YEAR_UPCOMING.id,
+          studentId: 'stu-2',
+          classId: CLASS_G1,
+          sectionId: SEC_G1_A,
+          rollNumber: null,
+          status: 'ACTIVE',
+          isDraft: false,
+          decision: null,
+          class: { id: CLASS_G1, name: 'Grade I' },
+          section: { id: SEC_G1_A, name: 'A' }
+        });
+      prisma.academicYearClass.findFirst.mockResolvedValue({ classId: CLASS_G1, name: 'Grade I' });
+      prisma.academicYearSection.findFirst.mockResolvedValue({ sectionId: SEC_G1_A, name: 'A' });
+      prisma.studentAcademicYearEnrollment.create.mockResolvedValue({ id: 'enr-new' });
+      prisma.studentAcademicYearEnrollment.count.mockResolvedValue(1);
+
+      const updated = await updateStudent(
+        SCHOOL_ID,
+        'stu-2',
+        { classId: CLASS_G1, sectionId: SEC_G1_A },
+        { email: 'admin@test' },
+        YEAR_UPCOMING
+      );
+
+      expect(prisma.studentAcademicYearEnrollment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            academicYearId: YEAR_UPCOMING.id,
+            studentId: 'stu-2',
+            classId: CLASS_G1,
+            sectionId: SEC_G1_A
+          })
+        })
+      );
+      expect(updated.classId).toBe(CLASS_G1);
+      expect(updated.sectionId).toBe(SEC_G1_A);
     });
   });
 });

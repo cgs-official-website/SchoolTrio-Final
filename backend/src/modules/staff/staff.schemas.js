@@ -21,6 +21,7 @@ export const listStaffSchema = {
     }).optional(),
     rosterStatus: z.enum([...ROSTER_DECISION_STATUSES, 'all']).optional(),
     suggestPreviousAssignments: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
+    excludeNonStaff: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
     roleId: z.string().regex(REGEX.UUID, 'Invalid role ID format').optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     page: z.coerce.number().int().min(1, 'Page must be at least 1').optional(),

@@ -285,6 +285,17 @@ export async function updateRoute(schoolId, id, data, tx = prisma) {
   });
 }
 
+export async function countStudentsOnRoutes(schoolId, routeIds, tx = prisma) {
+  const ids = Array.isArray(routeIds) ? routeIds.filter(Boolean) : [routeIds].filter(Boolean);
+  if (ids.length === 0) return 0;
+  return tx.student.count({
+    where: {
+      schoolId,
+      transportRouteId: ids.length === 1 ? ids[0] : { in: ids }
+    }
+  });
+}
+
 export async function deleteRoute(schoolId, id, tx = prisma) {
   const run = async (client) => {
     // Students keep their record; clear the v2 mapping details that belonged to this route

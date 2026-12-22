@@ -478,17 +478,19 @@ export default function LessonPlans() {
                     setFormData({ ...formData, classId: classId || '', sectionId: sectionId || '' });
                   }}
                   disabled={units.length === 0 && !formData.classId}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 >
-                  <option value=":">{units.length === 0 && scopeLoaded ? 'No class assigned to you' : 'Select a Class'}</option>
+                  <option value=":" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                    {units.length === 0 && scopeLoaded ? 'No class assigned to you' : 'Select a Class'}
+                  </option>
                   {/* Keep an existing plan's class visible while editing, even if it is no longer assigned */}
                   {formData.classId && !units.some(u => u.classId === formData.classId && (u.sectionId || '') === (formData.sectionId || '')) && (
-                    <option value={`${formData.classId}:${formData.sectionId || ''}`}>
+                    <option value={`${formData.classId}:${formData.sectionId || ''}`} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                       {editingPlan?.className || 'Current class'}{editingPlan?.sectionName ? ` - Section ${editingPlan.sectionName}` : ''}
                     </option>
                   )}
                   {units.map(u => (
-                    <option key={`${u.classId}:${u.sectionId || ''}`} value={`${u.classId}:${u.sectionId || ''}`}>
+                    <option key={`${u.classId}:${u.sectionId || ''}`} value={`${u.classId}:${u.sectionId || ''}`} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                       {u.label}{u.isClassTeacher ? ' (Class Teacher)' : ''}
                     </option>
                   ))}
@@ -501,14 +503,18 @@ export default function LessonPlans() {
                   value={formData.subjectId}
                   onChange={(e) => setFormData({ ...formData, subjectId: e.target.value })}
                   disabled={subjects.length === 0 && !formData.subjectId}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 >
-                  <option value="">{subjects.length === 0 && scopeLoaded ? 'No subject assigned to you' : 'Select a Subject'}</option>
+                  <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                    {subjects.length === 0 && scopeLoaded ? 'No subject assigned to you' : 'Select a Subject'}
+                  </option>
                   {formData.subjectId && !subjects.some(sub => sub.id === formData.subjectId) && (
-                    <option value={formData.subjectId}>{editingPlan?.subjectName || 'Current subject'}</option>
+                    <option value={formData.subjectId} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                      {editingPlan?.subjectName || 'Current subject'}
+                    </option>
                   )}
                   {subjects.map(sub => (
-                    <option key={sub.id} value={sub.id}>
+                    <option key={sub.id} value={sub.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                       {sub.name}{sub.code ? ` (${sub.code})` : ''}
                     </option>
                   ))}
@@ -522,7 +528,7 @@ export default function LessonPlans() {
                   placeholder="e.g. Calculus Basics"
                   value={formData.topic}
                   onChange={(e) => setFormData({ ...formData, topic: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 />
               </div>
 
@@ -532,7 +538,7 @@ export default function LessonPlans() {
                   type="date"
                   value={formData.date}
                   onChange={(e) => setFormData({ ...formData, date: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 />
               </div>
 
@@ -541,11 +547,11 @@ export default function LessonPlans() {
                 <select
                   value={formData.status}
                   onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 >
-                  <option value="draft">Draft</option>
-                  <option value="ready">Ready</option>
-                  <option value="completed">Completed</option>
+                  <option value="draft" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Draft</option>
+                  <option value="ready" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Ready</option>
+                  <option value="completed" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Completed</option>
                 </select>
               </div>
 
@@ -556,7 +562,7 @@ export default function LessonPlans() {
                   rows={3}
                   value={formData.objectives}
                   onChange={(e) => setFormData({ ...formData, objectives: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium resize-none"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium resize-none"
                 />
               </div>
             </div>

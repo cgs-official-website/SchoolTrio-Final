@@ -162,12 +162,23 @@ export async function deleteVehicle(schoolId, id, actor = {}) {
     throw new TenantAccessError('Tenant context required to delete vehicle');
   }
 
-  const existing = await transportRepository.findVehicleById(schoolId, id);
-  if (!existing) {
-    throw new NotFoundError('Vehicle not found in active school');
-  }
+  const existing = await transportRepository.runTransaction(async (tx) => {
+    const vehicle = await transportRepository.findVehicleById(schoolId, id, tx);
+    if (!vehicle) {
+      throw new NotFoundError('Vehicle not found in active school');
+    }
 
-  await transportRepository.deleteVehicle(schoolId, id);
+    const routeIds = (vehicle.routes || []).map((r) => r.id).filter(Boolean);
+    const assignedCount = await transportRepository.countStudentsOnRoutes(schoolId, routeIds, tx);
+    if (assignedCount > 0) {
+      throw new ConflictError(
+        'Students are currently assigned to this bus. Please reassign them to another bus before deleting this record.'
+      );
+    }
+
+    await transportRepository.deleteVehicle(schoolId, id, tx);
+    return vehicle;
+  });
 
   createAuditLog({
     schoolId,
@@ -298,12 +309,22 @@ export async function deleteRoute(schoolId, id, actor = {}) {
     throw new TenantAccessError('Tenant context required to delete route');
   }
 
-  const existing = await transportRepository.findRouteById(schoolId, id);
-  if (!existing) {
-    throw new NotFoundError('Route not found in active school');
-  }
+  const existing = await transportRepository.runTransaction(async (tx) => {
+    const route = await transportRepository.findRouteById(schoolId, id, tx);
+    if (!route) {
+      throw new NotFoundError('Route not found in active school');
+    }
 
-  await transportRepository.deleteRoute(schoolId, id);
+    const assignedCount = await transportRepository.countStudentsOnRoutes(schoolId, [id], tx);
+    if (assignedCount > 0) {
+      throw new ConflictError(
+        'Students are currently assigned to this bus. Please reassign them to another bus before deleting this record.'
+      );
+    }
+
+    await transportRepository.deleteRoute(schoolId, id, tx);
+    return route;
+  });
 
   createAuditLog({
     schoolId,

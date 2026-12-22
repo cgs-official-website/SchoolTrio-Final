@@ -1719,7 +1719,9 @@ export async function deleteYearRoute(schoolId, yearId, id, actor = {}) {
   await baseRepo.runTransaction(async (tx) => {
     const occupied = await repo.countOccupiedOnYearRoute(schoolId, yearId, existing.id, [], tx);
     if (occupied > 0) {
-      throw new ConflictError(`Cannot remove route: ${occupied} student(s) are mapped in ${targetYear.label}.`);
+      throw new ConflictError(
+        `Students are currently assigned to this bus (${occupied} student(s) in ${targetYear.label}). Please reassign them to another bus before deleting this record.`
+      );
     }
     await tx.transportYearStopRoute.deleteMany({
       where: {
