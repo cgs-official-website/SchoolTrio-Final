@@ -72,11 +72,22 @@ export async function findCanteenRequests(schoolId, filters = {}, tx = prisma) {
     orderBy: { createdAt: 'desc' }
   };
 
-  if (filters.limit) {
-    queryOptions.take = filters.limit;
+  const parsedLimit =
+    filters.limit !== undefined && filters.limit !== null && filters.limit !== ''
+      ? Number.parseInt(filters.limit, 10)
+      : NaN;
+  if (Number.isInteger(parsedLimit) && parsedLimit > 0) {
+    queryOptions.take = parsedLimit;
   }
-  if (filters.skip) {
-    queryOptions.skip = filters.skip;
+
+  const parsedSkip =
+    filters.skip !== undefined && filters.skip !== null && filters.skip !== ''
+      ? Number.parseInt(filters.skip, 10)
+      : filters.page !== undefined && Number.isInteger(parsedLimit) && parsedLimit > 0
+        ? (Math.max(1, Number.parseInt(filters.page, 10) || 1) - 1) * parsedLimit
+        : NaN;
+  if (Number.isInteger(parsedSkip) && parsedSkip > 0) {
+    queryOptions.skip = parsedSkip;
   }
 
   const records = await tx.canteenRequest.findMany(queryOptions);

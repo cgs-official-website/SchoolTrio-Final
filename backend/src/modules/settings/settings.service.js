@@ -4,6 +4,42 @@ import { createAuditLog } from '../audit/audit.repository.js';
 
 const MASK_PLACEHOLDERS = new Set(['••••••••', '[REDACTED]', '***', '********', 'masked']);
 
+export const DEFAULT_SUBSTITUTION_MAX_PERIODS_PER_DAY = 7;
+
+/**
+ * Normalizes the persisted substitution SchoolSetting object, ensuring maxPeriodsPerDay defaults to 7.
+ */
+export function normalizeSubstitutionSettings(rawData = {}) {
+  const obj = rawData && typeof rawData === 'object' ? rawData : {};
+  const parsed = Number(obj.maxPeriodsPerDay);
+  const maxPeriodsPerDay = Number.isInteger(parsed) && parsed >= 1 && parsed <= 20
+    ? parsed
+    : DEFAULT_SUBSTITUTION_MAX_PERIODS_PER_DAY;
+  return {
+    ...obj,
+    maxPeriodsPerDay
+  };
+}
+
+/**
+ * Reads `substitution.maxPeriodsPerDay` for a tenant (defaults to 7 when unset or invalid).
+ */
+export async function getSubstitutionMaxPeriodsPerDay(schoolId) {
+  if (!schoolId) {
+    throw new ValidationError('Tenant context required: schoolId is missing');
+  }
+  const setting = await settingsRepo.findSetting(schoolId, 'substitution');
+  if (setting?.data && setting.data.maxPeriodsPerDay !== undefined) {
+    return normalizeSubstitutionSettings(setting.data).maxPeriodsPerDay;
+  }
+  const customSetting = await settingsRepo.findSetting(schoolId, 'customData');
+  const nested = customSetting?.data?.substitution;
+  if (nested && nested.maxPeriodsPerDay !== undefined) {
+    return normalizeSubstitutionSettings(nested).maxPeriodsPerDay;
+  }
+  return DEFAULT_SUBSTITUTION_MAX_PERIODS_PER_DAY;
+}
+
 /**
  * Helper to check if a token string represents an intentional mask rather than a new token.
  */
@@ -29,6 +65,7 @@ export async function getSchoolSettings(schoolId) {
     'general',
     'branding',
     'academicConfig',
+    'substitution',
     'customData'
   ]);
 
@@ -41,6 +78,9 @@ export async function getSchoolSettings(schoolId) {
   const brandingData = settingsMap.branding || {};
   const academicData = settingsMap.academicConfig || {};
   const customData = settingsMap.customData || {};
+  const substitutionData = normalizeSubstitutionSettings(
+    settingsMap.substitution || customData.substitution || {}
+  );
 
   return {
     id: school.id,
@@ -64,6 +104,7 @@ export async function getSchoolSettings(schoolId) {
       termType: academicData.termType || 'Semester',
       ...academicData
     },
+    substitution: substitutionData,
     customData: customData || {}
   };
 }
@@ -83,7 +124,7 @@ export async function updateSchoolSettings(schoolId, payload, actor = {}) {
 
   // Pre-fetch existing settings before transaction to eliminate inside-transaction read queries
   const existingSettingsList = await settingsRepo.findSettingsByCategories(schoolId, [
-    'general', 'branding', 'academicConfig', 'customData'
+    'general', 'branding', 'academicConfig', 'substitution', 'customData'
   ]);
   const existingMap = {};
   for (const s of existingSettingsList) {
@@ -140,6 +181,16 @@ export async function updateSchoolSettings(schoolId, payload, actor = {}) {
       const existingAcademic = existingMap.academicConfig || {};
       const mergedAcademic = { ...existingAcademic, ...payload.academicConfig };
       await settingsRepo.upsertSetting(schoolId, 'academicConfig', mergedAcademic, tx);
+    }
+
+    // 4b. Handle 'substitution' category (substitution.maxPeriodsPerDay)
+    if (payload.substitution !== undefined) {
+      const existingSubstitution = existingMap.substitution || {};
+      const mergedSubstitution = normalizeSubstitutionSettings({
+        ...existingSubstitution,
+        ...(payload.substitution || {})
+      });
+      await settingsRepo.upsertSetting(schoolId, 'substitution', mergedSubstitution, tx);
     }
 
     // 5. Handle 'customData' category

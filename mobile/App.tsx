@@ -40,6 +40,7 @@ import {
   SupportTicketsModule,
 } from './src/AdminOpsModules';
 import { AuditLogsModule } from './src/AuditLogsModule';
+import { AdminSubstitutionModule } from './src/AdminSubstitutionModule';
 import MarqueeText from './src/MarqueeText';
 import { useGlobalNotifications, clearNativeNotificationSession } from './src/GlobalNotificationManager';
 
@@ -1445,6 +1446,8 @@ function App() {
         setActiveModuleModal('Chat Monitor');
       } else if (r.includes('fee')) {
         setActiveModuleModal('Fee Management');
+      } else if (r.includes('substit')) {
+        setActiveModuleModal('Substitution');
       } else {
         setActiveModuleModal('Notifications');
       }
@@ -6364,6 +6367,7 @@ function App() {
     { id: 'm27', name: 'Email Templates', icon: 'mail-outline', color: '#2563EB' },
     { id: 'm28', name: 'Support Tickets', icon: 'help-buoy-outline', color: '#b07fa8' },
     { id: 'm29', name: 'Audit Logs', icon: 'shield-outline', color: '#475569' },
+    { id: 'm30', name: 'Substitution', icon: 'swap-horizontal-outline', color: '#8C5E85' },
   ];
 
   // --- Reset Pagination when Filters Change ---
@@ -6405,6 +6409,17 @@ function App() {
               if (sessionData.schoolName) {
                 setSchoolDisplayName(sessionData.schoolName);
                 setSetupSchoolName(sessionData.schoolName);
+              }
+              if (sessionData.user && typeof sessionData.user === 'object') {
+                setCurrentUser(sessionData.user);
+              } else if (sessionData.uid || sessionData.email) {
+                setCurrentUser({
+                  id: sessionData.uid || '',
+                  email: sessionData.email || '',
+                  role: restoredRole,
+                  schoolId: sessionData.schoolId || '',
+                  schoolName: sessionData.schoolName || '',
+                } as any);
               }
               setIsLoggedIn(true);
               if (restoredRole === 'Teacher') {
@@ -11786,7 +11801,7 @@ function App() {
           <TeacherPortal
             currentUser={currentUser}
             userEmail={loginEmail}
-            userId={(currentUser as any)?.id || auth?.currentUser?.uid || ''}
+            userId={(currentUser as any)?.id || (currentUser as any)?.userId || auth?.currentUser?.uid || ''}
             onLogout={handleLogout}
             schoolId={adminSchoolId || 'school1'}
             schoolName={schoolDisplayName || 'School Portal'}
@@ -24967,6 +24982,10 @@ function App() {
 
             {activeModuleModal === 'Audit Logs' && (
               <AuditLogsModule showToast={showToast} />
+            )}
+
+            {activeModuleModal === 'Substitution' && (
+              <AdminSubstitutionModule showToast={showToast} />
             )}
 
             {/* --- MODULE: LIBRARY MANAGEMENT --- */}

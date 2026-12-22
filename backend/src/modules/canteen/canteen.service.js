@@ -28,6 +28,40 @@ function isTeacher(actor) {
   return role === SYSTEM_ROLES.TEACHER || role === 'TEACHER' || actor?.loginPanel === 'teacher';
 }
 
+const CANTEEN_TIMEZONE = 'Asia/Kolkata';
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function formatIstDate(dateInput = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: CANTEEN_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(dateInput);
+}
+
+export function resolveCanteenRequestDateIst(row) {
+  const explicitDate = row?.itemDetails?.date;
+  if (typeof explicitDate === 'string' && ISO_DATE_RE.test(explicitDate.trim())) {
+    return explicitDate.trim();
+  }
+  if (row?.createdAt) {
+    return formatIstDate(new Date(row.createdAt));
+  }
+  return null;
+}
+
+/**
+ * Rejects any status mutation (accept/approve, reject/cancel, or deliver) on a past-dated canteen request.
+ * Compares YYYY-MM-DD dates in Asia/Kolkata timezone.
+ */
+export function assertCanteenRequestNotPastDated(row, todayIst = formatIstDate()) {
+  const requestDate = resolveCanteenRequestDateIst(row);
+  if (requestDate && requestDate < todayIst) {
+    throw new ValidationError('Past-dated canteen requests cannot be accepted, rejected or delivered.');
+  }
+}
+
 /**
  * Maps a raw CanteenRequest database row to client DTO.
  */
@@ -43,7 +77,7 @@ export function formatCanteenRequestDto(record) {
     schoolId: record.schoolId,
     studentId: record.studentId,
     mealType: details.mealType || 'Meal',
-    date: details.date || (record.createdAt ? new Date(record.createdAt).toISOString().split('T')[0] : ''),
+    date: details.date || (record.createdAt ? formatIstDate(new Date(record.createdAt)) : ''),
     status: record.status,
     totalAmount: record.totalAmount !== null ? Number(record.totalAmount) : 0,
     itemDetails: details,
@@ -76,16 +110,8 @@ export async function getPendingCanteenCount(schoolId, _actor) {
     throw new ValidationError('Tenant context required: schoolId is missing');
   }
 
-  if (process.env.NODE_ENV === 'test') {
-    const count = await canteenRepository.countPendingCanteenRequests(schoolId);
-    return { count };
-  }
-
-  const cacheKey = `canteen:pending-count:${schoolId}`;
-  return RedisCacheService.wrap(cacheKey, 30, async () => {
-    const count = await canteenRepository.countPendingCanteenRequests(schoolId);
-    return { count };
-  });
+  const count = await canteenRepository.countPendingCanteenRequests(schoolId);
+  return { count };
 }
 
 /**
@@ -185,12 +211,16 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
     // Acquire PostgreSQL advisory lock on student + date + mealType
     try {
       await canteenRepository.acquireAdvisoryLock(schoolId, effectiveStudentId, date, mealType, tx);
-    } catch {}
+    } catch {
+      // Ignore advisory lock failure in mocked or non-Postgres environments
+    }
 
     // Acquire exclusive row lock on the student
     try {
       await canteenRepository.lockStudentForUpdate(schoolId, effectiveStudentId, tx);
-    } catch {}
+    } catch {
+      // Ignore row lock failure in mocked environments
+    }
 
     // Check for existing active request
     const existing = await canteenRepository.findActiveCanteenRequest(schoolId, effectiveStudentId, date, mealType, tx);
@@ -228,7 +258,7 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
   }).catch(() => {});
 
   // Invalidate cached pending count
-  RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
 
   try {
     const studentName = `${createdRecord.student?.firstName || ''} ${createdRecord.student?.lastName || ''}`.trim() || 'Student';
@@ -277,6 +307,8 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
     if (!row) {
       throw new NotFoundError('Canteen request not found in active school');
     }
+
+    assertCanteenRequestNotPastDated(row);
 
     previousStatus = row.status;
 
@@ -335,8 +367,18 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
     }
   }).catch(() => {});
 
-  // Invalidate cached pending count
-  RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  // Invalidate cached pending count and sync school-wide pending notifications immediately
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  try {
+    const remainingPending = await canteenRepository.countPendingCanteenRequests(schoolId);
+    await notificationsRepository.syncSchoolPendingNotifications?.(
+      schoolId,
+      'canteen_request',
+      remainingPending
+    );
+  } catch {
+    // Non-blocking: notification sync failure must not break status update
+  }
 
   if (!isParent(actor) && ['Approved', 'Delivered', 'Cancelled'].includes(newStatus)) {
     const parentUserIds = await parentUserIdsForStudent(schoolId, updatedRecord.studentId);

@@ -95,9 +95,8 @@ export default function BillingDashboard() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-3 gap-8">
-        {/* Left Col: Current Plan & Usage */}
-        <div className="lg:col-span-2 space-y-6">
+      <div>
+        <div className="space-y-6">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm p-8 relative overflow-hidden">
             {/* Background decoration */}
             <div className="absolute -top-10 -right-10 w-40 h-40 bg-amber-50 rounded-full mix-blend-multiply opacity-50"></div>
@@ -158,7 +157,7 @@ export default function BillingDashboard() {
                       ></div>
                     </div>
                   </div>
-                  {currentPlan.cloudStorageGB && (
+                  {currentPlan.cloudStorageGB > 0 && (
                     <div>
                       <div className="flex justify-between text-sm mb-2">
                         <span className="font-medium text-slate-700 dark:text-slate-200">Cloud Storage</span>
@@ -223,10 +222,8 @@ export default function BillingDashboard() {
               </tbody>
             </table>
           </div>
-        </div>
 
-        {/* Right Col: Payment Method & Support */}
-        <div className="space-y-6">
+          {/* Payment Method (below Billing History) */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">Payment Method</h3>
@@ -246,19 +243,6 @@ export default function BillingDashboard() {
                 Subscription payments and annual institutional invoices are coordinated directly via institution billing contacts.
               </p>
             </div>
-          </div>
-
-          <div className="bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6">
-            <div className="flex gap-3 text-slate-700 dark:text-slate-200 mb-2">
-              <AlertCircle size={20} className="text-amber-500 shrink-0" />
-              <h3 className="font-bold text-slate-900 dark:text-white">Need Help?</h3>
-            </div>
-            <p className="text-sm text-slate-600 dark:text-slate-300 mb-4 pl-8">
-              If you have questions about your billing, limits, or need a custom enterprise plan, please contact our support team.
-            </p>
-            <button className="w-full px-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-sm">
-              Contact Support
-            </button>
           </div>
         </div>
       </div>

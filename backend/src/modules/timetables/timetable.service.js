@@ -2,6 +2,12 @@ import * as timetableRepository from './timetable.repository.js';
 import { getTeacherAssignments } from '../classes/class.service.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import {
+  getPublishedOverlayForDate,
+  applyOverlayToPeriods,
+  buildSubstitutionOverlayPayload
+} from '../substitution/substitution-overlay.service.js';
 import {
   TenantAccessError,
   NotFoundError,
@@ -87,7 +93,7 @@ export function formatPeriod(period) {
  * @param {Array<Object>} periods
  * @returns {Record<string, Array<Object>>}
  */
-export function formatScheduleGrid(periods = []) {
+export function buildScheduleGridFromFormatted(formattedPeriods = []) {
   const grid = {
     Monday: [],
     Tuesday: [],
@@ -97,20 +103,23 @@ export function formatScheduleGrid(periods = []) {
     Saturday: []
   };
 
-  for (const p of periods) {
+  for (const p of formattedPeriods) {
     const dayName = DAY_OF_WEEK_TO_NAME[p.dayOfWeek] || 'Monday';
     if (!grid[dayName]) {
       grid[dayName] = [];
     }
-    grid[dayName].push(formatPeriod(p));
+    grid[dayName].push(p);
   }
 
-  // Ensure sorting by startTime ascending within each day
   for (const day of Object.keys(grid)) {
     grid[day].sort((a, b) => (a.startTime || '').localeCompare(b.startTime || ''));
   }
 
   return grid;
+}
+
+export function formatScheduleGrid(periods = []) {
+  return buildScheduleGridFromFormatted(periods.map(formatPeriod));
 }
 
 export function formatTemplate(template) {
@@ -165,6 +174,54 @@ export function pickSectionPeriods(periods = [], sectionIds = []) {
 }
 
 /**
+ * Excludes obsolete section-less (sectionId == null) periods when a class already has sections defined.
+ *
+ * @param {string} schoolId
+ * @param {Array<Object>} periods
+ * @returns {Promise<Array<Object>>}
+ */
+export async function filterValidSectionedPeriods(schoolId, periods = []) {
+  if (!Array.isArray(periods) || periods.length === 0) return [];
+  const sectionlessClassIds = Array.from(
+    new Set(periods.filter((p) => p && !p.sectionId && p.classId).map((p) => p.classId))
+  );
+  if (sectionlessClassIds.length === 0) return periods;
+
+  const splitClassIds = new Set(
+    (await timetableRepository.findClassIdsWithSections?.(schoolId, sectionlessClassIds)) || []
+  );
+  if (splitClassIds.size === 0) return periods;
+
+  return periods.filter((p) => Boolean(p?.sectionId) || !splitClassIds.has(p?.classId));
+}
+
+/**
+ * Deduplicates teacher timetable periods by (dayOfWeek, periodNumber, subject, classId),
+ * preferring entries that specify a sectionId over legacy section-less entries.
+ *
+ * @param {Array<Object>} periods
+ * @returns {Array<Object>}
+ */
+export function dedupeTeacherSubjectPeriods(periods = []) {
+  if (!Array.isArray(periods) || periods.length === 0) return [];
+  const byKey = new Map();
+  for (const p of periods) {
+    if (!p) continue;
+    const subjectKey =
+      p.subjectId ||
+      (typeof p.subject === 'object' && p.subject !== null ? p.subject.name || p.subject.code : p.subject) ||
+      p.subjectName ||
+      '';
+    const key = `${p.dayOfWeek}:${p.periodNumber}:${subjectKey}:${p.classId}`;
+    const existing = byKey.get(key);
+    if (!existing || (!existing.sectionId && p.sectionId)) {
+      byKey.set(key, p);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
  * Checks if actor is a Parent.
  */
 function isParent(actor) {
@@ -180,10 +237,33 @@ function isStudent(actor) {
   return role === SYSTEM_ROLES.STUDENT || role === 'STUDENT';
 }
 
+const ADMIN_OVERLAY_ROLES = new Set([
+  SYSTEM_ROLES.SUPER_ADMIN,
+  SYSTEM_ROLES.SCHOOL_ADMIN,
+  SYSTEM_ROLES.PRINCIPAL,
+  'SUPER_ADMIN',
+  'SUPERADMIN',
+  'SCHOOL_ADMIN',
+  'PRINCIPAL',
+  'TENANT_ADMIN',
+  'ADMIN'
+]);
+
+function isAdminOverlayViewer(actor) {
+  if (!actor || isParent(actor) || isStudent(actor)) return false;
+  if (hasAdminPanelScope(actor)) return true;
+  const sr = String(actor.systemRole || actor.role || '').trim().toUpperCase().replace(/\s+/g, '_');
+  if (ADMIN_OVERLAY_ROLES.has(sr)) return true;
+  if (Array.isArray(actor.roles)) {
+    return actor.roles.some((r) => ADMIN_OVERLAY_ROLES.has(String(r).trim().toUpperCase().replace(/\s+/g, '_')));
+  }
+  return false;
+}
+
 /**
  * Resolves teacher StaffProfile and verifies active status.
  */
-async function resolveTeacherProfile(schoolId, actor, tx) {
+export async function resolveTeacherProfile(schoolId, actor, tx) {
   const userId = actor?.id || actor?.userId;
   if (!userId) {
     throw new ForbiddenError('Authenticated user ID missing');
@@ -269,13 +349,31 @@ export async function listTimetables(schoolId, query = {}, actor = {}) {
   }
 
   let periods = await timetableRepository.findTimetablePeriods(schoolId, filterOptions);
+  periods = await filterValidSectionedPeriods(schoolId, periods);
 
   // Students / parents: only their own section's timetable (not every section of the class)
   if (scopedSectionIds && !filterOptions.sectionId) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
 
-  return periods.map(formatPeriod);
+  const formattedPeriods = periods.map(formatPeriod);
+  if (query.date && isAdminOverlayViewer(actor)) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: query.date,
+      classId: filterOptions.classId || null,
+      sectionIds: filterOptions.sectionId ? [filterOptions.sectionId] : null,
+      teacherId: filterOptions.teacherId || null
+    });
+    const { periods: overlaidPeriods } = applyOverlayToPeriods({
+      periods: formattedPeriods,
+      overlay,
+      includeUnmatched: false
+    });
+    return overlaidPeriods;
+  }
+
+  return formattedPeriods;
 }
 
 /**
@@ -340,10 +438,38 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   }
 
   let periods = await timetableRepository.findTimetablePeriods(schoolId, { classId });
+  periods = await filterValidSectionedPeriods(schoolId, periods);
   if (scopedSectionIds) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
-  const schedule = formatScheduleGrid(periods);
+  let formattedPeriods = periods.map(formatPeriod);
+  let overlayMeta = null;
+
+  if (options.date && isAdminOverlayViewer(actor)) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: options.date,
+      classId,
+      sectionIds: scopedSectionIds
+    });
+    const {
+      periods: overlaidPeriods,
+      matchedCount,
+      unmatchedSubstitutions
+    } = applyOverlayToPeriods({
+      periods: formattedPeriods,
+      overlay,
+      includeUnmatched: true
+    });
+    formattedPeriods = overlaidPeriods;
+    overlayMeta = {
+      overlayDate: options.date,
+      overlayApplied: matchedCount > 0 || unmatchedSubstitutions.length > 0,
+      unmatchedSubstitutions
+    };
+  }
+
+  const schedule = buildScheduleGridFromFormatted(formattedPeriods);
 
   // Class teachers of the requested section (falls back to the class-level teacher)
   const sectionTeachers = targetSection
@@ -363,7 +489,8 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
       ? classTeachers.map((t) => t.name).filter(Boolean).join(', ')
       : (targetClass.classTeacher?.name || null),
     schedule,
-    periods: periods.map(formatPeriod)
+    periods: formattedPeriods,
+    ...(overlayMeta || {})
   };
 }
 
@@ -391,7 +518,11 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     throw new NotFoundError('Class not found for active school');
   }
 
-  // 2. Verify section if provided
+  // 2. Require a section whenever the class has sections, and verify section if provided
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, data.classId)) || [];
+  if (classSectionIds.length > 0 && !data.sectionId) {
+    throw new ValidationError('Section is required because this class has sections');
+  }
   if (data.sectionId) {
     const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, data.classId);
     if (!targetSection) {
@@ -418,13 +549,17 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  // 5. Conflict Detection: Class period overlap
+  // 5. Conflict Detection: Class/section period overlap or duplicate slot
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: data.classId,
+    ...(data.sectionId ? { sectionId: data.sectionId } : {}),
     dayOfWeek: normalizedDay
   });
   for (const existing of existingClassPeriods) {
-    if (areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime)) {
+    if ((existing.sectionId || null) !== (data.sectionId || null)) continue;
+    const isOverlap = areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime);
+    const isSamePeriod = data.periodNumber !== undefined && Number(existing.periodNumber) === Number(data.periodNumber);
+    if (isOverlap || isSamePeriod) {
       const dayName = DAY_OF_WEEK_TO_NAME[normalizedDay] || 'that day';
       throw new ConflictError(
         `Class schedule conflict: Class already has a period scheduled on ${dayName} from ${existing.startTime} to ${existing.endTime}. Periods within the same class cannot have overlapping time schedules.`
@@ -432,14 +567,16 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  // 6. Conflict Detection: Teacher schedule overlap across all classes
+  // 6. Conflict Detection: Teacher schedule overlap or duplicate period across all classes
   if (data.teacherId) {
     const existingTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
       teacherId: data.teacherId,
       dayOfWeek: normalizedDay
     });
     for (const existing of existingTeacherPeriods) {
-      if (areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime)) {
+      const isOverlap = areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime);
+      const isSamePeriod = data.periodNumber !== undefined && Number(existing.periodNumber) === Number(data.periodNumber);
+      if (isOverlap || isSamePeriod) {
         const teacherName = existing.teacher?.name || 'The teacher';
         const conflictingClass = existing.class?.name
           ? `${existing.class.name}${existing.section?.name ? ` - Section ${existing.section.name}` : ''}`
@@ -452,10 +589,18 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  const created = await timetableRepository.createTimetablePeriod(schoolId, {
-    ...data,
-    dayOfWeek: normalizedDay
-  });
+  let created;
+  try {
+    created = await timetableRepository.createTimetablePeriod(schoolId, {
+      ...data,
+      dayOfWeek: normalizedDay
+    });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
+    }
+    throw err;
+  }
 
   createAuditLog({
     schoolId,
@@ -497,6 +642,7 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
   }
 
   const effectiveClassId = data.classId || existing.classId;
+  const effectiveSectionId = data.sectionId !== undefined ? (data.sectionId || null) : (existing.sectionId || null);
 
   // 1. Verify class if changed
   if (data.classId && data.classId !== existing.classId) {
@@ -506,7 +652,11 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
-  // 2. Verify section if provided
+  // 2. Require a section whenever the class has sections, and verify section if provided
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, effectiveClassId)) || [];
+  if (classSectionIds.length > 0 && !effectiveSectionId) {
+    throw new ValidationError('Section is required because this class has sections');
+  }
   if (data.sectionId) {
     const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, effectiveClassId);
     if (!targetSection) {
@@ -541,15 +691,20 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
   }
 
   const effectiveDay = data.dayOfWeek !== undefined ? (normalizeDayOfWeek(data.dayOfWeek) || existing.dayOfWeek) : existing.dayOfWeek;
+  const effectivePeriodNumber = data.periodNumber !== undefined ? Number(data.periodNumber) : existing.periodNumber;
   const effectiveTeacherId = data.teacherId !== undefined ? data.teacherId : existing.teacherId;
 
-  // 6. Conflict Detection: Class period overlap (excluding current period)
+  // 6. Conflict Detection: Class/section period overlap (excluding current period)
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: effectiveClassId,
+    ...(effectiveSectionId ? { sectionId: effectiveSectionId } : {}),
     dayOfWeek: effectiveDay
   });
   for (const item of existingClassPeriods) {
-    if (item.id !== id && areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime)) {
+    if (item.id === id || (item.sectionId || null) !== effectiveSectionId) continue;
+    const isOverlap = areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime);
+    const isSamePeriod = effectivePeriodNumber !== undefined && Number(item.periodNumber) === Number(effectivePeriodNumber);
+    if (isOverlap || isSamePeriod) {
       const dayName = DAY_OF_WEEK_TO_NAME[effectiveDay] || 'that day';
       throw new ConflictError(
         `Class schedule conflict: Class already has a period scheduled on ${dayName} from ${item.startTime} to ${item.endTime}. Periods within the same class cannot have overlapping time schedules.`
@@ -564,7 +719,10 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
       dayOfWeek: effectiveDay
     });
     for (const item of existingTeacherPeriods) {
-      if (item.id !== id && areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime)) {
+      if (item.id === id) continue;
+      const isOverlap = areTimeIntervalsOverlapping(effectiveStart, effectiveEnd, item.startTime, item.endTime);
+      const isSamePeriod = effectivePeriodNumber !== undefined && Number(item.periodNumber) === Number(effectivePeriodNumber);
+      if (isOverlap || isSamePeriod) {
         const teacherName = item.teacher?.name || 'The teacher';
         const conflictingClass = item.class?.name
           ? `${item.class.name}${item.section?.name ? ` - Section ${item.section.name}` : ''}`
@@ -577,7 +735,15 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
-  const updated = await timetableRepository.updateTimetablePeriod(schoolId, id, data);
+  let updated;
+  try {
+    updated = await timetableRepository.updateTimetablePeriod(schoolId, id, data);
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
+    }
+    throw err;
+  }
 
   createAuditLog({
     schoolId,
@@ -657,7 +823,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     throw new NotFoundError('Class not found for active school');
   }
 
-  // 1b. Section-scoped save: only this section's timetable is replaced
+  // 1b. Section-scoped save: require sectionId whenever the class has sections
+  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, classId)) || [];
   let targetSection = null;
   if (payload.sectionId) {
     if (!UUID_RE.test(payload.sectionId)) {
@@ -667,6 +834,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     if (!targetSection) {
       throw new NotFoundError(`Section '${payload.sectionId}' not found for class in active school`);
     }
+  } else if (classSectionIds.length > 0) {
+    throw new ValidationError('Section is required because this class has sections');
   }
 
   // 2. Flatten and normalize incoming slots from schedule map or periods array
@@ -843,11 +1012,19 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
   }
 
   // 4. Execute atomic replacement inside transaction
-  const savedPeriods = await timetableRepository.runTransaction(async (tx) => {
-    return timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
-      sectionId: targetSection?.id || null
+  let savedPeriods;
+  try {
+    savedPeriods = await timetableRepository.runTransaction(async (tx) => {
+      return timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
+        sectionId: targetSection?.id || null
+      });
     });
-  });
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new ConflictError('A timetable period conflicts with an existing teacher or class section period slot.');
+    }
+    throw err;
+  }
 
   // Return only what the saved section should see (its own periods, or the shared fallback)
   const visiblePeriods = targetSection ? pickSectionPeriods(savedPeriods, [targetSection.id]) : savedPeriods;
@@ -896,7 +1073,7 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
  * @param {Object} actor - Authenticated teacher
  * @returns {Promise<Object>}
  */
-export async function getMySchedule(schoolId, actor) {
+export async function getMySchedule(schoolId, actor, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to get teacher schedule');
   }
@@ -904,9 +1081,11 @@ export async function getMySchedule(schoolId, actor) {
   const teacherProfile = await resolveTeacherProfile(schoolId, actor);
 
   // 1. Fetch Subject Teacher Periods (where teacherId matches authenticated teacher)
-  const subjectPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
+  const rawSubjectPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     teacherId: teacherProfile.id
   });
+  const validSubjectPeriods = await filterValidSectionedPeriods(schoolId, rawSubjectPeriods);
+  const subjectPeriods = dedupeTeacherSubjectPeriods(validSubjectPeriods);
 
   // 2. Fetch Class Teacher Periods. A teacher can be class teacher of SEVERAL sections
   //    (e.g. XI-A + XI-B), so build one "unit" per headed section / class.
@@ -985,6 +1164,101 @@ export async function getMySchedule(schoolId, actor) {
       : (periodsByClass.get(primaryUnit.classId) || []))
     : [];
 
+  const formattedSubjectPeriods = subjectPeriods.map(formatPeriod);
+  let finalClassSchedule = formatScheduleGrid(primaryPeriods);
+  let finalClassPeriods = primaryPeriods.map(formatPeriod);
+  let dateView = null;
+
+  if (options?.date) {
+    const overlay = await getPublishedOverlayForDate({
+      schoolId,
+      date: options.date,
+      teacherId: teacherProfile.id,
+      classUnits
+    });
+
+    // Teacher's personal periods for that weekday: mark covered periods + append substitute periods
+    const personalRows = overlay.rows.filter(
+      (r) => r.absentTeacherId === teacherProfile.id || r.substituteTeacherId === teacherProfile.id
+    );
+    const absentRows = personalRows.filter((r) => r.absentTeacherId === teacherProfile.id);
+    const substituteRows = personalRows.filter((r) => r.substituteTeacherId === teacherProfile.id);
+
+    const regularDayPeriods = overlay.dayOfWeek
+      ? formattedSubjectPeriods.filter((p) => Number(p.dayOfWeek) === Number(overlay.dayOfWeek))
+      : [];
+
+    const { periods: coveredDayPeriods } = applyOverlayToPeriods({
+      periods: regularDayPeriods,
+      overlay: { ...overlay, rows: absentRows },
+      includeUnmatched: false,
+      roleResolver: () => 'ABSENT'
+    });
+
+    const extraSubstitutePeriods = overlay.dayOfWeek
+      ? substituteRows.map((row) => ({
+          id: `sub-${row.id}`,
+          substitutionId: row.id,
+          seenAt: row.seenAt ? (row.seenAt instanceof Date ? row.seenAt.toISOString() : row.seenAt) : null,
+          schoolId,
+          classId: row.classId,
+          className: row.className,
+          sectionId: row.sectionId || null,
+          sectionName: row.sectionName || null,
+          subjectId: row.subjectId || null,
+          subjectName: row.subjectName || null,
+          subjectCode: row.subjectCode || null,
+          teacherId: teacherProfile.id,
+          teacherName: teacherProfile.name,
+          dayOfWeek: overlay.dayOfWeek,
+          day: DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Monday',
+          periodNumber: row.periodNumber,
+          startTime: row.startTime,
+          endTime: row.endTime,
+          roomNumber: null,
+          class: row.classId ? { id: row.classId, name: row.className } : null,
+          section: row.sectionId ? { id: row.sectionId, name: row.sectionName } : null,
+          subject: row.subjectId ? { id: row.subjectId, name: row.subjectName, code: row.subjectCode || null } : null,
+          teacher: { id: teacherProfile.id, name: teacherProfile.name },
+          isSubstitution: true,
+          substitution: buildSubstitutionOverlayPayload(row, 'SUBSTITUTE')
+        }))
+      : [];
+
+    const combinedDatePeriods = [...coveredDayPeriods, ...extraSubstitutePeriods].sort(
+      (a, b) =>
+        (Number(a.periodNumber) || 0) - (Number(b.periodNumber) || 0) ||
+        (a.startTime || '').localeCompare(b.startTime || '')
+    );
+
+    dateView = {
+      date: options.date,
+      dayOfWeek: overlay.dayOfWeek,
+      day: overlay.dayOfWeek ? (DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Sunday') : 'Sunday',
+      overlayApplied: combinedDatePeriods.some((p) => Boolean(p.substitution || p.isSubstitution)),
+      periods: combinedDatePeriods
+    };
+
+    // Scoped class-teacher unit overlays (only for classes/sections this teacher heads)
+    for (const unit of classUnits) {
+      const unitOverlayRows = overlay.rows.filter(
+        (r) => r.classId === unit.classId && (!unit.sectionId || !r.sectionId || r.sectionId === unit.sectionId)
+      );
+      const { periods: overlaidUnitPeriods } = applyOverlayToPeriods({
+        periods: classPeriodsByUnit[unit.key] || [],
+        overlay: { ...overlay, rows: unitOverlayRows },
+        includeUnmatched: false
+      });
+      classPeriodsByUnit[unit.key] = overlaidUnitPeriods;
+      classSchedulesByUnit[unit.key] = buildScheduleGridFromFormatted(overlaidUnitPeriods);
+    }
+
+    if (primaryUnit) {
+      finalClassPeriods = classPeriodsByUnit[primaryUnit.key] || [];
+      finalClassSchedule = classSchedulesByUnit[primaryUnit.key] || formatScheduleGrid([]);
+    }
+  }
+
   const headedSections = classUnits
     .filter((u) => u.sectionId)
     .map((u) => ({
@@ -1004,9 +1278,9 @@ export async function getMySchedule(schoolId, actor) {
     assignedClassId: primaryUnit?.classId || teacherProfile.assignedClassId || null,
     assignedClassName: primaryUnit?.className || teacherProfile.assignedClass?.name || null,
     headedSections,
-    subjectSchedule: formatScheduleGrid(subjectPeriods),
+    subjectSchedule: buildScheduleGridFromFormatted(formattedSubjectPeriods),
     // Backward compatible: the primary class's timetable
-    classSchedule: formatScheduleGrid(primaryPeriods),
+    classSchedule: finalClassSchedule,
     // Multi-class support: every class/section this teacher is class teacher of
     classUnits: classUnits.map((u) => ({
       key: u.key,
@@ -1019,8 +1293,9 @@ export async function getMySchedule(schoolId, actor) {
     })),
     classSchedulesByUnit,
     classPeriodsByUnit,
-    subjectPeriods: subjectPeriods.map(formatPeriod),
-    classPeriods: primaryPeriods.map(formatPeriod)
+    subjectPeriods: formattedSubjectPeriods,
+    classPeriods: finalClassPeriods,
+    ...(dateView ? { dateView } : {})
   };
 }
 

@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-export const listCanteenRequestsSchema = z.object({
+export const listCanteenRequestsSchema = {
   query: z.object({
     status: z.enum(['Pending', 'Approved', 'Delivered', 'Cancelled']).optional(),
     mealType: z.enum(['Breakfast', 'Lunch']).optional(),
@@ -12,15 +12,15 @@ export const listCanteenRequestsSchema = z.object({
     limit: z.coerce.number().int().min(1).max(100).optional(),
     page: z.coerce.number().int().min(1).optional()
   })
-});
+};
 
-export const canteenRequestIdParamSchema = z.object({
+export const canteenRequestIdParamSchema = {
   params: z.object({
     id: z.string().uuid({ message: 'Request ID must be a valid UUID' })
   })
-});
+};
 
-export const createCanteenRequestSchema = z.object({
+export const createCanteenRequestSchema = {
   body: z.object({
     studentId: z.string().uuid({ message: 'studentId must be a valid UUID' }),
     mealType: z.enum(['Breakfast', 'Lunch'], {
@@ -28,9 +28,9 @@ export const createCanteenRequestSchema = z.object({
     }),
     date: z.string().regex(DATE_REGEX, { message: 'date must be in YYYY-MM-DD format' }).optional()
   })
-});
+};
 
-export const updateCanteenRequestStatusSchema = z.object({
+export const updateCanteenRequestStatusSchema = {
   params: z.object({
     id: z.string().uuid({ message: 'Request ID must be a valid UUID' })
   }),
@@ -39,4 +39,4 @@ export const updateCanteenRequestStatusSchema = z.object({
       errorMap: () => ({ message: 'status must be Approved, Delivered, or Cancelled' })
     })
   })
-});
+};

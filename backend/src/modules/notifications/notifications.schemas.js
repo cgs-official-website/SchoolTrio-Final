@@ -29,7 +29,8 @@ export const NOTIFICATION_TYPES = [
   'report_card',
   'canteen',
   'resource',
-  'transport'
+  'transport',
+  'substitution'
 ];
 
 /**

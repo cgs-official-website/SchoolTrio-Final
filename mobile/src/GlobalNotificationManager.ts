@@ -96,6 +96,9 @@ function inferBackendNotificationMeta(
   if (t.includes('report')) {
     return { title: 'From Admin • Report Card Published', senderLabel: 'Examination Cell', route: 'Report Card' };
   }
+  if (t.includes('exam')) {
+    return { title: 'From Admin • Exam Published', senderLabel: 'Examination Cell', route: 'Grades & Exams' };
+  }
   if (t.includes('grade') || t.includes('assess') || t.includes('performance')) {
     return { title: 'From Teacher • Grade & Performance', senderLabel: 'Academics', route: 'Performance' };
   }
@@ -108,7 +111,16 @@ function inferBackendNotificationMeta(
   if (t.includes('fee')) {
     return { title: 'From Admin • Fee Reminder', senderLabel: 'Admin Accounts', route: 'Fees & Payments' };
   }
-  if (t.includes('ptm')) {
+  if (t.includes('ptm') || m.includes('ptm')) {
+    if (recipientRole === 'Teacher' || m.includes('parent requested') || m.includes('reschedule request')) {
+      return { title: 'From Parent • PTM Reschedule Request', senderLabel: 'PTM Scheduler', route: 'PTM Scheduler' };
+    }
+    if (m.includes('cancelled')) {
+      return { title: 'From Teacher • PTM Cancelled', senderLabel: 'Parent-Teacher Meeting', route: 'PTM Meetings' };
+    }
+    if (m.includes('confirmed') || m.includes('rescheduled')) {
+      return { title: 'From Teacher • PTM Update', senderLabel: 'Parent-Teacher Meeting', route: 'PTM Meetings' };
+    }
     return { title: 'From Teacher • PTM Meeting', senderLabel: 'Teacher PTM', route: 'PTM Meetings' };
   }
   if (t.includes('payroll') || t.includes('salary') || t.includes('payslip')) {
@@ -126,6 +138,12 @@ function inferBackendNotificationMeta(
       return { title: 'From Parent • Leave Request', senderLabel: 'Parent → Teacher', route: 'Leaves' };
     }
     return { title: 'From Teacher / Parent • Leave Request', senderLabel: 'Leave Application', route: 'Leaves' };
+  }
+  if (t.includes('substitution')) {
+    if (recipientRole === 'Admin') {
+      return { title: 'From System • Substitution Alert', senderLabel: 'Substitution', route: 'Substitution' };
+    }
+    return { title: 'From Admin • Substitution Assigned', senderLabel: 'My Substitutions', route: 'My Substitutions' };
   }
   if (t.includes('announcement')) {
     return { title: 'From Admin • Announcement', senderLabel: 'School Noticeboard', route: 'Noticeboard' };
@@ -407,6 +425,22 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               if (!n?.id) continue;
               const rawType = String(n.type || '').toLowerCase();
               if (role === 'Student' && cfg.studentId && rawType.includes('resource')) continue;
+              if (rawType.includes('leave') && prefs.leaves === false) continue;
+              if (
+                role === 'Teacher' &&
+                prefs.leaves !== false &&
+                rawType === 'leave' &&
+                /(leave (approved|rejected)|leave request.*was (approved|rejected))/i.test(String(n.message || ''))
+              ) {
+                continue;
+              }
+              if (
+                role === 'Teacher' &&
+                prefs.payroll !== false &&
+                (rawType === 'payslip_released' || rawType.includes('payslip'))
+              ) {
+                continue;
+              }
               const meta = inferBackendNotificationMeta(n.type, n.message, role);
               const classTag = n.className && !String(n.message || '').includes(n.className) ? ` (${n.className})` : '';
               await notifyOrSeed(
@@ -751,6 +785,8 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               const ptms = toArr(ptmRes);
               for (const ptm of ptms) {
                 if (!ptm?.id) continue;
+                const ptmStatusLower = String(ptm.status || '').toLowerCase();
+                if (ptmStatusLower.includes('reschedule')) continue;
                 await notifyOrSeed(`st_ptm_${ptm.id}`, ptm.createdAt, {
                   title: `From Teacher • ${ptm.title || 'PTM Scheduled'}`,
                   body: `Meeting on ${ptm.date || 'Upcoming'} ${ptm.time || ptm.timeSlot || ''}`.trim(),
@@ -787,7 +823,7 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
 
             tasks.push((async () => {
               try {
-                const myLvRes: any = await apiFetch('/api/v1/leaves/my-leaves');
+                const myLvRes: any = await apiFetch('/api/v1/staff/me/leaves?limit=30');
                 const myLeaves = toArr(myLvRes);
                 for (const lv of myLeaves) {
                   if (!lv?.id) continue;
@@ -829,6 +865,30 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               } catch { }
             })());
           }
+
+          tasks.push((async () => {
+            try {
+              const subRes: any = await apiFetch('/api/v1/substitution/my-classes?limit=25');
+              const subs = toArr(subRes);
+              for (const sub of subs) {
+                if (!sub?.id || sub.seenAt) continue;
+                const clsSec = [sub.className, sub.sectionName].filter(Boolean).join(' - ');
+                await notifyOrSeed(
+                  `t_sub_${sub.id}`,
+                  sub.updatedAt || sub.createdAt || sub.date,
+                  {
+                    title: 'From Admin • Substitution Assigned',
+                    body: `${sub.date || 'Upcoming'} · Period ${sub.periodNumber || ''}${sub.subjectName ? ` · ${sub.subjectName}` : ''}${clsSec ? ` (${clsSec})` : ''}`,
+                    senderLabel: 'My Substitutions',
+                    route: 'My Substitutions',
+                    module: 'My Substitutions',
+                    refId: String(sub.id),
+                  },
+                  { alwaysNotifyIfUnseen: true },
+                );
+              }
+            } catch { }
+          })());
         } else if (role === 'Admin') {
           if (prefs.leaves !== false) {
             tasks.push((async () => {

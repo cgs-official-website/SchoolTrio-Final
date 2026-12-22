@@ -33,6 +33,19 @@ export const requireLeavesCreateOrParent = (req, res, next) => {
   return requirePermission('leaves', 'create')(req, res, next);
 };
 
+/**
+ * Custom Authorization Gate for Editing Student Leaves:
+ * Allows institutional staff with 'leaves.edit' OR authenticated parents (child-scoped in service).
+ */
+export const requireLeavesEditOrParent = (req, res, next) => {
+  const user = req.auth || req.user;
+  const role = user?.systemRole || user?.role;
+  if (role === SYSTEM_ROLES.PARENT) {
+    return next();
+  }
+  return requirePermission('leaves', 'edit')(req, res, next);
+};
+
 // ============================================================
 // STUDENT LEAVE ROUTES (Mounted under /api/v1/students)
 // ============================================================
@@ -62,6 +75,19 @@ studentLeaveRouter.post(
   requireLeavesCreateOrParent,
   validate(leaveSchemas.createStudentLeaveSchema),
   leaveController.createStudentLeave
+);
+
+/**
+ * Edit Pending Student Leave Application
+ * PATCH /api/v1/students/:studentId/leaves/:id
+ */
+studentLeaveRouter.patch(
+  '/:studentId/leaves/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireLeavesEditOrParent,
+  validate(leaveSchemas.updateStudentLeaveSchema),
+  leaveController.updateStudentLeave
 );
 
 // ============================================================
@@ -143,6 +169,25 @@ staffLeaveRouter.delete(
   requirePermission('leaves', 'delete'),
   validate(leaveSchemas.deleteStaffLeaveSchema),
   leaveController.deleteStaffLeave
+);
+
+/**
+ * Cancel own APPROVED leave application
+ * POST /api/v1/staff/me/leaves/:id/cancel
+ */
+staffLeaveRouter.post(
+  '/me/leaves/:id/cancel',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireRole(
+    SYSTEM_ROLES.SCHOOL_ADMIN,
+    SYSTEM_ROLES.PRINCIPAL,
+    SYSTEM_ROLES.TEACHER,
+    SYSTEM_ROLES.STAFF
+  ),
+  requirePermission('leaves', 'edit'),
+  validate(leaveSchemas.cancelLeaveSchema),
+  leaveController.cancelStaffLeave
 );
 
 /**
@@ -272,7 +317,7 @@ leaveRouter.get(
 );
 
 /**
- * Update Leave Application Status (Approve / Reject) (Admin)
+ * Update Leave Application Status (Approve / Reject / Cancel) (Admin)
  * PATCH /api/v1/leaves/:id/status
  */
 leaveRouter.patch(
@@ -282,6 +327,19 @@ leaveRouter.patch(
   requirePermission('leaves', 'edit'),
   validate(leaveSchemas.updateLeaveStatusSchema),
   leaveController.updateLeaveStatus
+);
+
+/**
+ * Cancel Approved Leave Application (Admin)
+ * POST /api/v1/leaves/:id/cancel
+ */
+leaveRouter.post(
+  '/:id/cancel',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('leaves', 'edit'),
+  validate(leaveSchemas.cancelLeaveSchema),
+  leaveController.cancelLeave
 );
 
 /**
