@@ -11,6 +11,7 @@ import {
     byNatural, downloadCsv, isPreviousYearDue, netAmount, feeYearLabel
 } from '../shared/reportUtils';
 import { getSchoolSettings } from '../../../../api/settings';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const inputClass =
     'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
@@ -80,8 +81,11 @@ ${summary ? `<p class="summary">${escapeHtml(summary)}</p>` : ''}
 /** Applies the shared filters; each report adds its own baseFilter on top. */
 function applyFilters(invoices, f, def) {
     const q = (f.search || '').trim().toLowerCase();
+    // A carried-forward fee and its closed original are the same money: count it once
+    const replaced = new Set(invoices.map((i) => i.carriedFromInvoiceId).filter(Boolean));
     return invoices.filter((inv) => {
         if (inv.status === 'Cancelled') return false;
+        if (inv.status === 'CarriedForward' && f.status !== 'CarriedForward' && replaced.has(inv.id)) return false;
         const prevDue = isPreviousYearDue(inv);
         if (f.feeYear === 'THIS_YEAR' && prevDue) return false;
         if (f.feeYear === 'PREVIOUS_YEARS' && !prevDue) return false;
@@ -101,12 +105,18 @@ function applyFilters(invoices, f, def) {
             const hay = `${studentName(s)} ${s?.admissionNumber || ''} ${s?.status || ''} ${feeYearLabel(inv)} ${inv.receiptNumber || ''} ${inv.feeName || ''} ${inv.transactionReference || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
         }
+        // "Previous dues only" must also list what is still unpaid, not just what was collected
+        if (def.showsPendingPreviousDues && f.feeYear === 'PREVIOUS_YEARS' && inv.status === 'Pending') return true;
         return def.baseFilter ? def.baseFilter(inv, f) : true;
     });
 }
 
 export default function ReportView({ def, invoices, loading, classOptions, sectionOptions, selectedYear = null }) {
     const [filters, setFilters] = useState(() => ({ feeYear: 'ALL', ...(def.defaults ? def.defaults() : {}) }));
+    const hasPreviousYear = useHasPreviousYear();
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYear && f.feeYear !== 'ALL' ? { ...f, feeYear: 'ALL' } : f));
+    }, [hasPreviousYear]);
     const [showFilters, setShowFilters] = useState(true);
     const [sort, setSort] = useState({ key: null, dir: 'asc' });
     const [page, setPage] = useState(1);
@@ -330,13 +340,15 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
                                 </select>
                             </Field>
                         )}
-                        <Field label="Fee Year">
-                            <select className={inputClass} value={filters.feeYear || 'ALL'} onChange={(e) => setFilter({ feeYear: e.target.value })}>
-                                <option value="ALL">All (This Year + Previous Dues)</option>
-                                <option value="THIS_YEAR">This Year Only</option>
-                                <option value="PREVIOUS_YEARS">Previous Years / Opening Balance</option>
-                            </select>
-                        </Field>
+                        {hasPreviousYear && (
+                            <Field label="Fee Year">
+                                <select className={inputClass} value={filters.feeYear || 'ALL'} onChange={(e) => setFilter({ feeYear: e.target.value })}>
+                                    <option value="ALL">All (This Year + Previous Dues)</option>
+                                    <option value="THIS_YEAR">This Year Only</option>
+                                    <option value="PREVIOUS_YEARS">Previous Years / Opening Balance</option>
+                                </select>
+                            </Field>
+                        )}
                         {has('mode') && (
                             <Field label="Payment Mode">
                                 <select className={inputClass} value={filters.mode || ''} onChange={(e) => setFilter({ mode: e.target.value })}>
@@ -406,7 +418,7 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
                                 <span className="font-bold text-emerald-600">{formatMoney(built.total.value)}</span>
                             </div>
                         )}
-                        {previousDueStats.totalCount > 0 && (
+                        {hasPreviousYear && previousDueStats.totalCount > 0 && (
                             <div className="inline-flex flex-wrap items-center gap-2 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200">
                                 <span className="font-bold">Previous year dues / Opening balance:</span>
                                 <span>{previousDueStats.totalCount} fee(s) loaded</span>

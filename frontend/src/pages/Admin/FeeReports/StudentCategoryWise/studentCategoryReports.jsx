@@ -50,7 +50,7 @@ const studentDisplayName = (s) => {
 };
 
 const feeCategoryLabel = (inv) =>
-    isCarryForwardFee(inv) && inv?.carriedFromYearLabel
+    isCarryForwardFee(inv) && isPreviousYearDue(inv) && inv?.carriedFromYearLabel
         ? `${inv.feeName} (Opening balance from ${inv.carriedFromYearLabel})`
         : inv.feeName;
 
@@ -69,15 +69,18 @@ export const REPORTS = [
         filters: ['class', 'section', 'category', 'mode', 'from', 'to', 'search'],
         dateField: 'paidAt', dateLabel: 'Paid From',
         baseFilter: isPaid,
+        showsPendingPreviousDues: true,
         build: (rows) => {
             const out = [...groupBy(rows, studentKey)].map(([id, list]) => ({
                 id, ...studentIdentity(list),
-                receipts: distinct(list, (i) => i.receiptNumber || i.id),
+                receipts: distinct(list.filter(isPaid), (i) => i.receiptNumber || i.id),
                 categories: [...new Set(list.map(feeCategoryLabel))].join(', '),
                 feeYears: [...new Set(list.map(feeYearLabel))].join(', '),
-                lastPaid: list.map((i) => i.paidAt).sort().pop(),
-                amount: sum(list, paidAmount)
+                lastPaid: list.map((i) => i.paidAt).filter(Boolean).sort().pop(),
+                amount: sum(list, paidAmount),
+                pendingDue: sum(list.filter(isPending), netAmount)
             }));
+            const hasPending = rows.some(isPending);
             const hasMultiYears = out.some((r) => r.feeYears && r.feeYears !== '-');
             return {
                 columns: [
@@ -86,11 +89,16 @@ export const REPORTS = [
                     text('receipts', 'Receipts', { align: 'right' }),
                     text('categories', 'Fee Categories'),
                     { key: 'lastPaid', label: 'Last Paid Date', type: 'date' },
-                    money('amount', 'Amount Paid')
+                    money('amount', 'Amount Paid'),
+                    ...(hasPending ? [money('pendingDue', 'Pending Due')] : [])
                 ],
                 rows: out.sort((a, b) => byNatural(a.name, b.name)),
                 total: { label: 'Total Amount', value: sum(out, (r) => r.amount) },
-                totals: { amount: sum(out, (r) => r.amount), receipts: sum(out, (r) => r.receipts) }
+                totals: {
+                    amount: sum(out, (r) => r.amount),
+                    receipts: sum(out, (r) => r.receipts),
+                    pendingDue: sum(out, (r) => r.pendingDue)
+                }
             };
         }
     },
@@ -100,18 +108,26 @@ export const REPORTS = [
         filters: ['class', 'section', 'category', 'mode', 'from', 'to', 'search'],
         dateField: 'paidAt', dateLabel: 'Paid From',
         baseFilter: isPaid,
+        showsPendingPreviousDues: true,
         build: (rows) => {
             const out = [...groupBy(rows, (i) => i.feeName)].map(([id, list]) => ({
                 id, category: id, students: distinct(list, studentKey),
-                receipts: distinct(list, (i) => i.receiptNumber || i.id),
-                lastPaid: list.map((i) => i.paidAt).sort().pop(), amount: sum(list, paidAmount)
+                receipts: distinct(list.filter(isPaid), (i) => i.receiptNumber || i.id),
+                lastPaid: list.map((i) => i.paidAt).filter(Boolean).sort().pop(), amount: sum(list, paidAmount),
+                pendingDue: sum(list.filter(isPending), netAmount)
             }));
+            const hasPending = rows.some(isPending);
             return {
                 columns: [text('category', 'Fee Category'), text('students', 'Students', { align: 'right' }),
-                text('receipts', 'Receipts', { align: 'right' }), date('lastPaid', 'Last Paid Date'), money('amount', 'Collected')],
+                text('receipts', 'Receipts', { align: 'right' }), date('lastPaid', 'Last Paid Date'), money('amount', 'Collected'),
+                ...(hasPending ? [money('pendingDue', 'Pending Due')] : [])],
                 rows: out.sort((a, b) => byNatural(a.category, b.category)),
                 total: { label: 'Total Amount', value: sum(out, (r) => r.amount) },
-                totals: { amount: sum(out, (r) => r.amount), receipts: sum(out, (r) => r.receipts) }
+                totals: {
+                    amount: sum(out, (r) => r.amount),
+                    receipts: sum(out, (r) => r.receipts),
+                    pendingDue: sum(out, (r) => r.pendingDue)
+                }
             };
         }
     },

@@ -7,6 +7,7 @@ import {
 } from './analysisData';
 import { AnalysisFilterPanel } from './reportKit';
 import { COLORS, ChartCard, Legend, EmptyChart, DonutChart, ColumnChart, BarList, SplitBar } from './charts';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const shortMonth = (key) => {
     const [mon, year] = monthLabel(key).split(' ');
@@ -33,6 +34,7 @@ function KpiStrip({ items }) {
 }
 
 export default function FeeDashboard({ ctx }) {
+    const hasPreviousYear = useHasPreviousYear();
     const { rows, loading, error, reload, summaryByYear, reconciliation, projected, selectedYear } = ctx;
 
     const d = useMemo(() => {
@@ -134,16 +136,20 @@ export default function FeeDashboard({ ctx }) {
             {showYearCards && !loading && (
                 <div className="mb-5 space-y-3">
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                        <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3">
-                            <p className="text-xs font-bold text-amber-800 dark:text-amber-300">Previous Year Dues</p>
-                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(prevDues?.pendingAmount || 0)}</p>
-                            <p className="text-[11px] text-slate-500">{prevDues?.studentCount || 0} student(s) · {prevDues?.count || 0} pending</p>
-                        </div>
-                        <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/20 px-4 py-3">
-                            <p className="text-xs font-bold text-sky-800 dark:text-sky-300">Opening Balance (Carried In)</p>
-                            <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(opening?.expected || 0)}</p>
-                            <p className="text-[11px] text-slate-500">Collected {rupees(opening?.collected || 0)} · Pending {rupees(opening?.pending || 0)}</p>
-                        </div>
+                        {hasPreviousYear && (
+                            <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/60 dark:bg-amber-950/20 px-4 py-3">
+                                <p className="text-xs font-bold text-amber-800 dark:text-amber-300">Previous Year Dues</p>
+                                <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(prevDues?.pendingAmount || 0)}</p>
+                                <p className="text-[11px] text-slate-500">{prevDues?.studentCount || 0} student(s) · {prevDues?.count || 0} pending</p>
+                            </div>
+                        )}
+                        {hasPreviousYear && (
+                            <div className="rounded-xl border border-sky-200 dark:border-sky-900 bg-sky-50/60 dark:bg-sky-950/20 px-4 py-3">
+                                <p className="text-xs font-bold text-sky-800 dark:text-sky-300">Opening Balance (Carried In)</p>
+                                <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(opening?.expected || 0)}</p>
+                                <p className="text-[11px] text-slate-500">Collected {rupees(opening?.collected || 0)} · Pending {rupees(opening?.pending || 0)}</p>
+                            </div>
+                        )}
                         <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/60 dark:bg-indigo-950/20 px-4 py-3">
                             <p className="text-xs font-bold text-indigo-800 dark:text-indigo-300">Carried Forward Out</p>
                             <p className="text-lg font-extrabold text-slate-900 dark:text-white tabular-nums mt-0.5">{rupees(reconciliation?.carriedForward || 0)}</p>

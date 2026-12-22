@@ -19,6 +19,7 @@ import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSe
 import { SummaryCards } from '../shared/ReportParts';
 import { formatMoney, todayKey } from '../shared/reportUtils';
 import { useAcademicYear } from '../../../../context/AcademicYearContext';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS = {
@@ -56,6 +57,7 @@ const EXPORT_COLUMNS = [
 
 export default function ConcessionReport() {
     const { selected } = useAcademicYear();
+    const hasPreviousYear = useHasPreviousYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
     const [showFilters, setShowFilters] = useState(false);
@@ -155,6 +157,11 @@ export default function ConcessionReport() {
             cancelled = true;
         };
     }, [filterParams, debouncedSearch, selected?.id]);
+
+    // Switching to the first academic year drops a previous-year filter that can no longer be seen
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYearFilter ? { ...f, feeYearFilter: '' } : f));
+    }, [hasPreviousYear]);
 
     const updateFilter = (patch) => {
         setFilters((prev) => ({ ...prev, ...patch }));
@@ -304,17 +311,19 @@ export default function ConcessionReport() {
                             </select>
                         </FormField>
 
-                        <FormField label="Fee Year">
-                            <select
-                                value={filters.feeYearFilter}
-                                onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
-                                className={inputClass}
-                            >
-                                <option value="">Selected Year ({selected?.label || 'Current'})</option>
-                                <option value="PREVIOUS_YEARS">Previous Years Only</option>
-                                <option value="ALL">All Academic Years</option>
-                            </select>
-                        </FormField>
+                        {hasPreviousYear && (
+                            <FormField label="Fee Year">
+                                <select
+                                    value={filters.feeYearFilter}
+                                    onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
+                                    className={inputClass}
+                                >
+                                    <option value="">Selected Year ({selected?.label || 'Current'})</option>
+                                    <option value="PREVIOUS_YEARS">Previous Years Only</option>
+                                    <option value="ALL">All Academic Years</option>
+                                </select>
+                            </FormField>
+                        )}
 
                         <FormField label="Concession Date From">
                             <input

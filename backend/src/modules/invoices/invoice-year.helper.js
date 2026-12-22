@@ -198,12 +198,12 @@ export function resolveEffectiveInvoiceYear(inv, yearMeta = {}, referenceYear = 
     typeof isEarlier === 'function'
       ? isEarlier(resolvedYear, compareTarget)
       : Boolean(
-          resolvedYear &&
-            compareTarget &&
-            resolvedYear.id !== compareTarget.id &&
-            ((resolvedYear.startDate && compareTarget.startDate && resolvedYear.startDate < compareTarget.startDate) ||
-              String(resolvedYear.label || '') < String(compareTarget.label || ''))
-        );
+        resolvedYear &&
+        compareTarget &&
+        resolvedYear.id !== compareTarget.id &&
+        ((resolvedYear.startDate && compareTarget.startDate && resolvedYear.startDate < compareTarget.startDate) ||
+          String(resolvedYear.label || '') < String(compareTarget.label || ''))
+      );
 
   const isCF = isCarryForwardInvoice(inv);
   const carriedFromYearId = inv?.customData?.carriedFromYearId || inv?.carriedFromInvoice?.academicYearId || null;
@@ -212,6 +212,17 @@ export function resolveEffectiveInvoiceYear(inv, yearMeta = {}, referenceYear = 
     (carriedFromYearId ? byId.get(carriedFromYearId)?.label : null) ||
     inv?.feeStructure?.customData?.fromYearLabel ||
     null;
+
+  // A carried-forward fee belongs to the year it originally came from, not the year it was moved into.
+  // Unknown origin keeps the safe default (treated as an earlier year).
+  const originYear = isCF && carriedFromYearId ? byId.get(carriedFromYearId) || null : null;
+  const isSameYearCarry = Boolean(originYear && compareTarget && originYear.id === compareTarget.id);
+  let isPreviousYearFee = earlierCheck;
+  if (isCF) {
+    isPreviousYearFee = originYear && compareTarget && typeof isEarlier === 'function'
+      ? isEarlier(originYear, compareTarget)
+      : !isSameYearCarry;
+  }
 
   return {
     academicYearId: resolvedYear?.id || effectiveId || null,
@@ -222,7 +233,9 @@ export function resolveEffectiveInvoiceYear(inv, yearMeta = {}, referenceYear = 
     yearResolution,
     carriedFromYearId,
     carriedFromYearLabel,
-    isPreviousDue: inv?.status === 'Pending' && (earlierCheck || isCF)
+    isSameYearCarry,
+    isPreviousYearFee,
+    isPreviousDue: inv?.status === 'Pending' && isPreviousYearFee
   };
 }
 

@@ -51,10 +51,11 @@ export const termName = (inv) => inv?.collectionPeriod?.name || 'No Term';
 export const isChequeMode = (mode) => /cheque|dd|demand/i.test(mode || '');
 export const isCarryForwardFee = (inv) =>
     Boolean(inv?.isCarryForward || inv?.carriedFromInvoiceId || inv?.customData?.source === 'CARRY_FORWARD');
+/** True only when the fee originates in a year before the one being viewed (decided by the API). */
 export const isPreviousYearDue = (inv) =>
-    Boolean(inv?.isPreviousDue || isCarryForwardFee(inv));
+    Boolean(inv?.isPreviousYearFee ?? (inv?.isPreviousDue || isCarryForwardFee(inv)));
 export const feeYearLabel = (inv) => {
-    if (isCarryForwardFee(inv) && inv?.carriedFromYearLabel) {
+    if (isCarryForwardFee(inv) && isPreviousYearDue(inv) && inv?.carriedFromYearLabel) {
         return `Opening balance from ${inv.carriedFromYearLabel}`;
     }
     return inv?.academicYearName || '-';

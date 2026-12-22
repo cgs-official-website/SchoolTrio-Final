@@ -64,10 +64,6 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
   const isPaid = inv.status === 'Paid';
   const isPending = inv.status === 'Pending';
 
-  // A fee with nothing left to pay (fully concessed) or non-Pending status is never overdue
-  const isOverdue =
-    isPending && typeof inv.dueDate === 'string' && inv.dueDate < todayStr && netPaise > 0;
-
   const lateFee = Math.max(Number(inv.customData?.lateFee) || 0, 0);
 
   // Resolve effective academic year: COALESCE(inv.academicYearId, inv.feeStructure?.academicYearId)
@@ -77,24 +73,37 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
   const effectiveYearMeta = yearMeta || { byId: fallbackById, currentYear: null };
   const yearInfo = resolveEffectiveInvoiceYear(inv, effectiveYearMeta, referenceYear);
 
+  // Viewed from the year it came from, a carried-forward fee is shown as that year's own fee
+  // (original name, due date and term), not as an opening balance.
+  const sameYear = yearInfo.isSameYearCarry;
+  const original = sameYear ? inv.carriedFromInvoice : null;
+  const feeName = (sameYear && inv.customData?.originalFeeName) || inv.feeName;
+  const dueDate = original?.dueDate || inv.dueDate;
+  const collectionPeriod = original?.collectionPeriod || inv.collectionPeriod;
+
+  // A fee with nothing left to pay (fully concessed) or non-Pending status is never overdue
+  const isOverdue =
+    isPending && typeof dueDate === 'string' && dueDate < todayStr && netPaise > 0;
+
   return {
     id: inv.id,
     schoolId: inv.schoolId,
     studentId: inv.studentId || null,
     feeStructureId: inv.feeStructureId,
-    collectionPeriodId: inv.collectionPeriodId || null,
+    collectionPeriodId: collectionPeriod?.id || inv.collectionPeriodId || null,
     academicYearId: yearInfo.academicYearId,
-    academicYearName: yearInfo.academicYearName,
+    academicYearName: (sameYear && yearInfo.carriedFromYearLabel) || yearInfo.academicYearName,
     academicYearStatus: yearInfo.academicYearStatus,
     academicYearIsCurrent: yearInfo.academicYearIsCurrent,
     yearResolution: yearInfo.yearResolution,
     isPreviousDue: yearInfo.isPreviousDue,
+    isPreviousYearFee: yearInfo.isPreviousYearFee,
     carriedFromYearId: yearInfo.carriedFromYearId || null,
     carriedFromYearLabel: yearInfo.carriedFromYearLabel || null,
     carriedFromInvoiceId: inv.carriedFromInvoiceId || null,
     carryForwardBatchId: inv.carryForwardBatchId || null,
     isCarryForward: isCarryForwardInvoice(inv),
-    feeName: inv.feeName,
+    feeName,
     feeCategory: inv.feeStructure?.feeCategory?.name ?? null,
     feeCategoryId: inv.feeStructure?.feeCategoryId ?? null,
     amount: inv.amount !== null && inv.amount !== undefined ? Number(inv.amount) : 0,
@@ -104,7 +113,7 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
     paidAmount: isPaid ? netPaise / 100 : 0,
     lateFee,
     concessions,
-    dueDate: inv.dueDate,
+    dueDate,
     status: inv.status,
     isOverdue,
     paidAt: inv.paidAt || null,
@@ -135,12 +144,12 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
         collectionPeriodId: inv.feeStructure.collectionPeriodId || null
       }
       : null,
-    collectionPeriod: inv.collectionPeriod
+    collectionPeriod: collectionPeriod
       ? {
-        id: inv.collectionPeriod.id,
-        name: inv.collectionPeriod.name,
-        dueDate: inv.collectionPeriod.dueDate,
-        displayOrder: inv.collectionPeriod.displayOrder
+        id: collectionPeriod.id,
+        name: collectionPeriod.name,
+        dueDate: collectionPeriod.dueDate,
+        displayOrder: collectionPeriod.displayOrder
       }
       : null
   };
@@ -189,6 +198,15 @@ export async function listInvoices(schoolId, query = {}, requester = null, yearO
     const earlierIds = yearMeta.earlierYearsFor(targetYear).map((y) => y.id);
     if (query.includePreviousDues && (targetYear.isCurrent || isParent) && baseWhere && Object.keys(baseWhere).length > 0) {
       const branches = [baseWhere, { AND: [{ status: 'Pending' }, carryForwardInvoiceWhere()] }];
+      if (targetYear.isCurrent) {
+        branches.push({
+          AND: [
+            { status: 'Paid' },
+            carryForwardInvoiceWhere(),
+            { customData: { path: ['carriedFromYearId'], equals: targetYear.id } }
+          ]
+        });
+      }
       if (earlierIds.length > 0) {
         branches.push({ AND: [{ status: 'Pending' }, earlierYearsWhere(earlierIds)] });
       }
@@ -357,9 +375,9 @@ export async function getInvoiceStats(schoolId, query = {}, requester = null, ye
     collectionPeriodId: query.collectionPeriodId,
     ...(scopingActive && targetYear
       ? {
-          academicYearId: targetYear.id,
-          treatUnresolvedAsCurrent: Boolean(targetYear.isCurrent)
-        }
+        academicYearId: targetYear.id,
+        treatUnresolvedAsCurrent: Boolean(targetYear.isCurrent)
+      }
       : {})
   };
 
@@ -597,6 +615,8 @@ export async function getPreviousDuesStudents(schoolId, query = {}, requester = 
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
 
   const { rows, total } = await invoiceRepository.findStudentsWithPreviousDues(schoolId, earlierYearIds, {
+    // An upcoming year only holds what has been carried into it
+    carriedOnly: Boolean(referenceYear) && isUpcomingAcademicYear(referenceYear, yearMeta.currentYear),
     page,
     limit,
     search: query.search,
@@ -636,20 +656,20 @@ export async function getPreviousDuesStudents(schoolId, query = {}, requester = 
     const latestEnroll = (st.academicYearEnrollments || [])[0] || null;
     const lastEnrollment = latestEnroll
       ? {
-          academicYearId: latestEnroll.academicYearId,
-          academicYearLabel: latestEnroll.academicYear?.label || null,
-          className: latestEnroll.class?.name || st.class?.name || null,
-          sectionName: latestEnroll.section?.name || st.section?.name || null,
-          status: latestEnroll.status
-        }
+        academicYearId: latestEnroll.academicYearId,
+        academicYearLabel: latestEnroll.academicYear?.label || null,
+        className: latestEnroll.class?.name || st.class?.name || null,
+        sectionName: latestEnroll.section?.name || st.section?.name || null,
+        status: latestEnroll.status
+      }
       : st.class
         ? {
-            academicYearId: null,
-            academicYearLabel: null,
-            className: st.class.name,
-            sectionName: st.section?.name || null,
-            status: st.status
-          }
+          academicYearId: null,
+          academicYearLabel: null,
+          className: st.class.name,
+          sectionName: st.section?.name || null,
+          status: st.status
+        }
         : null;
 
     return {
@@ -887,9 +907,9 @@ export async function payInvoice(schoolId, id, data = {}, actor = null, yearOpti
     const isCarried = isCarryForwardInvoice({ ...existing, feeStructure: fsRow });
     const currentYear = tx.academicYear?.findFirst
       ? await tx.academicYear.findFirst({
-          where: { schoolId, isCurrent: true },
-          select: { id: true, label: true, status: true, isCurrent: true, startDate: true }
-        })
+        where: { schoolId, isCurrent: true },
+        select: { id: true, label: true, status: true, isCurrent: true, startDate: true }
+      })
       : null;
 
     if (!isCarried && yearOptions?.yearScope && isUpcomingAcademicYear(yearOptions.yearScope, currentYear)) {
@@ -1168,10 +1188,10 @@ export async function getStudentFeeLedger(schoolId, studentId, query = {}, reque
         isCurrent: yearInfo.academicYearIsCurrent,
         isEarlier: Boolean(
           yearInfo.academicYearId &&
-            referenceYear &&
-            yearInfo.academicYearId !== referenceYear.id &&
-            ((yearInfo.academicYearStartDate && referenceYear.startDate && yearInfo.academicYearStartDate < referenceYear.startDate) ||
-              String(yearInfo.academicYearName || '') < String(referenceYear.label || ''))
+          referenceYear &&
+          yearInfo.academicYearId !== referenceYear.id &&
+          ((yearInfo.academicYearStartDate && referenceYear.startDate && yearInfo.academicYearStartDate < referenceYear.startDate) ||
+            String(yearInfo.academicYearName || '') < String(referenceYear.label || ''))
         ),
         dues: [],
         receipts: new Map(),
