@@ -121,6 +121,27 @@ export async function findStudentLeaves(schoolId, studentId, options = {}, tx = 
   return { leaves, total };
 }
 
+export async function findOverlappingStudentLeave(
+  schoolId, studentId, startDate, endDate, excludeLeaveId = null, tx = prisma
+) {
+  // Lock per student so two submissions can't both pass the check
+  if (tx.$executeRaw) {
+    const lockKey = `student-leave:${schoolId}:${studentId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+  }
+
+  return tx.leaveApplication.findFirst({
+    where: {
+      schoolId,
+      applicantId: studentId,
+      status: { in: ['Pending', 'Approved'] },
+      startDate: { lte: endDate },
+      endDate: { gte: startDate },
+      ...(excludeLeaveId ? { id: { not: excludeLeaveId } } : {})
+    }
+  });
+}
+
 /**
  * Creates a new student leave application.
  *

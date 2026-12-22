@@ -1787,6 +1787,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [channelPosts, setChannelPosts] = useState<any[]>([]);
   const [chatSearchText, setChatSearchText] = useState<string>('');
   const [loadingMessages, setLoadingMessages] = useState<boolean>(false);
+  const [messagesRefreshing, setMessagesRefreshing] = useState<boolean>(false);
 
   // Chat facilities from TeacherPortal (Voice note, file attachment, reply, delete, copy, media modal)
   const [isVoiceRecording, setIsVoiceRecording] = useState<boolean>(false);
@@ -3701,6 +3702,36 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   }, []);
 
   // Sync Student Lifecycle + refresh when Messages tab opens
+  const handleRefreshMessages = useCallback(async () => {
+    if (messagesRefreshing) return;
+    const sid = activeStudent?.studentId || activeStudent?.id;
+    setMessagesRefreshing(true);
+    try {
+      const tasks: Promise<any>[] = [];
+      if (sid) tasks.push(fetchConversations(sid, { silent: true }));
+      tasks.push(fetchChannels({ silent: true }));
+      if (chatSubTab === 'dms' && activeConversation?.roomId) {
+        tasks.push(loadRoomMessages(activeConversation.roomId, { silent: true }));
+      } else if (chatSubTab === 'channels' && activeChannel?.id) {
+        tasks.push(loadChannelPosts(activeChannel.id, { silent: true }));
+      }
+      await Promise.all(tasks);
+    } finally {
+      setMessagesRefreshing(false);
+    }
+  }, [
+    messagesRefreshing,
+    activeStudent?.studentId,
+    activeStudent?.id,
+    fetchConversations,
+    fetchChannels,
+    chatSubTab,
+    activeConversation?.roomId,
+    activeChannel?.id,
+    loadRoomMessages,
+    loadChannelPosts,
+  ]);
+
   useEffect(() => {
     const sid = activeStudent?.studentId || activeStudent?.id;
     if (!sid) return;
@@ -6881,13 +6912,40 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return (
         <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC', paddingHorizontal: 16, paddingTop: 10, paddingBottom: 85 }}>
           {/* Header: Staff Chat matching Screenshot */}
-          <View style={{ marginBottom: 12, marginTop: 4 }}>
-            <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
-              Staff Chat
-            </Text>
-            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-              Communicate directly with teachers.
-            </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, marginTop: 4 }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
+                Staff Chat
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                Communicate directly with teachers.
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={handleRefreshMessages}
+              disabled={messagesRefreshing}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+                borderRadius: 10,
+                backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                borderWidth: 1,
+                borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                opacity: messagesRefreshing ? 0.7 : 1,
+              }}>
+              {messagesRefreshing ? (
+                <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              ) : (
+                <IconComp name="refresh-outline" size={14} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+              )}
+              <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                {messagesRefreshing ? 'Refreshing...' : 'Refresh'}
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* Messaging Main Container Card */}
@@ -7088,6 +7146,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>Staff</Text>
                   </View>
                 </View>
+
+                <TouchableOpacity
+                  onPress={handleRefreshMessages}
+                  disabled={messagesRefreshing}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={{
+                    padding: 7,
+                    borderRadius: 10,
+                    backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    marginLeft: 8,
+                    opacity: messagesRefreshing ? 0.7 : 1,
+                  }}>
+                  {messagesRefreshing ? (
+                    <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                  ) : (
+                    <IconComp name="refresh-outline" size={17} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                  )}
+                </TouchableOpacity>
               </View>
 
               {/* Quick Teacher Switcher Strip (Allows instant toggle between teachers e.g. anu vs Savitha C) */}
@@ -7553,6 +7632,27 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     {activeChannel.className ? `Class: ${activeChannel.className}` : 'School Broadcast Channel'}
                   </Text>
                 </View>
+
+                <TouchableOpacity
+                  onPress={handleRefreshMessages}
+                  disabled={messagesRefreshing}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={{
+                    padding: 7,
+                    borderRadius: 10,
+                    backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9',
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    marginLeft: 8,
+                    opacity: messagesRefreshing ? 0.7 : 1,
+                  }}>
+                  {messagesRefreshing ? (
+                    <ActivityIndicator size="small" color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                  ) : (
+                    <IconComp name="refresh-outline" size={17} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                  )}
+                </TouchableOpacity>
               </View>
 
               {/* Channel Announcements Feed */}

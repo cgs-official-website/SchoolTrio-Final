@@ -6417,6 +6417,63 @@ export default function TeacherPortal({
         Ku(false);
       }
     }, [apiFetch, Nm, toArr, chatUnit?.key]);
+  const [messagesRefreshing, setMessagesRefreshing] = useState<boolean>(false);
+  const handleRefreshTeacherMessages = useCallback(async () => {
+    if (messagesRefreshing) return;
+    setMessagesRefreshing(true);
+    try {
+      const tasks: Promise<any>[] = [Lg(), $g()];
+      if ('dms' === yu && ju?.id && ju?.roomId) {
+        tasks.push((async () => {
+          const i = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages?limit=50&sort=createdAt&order=desc`);
+          const n = toArr(i).slice().sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+          const mapped = n.map((m: any) => {
+            const isDeleted = Boolean(m.deleted || m.isDeletedForEveryone);
+            const rawUrl = isDeleted ? null : (m.mediaUrl || null);
+            let mType = isDeleted ? null : (m.mediaType || null);
+            if (!isDeleted && !mType && rawUrl) {
+              const lu = String(rawUrl).toLowerCase();
+              if (/\.(m4a|mp3|wav|aac|ogg|webm)(\?|$)/i.test(lu) || lu.includes('audio') || lu.includes('voice')) mType = 'audio';
+              else if (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lu) || lu.startsWith('data:image')) mType = 'image';
+              else mType = 'document';
+            }
+            let mName = m.mediaName || m.fileName || null;
+            if (!mName && rawUrl && !String(rawUrl).startsWith('data:')) {
+              try { mName = decodeURIComponent(String(rawUrl).split('?')[0].split('/').pop() || '') || null; } catch { }
+            }
+            return {
+              id: m.id,
+              senderId: m.senderId || null,
+              senderRole: m.senderRole || null,
+              sender: teacherActorIdSet.has(String(m.senderId || '').trim().toLowerCase()) || 'teacher' === m.senderRole || 'Teacher' === m.sender ? 'Teacher' : 'Parent',
+              text: isDeleted ? '' : (m.text || m.content || ''),
+              editedAt: m.editedAt || null,
+              deleted: isDeleted,
+              isDeletedForEveryone: Boolean(m.isDeletedForEveryone || m.deleted),
+              mediaUrl: rawUrl,
+              mediaType: mType,
+              mediaName: isDeleted ? null : mName,
+              duration: m.duration || m.mediaDuration || ('audio' === mType ? '0:05' : null),
+              createdAt: m.createdAt,
+              time: m.createdAt
+                ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : '',
+            };
+          });
+          teacherRoomCacheRef.current[ju.id] = mapped;
+          Au((prev: any) => ({ ...prev, [ju.id]: mapped }));
+        })());
+      } else if ('channels' === yu && Vx?.id) {
+        tasks.push((async () => {
+          const r = toArr(await apiFetch(`/api/v1/chats/channels/${Vx.id}/posts?limit=100`));
+          Ox((prev: any) => ({ ...prev, [Vx.id]: r }));
+        })());
+      }
+      await Promise.all(tasks);
+    } catch { } finally {
+      setMessagesRefreshing(false);
+    }
+  }, [messagesRefreshing, Lg, $g, yu, ju?.id, ju?.roomId, Vx?.id, apiFetch, toArr, teacherActorIdSet]);
   useEffect(() => {
     'Messages' === q && (Lg(), $g());
   }, [q, Lg, $g]),
@@ -15748,12 +15805,44 @@ export default function TeacherPortal({
                               style={{
                                 marginBottom: 16,
                                 marginTop: 10,
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
                               }}
                             >
-                              <Text style={Tl.sectionHeaderTitle}>Parent Messaging</Text>
-                              <Text style={Tl.sectionHeaderSubtitle}>
-                                Communicate directly with parents of your students.
-                              </Text>
+                              <View style={{ flex: 1 }}>
+                                <Text style={Tl.sectionHeaderTitle}>Parent Messaging</Text>
+                                <Text style={Tl.sectionHeaderSubtitle}>
+                                  Communicate directly with parents of your students.
+                                </Text>
+                              </View>
+                              <TouchableOpacity
+                                onPress={handleRefreshTeacherMessages}
+                                disabled={messagesRefreshing}
+                                activeOpacity={0.75}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                  backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                  borderWidth: 1,
+                                  borderColor: fl ? '#334155' : '#E2E8F0',
+                                  opacity: messagesRefreshing ? 0.7 : 1,
+                                }}
+                              >
+                                {messagesRefreshing ? (
+                                  <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                ) : (
+                                  <O name="refresh-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
+                                )}
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: fl ? '#CBD5E1' : '#475569' }}>
+                                  {messagesRefreshing ? 'Refreshing...' : 'Refresh'}
+                                </Text>
+                              </TouchableOpacity>
                             </View>
                             {myUnitsAll.length > 1 && (
                               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
@@ -15915,6 +16004,27 @@ export default function TeacherPortal({
                                       </View>
                                     </View>
                                   </View>
+                                  <TouchableOpacity
+                                    onPress={handleRefreshTeacherMessages}
+                                    disabled={messagesRefreshing}
+                                    activeOpacity={0.75}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    style={{
+                                      padding: 7,
+                                      borderRadius: 10,
+                                      backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                      borderWidth: 1,
+                                      borderColor: fl ? '#334155' : '#E2E8F0',
+                                      marginLeft: 8,
+                                      opacity: messagesRefreshing ? 0.7 : 1,
+                                    }}
+                                  >
+                                    {messagesRefreshing ? (
+                                      <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                    ) : (
+                                      <O name="refresh-outline" size={17} color={fl ? '#CBD5E1' : '#475569'} />
+                                    )}
+                                  </TouchableOpacity>
                                 </View>
                                 <ScrollView
                                   ref={bx}
@@ -16812,6 +16922,27 @@ export default function TeacherPortal({
                                         : 'School Channel'}
                                   </Text>
                                 </View>
+                                <TouchableOpacity
+                                  onPress={handleRefreshTeacherMessages}
+                                  disabled={messagesRefreshing}
+                                  activeOpacity={0.75}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  style={{
+                                    padding: 7,
+                                    borderRadius: 10,
+                                    backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                    borderWidth: 1,
+                                    borderColor: fl ? '#334155' : '#E2E8F0',
+                                    marginLeft: 8,
+                                    opacity: messagesRefreshing ? 0.7 : 1,
+                                  }}
+                                >
+                                  {messagesRefreshing ? (
+                                    <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                  ) : (
+                                    <O name="refresh-outline" size={17} color={fl ? '#CBD5E1' : '#475569'} />
+                                  )}
+                                </TouchableOpacity>
                               </View>
                               <ScrollView
                                 ref={bx}
