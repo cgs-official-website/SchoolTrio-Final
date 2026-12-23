@@ -7,6 +7,8 @@ import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { importPayments } from './payment-import.service.js';
+
 
 /**
  * Custom Authorization Gate:
@@ -141,6 +143,25 @@ invoiceRouter.get(
   requirePermission('fees', 'read'),
   validate(invoiceSchemas.monthlyRevenueReportSchema),
   invoiceController.getMonthlyRevenueReports
+);
+
+invoiceRouter.post(
+  '/import-payments',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('fees', 'edit'),
+  async (req, res, next) => {
+    try {
+      const { rows, academicYear, dryRun = true, fixAmounts = false } = req.body;
+      if (!Array.isArray(rows) || !rows.length || rows.length > 500 || !academicYear) {
+        return res.status(400).json({ success: false, message: 'Invalid import data' });
+      }
+      const data = await importPayments(req.tenant.schoolId, { rows, academicYear, dryRun: dryRun !== false, fixAmounts: fixAmounts === true }, req.user || req.auth);
+      return res.json({ success: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  }
 );
 
 /**

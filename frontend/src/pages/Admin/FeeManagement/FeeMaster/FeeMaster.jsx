@@ -3,11 +3,15 @@ import { useSearchParams } from 'react-router-dom';
 import FeeCategoryTab from './FeeCategoryTab';
 import BankMasterTab from './BankMasterTab';
 import ConcessionCategoryTab from './ConcessionCategoryTab';
+import StudentTypeTab from './StudentTypeTab';
+import StudentCategoryTab from './StudentCategoryTab';
 
 const SUB_TABS = [
   { key: 'category', label: 'Fee Category', Component: FeeCategoryTab },
   { key: 'bank', label: 'Bank Master', Component: BankMasterTab },
-  { key: 'concession', label: 'Concession Category', Component: ConcessionCategoryTab }
+  { key: 'concession', label: 'Concession Category', Component: ConcessionCategoryTab },
+  { key: 'student-type', label: 'Student Type', Component: StudentTypeTab },
+  { key: 'student-category', label: 'Student Category', Component: StudentCategoryTab }
 ];
 
 export default function FeeMaster() {

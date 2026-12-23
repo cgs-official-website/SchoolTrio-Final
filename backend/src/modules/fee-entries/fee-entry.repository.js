@@ -30,6 +30,7 @@ const ENTRY_SELECT = {
     select: {
       id: true,
       targetType: true,
+      customData: true,
       feeCategoryId: true,
       feeCategory: { select: { id: true, name: true } }
     }
@@ -46,6 +47,7 @@ const ENTRY_SELECT = {
 
 const SORTERS = {
   studentName: (d) => [{ student: { firstName: d } }, { student: { lastName: d } }],
+  admissionNumber: (d) => [{ student: { admissionNumber: d } }],
   className: (d) => [{ student: { class: { name: d } } }],
   sectionName: (d) => [{ student: { section: { name: d } } }],
   gender: (d) => [{ student: { gender: d } }],
@@ -163,7 +165,7 @@ export async function createFeeEntryStructure(schoolId, data, tx = prisma) {
       targetType: data.targetType,
       targetIds: data.targetIds,
       gender: data.gender ?? null,
-      customData: null,
+      customData: data.customData ?? undefined,
       ...(data.academicYearId !== undefined && { academicYearId: data.academicYearId })
     }
   });

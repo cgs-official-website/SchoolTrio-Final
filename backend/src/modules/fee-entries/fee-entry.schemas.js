@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { REGEX } from '../../config/constants.js';
 import { calendarDateSchema, decimalAmountSchema } from '../fees/fee.schemas.js';
+import { MONTHS } from './fee-period.js';
 
 export const FEE_TYPES = ['ALL_STUDENT', 'CLASS', 'SECTION', 'STUDENT'];
 export const GENDERS = ['Male', 'Female'];
 export const FEE_ENTRY_SORT_FIELDS = [
   'studentName',
+  'admissionNumber',
   'className',
   'sectionName',
   'gender',
@@ -36,8 +38,11 @@ export const createFeeEntrySchema = {
       targetIds: z.array(uuid('target ID')).max(1000, 'Too many selections').default([]),
       feeCategoryId: uuid('fee category ID'),
       gender: genderField,
+      studentTypeId: uuid('student type ID').nullable().optional(),
+      studentCategoryId: uuid('student category ID').nullable().optional(),
       amount: decimalAmountSchema,
-      dueDate: calendarDateSchema
+      dueDate: z.union([calendarDateSchema, z.literal('')]).default(''),
+      month: z.enum(MONTHS).nullable().optional()
     })
     .superRefine((data, ctx) => {
       const count = new Set(data.targetIds).size;
@@ -84,5 +89,14 @@ export const listFeeEntriesSchema = {
     feeType: z.enum(FEE_TYPES).optional(),
     sortBy: z.enum(FEE_ENTRY_SORT_FIELDS).default('createdAt'),
     order: z.enum(['asc', 'desc']).default('desc')
+  })
+};
+
+export const importFeeEntriesSchema = {
+  body: z.object({
+    academicYear: z.string().regex(/^\d{4}-\d{2}$/),
+    dryRun: z.boolean().default(true),
+    amountAfterConcession: z.boolean().default(false),
+    rows: z.array(z.record(z.any())).min(1).max(200)
   })
 };

@@ -62,6 +62,8 @@ import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
 import academicYearRoutes from '../modules/academic-years/academic-year.routes.js';
 import zunaSupportRoutes from '../modules/zuna-support/zuna-support.routes.js';
 import whatsappRoutes from '../modules/whatsapp/whatsapp.routes.js';
+import studentTypeRoutes from '../modules/student-type/student-type.routes.js';
+import studentCategoryRoutes from '../modules/student-category/student-category.routes.js';
 
 const router = Router();
 
@@ -167,6 +169,11 @@ router.use('/banks', bankRoutes);
  * Fee Master: Concession Category Endpoints mounted under /api/v1/concession-categories
  */
 router.use('/concession-categories', concessionCategoryRoutes);
+
+
+router.use('/student-types', studentTypeRoutes);
+
+router.use('/student-categories', studentCategoryRoutes);
 
 /**
  * Fee Transaction: Fee Entry (Structure) Endpoints mounted under /api/v1/fee-entries

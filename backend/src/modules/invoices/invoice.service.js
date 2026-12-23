@@ -45,6 +45,15 @@ import {
  */
 const toPaise = (v) => Math.round(Number(v || 0) * 100);
 
+const periodKey = (inv) => {
+  if (inv.dueDate) return inv.dueDate.slice(0, 7);
+  const { month, academicYear } = inv.feeStructure?.customData || {};
+  const n = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+    .indexOf(String(month).toLowerCase()) + 1;
+  if (!n || !academicYear) return '';
+  return `${Number(academicYear.slice(0, 4)) + (n < 4 ? 1 : 0)}-${String(n).padStart(2, '0')}`;
+};
+
 export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 10), yearMeta = null, referenceYear = null) {
   if (!inv) return null;
 
@@ -113,6 +122,7 @@ export function formatInvoice(inv, todayStr = new Date().toISOString().slice(0, 
     paidAmount: isPaid ? netPaise / 100 : 0,
     lateFee,
     concessions,
+    periodKey: periodKey(inv),
     dueDate,
     status: inv.status,
     isOverdue,

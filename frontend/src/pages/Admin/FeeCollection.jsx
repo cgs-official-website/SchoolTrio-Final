@@ -33,6 +33,7 @@ import {
 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { buildLedgerStatement, buildLedgerHtml, exportLedgerPdf, exportLedgerExcel } from '../../utils/studentLedgerStatement';
+import FeeCollectionImport from './FeeCollectionImport';
 import PreviousDuesList from './FeeCollection/PreviousDuesList';
 import YearEndDuesPanel from './FeeCollection/YearEndDuesPanel';
 import { classifyAcademicYear, yearStatusLabel } from './FeeCollection/yearLabelUtils';
@@ -622,7 +623,7 @@ export default function FeeCollection() {
         );
         const billableCurrent = currentActive.filter((i) => i.status !== 'CarriedForward' && i.status !== 'WrittenOff');
 
-        const monthKeys = Array.from(new Set(currentActive.map((i) => String(i.dueDate || '').slice(0, 7)).filter(Boolean))).sort();
+        const monthKeys = Array.from(new Set(currentActive.map((i) => i.periodKey).filter(Boolean))).sort();
 
         const firstDue = new Map();
         currentActive.forEach((i) => {
@@ -633,7 +634,7 @@ export default function FeeCollection() {
 
         const cells = new Map();
         currentActive.forEach((i) => {
-            const key = `${i.feeName}|${String(i.dueDate).slice(0, 7)}`;
+            const key = `${i.feeName}|${i.periodKey}`;
             if (!cells.has(key)) cells.set(key, []);
             cells.get(key).push(i);
         });
@@ -641,7 +642,7 @@ export default function FeeCollection() {
         // Unpaid balance of earlier months carries forward into the next month's balance (excluding CarriedForward / WrittenOff).
         let carried = 0;
         const perMonth = monthKeys.map((mk) => {
-            const inMonth = currentActive.filter((i) => String(i.dueDate).slice(0, 7) === mk);
+            const inMonth = currentActive.filter((i) => i.periodKey === mk);
             const billableInMonth = inMonth.filter((i) => i.status !== 'CarriedForward' && i.status !== 'WrittenOff');
             const total = billableInMonth.reduce((s, i) => s + netOf(i), 0);
             const concession = billableInMonth.reduce((s, i) => s + concessionOf(i), 0);
@@ -720,7 +721,7 @@ export default function FeeCollection() {
     const selectedConcession = selectedInvoices.reduce((s, i) => s + concessionOf(i), 0);
 
     // Late fee (penalty): optional, only offered when a selected fee is past its due date.
-    const hasOverdueSelected = selectedInvoices.some((i) => String(i.dueDate).slice(0, 10) < payDate);
+    const hasOverdueSelected = selectedInvoices.some((i) => i.dueDate && i.dueDate.slice(0, 10) < payDate);
     const lateFeeParsed = parseAmount(lateFeeText);
     const lateFeeValue = hasOverdueSelected && Number.isFinite(lateFeeParsed) && lateFeeParsed > 0 ? lateFeeParsed : 0;
     const lateFeeInvalid = lateFeeText.trim() !== '' && (!Number.isFinite(lateFeeParsed) || lateFeeParsed < 0);
@@ -1720,7 +1721,7 @@ export default function FeeCollection() {
                                             <table className="w-full text-sm text-left border-collapse min-w-max">
                                                 <thead>
                                                     <tr className="bg-slate-50 dark:bg-slate-800/60 text-xs font-bold uppercase tracking-wider text-slate-500">
-                                                        <th className="px-4 py-3">Receipt no.</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Fees</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
+                                                        <th className="px-4 py-3">Invoice no.</th><th className="px-4 py-3">Paid Date</th><th className="px-4 py-3">Fee Category</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Bank</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
                                                     </tr>
                                                 </thead>
                                                 <tbody>
@@ -1743,6 +1744,7 @@ export default function FeeCollection() {
                                                                     ))}
                                                                 </td>
                                                                 <td className="px-4 py-3">{g.mode || '—'}</td>
+                                                                <td className="px-4 py-3">{g.items[0]?.customData?.bankName || '—'}</td>
                                                                 <td className="px-4 py-3">{g.reference || '—'}</td>
                                                                 <td className="px-4 py-3 text-right font-bold">
                                                                     {formatMoney(amount)}

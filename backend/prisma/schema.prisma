@@ -32,7 +32,6 @@ model School {
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
   legacyFirestoreId String?  @map("legacy_firestore_id") @db.VarChar(128)
-
   plan                           SubscriptionPlan?               @relation(fields: [planId], references: [id], onDelete: SetNull)
   users                          User[]
   settings                       SchoolSetting[]
@@ -53,6 +52,8 @@ model School {
   feeCategories                  FeeCategory[]
   banks                          Bank[]
   concessionCategories           ConcessionCategory[]
+  studentTypes                   StudentType[]
+  studentCategories              StudentCategory[]
   libraryCategories              LibraryCategory[]
   libraryBooks                   LibraryBook[]
   transportVehicles              TransportVehicle[]
@@ -100,7 +101,7 @@ model School {
   transportYearStops             TransportYearStop[]
   transportYearStopRoutes        TransportYearStopRoute[]
   transportYearBusFeeDrafts      TransportYearBusFeeDraft[]
-  transportYearAssignments       TransportYearAssignment[]
+  transportYearAssignments       TransportYearAssignment[] 
 
   @@map("schools")
 }
@@ -2732,4 +2733,32 @@ model TimetableYearSetup {
   @@unique([schoolId, academicYearId])
   @@index([schoolId, academicYearId, status])
   @@map("timetable_year_setups")
+}
+
+model StudentType {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @map("school_id") @db.Uuid
+  name      String   @db.VarChar(150)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, name])
+  @@map("student_types")
+}
+
+model StudentCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @map("school_id") @db.Uuid
+  name      String   @db.VarChar(150)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, id])
+  @@unique([schoolId, name])
+  @@map("student_categories")
 }
