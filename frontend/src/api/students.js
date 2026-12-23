@@ -186,6 +186,60 @@ export async function bulkImportStudents(studentsArray) {
   });
 }
 
+export async function getStudentYearSetup() {
+  return apiClient('/api/v1/students/year-setup', { method: 'GET' });
+}
+
+export async function getPromotionPlan() {
+  return apiClient('/api/v1/students/promotion/plan', { method: 'GET' });
+}
+
+export async function saveClassProgressions(progressions) {
+  return apiClient('/api/v1/students/promotion/progressions', {
+    method: 'PUT',
+    body: JSON.stringify({ progressions })
+  });
+}
+
+export async function startStudentPromotion(payload = {}) {
+  return apiClient('/api/v1/students/promotion/start', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updatePromotionDrafts(updates) {
+  return apiClient('/api/v1/students/promotion/drafts', {
+    method: 'PATCH',
+    body: JSON.stringify({ updates })
+  });
+}
+
+export async function discardPromotionDrafts() {
+  return apiClient('/api/v1/students/promotion/drafts', { method: 'DELETE' });
+}
+
+export async function allocatePromotionSections(payload) {
+  return apiClient('/api/v1/students/promotion/allocate', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function confirmStudentPromotion(payload = {}) {
+  return apiClient('/api/v1/students/promotion/confirm', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function correctYearEnrollment(studentId, payload) {
+  return apiClient(`/api/v1/students/${encodeURIComponent(studentId)}/year-enrollment`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
 export const studentsApi = {
   listStudents,
   getStudent,
@@ -198,7 +252,16 @@ export const studentsApi = {
   unlinkParentFromStudent,
   getStudentHealth,
   updateStudentHealth,
-  updateStudentPerformanceStatus
+  updateStudentPerformanceStatus,
+  getStudentYearSetup,
+  getPromotionPlan,
+  saveClassProgressions,
+  startStudentPromotion,
+  updatePromotionDrafts,
+  discardPromotionDrafts,
+  allocatePromotionSections,
+  confirmStudentPromotion,
+  correctYearEnrollment
 };
 
 export default studentsApi;

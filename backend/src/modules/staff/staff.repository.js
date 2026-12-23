@@ -22,6 +22,9 @@ export const STAFF_SELECT_CONFIG = {
   assignedClassId: true,
   baseSalary: true,
   status: true,
+  employmentEndDate: true,
+  exitReason: true,
+  exitNotes: true,
   customData: true,
   createdAt: true,
   updatedAt: true,
@@ -100,6 +103,9 @@ export const LEAN_STAFF_SELECT_CONFIG = {
   assignedClassId: true,
   baseSalary: true,
   status: true,
+  employmentEndDate: true,
+  exitReason: true,
+  exitNotes: true,
   customData: true,
   createdAt: true,
   updatedAt: true,
@@ -166,6 +172,10 @@ export async function findStaff(schoolId, options = {}, tx = prisma) {
 
   if (options.status) {
     where.status = options.status;
+  }
+
+  if (Array.isArray(options.staffIds)) {
+    where.id = { in: options.staffIds };
   }
 
   if (options.classId) {
@@ -243,6 +253,10 @@ export async function countStaff(schoolId, options = {}, tx = prisma) {
 
   if (options.status) {
     where.status = options.status;
+  }
+
+  if (Array.isArray(options.staffIds)) {
+    where.id = { in: options.staffIds };
   }
 
   if (options.classId) {
@@ -406,6 +420,7 @@ export async function countStaffDependencies(schoolId, staffProfileId, tx = pris
     tx.hRPayrollRecord.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.chatRoom.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.ptmAppointment.count({ where: { schoolId, teacherId: staffProfileId } }),
+    // Intentionally all-years so a staff profile referenced by any academic year's timetable stays protected
     tx.timetablePeriod.count({ where: { schoolId, teacherId: staffProfileId } })
   ]);
 

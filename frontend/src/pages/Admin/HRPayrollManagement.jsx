@@ -24,10 +24,12 @@ import * as XLSX from 'xlsx';
 import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 
 export default function HRPayrollManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
+  const { selected: yearSel } = useAcademicYear();
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('hr-payroll');
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('hr-payroll');
@@ -223,7 +225,7 @@ const fetchStaffList = useCallback(async () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [yearSel?.id]);
 
   useEffect(() => {
     fetchHRConfig();
@@ -297,7 +299,9 @@ const fetchStaffList = useCallback(async () => {
       return;
     }
 
-    const currentMonth = new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
+    const now = new Date();
+    const currentMonth = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+    const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     if (!formData.id) {
       const isDuplicate = payrolls.some(p => p.teacherId === formData.teacherId && p.month?.toLowerCase() === currentMonth.toLowerCase());
       if (isDuplicate) {
@@ -332,6 +336,7 @@ const fetchStaffList = useCallback(async () => {
         // Generate new record via REST
         await generatePayroll({
           month: currentMonth,
+          period: currentPeriod,
           records: [
             {
               staffId: formData.teacherId,
@@ -616,7 +621,7 @@ const fetchStaffList = useCallback(async () => {
                   <tr key={payroll.id} className="hover:bg-slate-50/50 transition-colors">
                     <td className="p-4 font-bold text-slate-900 dark:text-white truncate" title={displayName}>{displayName}</td>
                     <td className="p-4 text-slate-600 dark:text-slate-300 font-medium truncate" title={displayRole}>{displayRole}</td>
-                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium truncate" title={payroll.month}>{payroll.month}</td>
+                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium truncate" title={payroll.month}>{payroll.month}{payroll.academicYearRef?.label && <span className="block text-[10px] text-slate-400 font-semibold">{payroll.academicYearRef.label}</span>}</td>
                     <td className="p-4 text-slate-700 dark:text-slate-200 truncate">₹{baseSalary.toLocaleString()}</td>
                     <td className="p-4 text-red-600 truncate">-₹{deductions.toLocaleString()}</td>
                     <td className="p-4 font-bold text-emerald-600 truncate">₹{netPay.toLocaleString()}</td>

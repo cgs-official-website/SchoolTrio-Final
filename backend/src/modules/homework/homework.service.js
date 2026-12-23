@@ -15,6 +15,7 @@ import {
   buildScopeFilter
 } from '../../utils/teacher-scope.js';
 import { getMyAssessmentScope } from '../assessments/assessment.service.js';
+import { assertDateWritable } from '../academic-years/academic-year.service.js';
 import {
   notifyUsers,
   parentUserIdsForStudent,
@@ -324,7 +325,7 @@ export function formatHomeworkDetailWithRoster(assignment) {
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<{ homeworks: Array, pagination: Object }>}
  */
-export async function listHomework(schoolId, query = {}, actor = null) {
+export async function listHomework(schoolId, query = {}, actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list homework');
   }
@@ -354,6 +355,7 @@ export async function listHomework(schoolId, query = {}, actor = null) {
     endDate: query.endDate,
     search: query.search,
     scopeFilter,
+    yearScope,
     page,
     limit,
     sort: query.sort,
@@ -428,6 +430,7 @@ export async function getHomeworkById(schoolId, homeworkId, actor = null) {
  * @returns {Promise<Object>} Created Homework DTO
  */
 export async function createHomework(schoolId, data, actor = null) {
+  await assertDateWritable(schoolId, data.dueDate);
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create homework');
   }
@@ -544,7 +547,9 @@ export async function updateHomework(schoolId, homeworkId, data, actor = null) {
   if (!existing) {
     throw new NotFoundError('Homework assignment');
   }
-  
+
+  await assertDateWritable(schoolId, existing.dueDate);
+  if (data.dueDate !== undefined) await assertDateWritable(schoolId, data.dueDate);
   await authorizeTeacherHomework(schoolId, existing, actor, 'edit');
 
   const updatePayload = {};
@@ -636,6 +641,7 @@ export async function deleteHomework(schoolId, homeworkId, actor = null) {
   if (!existing) {
     throw new NotFoundError('Homework assignment');
   }
+  await assertDateWritable(schoolId, existing.dueDate);
 
   await authorizeTeacherHomework(schoolId, existing, actor, 'edit');
 
@@ -676,7 +682,7 @@ export async function updateStaffSubmission(schoolId, homeworkId, studentId, dat
   if (!assignment) {
     throw new NotFoundError('Homework assignment');
   }
-
+  await assertDateWritable(schoolId, assignment.dueDate);
   const role = (actor?.systemRole || actor?.role || '').toUpperCase();
   if (data.status !== undefined && (role === SYSTEM_ROLES.TEACHER || role === 'TEACHER')) {
     throw new ForbiddenError('Teachers are not authorized to manually change student homework status');
@@ -768,7 +774,7 @@ export async function bulkUpdateStaffSubmissions(schoolId, homeworkId, submissio
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to evaluate submissions');
   }
-
+  
   if (!Array.isArray(submissions) || submissions.length === 0) {
     throw new ValidationError('Submissions array must contain at least one item');
   }
@@ -777,6 +783,7 @@ export async function bulkUpdateStaffSubmissions(schoolId, homeworkId, submissio
   if (!assignment) {
     throw new NotFoundError('Homework assignment');
   }
+  await assertDateWritable(schoolId, assignment.dueDate);
 
   const role = (actor?.systemRole || actor?.role || '').toUpperCase();
   if ((role === SYSTEM_ROLES.TEACHER || role === 'TEACHER') && submissions.some((s) => s.status !== undefined)) {
@@ -889,7 +896,7 @@ export async function bulkUpdateStaffSubmissions(schoolId, homeworkId, submissio
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<{ homeworks: Array, pagination: Object }>}
  */
-export async function getStudentHomework(schoolId, studentId, query = {}, actor = null) {
+export async function getStudentHomework(schoolId, studentId, query = {}, actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve student homework');
   }
@@ -922,6 +929,7 @@ export async function getStudentHomework(schoolId, studentId, query = {}, actor 
   const options = {
     sectionId: student.sectionId || null,
     subjectId: query.subjectId,
+    yearScope,
     search: query.search,
     page,
     limit,
@@ -1007,6 +1015,7 @@ export async function updateStudentHomeworkStatus(schoolId, studentId, homeworkI
   if (!assignment || assignment.classId !== student.classId) {
     throw new NotFoundError('Homework assignment for student class');
   }
+  await assertDateWritable(schoolId, assignment.dueDate);
 
   if (assignment.sectionId && student.sectionId && assignment.sectionId !== student.sectionId) {
     throw new NotFoundError('Homework assignment for student class');

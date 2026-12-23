@@ -3,6 +3,7 @@ import { Menu, Search, Bell, RefreshCw, ChevronRight, X, AlertTriangle, ArrowLef
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import RaiseTicketModal from './RaiseTicketModal';
+import AcademicYearPicker from './AcademicYearPicker';
 import { useNotifications } from '../context/NotificationContext';
 import { noticesApi } from '../api/notices';
 import { notificationsApi } from '../api/notifications';
@@ -647,7 +648,7 @@ export default function TopNavbar({
         >
           <Search size={20} />
         </button>
-
+        {isAdminUser && <AcademicYearPicker />}
         <button
           onClick={handleRefresh}
           className={`p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-all shrink-0 ${isRefreshing ? 'animate-spin text-primary-500' : ''}`}

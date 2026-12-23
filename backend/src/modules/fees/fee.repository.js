@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { nonCarryForwardStructureWhere } from '../invoices/invoice-year.helper.js';
 
 /**
  * Fee Collection Periods & Fee Structures Data Access Repository
@@ -26,16 +27,19 @@ export async function findPeriods(schoolId, options = {}, tx = prisma) {
   const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
   const skip = (page - 1) * limit;
 
-  const where = {
-    schoolId
-  };
-
-  if (options.search && typeof options.search === 'string' && options.search.trim()) {
-    where.name = {
-      contains: options.search.trim(),
-      mode: 'insensitive'
-    };
+  const and = [{ schoolId }];
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    and.push(options.yearWhere);
   }
+  if (options.search && typeof options.search === 'string' && options.search.trim()) {
+    and.push({
+      name: {
+        contains: options.search.trim(),
+        mode: 'insensitive'
+      }
+    });
+  }
+  const where = and.length === 1 ? and[0] : { AND: and };
 
   const [total, periods] = await Promise.all([
     tx.feeCollectionPeriod.count({ where }),
@@ -69,12 +73,13 @@ export async function findPeriods(schoolId, options = {}, tx = prisma) {
  * @param {Object} [tx=prisma]
  * @returns {Promise<Object|null>}
  */
-export async function findPeriodById(schoolId, id, tx = prisma) {
+export async function findPeriodById(schoolId, id, tx = prisma, yearWhere = null) {
+  const and = [{ schoolId, id }];
+  if (yearWhere && Object.keys(yearWhere).length > 0) {
+    and.push(yearWhere);
+  }
   return tx.feeCollectionPeriod.findFirst({
-    where: {
-      schoolId,
-      id
-    },
+    where: and.length === 1 ? and[0] : { AND: and },
     include: {
       _count: {
         select: {
@@ -96,7 +101,8 @@ export async function findPeriodById(schoolId, id, tx = prisma) {
  */
 export async function findPeriodByIdForUpdate(schoolId, id, tx = prisma) {
   const rows = await tx.$queryRaw`
-    SELECT id, school_id AS "schoolId", name, due_date AS "dueDate", display_order AS "displayOrder"
+    SELECT id, school_id AS "schoolId", academic_year_id AS "academicYearId",
+           name, due_date AS "dueDate", display_order AS "displayOrder"
     FROM "fee_collection_periods"
     WHERE "school_id" = ${schoolId}::uuid
       AND "id" = ${id}::uuid
@@ -119,7 +125,8 @@ export async function createPeriod(schoolId, data, tx = prisma) {
       schoolId,
       name: data.name,
       dueDate: data.dueDate,
-      displayOrder: data.displayOrder ?? 0
+      displayOrder: data.displayOrder ?? 0,
+      ...(data.academicYearId !== undefined && { academicYearId: data.academicYearId })
     }
   });
 }
@@ -222,24 +229,29 @@ export async function findFeeStructures(schoolId, options = {}, tx = prisma) {
   const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
   const skip = (page - 1) * limit;
 
-  const where = {
-    schoolId
-  };
+  const and = [{ schoolId }, nonCarryForwardStructureWhere()];
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    and.push(options.yearWhere);
+  }
 
   if (options.classId) {
-    where.classId = options.classId;
+    and.push({ classId: options.classId });
   }
 
   if (options.collectionPeriodId) {
-    where.collectionPeriodId = options.collectionPeriodId;
+    and.push({ collectionPeriodId: options.collectionPeriodId });
   }
 
   if (options.search && typeof options.search === 'string' && options.search.trim()) {
-    where.name = {
-      contains: options.search.trim(),
-      mode: 'insensitive'
-    };
+    and.push({
+      name: {
+        contains: options.search.trim(),
+        mode: 'insensitive'
+      }
+    });
   }
+
+  const where = and.length === 1 ? and[0] : { AND: and };
 
   const [total, feeStructures] = await Promise.all([
     tx.feeStructure.count({ where }),
@@ -286,12 +298,13 @@ export async function findFeeStructures(schoolId, options = {}, tx = prisma) {
  * @param {Object} [tx=prisma]
  * @returns {Promise<Object|null>}
  */
-export async function findFeeStructureById(schoolId, id, tx = prisma) {
+export async function findFeeStructureById(schoolId, id, tx = prisma, yearWhere = null) {
+  const and = [{ schoolId, id }];
+  if (yearWhere && Object.keys(yearWhere).length > 0) {
+    and.push(yearWhere);
+  }
   return tx.feeStructure.findFirst({
-    where: {
-      schoolId,
-      id
-    },
+    where: and.length === 1 ? and[0] : { AND: and },
     include: {
       class: {
         select: {
@@ -326,7 +339,8 @@ export async function findFeeStructureById(schoolId, id, tx = prisma) {
  */
 export async function findFeeStructureByIdForUpdate(schoolId, id, tx = prisma) {
   const rows = await tx.$queryRaw`
-    SELECT id, school_id AS "schoolId", name, amount, due_date AS "dueDate",
+    SELECT id, school_id AS "schoolId", academic_year_id AS "academicYearId",
+           name, amount, due_date AS "dueDate",
            class_id AS "classId", collection_period_id AS "collectionPeriodId",
            custom_data AS "customData"
     FROM "fee_structures"
@@ -356,7 +370,8 @@ export async function createFeeStructure(schoolId, data, tx = prisma) {
       targetType: 'CLASS',
       targetIds: [data.classId],
       collectionPeriodId: data.collectionPeriodId || null,
-      customData: data.customData ?? null
+      customData: data.customData ?? null,
+      ...(data.academicYearId !== undefined && { academicYearId: data.academicYearId })
     },
     include: {
       class: {

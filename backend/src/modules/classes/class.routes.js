@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 const router = Router();
 
@@ -13,12 +14,44 @@ const router = Router();
  * All endpoints require authentication, tenant resolution, and authoritative RBAC permission.
  */
 
+// Academic year setup summary for Class List
+router.get(
+  '/year-setup',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('classes', 'read'),
+  academicYearContext,
+  classController.getYearSetup
+);
+
+// Carry forward classes & sections into the selected academic year
+router.post(
+  '/carry-forward',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('classes', 'create'),
+  academicYearContext,
+  validate(classSchemas.carryForwardClassesSchema),
+  classController.carryForwardClasses
+);
+
+// Mark selected academic year Class List setup as completed
+router.post(
+  '/complete-setup',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('classes', 'edit'),
+  academicYearContext,
+  classController.completeYearSetup
+);
+
 // List classes
 router.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'read'),
+  academicYearContext,
   validate(classSchemas.listClassesSchema),
   classController.listClasses
 );
@@ -29,6 +62,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'create'),
+  academicYearContext,
   validate(classSchemas.bulkImportClassesSchema),
   classController.bulkImportClasses
 );
@@ -39,6 +73,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'read'),
+  academicYearContext,
   classController.getMyClasses
 );
 
@@ -48,6 +83,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'read'),
+  academicYearContext,
   validate(classSchemas.classParamsSchema),
   classController.getClass
 );
@@ -58,6 +94,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'create'),
+  academicYearContext,
   validate(classSchemas.createClassSchema),
   classController.createClass
 );
@@ -68,6 +105,7 @@ router.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'edit'),
+  academicYearContext,
   validate(classSchemas.updateClassSchema),
   classController.updateClass
 );
@@ -78,6 +116,7 @@ router.delete(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'delete'),
+  academicYearContext,
   validate(classSchemas.classParamsSchema),
   classController.deleteClass
 );
@@ -92,6 +131,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'read'),
+  academicYearContext,
   validate(classSchemas.classSectionsParamsSchema),
   classController.listSections
 );
@@ -102,6 +142,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'create'),
+  academicYearContext,
   validate(classSchemas.createSectionSchema),
   classController.createSection
 );
@@ -112,6 +153,7 @@ router.patch(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'edit'),
+  academicYearContext,
   validate(classSchemas.updateSectionSchema),
   classController.updateSection
 );
@@ -122,6 +164,7 @@ router.delete(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'delete'),
+  academicYearContext,
   validate(classSchemas.sectionParamsSchema),
   classController.deleteSection
 );

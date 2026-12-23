@@ -218,7 +218,8 @@ export const enrollApplicationSchema = {
     admissionNumber: z.string().min(1, 'Admission number is required').max(100),
     classId: uuidSchema,
     sectionId: uuidSchema.optional().nullable(),
-    rollNumber: z.string().max(50).optional().nullable()
+    rollNumber: z.string().max(50).optional().nullable(),
+    academicYearId: uuidSchema.optional().nullable()
   })
 };
 

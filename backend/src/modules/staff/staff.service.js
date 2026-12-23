@@ -11,6 +11,23 @@ import {
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { RedisCacheService } from '../../services/redis-cache.service.js';
 import { DEFAULT_ROLES, slugifyRoleName } from '../rbac/rbac.constants.js';
+import {
+  EXIT_STAFF_STATUSES,
+  assertAcademicYearWritable,
+  assertStaffEligibleForAcademicYear,
+  isStaffExitedForYear,
+  mapStaffStatusToRosterStatus,
+  resolveServiceYearScope,
+  syncClassModuleSetupState,
+  syncSubjectModuleSetupState,
+  syncStaffModuleSetupState
+} from '../academic-years/year-setup.helper.js';
+import {
+  applyYearEnrichmentToStaffDto,
+  buildYearStaffEnrichmentMap,
+  listYearScopedStaff,
+  loadYearStaffAssignmentsMap
+} from './staff-year.service.js';
 
 /**
  * Finds the school role with exactly this name/slug. If it is one of the 15 default institutional
@@ -92,6 +109,9 @@ export function serializeStaff(staff, hasHRPrivilege = false) {
     phone: staff.phone,
     email: staff.email,
     status: staff.status,
+    employmentEndDate: staff.employmentEndDate || null,
+    exitReason: staff.exitReason || null,
+    exitNotes: staff.exitNotes || null,
     isRegistered,
     assignedClassId: primaryAssignedId,
     assignedSectionIds,
@@ -178,9 +198,17 @@ function hasHRPayrollAccess(requester) {
 /**
  * Lists paginated staff members for a tenant.
  */
-export async function listStaff(schoolId, query = {}, requester = null) {
+export async function listStaff(schoolId, query = {}, requester = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list staff');
+  }
+
+  if (explicitYear && prisma.staffAcademicYear?.findMany) {
+    const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+    if (targetYear) {
+      const hasHRAccess = hasHRPayrollAccess(requester);
+      return listYearScopedStaff(schoolId, query, requester, targetYear, (s) => serializeStaff(s, hasHRAccess));
+    }
   }
 
   const page = Math.max(1, parseInt(query.page, 10) || 1);
@@ -223,7 +251,7 @@ export async function listStaff(schoolId, query = {}, requester = null) {
 /**
  * Retrieves a single staff profile by ID within a tenant.
  */
-export async function getStaffById(schoolId, id, requester = null) {
+export async function getStaffById(schoolId, id, requester = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve staff');
   }
@@ -234,7 +262,22 @@ export async function getStaffById(schoolId, id, requester = null) {
   }
 
   const hasHRAccess = hasHRPayrollAccess(requester);
-  return serializeStaff(staff, hasHRAccess);
+  const dto = serializeStaff(staff, hasHRAccess);
+
+  if (explicitYear && prisma.staffAcademicYear?.findMany) {
+    const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+    if (targetYear) {
+      const { rosterMap, assignmentsMap } = await buildYearStaffEnrichmentMap(schoolId, targetYear, [id], false);
+      return applyYearEnrichmentToStaffDto(dto, {
+        targetYear,
+        rosterRow: rosterMap.get(id) || null,
+        yearAssign: assignmentsMap.get(id) || null,
+        suggestedAssign: null
+      });
+    }
+  }
+
+  return dto;
 }
 
 /**
@@ -351,17 +394,23 @@ export async function resolveAssignedClassOrSection(schoolId, assignedId) {
 /**
  * Creates a new staff member atomically (User + StaffProfile + UserRoleAssignment + ClassTeacher linkage).
  */
-export async function createStaff(schoolId, data, actor = null) {
+export async function createStaff(schoolId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create staff');
   }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
+  }
+  const isCurrentYearTarget = !targetYear || Boolean(targetYear.isCurrent);
 
   const email = data.email.trim().toLowerCase();
   const name = `${data.firstName.trim()} ${data.lastName ? data.lastName.trim() : ''}`.trim();
   const employeeId = data.employeeId ? data.employeeId.trim() : null;
   const staffType = data.staffType || 'teaching';
   const status = data.status || 'Active';
-  const isActive = status !== 'Inactive';
+  const isActive = status !== 'Inactive' && !EXIT_STAFF_STATUSES.has(status.toLowerCase());
 
   // 1. Determine System Role
   const systemRole = staffType === 'teaching' ? SYSTEM_ROLES.TEACHER : SYSTEM_ROLES.STAFF;
@@ -495,10 +544,13 @@ export async function createStaff(schoolId, data, actor = null) {
         employeeId,
         staffType,
         designation: data.designation ? data.designation.trim() : null,
-        assignedClassId: resolvedClassId || null,
+        assignedClassId: isCurrentYearTarget ? (resolvedClassId || null) : null,
         baseSalary: data.baseSalary !== undefined && data.baseSalary !== null ? data.baseSalary : 0,
         status,
-        customData
+        employmentEndDate: data.employmentEndDate ? data.employmentEndDate.trim() : null,
+        exitReason: data.exitReason ? data.exitReason.trim() : null,
+        exitNotes: data.exitNotes ? data.exitNotes.trim() : null,
+        customData: isCurrentYearTarget ? customData : { ...customData, assignments: { assignedClassId: null, assignedSectionIds: [], assignedSubjectIds: [], subjectClassIds: [] } }
       }, tx);
 
       // Step D: Assign School Role if provided or resolved
@@ -506,24 +558,59 @@ export async function createStaff(schoolId, data, actor = null) {
         await staffRepository.assignUserRole(user.id, assignedRoleId, schoolId, tx);
       }
 
-      // Step E: Update class teacher linkage if assigned
-      if (requestedSectionIds && requestedSectionIds.length > 0) {
-        await setStaffClassTeacherSections(tx, schoolId, profile.id, requestedSectionIds);
-      } else if (resolvedClassId && assignedIsSection) {
-        await addSectionClassTeacher(tx, schoolId, assignedTeachingUnitId, profile.id);
-      } else if (resolvedClassId) {
-        // Whole-class assignment (class without sections)
-        const existingClass = await tx.class.findUnique({
-          where: { id: resolvedClassId },
-          select: { classTeacherId: true }
-        });
-        if (existingClass?.classTeacherId && existingClass.classTeacherId !== profile.id) {
-          await tx.staffProfile.update({
-            where: { schoolId_id: { schoolId, id: existingClass.classTeacherId } },
-            data: { assignedClassId: null }
+      // Step E: Update live operational class teacher linkage ONLY when targeting Current year
+      if (isCurrentYearTarget) {
+        if (requestedSectionIds && requestedSectionIds.length > 0) {
+          await setStaffClassTeacherSections(tx, schoolId, profile.id, requestedSectionIds);
+        } else if (resolvedClassId && assignedIsSection) {
+          await addSectionClassTeacher(tx, schoolId, assignedTeachingUnitId, profile.id);
+        } else if (resolvedClassId) {
+          // Whole-class assignment (class without sections)
+          const existingClass = await tx.class.findUnique({
+            where: { id: resolvedClassId },
+            select: { classTeacherId: true }
           });
+          if (existingClass?.classTeacherId && existingClass.classTeacherId !== profile.id) {
+            await tx.staffProfile.update({
+              where: { schoolId_id: { schoolId, id: existingClass.classTeacherId } },
+              data: { assignedClassId: null }
+            });
+          }
+          await staffRepository.updateClassTeacher(schoolId, resolvedClassId, profile.id, tx);
         }
-        await staffRepository.updateClassTeacher(schoolId, resolvedClassId, profile.id, tx);
+      }
+
+      // Step F: Record academic-year roster membership for the selected year
+      if (targetYear?.id && tx.staffAcademicYear?.upsert) {
+        const exitCheck = isStaffExitedForYear(profile, targetYear);
+        const rosterStatus = exitCheck.exited
+          ? 'NOT_CONTINUING'
+          : (data.rosterStatus || (targetYear.isCurrent ? mapStaffStatusToRosterStatus(status) : 'NEW'));
+        const now = new Date();
+        await tx.staffAcademicYear.upsert({
+          where: {
+            schoolId_academicYearId_staffProfileId: {
+              schoolId,
+              academicYearId: targetYear.id,
+              staffProfileId: profile.id
+            }
+          },
+          create: {
+            schoolId,
+            academicYearId: targetYear.id,
+            staffProfileId: profile.id,
+            rosterStatus,
+            designation: profile.designation || null,
+            roleName: data.roleName || null,
+            staffType: profile.staffType || 'teaching',
+            notes: data.rosterNotes || (exitCheck.exited ? exitCheck.reason : null),
+            decidedById: actor?.id || actor?.userId || null,
+            decidedAt: now,
+            confirmedAt: now
+          },
+          update: {}
+        });
+        await syncStaffModuleSetupState(schoolId, targetYear.id, tx);
       }
 
       return profile;
@@ -580,9 +667,14 @@ export async function createStaff(schoolId, data, actor = null) {
 /**
  * Updates a staff member profile, role, status, email, and class assignments.
  */
-export async function updateStaff(schoolId, id, data, actor = null) {
+export async function updateStaff(schoolId, id, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update staff');
+  }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
   }
 
   const existingStaff = await staffRepository.findStaffById(schoolId, id);
@@ -678,16 +770,19 @@ export async function updateStaff(schoolId, id, data, actor = null) {
     }
   }
 
-  // 8. Status & Deactivation Invariants
+  // 8. Status & Deactivation / Exit Lifecycle Invariants
   if (data.status !== undefined) {
     if (data.status !== existingStaff.status) {
       modifiedFields.status = { old: existingStaff.status, new: data.status };
       profileUpdateData.status = data.status;
 
-      if (data.status === 'Inactive') {
+      const isNonWorking = data.status === 'Inactive' || EXIT_STAFF_STATUSES.has(data.status.toLowerCase());
+      const wasNonWorking = existingStaff.status === 'Inactive' || EXIT_STAFF_STATUSES.has((existingStaff.status || '').toLowerCase());
+
+      if (isNonWorking) {
         userUpdateData.isActive = false;
         userUpdateData.tokenVersion = { increment: 1 };
-        // Clear class teacher assignment automatically upon deactivation
+        // Clear class teacher assignment automatically upon deactivation/exit
         if (
           existingStaff.assignedClassId ||
           existingStaff.sectionClassTeacherLinks?.length > 0 ||
@@ -696,9 +791,33 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         ) {
           classAssignmentUpdate = { unassign: true };
         }
-      } else if (existingStaff.status === 'Inactive' && data.status === 'Active') {
+      } else if (wasNonWorking && (data.status === 'Active' || data.status === 'On Leave')) {
         userUpdateData.isActive = true;
       }
+    }
+  }
+
+  if (data.employmentEndDate !== undefined) {
+    const newEndDate = data.employmentEndDate ? data.employmentEndDate.trim() : null;
+    if (newEndDate !== (existingStaff.employmentEndDate || null)) {
+      modifiedFields.employmentEndDate = { old: existingStaff.employmentEndDate || null, new: newEndDate };
+      profileUpdateData.employmentEndDate = newEndDate;
+    }
+  }
+
+  if (data.exitReason !== undefined) {
+    const newExitReason = data.exitReason ? data.exitReason.trim() : null;
+    if (newExitReason !== (existingStaff.exitReason || null)) {
+      modifiedFields.exitReason = { old: existingStaff.exitReason || null, new: newExitReason };
+      profileUpdateData.exitReason = newExitReason;
+    }
+  }
+
+  if (data.exitNotes !== undefined) {
+    const newExitNotes = data.exitNotes ? data.exitNotes.trim() : null;
+    if (newExitNotes !== (existingStaff.exitNotes || null)) {
+      modifiedFields.exitNotes = { old: existingStaff.exitNotes || null, new: newExitNotes };
+      profileUpdateData.exitNotes = newExitNotes;
     }
   }
 
@@ -871,12 +990,17 @@ export async function updateStaff(schoolId, id, data, actor = null) {
     profileUpdateData.customData = newCustom;
   }
 
+  const hasRosterUpdate = Boolean(
+    targetYear?.id && (data.rosterStatus !== undefined || data.rosterNotes !== undefined || data.designation !== undefined)
+  );
+
   // No-op check
   if (
     Object.keys(profileUpdateData).length === 0 &&
     Object.keys(userUpdateData).length === 0 &&
     !roleUpdateRequired &&
-    !classAssignmentUpdate
+    !classAssignmentUpdate &&
+    !hasRosterUpdate
   ) {
     return serializeStaff(existingStaff, hasHRPayrollAccess(actor));
   }
@@ -898,8 +1022,8 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         await staffRepository.updateUser(existingStaff.userId, userUpdateData, tx);
       }
 
-      // Step C.1: Revoke active refresh sessions on deactivation
-      if (data.status === 'Inactive' && existingStaff.userId) {
+      // Step C.1: Revoke active refresh sessions on deactivation/exit
+      if ((data.status === 'Inactive' || (data.status && EXIT_STAFF_STATUSES.has(data.status.toLowerCase()))) && existingStaff.userId) {
         await authRepository.revokeAllRefreshSessions(existingStaff.userId, { tx });
       }
 
@@ -963,6 +1087,51 @@ export async function updateStaff(schoolId, id, data, actor = null) {
         }
       }
 
+      // Step F: Sync academic-year roster record for selected year & exited-staff future safeguards
+      if (targetYear?.id && tx.staffAcademicYear?.upsert) {
+        const nextStatus = profileUpdateData.status ?? existingStaff.status;
+        const nextEndDate = profileUpdateData.employmentEndDate !== undefined
+          ? profileUpdateData.employmentEndDate
+          : existingStaff.employmentEndDate;
+        const mergedStaff = { name: profileUpdateData.name || existingStaff.name, status: nextStatus, employmentEndDate: nextEndDate };
+        const exitCheck = isStaffExitedForYear(mergedStaff, targetYear);
+
+        if (data.rosterStatus === 'CONTINUING' && exitCheck.exited) {
+          throw new ConflictError(exitCheck.reason);
+        }
+
+        const existingRoster = await tx.staffAcademicYear.findFirst({
+          where: { schoolId, academicYearId: targetYear.id, staffProfileId: id }
+        });
+        if (existingRoster || hasRosterUpdate || exitCheck.exited) {
+          const resolvedRosterStatus = exitCheck.exited
+            ? 'NOT_CONTINUING'
+            : (data.rosterStatus ?? existingRoster?.rosterStatus ?? mapStaffStatusToRosterStatus(nextStatus));
+          await tx.staffAcademicYear.upsert({
+            where: {
+              schoolId_academicYearId_staffProfileId: { schoolId, academicYearId: targetYear.id, staffProfileId: id }
+            },
+            create: {
+              schoolId,
+              academicYearId: targetYear.id,
+              staffProfileId: id,
+              rosterStatus: resolvedRosterStatus,
+              designation: profileUpdateData.designation ?? existingStaff.designation ?? null,
+              notes: data.rosterNotes ?? (exitCheck.exited ? exitCheck.reason : null),
+              decidedAt: new Date(),
+              confirmedAt: new Date()
+            },
+            update: {
+              ...(exitCheck.exited ? { rosterStatus: 'NOT_CONTINUING', confirmedAt: new Date() } : {}),
+              ...(!exitCheck.exited && data.rosterStatus !== undefined ? { rosterStatus: data.rosterStatus } : {}),
+              ...(profileUpdateData.designation !== undefined ? { designation: profileUpdateData.designation } : {}),
+              ...(data.rosterNotes !== undefined ? { notes: data.rosterNotes } : {})
+            }
+          });
+          await syncStaffModuleSetupState(schoolId, targetYear.id, tx);
+        }
+      }
+
       return staffRepository.findStaffById(schoolId, id, tx);
     }, { maxWait: 10000, timeout: 20000 });
   } catch (error) {
@@ -1002,14 +1171,30 @@ export async function updateStaff(schoolId, id, data, actor = null) {
 /**
  * Updates staff assignments (class teacher and subject metadata).
  */
-export async function assignStaff(schoolId, id, data, actor = null) {
+export async function assignStaff(schoolId, id, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
 
+  const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+  assertAcademicYearWritable(targetYear);
+
   const existingStaff = await staffRepository.findStaffById(schoolId, id);
   if (!existingStaff) {
     throw new NotFoundError('Staff profile');
+  }
+
+  // Prevent exited (relieved/resigned/terminated) staff from teaching assignments in years starting after their end date
+  assertStaffEligibleForAcademicYear(existingStaff, targetYear);
+
+  if (targetYear?.id && !targetYear.isCurrent && prisma.staffAcademicYear?.findFirst) {
+    const yearRoster = await prisma.staffAcademicYear.findFirst({
+      where: { schoolId, academicYearId: targetYear.id, staffProfileId: id },
+      select: { rosterStatus: true }
+    });
+    if (yearRoster?.rosterStatus === 'NOT_CONTINUING') {
+      throw new ConflictError(`${existingStaff.name} is marked as Not Continuing for ${targetYear.label} and cannot receive teaching assignments.`);
+    }
   }
 
   // 1. Validate Subjects in current tenant if provided
@@ -1129,7 +1314,69 @@ export async function assignStaff(schoolId, id, data, actor = null) {
 
   updatePayload.assignments = newAssignments;
 
-  return updateStaff(schoolId, id, updatePayload, actor);
+  const shouldMutateOperational = !targetYear?.id || Boolean(targetYear.isCurrent);
+  const updatedResult = shouldMutateOperational
+    ? await updateStaff(schoolId, id, updatePayload, actor)
+    : null;
+
+  // Sync target-year AcademicYear*Teacher tables (current-year mirror OR non-current year-only update)
+  if (targetYear?.id && prisma.academicYearSubjectTeacher?.deleteMany) {
+    await prisma.$transaction(async (tx) => {
+      if (sanitizedSubjectIds !== undefined) {
+        await tx.academicYearSubjectTeacher.deleteMany({
+          where: { schoolId, academicYearId: targetYear.id, staffId: id }
+        });
+        if (sanitizedSubjectIds.length > 0) {
+          const yearSubs = await tx.academicYearSubject.findMany({
+            where: { schoolId, academicYearId: targetYear.id, subjectId: { in: sanitizedSubjectIds } },
+            select: { id: true, subjectId: true }
+          });
+          if (yearSubs.length > 0) {
+            await tx.academicYearSubjectTeacher.createMany({
+              data: yearSubs.map((ys) => ({
+                schoolId,
+                academicYearId: targetYear.id,
+                yearSubjectId: ys.id,
+                subjectId: ys.subjectId,
+                staffId: id
+              })),
+              skipDuplicates: true
+            });
+          }
+        }
+        await syncSubjectModuleSetupState(schoolId, targetYear.id, tx);
+      }
+
+      if (sanitizedSectionIds !== undefined) {
+        await tx.academicYearSectionTeacher.deleteMany({
+          where: { schoolId, academicYearId: targetYear.id, staffId: id }
+        });
+        if (sanitizedSectionIds.length > 0) {
+          const yearSecs = await tx.academicYearSection.findMany({
+            where: { schoolId, academicYearId: targetYear.id, sectionId: { in: sanitizedSectionIds } },
+            select: { id: true, sectionId: true }
+          });
+          if (yearSecs.length > 0) {
+            await tx.academicYearSectionTeacher.createMany({
+              data: yearSecs.map((ysec) => ({
+                schoolId,
+                academicYearId: targetYear.id,
+                yearSectionId: ysec.id,
+                sectionId: ysec.sectionId,
+                staffId: id
+              })),
+              skipDuplicates: true
+            });
+          }
+        }
+        await syncClassModuleSetupState(schoolId, targetYear.id, tx);
+      }
+    }).catch((err) => {
+      if (!shouldMutateOperational) throw err;
+    });
+  }
+
+  return shouldMutateOperational ? updatedResult : getStaffById(schoolId, id, actor, targetYear);
 }
 
 /**
@@ -1170,9 +1417,61 @@ export async function updateStaffSelf(schoolId, userId, data) {
   });
 }
 
-export async function deleteStaff(schoolId, id, actor = null) {
+export async function deleteStaff(schoolId, id, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete staff');
+  }
+
+  let deleteYear = null;
+  if (explicitYear) {
+    deleteYear = await resolveServiceYearScope(schoolId, explicitYear);
+    assertAcademicYearWritable(deleteYear);
+  }
+
+  // UPCOMING YEAR: "delete" only removes the staff member from that year's roster.
+  // The permanent StaffProfile (and payroll / chat / timetable history of earlier years) is untouched,
+  // so their details can still be viewed by switching to the year they worked.
+  if (deleteYear && !deleteYear.isCurrent) {
+    const roster = await prisma.staffAcademicYear.findFirst({
+      where: { schoolId, academicYearId: deleteYear.id, staffProfileId: id }
+    });
+    if (!roster) {
+      throw new NotFoundError('Staff profile');
+    }
+    if (roster.rosterStatus === 'CONTINUING') {
+      throw new ConflictError(`This staff member is marked Continuing for ${deleteYear.label}. Mark them as Not Continuing first, then remove them.`);
+    }
+
+    const yearAssign = (await loadYearStaffAssignmentsMap(schoolId, deleteYear.id)).byStaffId.get(id);
+    if (yearAssign && (yearAssign.classTeacherUnits.length > 0 || yearAssign.subjects.length > 0)) {
+      throw new ConflictError(`This staff member still has class/subject assignments in ${deleteYear.label}. Remove those in Class List / Subject Management first.`);
+    }
+
+    const otherYearRosters = await prisma.staffAcademicYear.count({
+      where: { schoolId, staffProfileId: id, academicYearId: { not: deleteYear.id } }
+    });
+
+    // Staff who exist only in this upcoming year (newly added, no earlier history) fall through
+    // to the normal permanent delete below. Everyone else is just removed from this year's roster.
+    if (otherYearRosters > 0 || roster.rosterStatus !== 'NEW') {
+      await prisma.$transaction(async (tx) => {
+        await tx.staffAcademicYear.deleteMany({
+          where: { schoolId, academicYearId: deleteYear.id, staffProfileId: id }
+        });
+        await syncStaffModuleSetupState(schoolId, deleteYear.id, tx, { preserveCompleted: false });
+      }, { maxWait: 10000, timeout: 30000 });
+
+      await createAuditLog({
+        schoolId,
+        entityType: 'StaffAcademicYear',
+        entityId: id,
+        actionPerformed: `REMOVE_STAFF_FROM_YEAR_ROSTER: ${id} removed from ${deleteYear.label}`,
+        userName: actor?.email || actor?.userId || 'Administrator',
+        userRole: actor?.systemRole || null,
+        modifiedFields: { academicYear: deleteYear.label, staffId: id }
+      });
+      return null;
+    }
   }
 
   try {
@@ -1271,9 +1570,14 @@ export async function deleteStaff(schoolId, id, actor = null) {
  * @param {Object} [actor] - Requesting actor context
  * @returns {Promise<Object>} Summary of created, updated, and failed staff
  */
-export async function bulkImportStaff(schoolId, staffPayload = [], actor = null) {
+export async function bulkImportStaff(schoolId, staffPayload = [], actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required for bulk import');
+  }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
   }
 
   if (!Array.isArray(staffPayload) || staffPayload.length === 0) {
@@ -1470,9 +1774,8 @@ export async function bulkImportStaff(schoolId, staffPayload = [], actor = null)
   await basePrisma.$transaction(async (tx) => {
     // A. Handle updates
     for (const item of toUpdateItems) {
-      let updatedProfile = item.existing;
       if (Object.keys(item.updateData).length > 0) {
-        updatedProfile = await staffRepository.updateStaffProfile(schoolId, item.id, item.updateData, tx);
+        await staffRepository.updateStaffProfile(schoolId, item.id, item.updateData, tx);
       }
 
       if (item.userId) {
@@ -1534,6 +1837,32 @@ export async function bulkImportStaff(schoolId, staffPayload = [], actor = null)
 
       affectedIds.push(profile.id);
       createdCount++;
+    }
+
+    if (targetYear?.id && affectedIds.length > 0 && tx.staffAcademicYear?.upsert) {
+      const now = new Date();
+      for (const staffProfileId of affectedIds) {
+        await tx.staffAcademicYear.upsert({
+          where: {
+            schoolId_academicYearId_staffProfileId: {
+              schoolId,
+              academicYearId: targetYear.id,
+              staffProfileId
+            }
+          },
+          create: {
+            schoolId,
+            academicYearId: targetYear.id,
+            staffProfileId,
+            rosterStatus: targetYear.isCurrent ? 'CONTINUING' : 'NEW',
+            decidedById: actor?.id || actor?.userId || null,
+            decidedAt: now,
+            confirmedAt: now
+          },
+          update: {}
+        });
+      }
+      await syncStaffModuleSetupState(schoolId, targetYear.id, tx);
     }
   }, { timeout: 60000, maxWait: 15000 });
 

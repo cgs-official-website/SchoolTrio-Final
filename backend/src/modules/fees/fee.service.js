@@ -9,6 +9,12 @@ import {
 } from '../../utils/app-error.js';
 import { getAuthoritativeTodayString } from './fee.schemas.js';
 import { generateInvoicesForStructure, syncStudentFeeInvoices } from '../fee-entries/fee-entry.matcher.js';
+import { assertAcademicYearWritable } from '../academic-years/year-setup.helper.js';
+import {
+  yearStructureWhere,
+  assertCurrentYearWritableForBilling,
+  resolveCurrentYear
+} from './fee-year.helper.js';
 /**
  * Fee Collection Periods & Fee Structures Domain Business Service
  */
@@ -24,8 +30,9 @@ import { generateInvoicesForStructure, syncStudentFeeInvoices } from '../fee-ent
  * @param {Object} query - Query options (page, limit, order, search)
  * @returns {Promise<{ periods: Array, pagination: Object }>}
  */
-export async function listCollectionPeriods(schoolId, query = {}) {
-  const { periods, total } = await feeRepository.findPeriods(schoolId, query);
+export async function listCollectionPeriods(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { periods, total } = await feeRepository.findPeriods(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const totalPages = Math.ceil(total / limit) || 1;
@@ -50,8 +57,9 @@ export async function listCollectionPeriods(schoolId, query = {}) {
  * @param {string} id - Period UUID
  * @returns {Promise<Object>}
  */
-export async function getCollectionPeriodById(schoolId, id) {
-  const period = await feeRepository.findPeriodById(schoolId, id);
+export async function getCollectionPeriodById(schoolId, id, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const period = await feeRepository.findPeriodById(schoolId, id, prisma, yearWhere);
   if (!period) {
     throw new NotFoundError('Fee collection period');
   }
@@ -66,8 +74,20 @@ export async function getCollectionPeriodById(schoolId, id) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function createCollectionPeriod(schoolId, data, actor) {
-  const created = await feeRepository.createPeriod(schoolId, data);
+export async function createCollectionPeriod(schoolId, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+    if (!yearOptions.yearScope.isCurrent) {
+      throw new ConflictError(
+        `Use Year Fee Setup to configure collection periods for ${yearOptions.yearScope.label}.`
+      );
+    }
+  }
+  const resolvedYear = yearOptions?.yearScope || (await resolveCurrentYear(schoolId));
+  const payload = resolvedYear?.id
+    ? { ...data, academicYearId: resolvedYear.id }
+    : data;
+  const created = await feeRepository.createPeriod(schoolId, payload);
 
   // Post-commit audit dispatch
   await createAuditLog({
@@ -96,13 +116,19 @@ export async function createCollectionPeriod(schoolId, data, actor) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function updateCollectionPeriod(schoolId, id, data, actor) {
+export async function updateCollectionPeriod(schoolId, id, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+  }
   let updatedPeriod = null;
   let modifiedFields = null;
 
   await prisma.$transaction(async (tx) => {
     const existing = await feeRepository.findPeriodByIdForUpdate(schoolId, id, tx);
     if (!existing) {
+      throw new NotFoundError('Fee collection period');
+    }
+    if (yearOptions?.yearScope && existing.academicYearId && existing.academicYearId !== yearOptions.yearScope.id) {
       throw new NotFoundError('Fee collection period');
     }
 
@@ -151,12 +177,18 @@ export async function updateCollectionPeriod(schoolId, id, data, actor) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<{ id: string, deleted: boolean }>}
  */
-export async function deleteCollectionPeriod(schoolId, id, actor) {
+export async function deleteCollectionPeriod(schoolId, id, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+  }
   let deletedSnapshot = null;
 
   await prisma.$transaction(async (tx) => {
     const existing = await feeRepository.findPeriodByIdForUpdate(schoolId, id, tx);
     if (!existing) {
+      throw new NotFoundError('Fee collection period');
+    }
+    if (yearOptions?.yearScope && existing.academicYearId && existing.academicYearId !== yearOptions.yearScope.id) {
       throw new NotFoundError('Fee collection period');
     }
 
@@ -203,8 +235,9 @@ export async function deleteCollectionPeriod(schoolId, id, actor) {
  * @param {Object} query - Query parameters
  * @returns {Promise<{ feeStructures: Array, pagination: Object }>}
  */
-export async function listFeeStructures(schoolId, query = {}) {
-  const { feeStructures, total } = await feeRepository.findFeeStructures(schoolId, query);
+export async function listFeeStructures(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { feeStructures, total } = await feeRepository.findFeeStructures(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const totalPages = Math.ceil(total / limit) || 1;
@@ -229,8 +262,9 @@ export async function listFeeStructures(schoolId, query = {}) {
  * @param {string} id - Fee structure UUID
  * @returns {Promise<Object>}
  */
-export async function getFeeStructureById(schoolId, id) {
-  const feeStructure = await feeRepository.findFeeStructureById(schoolId, id);
+export async function getFeeStructureById(schoolId, id, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const feeStructure = await feeRepository.findFeeStructureById(schoolId, id, prisma, yearWhere);
   if (!feeStructure) {
     throw new NotFoundError('Fee structure');
   }
@@ -260,7 +294,10 @@ export function validateDueDateNonPast(dueDate, timeZone = 'Asia/Kolkata') {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function createFeeStructure(schoolId, data, actor) {
+export async function createFeeStructure(schoolId, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertCurrentYearWritableForBilling(yearOptions.yearScope);
+  }
   let createdFeeStructure = null;
   let generatedInvoicesCount = 0;
 
@@ -296,9 +333,14 @@ export async function createFeeStructure(schoolId, data, actor) {
     }
   }
 
+  const resolvedYear = yearOptions?.yearScope || (await resolveCurrentYear(schoolId));
+  const createPayload = resolvedYear?.id
+    ? { ...data, academicYearId: resolvedYear.id }
+    : data;
+
   await prisma.$transaction(async (tx) => {
     // 3. Create FeeStructure
-    createdFeeStructure = await feeRepository.createFeeStructure(schoolId, data, tx);
+    createdFeeStructure = await feeRepository.createFeeStructure(schoolId, createPayload, tx);
 
     // 4. Identify eligible active students in the class
     const activeStudents = await feeRepository.findActiveStudentsByClass(schoolId, data.classId, tx);
@@ -361,7 +403,10 @@ export async function createFeeStructure(schoolId, data, actor) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<Object>}
  */
-export async function updateFeeStructure(schoolId, id, data, actor) {
+export async function updateFeeStructure(schoolId, id, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+  }
   let updatedFeeStructure = null;
   let modifiedFields = null;
 
@@ -369,6 +414,9 @@ export async function updateFeeStructure(schoolId, id, data, actor) {
     // 1. Lock FeeStructure row
     const existing = await feeRepository.findFeeStructureByIdForUpdate(schoolId, id, tx);
     if (!existing) {
+      throw new NotFoundError('Fee structure');
+    }
+    if (yearOptions?.yearScope && existing.academicYearId && existing.academicYearId !== yearOptions.yearScope.id) {
       throw new NotFoundError('Fee structure');
     }
 
@@ -450,12 +498,18 @@ export async function updateFeeStructure(schoolId, id, data, actor) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<{ id: string, deleted: boolean }>}
  */
-export async function deleteFeeStructure(schoolId, id, actor) {
+export async function deleteFeeStructure(schoolId, id, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertAcademicYearWritable(yearOptions.yearScope);
+  }
   let deletedSnapshot = null;
 
   await prisma.$transaction(async (tx) => {
     const existing = await feeRepository.findFeeStructureByIdForUpdate(schoolId, id, tx);
     if (!existing) {
+      throw new NotFoundError('Fee structure');
+    }
+    if (yearOptions?.yearScope && existing.academicYearId && existing.academicYearId !== yearOptions.yearScope.id) {
       throw new NotFoundError('Fee structure');
     }
 
@@ -503,7 +557,10 @@ export async function deleteFeeStructure(schoolId, id, actor) {
  * @param {Object} actor - Authenticated user context
  * @returns {Promise<{ feeStructureId: string, invoicesGenerated: number, totalStudentsInClass: number, skipped: number }>}
  */
-export async function syncFeeStructureInvoices(schoolId, id, actor = null) {
+export async function syncFeeStructureInvoices(schoolId, id, actor = null, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertCurrentYearWritableForBilling(yearOptions.yearScope);
+  }
   let result = { matched: 0, generated: 0, skipped: 0 };
 
   await prisma.$transaction(async (tx) => {

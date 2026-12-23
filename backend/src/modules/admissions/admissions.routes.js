@@ -6,6 +6,7 @@ import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { rateLimit } from '../../middleware/rate-limit.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * 1. Authenticated Admin Router (/api/v1/admissions)
@@ -137,6 +138,7 @@ admissionsRouter.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('leads', 'edit'),
+  academicYearContext,
   validate(admissionsSchemas.enrollApplicationSchema),
   admissionsController.enrollApplication
 );

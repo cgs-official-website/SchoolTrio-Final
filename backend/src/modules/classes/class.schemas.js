@@ -162,3 +162,13 @@ export const bulkImportClassesSchema = {
   })
 };
 
+export const carryForwardClassesSchema = {
+  body: z
+    .object({
+      sourceAcademicYearId: z.string().regex(REGEX.UUID, 'Invalid source academic year ID format').optional(),
+      includeTeacherSuggestions: z.boolean().optional().default(true)
+    })
+    .optional()
+    .default({})
+};
+

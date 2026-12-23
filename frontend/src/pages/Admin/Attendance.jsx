@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import {
   listAttendanceSessions,
   getAttendanceSession,
@@ -36,9 +37,16 @@ import AttendanceExportModal from './AttendanceExportModal';
 
 export default function Attendance() {
   const { userProfile } = useAuth();
+  const { selected: yearSel } = useAcademicYear();
 
   const today = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(today);
+  
+  // Keep the chosen day inside the selected academic year (today when the year contains it)
+  useEffect(() => {
+    if (!yearSel?.startDate) return;
+    setSelectedDate(today < yearSel.startDate ? yearSel.startDate : today > yearSel.endDate ? yearSel.endDate : today);
+  }, [yearSel?.id, yearSel?.startDate, yearSel?.endDate, today]);
   const [selectedSession, setSelectedSession] = useState('FN');
   const [classes, setClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -503,12 +511,12 @@ export default function Attendance() {
     let isMounted = true;
     setLoading(true);
 
-    const now = new Date();
+    const now = yearSel && yearSel.endDate < today ? new Date(`${yearSel.endDate}T12:00:00`) : new Date();
     let startDate = '';
     const endDate = now.toISOString().split('T')[0];
 
     if (viewMode === 'weekly') {
-      const sevenDaysAgo = new Date();
+      const sevenDaysAgo = new Date(now);
       sevenDaysAgo.setDate(now.getDate() - 7);
       startDate = sevenDaysAgo.toISOString().split('T')[0];
     } else if (viewMode === 'monthly') {
@@ -581,7 +589,7 @@ export default function Attendance() {
     return () => {
       isMounted = false;
     };
-  }, [activeTab, viewMode, selectedClassId, selectedSectionId]);
+  }, [activeTab, viewMode, selectedClassId, selectedSectionId, yearSel?.id, yearSel?.endDate]);
 
   // Aggregate historical stats
   useEffect(() => {
@@ -1061,6 +1069,8 @@ export default function Attendance() {
             <div className="flex items-center gap-2">
               <input
                 type="date"
+                min={yearSel?.startDate}
+                max={yearSel?.endDate}
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 outline-none text-slate-700 dark:text-slate-200 font-semibold bg-white dark:bg-slate-900 cursor-pointer shadow-sm text-sm"
@@ -1331,6 +1341,8 @@ export default function Attendance() {
             <div className="flex items-center gap-2">
               <input
                 type="date"
+                min={yearSel?.startDate}
+                max={yearSel?.endDate}
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 outline-none text-slate-700 dark:text-slate-200 font-semibold bg-white dark:bg-slate-900 cursor-pointer shadow-sm text-sm"
@@ -1515,6 +1527,8 @@ export default function Attendance() {
                   <CalendarIcon size={18} className="text-slate-400 dark:text-slate-300 ml-1" />
                   <input
                     type="date"
+                    min={yearSel?.startDate}
+                    max={yearSel?.endDate}
                     value={selectedDate}
                     onChange={(e) => setSelectedDate(e.target.value)}
                     className="border-none focus:ring-0 text-slate-700 dark:text-slate-200 font-semibold text-sm py-0 pr-1 bg-transparent cursor-pointer outline-none"

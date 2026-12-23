@@ -11,9 +11,14 @@ import {
   listClassCategories,
   createClassCategory,
   deleteClassCategory,
-  bulkImportClasses
+  bulkImportClasses,
+  getClassYearSetup,
+  carryForwardClasses,
+  completeClassYearSetup
 } from '../../api/classes';
 import { listStaff } from '../../api/staff';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import AcademicYearSetupPanel from '../../components/AcademicYearSetupPanel';
 import {
   LuBookOpen as BookOpen,
   LuPlus as Plus,
@@ -26,14 +31,15 @@ import {
   LuFileDown,
   LuUpload,
   LuDownload,
-  LuGraduationCap
+  LuGraduationCap,
+  LuSparkles
 } from 'react-icons/lu';
 import * as XLSX from 'xlsx';
 import { TableSkeleton } from '../../components/Skeleton';
 import toast from 'react-hot-toast';
 import ConfirmModal from '../../components/ConfirmModal';
 import usePermissions from '../../hooks/usePermissions';
-import { sortClassesAscending, getSectionName, formatClassSection } from '../../utils/classSorting';
+import { sortClassesAscending, getSectionName } from '../../utils/classSorting';
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 
@@ -88,6 +94,7 @@ export function buildUpdateClassPayload(editingItem, formData) {
 
 export default function ClassManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
   const { canCreate, canEdit, canDelete } = usePermissions();
   const roleVal = String(userProfile?.role || userProfile?.systemRole || '').toLowerCase();
   const isAdminUser = ['admin', 'superadmin', 'school_admin', 'super_admin'].includes(roleVal);
@@ -98,7 +105,16 @@ export default function ClassManagement() {
   const [rawClasses, setRawClasses] = useState([]);
   const [categories, setCategories] = useState([]);
   const [teachersList, setTeachersList] = useState([]);
+  const [yearSetup, setYearSetup] = useState(null);
+  const [setupAcademicYear, setSetupAcademicYear] = useState(null);
+  const [showPendingOnly, setShowPendingOnly] = useState(false);
+  const [busySetupAction, setBusySetupAction] = useState('');
   const [loading, setLoading] = useState(true);
+
+  const isReadOnly = Boolean(yearSetup?.isReadOnly || selectedYear?.status === 'CLOSED');
+  const effectiveCanCreate = hasCreatePermission && !isReadOnly;
+  const effectiveCanEdit = hasEditPermission && !isReadOnly;
+  const effectiveCanDelete = hasDeletePermission && !isReadOnly;
 
   // Form State
   const formRef = useRef(null);
@@ -126,19 +142,23 @@ export default function ClassManagement() {
       if (!opts?.silent) {
         setLoading(true);
       }
-      const [classesRes, categoriesRes, staffRes] = await Promise.all([
+      const [classesRes, categoriesRes, staffRes, setupRes] = await Promise.all([
         listClasses({ limit: 100 }),
         listClassCategories(),
-        listStaff({ staffType: 'teaching', limit: 100 }).catch(() => null)
+        listStaff({ staffType: 'teaching', limit: 100 }).catch(() => null),
+        getClassYearSetup().catch(() => null)
       ]);
 
       const classList = Array.isArray(classesRes?.data) ? classesRes.data : [];
       const catList = Array.isArray(categoriesRes?.data) ? categoriesRes.data : [];
       const staffList = Array.isArray(staffRes?.staff) ? staffRes.staff : (Array.isArray(staffRes?.data) ? staffRes.data : []);
+      const setupPayload = setupRes?.data || null;
 
       setRawClasses(classList);
       setCategories(catList);
       setTeachersList(staffList);
+      setYearSetup(setupPayload?.setup || null);
+      setSetupAcademicYear(setupPayload?.academicYear || selectedYear || null);
     } catch (error) {
       console.error("Error fetching class management data:", error);
       toast.error(error.response?.data?.message || "Failed to load classes and categories");
@@ -147,17 +167,24 @@ export default function ClassManagement() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [selectedYear]);
 
   useEffect(() => {
+    setRawClasses([]);
+    setYearSetup(null);
+    setShowForm(false);
+    setEditingItem(null);
+    setFormData({ name: '', section: '', categoryId: '', classTeacherIds: [], suggestedTeachers: [], suggestedTeacherIds: [] });
+    setFilters({ categoryId: 'All', className: 'All', section: 'All' });
+    setShowPendingOnly(false);
     fetchData();
-  }, [fetchData]);
+  }, [selectedYear?.id, fetchData]);
 
   const handleLiveRefresh = useCallback(() => {
     fetchData({ silent: true });
   }, [fetchData]);
 
-  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['classes', 'staff', 'students']);
+  useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['classes', 'staff', 'students', 'academic_years']);
 
   // Flatten hierarchical Class -> Section models for card and grid display
   const flattenedClasses = useMemo(() => {
@@ -182,12 +209,17 @@ export default function ClassManagement() {
             classTeacher: sec.classTeacher || secTeachers[0] || null,
             classTeachers: secTeachers,
             classTeacherIds: secTeacherIds,
+            suggestedTeacherIds: Array.isArray(sec.suggestedTeacherIds) ? sec.suggestedTeacherIds : [],
+            suggestedTeachers: Array.isArray(sec.suggestedTeachers) ? sec.suggestedTeachers : [],
             studentCount: sec._count?.students ?? 0,
             rawClass: c
           });
         });
       } else {
-        const clsTeachers = c.classTeacher ? [c.classTeacher] : [];
+        const clsTeachers = Array.isArray(c.classTeachers) && c.classTeachers.length > 0
+          ? c.classTeachers
+          : (c.classTeacher ? [c.classTeacher] : []);
+        const clsTeacherIds = clsTeachers.map(t => t.id).filter(Boolean);
         list.push({
           id: c.id,
           classId: c.id,
@@ -196,10 +228,12 @@ export default function ClassManagement() {
           section: '',
           categoryId: c.categoryId || '',
           categoryName: c.category?.name || '',
-          classTeacherId: c.classTeacherId || '',
-          classTeacher: c.classTeacher,
+          classTeacherId: c.classTeacherId || clsTeacherIds[0] || '',
+          classTeacher: c.classTeacher || clsTeachers[0] || null,
           classTeachers: clsTeachers,
-          classTeacherIds: c.classTeacherId ? [c.classTeacherId] : [],
+          classTeacherIds: clsTeacherIds,
+          suggestedTeacherIds: Array.isArray(c.suggestedTeacherIds) ? c.suggestedTeacherIds : [],
+          suggestedTeachers: Array.isArray(c.suggestedTeachers) ? c.suggestedTeachers : [],
           studentCount: c._count?.students ?? 0,
           rawClass: c
         });
@@ -229,17 +263,66 @@ export default function ClassManagement() {
       if (filters.categoryId !== 'All' && c.categoryId !== filters.categoryId) return false;
       if (filters.className !== 'All' && c.name !== filters.className) return false;
       if (filters.section !== 'All' && c.section !== filters.section) return false;
+      if (showPendingOnly && ((c.classTeachers && c.classTeachers.length > 0) || c.classTeacherId)) return false;
       return true;
     });
-  }, [flattenedClasses, filters]);
+  }, [flattenedClasses, filters, showPendingOnly]);
+
+  const handleCarryForward = async (opts = {}) => {
+    setBusySetupAction('carry');
+    try {
+      await carryForwardClasses(opts);
+      toast.success(`Classes & sections carried forward to ${setupAcademicYear?.label || selectedYear?.label}`);
+      notifyDataChanged('classes');
+      await fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to carry forward classes & sections');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleCompleteSetup = async () => {
+    setBusySetupAction('complete');
+    try {
+      await completeClassYearSetup();
+      toast.success(`Class List setup completed for ${setupAcademicYear?.label || selectedYear?.label}`);
+      notifyDataChanged('classes');
+      await fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to mark setup as completed');
+    } finally {
+      setBusySetupAction('');
+    }
+  };
+
+  const handleUseSuggestedTeachers = async (e, cls) => {
+    e.stopPropagation();
+    if (!effectiveCanEdit || !cls.suggestedTeacherIds?.length) return;
+    try {
+      await updateClass(cls.classId, {
+        ...(cls.sectionId ? { sectionId: cls.sectionId } : {}),
+        classTeacherIds: cls.suggestedTeacherIds
+      });
+      toast.success(`Assigned suggested teacher(s) to ${cls.name}${cls.section ? ` - ${cls.section}` : ''}`);
+      notifyDataChanged('classes');
+      fetchData({ silent: true });
+    } catch (err) {
+      toast.error(err?.message || 'Failed to assign suggested teacher');
+    }
+  };
 
   const handleCreate = async (e) => {
     e.preventDefault();
-    if (editingItem && !hasEditPermission) {
+    if (isReadOnly) {
+      toast.error("Closed academic years are read-only.");
+      return;
+    }
+    if (editingItem && !effectiveCanEdit) {
       toast.error("You do not have permission to edit classes.");
       return;
     }
-    if (!editingItem && !hasCreatePermission) {
+    if (!editingItem && !effectiveCanCreate) {
       toast.error("You do not have permission to create classes.");
       return;
     }
@@ -332,21 +415,25 @@ export default function ClassManagement() {
   };
 
   const handleEditClick = (cls) => {
-    if (!hasEditPermission) return;
+    if (!effectiveCanEdit) return;
     setEditingItem(cls);
-    setFormData(buildClassEditFormData(cls));
+    setFormData({
+      ...buildClassEditFormData(cls),
+      suggestedTeacherIds: Array.isArray(cls.suggestedTeacherIds) ? cls.suggestedTeacherIds : [],
+      suggestedTeachers: Array.isArray(cls.suggestedTeachers) ? cls.suggestedTeachers : []
+    });
     setShowForm(true);
     scrollToForm();
   };
 
   const handleDeleteClick = (item) => {
-    if (!hasDeletePermission) return;
+    if (!effectiveCanDelete) return;
     setConfirmModalState({ isOpen: true, item });
   };
 
   const executeDelete = async () => {
-    if (!hasDeletePermission) {
-      toast.error("You do not have permission to delete classes.");
+    if (!effectiveCanDelete) {
+      toast.error(isReadOnly ? "Closed academic years are read-only." : "You do not have permission to delete classes.");
       return;
     }
     const item = confirmModalState.item;
@@ -581,7 +668,7 @@ export default function ClassManagement() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Define the academic structure and categories of your institution.</p>
         </div>
         <div className="flex gap-3 flex-wrap w-full md:w-auto">
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => setShowCategoryModal(true)}
               className="px-4 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm flex items-center gap-2 transition-colors"
@@ -589,7 +676,7 @@ export default function ClassManagement() {
               <LuTags size={18} /> Manage Categories
             </button>
           )}
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => setShowImportModal(true)}
               className="px-4 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-medium hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm flex items-center gap-2 transition-colors"
@@ -603,14 +690,14 @@ export default function ClassManagement() {
           >
             <LuDownload size={18} /> Export Data
           </button>
-          {hasCreatePermission && (
+          {effectiveCanCreate && (
             <button
               onClick={() => {
                 if (showForm) {
                   handleCancelForm();
                 } else {
                   setEditingItem(null);
-                  setFormData(EMPTY_FORM_DATA);
+                  setFormData({ ...EMPTY_FORM_DATA, suggestedTeachers: [], suggestedTeacherIds: [] });
                   setShowForm(true);
                   scrollToForm();
                 }
@@ -622,6 +709,21 @@ export default function ClassManagement() {
           )}
         </div>
       </div>
+
+      <AcademicYearSetupPanel
+        moduleTitle="Classes & Sections"
+        carryForwardLabel="Carry Forward Classes & Sections"
+        unitLabel="class/section"
+        academicYear={setupAcademicYear || selectedYear}
+        setup={yearSetup}
+        hasWritePermission={hasCreatePermission || hasEditPermission}
+        showPendingOnly={showPendingOnly}
+        onTogglePendingOnly={() => setShowPendingOnly((prev) => !prev)}
+        onCarryForward={handleCarryForward}
+        onCompleteSetup={handleCompleteSetup}
+        onCreateManual={() => setShowForm(true)}
+        busyAction={busySetupAction}
+      />
 
       {showForm && (
         <div
@@ -681,6 +783,20 @@ export default function ClassManagement() {
                   <span className="ml-1.5 text-xs font-bold text-primary-600">({formData.classTeacherIds.length} selected)</span>
                 )}
               </label>
+              {editingItem && formData.classTeacherIds.length === 0 && formData.suggestedTeachers?.length > 0 && (
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-xs">
+                  <span className="text-amber-800 dark:text-amber-300 truncate">
+                    Suggested: {formData.suggestedTeachers.map(t => t.name).join(', ')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFormData(prev => ({ ...prev, classTeacherIds: prev.suggestedTeacherIds || [] }))}
+                    className="font-bold text-primary-600 hover:text-primary-700 shrink-0"
+                  >
+                    Apply
+                  </button>
+                </div>
+              )}
               <div className="max-h-36 overflow-y-auto px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm space-y-1">
                 {teachersList.length === 0 ? (
                   <p className="text-xs text-slate-400 py-1">No teachers available</p>
@@ -781,38 +897,44 @@ export default function ClassManagement() {
       )}
 
       {filteredClasses.length === 0 ? (
-        <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm">
-          <div className="w-16 h-16 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
-            <BookOpen size={32} className="text-slate-400 dark:text-slate-300" />
+        (yearSetup?.status === 'SETUP_REQUIRED' && flattenedClasses.length === 0 && !showForm && !isReadOnly) ? null : (
+          <div className="text-center py-20 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm">
+            <div className="w-16 h-16 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
+              <BookOpen size={32} className="text-slate-400 dark:text-slate-300" />
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+              {flattenedClasses.length === 0 ? 'No classes found' : 'No classes match filters'}
+            </h3>
+            <p className="text-slate-500 dark:text-slate-400 mt-1 mb-6">
+              {flattenedClasses.length === 0
+                ? (isReadOnly ? `No classes were configured for ${selectedYear?.label}.` : 'Start by creating classes and sections for this academic year.')
+                : 'Try adjusting or clearing your filters.'}
+            </p>
+            {flattenedClasses.length === 0 && effectiveCanCreate && (
+              <button
+                onClick={() => {
+                  setEditingItem(null);
+                  setFormData({ ...EMPTY_FORM_DATA, suggestedTeachers: [], suggestedTeacherIds: [] });
+                  setShowForm(true);
+                  scrollToForm();
+                }}
+                className="px-6 py-2.5 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 transition-colors"
+              >
+                Create Your First Class
+              </button>
+            )}
           </div>
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white">{flattenedClasses.length === 0 ? 'No classes found' : 'No classes match filters'}</h3>
-          <p className="text-slate-500 dark:text-slate-400 mt-1 mb-6">
-            {flattenedClasses.length === 0 ? 'Start by creating classes and sections before admitting students.' : 'Try adjusting or clearing your filters.'}
-          </p>
-          {flattenedClasses.length === 0 && (
-            <button
-              onClick={() => {
-                setEditingItem(null);
-                setFormData(EMPTY_FORM_DATA);
-                setShowForm(true);
-                scrollToForm();
-              }}
-              className="px-6 py-2.5 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 transition-colors"
-            >
-              Create Your First Class
-            </button>
-          )}
-        </div>
+        )
       ) : (
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredClasses.map((cls) => (
             <div
               key={cls.id}
-              onClick={() => hasEditPermission && handleEditClick(cls)}
-              className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm p-6 hover:shadow-md transition-shadow relative group ${hasEditPermission ? 'cursor-pointer' : 'cursor-default'}`}
+              onClick={() => effectiveCanEdit && handleEditClick(cls)}
+              className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm p-6 hover:shadow-md transition-shadow relative group ${effectiveCanEdit ? 'cursor-pointer' : 'cursor-default'}`}
             >
               <div className="absolute top-4 right-4 flex items-center gap-1.5 z-10">
-                {hasEditPermission && (
+                {effectiveCanEdit && (
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleEditClick(cls); }}
@@ -823,12 +945,12 @@ export default function ClassManagement() {
                     <Pencil size={18} />
                   </button>
                 )}
-                {hasDeletePermission && (
+                {effectiveCanDelete && (
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); handleDeleteClick(cls); }}
                     className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center text-slate-500 dark:text-slate-300 opacity-75 group-hover:opacity-100 hover:opacity-100 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-all"
-                    title="Delete Class"
+                    title={selectedYear?.isCurrent === false ? `Remove from ${selectedYear.label}` : 'Delete Class'}
                     aria-label="Delete class"
                   >
                     <Trash2 size={18} />
@@ -853,18 +975,42 @@ export default function ClassManagement() {
                         {getCategoryName(cls.categoryId)}
                       </span>
                     )}
-                    {((cls.classTeachers && cls.classTeachers.length > 0) || cls.classTeacher?.name) && (
+                    {((cls.classTeachers && cls.classTeachers.length > 0) || cls.classTeacher?.name) ? (
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-800 gap-1">
                         <LuGraduationCap size={12} /> Teacher: {cls.classTeachers?.length ? cls.classTeachers.map(t => t.name).filter(Boolean).join(', ') : cls.classTeacher.name}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300 border border-amber-200 dark:border-amber-800 gap-1">
+                        <LuGraduationCap size={12} /> Pending / Not Assigned
                       </span>
                     )}
                   </div>
                 </div>
               </div>
 
+              {!(cls.classTeachers?.length > 0 || cls.classTeacher?.name) && cls.suggestedTeachers?.length > 0 && effectiveCanEdit && (
+                <div className="mb-3 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-amber-800 dark:text-amber-300 flex items-center gap-1.5 truncate">
+                    <LuSparkles size={13} className="shrink-0" />
+                    Suggested: {cls.suggestedTeachers.map(t => t.name).join(', ')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => handleUseSuggestedTeachers(e, cls)}
+                    className="font-bold text-primary-600 hover:text-primary-700 shrink-0"
+                  >
+                    Use Suggested
+                  </button>
+                </div>
+              )}
+
               <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 text-sm mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
                 <Users size={16} />
-                <span>{cls.studentCount} Students currently assigned</span>
+                <span>
+                  {selectedYear?.isCurrent === false
+                    ? '0 Students (Not duplicated on carry-forward)'
+                    : `${cls.studentCount} Students currently assigned`}
+                </span>
               </div>
             </div>
           ))}
@@ -994,8 +1140,14 @@ export default function ClassManagement() {
         onClose={() => setConfirmModalState({ isOpen: false, item: null })}
         onConfirm={executeDelete}
         title={confirmModalState.item?.sectionId && rawClasses.find(c => c.id === confirmModalState.item?.classId)?.sections?.length > 1 ? "Delete Section" : "Delete Class"}
-        message={confirmModalState.item?.sectionId && rawClasses.find(c => c.id === confirmModalState.item?.classId)?.sections?.length > 1 ? "Are you sure you want to delete this section? Make sure no students are currently assigned to it." : "Are you sure you want to delete this class? Make sure no students are currently assigned to it."}
-        confirmText="Delete"
+        message={
+          selectedYear?.isCurrent === false
+            ? `Remove ${confirmModalState.item?.name || 'this class'}${confirmModalState.item?.section ? ` - Section ${confirmModalState.item.section}` : ''} from academic year ${selectedYear.label}? Previous academic years and historical records will not be affected.`
+            : (confirmModalState.item?.sectionId && rawClasses.find(c => c.id === confirmModalState.item?.classId)?.sections?.length > 1
+              ? "Are you sure you want to delete this section? Make sure no students are currently assigned to it."
+              : "Are you sure you want to delete this class? Make sure no students are currently assigned to it.")
+        }
+        confirmText={selectedYear?.isCurrent === false ? "Remove" : "Delete"}
         type="danger"
       />
     </div>

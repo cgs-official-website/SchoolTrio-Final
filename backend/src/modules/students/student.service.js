@@ -12,8 +12,17 @@ import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../classes/class.service.js';
 import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
+import { currentYearBillingWhere, resolveCurrentYear } from '../fees/fee-year.helper.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import {
+  assertAcademicYearWritable,
+  mapStudentStatusToEnrollmentStatus,
+  mapEnrollmentStatusToStudentStatus,
+  resolveServiceYearScope,
+  syncStudentModuleSetupState
+} from '../academic-years/year-setup.helper.js';
+import * as studentYearService from './student-year.service.js';
 import { notifyUsers, parentUserIdsForStudent } from '../notifications/notifications.helpers.js';
 
 /**
@@ -34,7 +43,7 @@ import { notifyUsers, parentUserIdsForStudent } from '../notifications/notificat
  * @param {Object} query - Express request query
  * @returns {Promise<{ students: Array, pagination: Object }>}
  */
-export async function listStudents(schoolId, query = {}, actor = null) {
+export async function listStudents(schoolId, query = {}, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list students');
   }
@@ -111,6 +120,15 @@ export async function listStudents(schoolId, query = {}, actor = null) {
     order: paginationParams.order
   };
 
+  if (explicitYear && prisma.studentAcademicYearEnrollment?.findMany) {
+    const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+    if (targetYear) {
+      const { students, total } = await studentYearService.listYearScopedStudents(schoolId, query, options, targetYear);
+      const pagination = buildPaginationMetadata(total, paginationParams.page, paginationParams.limit);
+      return { students, pagination };
+    }
+  }
+
   const [students, total] = await Promise.all([
     studentRepository.findStudents(schoolId, options),
     studentRepository.countStudents(schoolId, options)
@@ -126,9 +144,10 @@ export async function listStudents(schoolId, query = {}, actor = null) {
  *
  * @param {string} schoolId - Tenant UUID
  * @param {string} studentId - Student UUID
+ * @param {Object|string|null} [explicitYear]
  * @returns {Promise<Object>}
  */
-export async function getStudentById(schoolId, studentId) {
+export async function getStudentById(schoolId, studentId, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve student');
   }
@@ -136,6 +155,36 @@ export async function getStudentById(schoolId, studentId) {
   const student = await studentRepository.findStudentById(schoolId, studentId);
   if (!student) {
     throw new NotFoundError('Student');
+  }
+
+  if (explicitYear && prisma.studentAcademicYearEnrollment?.findFirst) {
+    const targetYear = await resolveServiceYearScope(schoolId, explicitYear);
+    if (targetYear) {
+      const enrollment = await prisma.studentAcademicYearEnrollment.findFirst({
+        where: { schoolId, academicYearId: targetYear.id, studentId },
+        include: {
+          class: { select: { id: true, name: true } },
+          section: { select: { id: true, name: true } }
+        }
+      });
+      if (enrollment) {
+        return {
+          ...student,
+          classId: enrollment.classId,
+          sectionId: enrollment.sectionId,
+          rollNumber: enrollment.rollNumber,
+          class: enrollment.class,
+          section: enrollment.section,
+          status: mapEnrollmentStatusToStudentStatus(enrollment.status),
+          enrollmentId: enrollment.id,
+          enrollmentStatus: enrollment.status,
+          isDraft: enrollment.isDraft,
+          decision: enrollment.decision,
+          academicYearId: enrollment.academicYearId,
+          yearEnrollment: enrollment
+        };
+      }
+    }
   }
 
   return student;
@@ -149,10 +198,16 @@ export async function getStudentById(schoolId, studentId) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>}
  */
-export async function createStudent(schoolId, data, actor = null) {
+export async function createStudent(schoolId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create student');
   }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
+  }
+  const isCurrentYearTarget = !targetYear || Boolean(targetYear.isCurrent);
 
   const admissionNumber = data.admissionNumber.trim();
 
@@ -162,54 +217,91 @@ export async function createStudent(schoolId, data, actor = null) {
     throw new ConflictError(`Admission number "${admissionNumber}" is already registered in this institution`);
   }
 
-  // 2. Class validation if supplied
-  if (data.classId) {
-    const classEntity = await prisma.class.findFirst({
-      where: {
-        id: data.classId,
-        schoolId
+  // 2 & 3. Class and Section validation (year-aware when academicYearContext is present)
+  if (targetYear && prisma.academicYearClass?.findFirst) {
+    await studentYearService.validateYearPlacement(schoolId, targetYear, data.classId || null, data.sectionId || null);
+  } else {
+    if (data.classId) {
+      const classEntity = await prisma.class.findFirst({
+        where: { id: data.classId, schoolId }
+      });
+      if (!classEntity) {
+        throw new ValidationError('Assigned class not found in this institution');
       }
-    });
-    if (!classEntity) {
-      throw new ValidationError('Assigned class not found in this institution');
+    }
+    if (data.sectionId) {
+      if (!data.classId) {
+        throw new ValidationError('Cannot assign a section without an assigned class');
+      }
+      const sectionEntity = await prisma.section.findFirst({
+        where: { id: data.sectionId, classId: data.classId, schoolId }
+      });
+      if (!sectionEntity) {
+        throw new ValidationError('Selected section does not belong to the assigned class in this institution');
+      }
     }
   }
 
-  // 3. Section validation if supplied
-  if (data.sectionId) {
-    if (!data.classId) {
-      throw new ValidationError('Cannot assign a section without an assigned class');
-    }
-    const sectionEntity = await prisma.section.findFirst({
-      where: {
-        id: data.sectionId,
-        classId: data.classId,
-        schoolId
-      }
-    });
-    if (!sectionEntity) {
-      throw new ValidationError('Selected section does not belong to the assigned class in this institution');
-    }
-  }
+  const actorId = actor?.id || actor?.userId || null;
+  const now = new Date();
+  const created = await prisma.$transaction(async (tx) => {
+    const studentRow = await studentRepository.createStudent({
+      schoolId,
+      admissionNumber,
+      firstName: data.firstName.trim(),
+      lastName: data.lastName ? data.lastName.trim() : null,
+      dob: data.dob || null,
+      gender: data.gender ? data.gender.trim() : null,
+      bloodGroup: data.bloodGroup || null,
+      aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : null,
+      photoUrl: data.photoUrl ? data.photoUrl.trim() : null,
+      rollNumber: isCurrentYearTarget ? (data.rollNumber ? data.rollNumber.trim() : null) : null,
+      classId: isCurrentYearTarget ? (data.classId || null) : null,
+      sectionId: isCurrentYearTarget ? (data.sectionId || null) : null,
+      transportRouteId: data.transportRouteId || null,
+      pickupStopId: data.pickupStopId || null,
+      status: data.status || 'Active',
+      customData: data.customData !== undefined ? data.customData : null
+    }, tx);
 
-  const created = await studentRepository.createStudent({
-    schoolId,
-    admissionNumber,
-    firstName: data.firstName.trim(),
-    lastName: data.lastName ? data.lastName.trim() : null,
-    dob: data.dob || null,
-    gender: data.gender ? data.gender.trim() : null,
-    bloodGroup: data.bloodGroup || null,
-    aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : null,
-    photoUrl: data.photoUrl ? data.photoUrl.trim() : null,
-    rollNumber: data.rollNumber ? data.rollNumber.trim() : null,
-    classId: data.classId || null,
-    sectionId: data.sectionId || null,
-    transportRouteId: data.transportRouteId || null,
-    pickupStopId: data.pickupStopId || null,
-    status: data.status || 'Active',
-    customData: data.customData !== undefined ? data.customData : null
-  });
+    if (targetYear?.id && tx.studentAcademicYearEnrollment?.upsert) {
+      await tx.studentAcademicYearEnrollment.upsert({
+        where: {
+          schoolId_academicYearId_studentId: {
+            schoolId,
+            academicYearId: targetYear.id,
+            studentId: studentRow.id
+          }
+        },
+        create: {
+          schoolId,
+          academicYearId: targetYear.id,
+          studentId: studentRow.id,
+          classId: data.classId || null,
+          sectionId: data.sectionId || null,
+          rollNumber: data.rollNumber ? data.rollNumber.trim() : null,
+          status: mapStudentStatusToEnrollmentStatus(data.status || 'Active'),
+          isDraft: false,
+          decision: 'NEW_ADMISSION',
+          allocationStrategy: 'DIRECT',
+          decidedById: actorId,
+          decidedAt: now,
+          confirmedById: actorId,
+          confirmedAt: now
+        },
+        update: {
+          classId: data.classId || null,
+          sectionId: data.sectionId || null,
+          rollNumber: data.rollNumber ? data.rollNumber.trim() : null,
+          status: mapStudentStatusToEnrollmentStatus(data.status || 'Active'),
+          isDraft: false
+        }
+      });
+      await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
+    }
+
+    return studentRow;
+  }, { maxWait: 10000, timeout: 25000 });
 
   // 4. Canonical AuditLog integration (non-blocking, post-creation)
   await createAuditLog({
@@ -224,15 +316,19 @@ export async function createStudent(schoolId, data, actor = null) {
       firstName: created.firstName,
       lastName: created.lastName,
       status: created.status,
-      classId: created.classId,
-      sectionId: created.sectionId
+      classId: data.classId || null,
+      sectionId: data.sectionId || null,
+      academicYear: targetYear?.label || null
     }
   });
 
-  // Automatically generate invoices for every fee that applies to this student
-  syncStudentClassFeeInvoices(schoolId, created.id, created.classId).catch(() => { });
+  // Automatically generate current-year fee invoices only when enrolling in the Current year
+  if (isCurrentYearTarget) {
+    syncStudentClassFeeInvoices(schoolId, created.id, created.classId).catch(() => { });
+    return created;
+  }
 
-  return created;
+  return getStudentById(schoolId, created.id, targetYear);
 }
 
 /**
@@ -244,17 +340,30 @@ export async function createStudent(schoolId, data, actor = null) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>}
  */
-export async function updateStudent(schoolId, studentId, data, actor = null) {
+export async function updateStudent(schoolId, studentId, data, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update student');
   }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
+  }
+  const isCurrentYearTarget = !targetYear || Boolean(targetYear.isCurrent);
 
   const existingStudent = await studentRepository.findStudentById(schoolId, studentId);
   if (!existingStudent) {
     throw new NotFoundError('Student');
   }
 
+  const existingEnrollment = (targetYear?.id && prisma.studentAcademicYearEnrollment?.findFirst)
+    ? await prisma.studentAcademicYearEnrollment.findFirst({
+      where: { schoolId, academicYearId: targetYear.id, studentId }
+    })
+    : null;
+
   const updatePayload = {};
+  const yearEnrollmentPatch = {};
   const modifiedFields = {};
 
   // 1. Admission number validation & duplicate check
@@ -271,48 +380,49 @@ export async function updateStudent(schoolId, studentId, data, actor = null) {
   }
 
   // 2. Class & Section reassignment validation
-  const effectiveClassId = data.classId !== undefined ? data.classId : existingStudent.classId;
-  const effectiveSectionId = data.sectionId !== undefined ? data.sectionId : existingStudent.sectionId;
+  const baseClassId = isCurrentYearTarget ? existingStudent.classId : (existingEnrollment?.classId ?? null);
+  const baseSectionId = isCurrentYearTarget ? existingStudent.sectionId : (existingEnrollment?.sectionId ?? null);
+  const effectiveClassId = data.classId !== undefined ? data.classId : baseClassId;
+  const effectiveSectionId = data.sectionId !== undefined ? data.sectionId : baseSectionId;
 
-  if (data.classId !== undefined) {
-    if (data.classId !== existingStudent.classId) {
-      if (data.classId !== null) {
+  if (data.classId !== undefined && data.classId !== baseClassId) {
+    modifiedFields.classId = { old: baseClassId, new: data.classId };
+  }
+  if (data.sectionId !== undefined && data.sectionId !== baseSectionId) {
+    modifiedFields.sectionId = { old: baseSectionId, new: data.sectionId };
+  }
+
+  if (data.classId !== undefined || data.sectionId !== undefined) {
+    if (targetYear && prisma.academicYearClass?.findFirst) {
+      await studentYearService.validateYearPlacement(schoolId, targetYear, effectiveClassId, effectiveSectionId);
+    } else {
+      if (data.classId !== undefined && data.classId !== null) {
         const classEntity = await prisma.class.findFirst({
-          where: {
-            id: data.classId,
-            schoolId
-          }
+          where: { id: data.classId, schoolId }
         });
         if (!classEntity) {
           throw new ValidationError('Assigned class not found in this institution');
         }
       }
-      modifiedFields.classId = { old: existingStudent.classId, new: data.classId };
-    }
-    updatePayload.classId = data.classId;
-  }
-
-  if (data.sectionId !== undefined) {
-    if (data.sectionId !== existingStudent.sectionId) {
-      modifiedFields.sectionId = { old: existingStudent.sectionId, new: data.sectionId };
-    }
-    updatePayload.sectionId = data.sectionId;
-  }
-
-  if (effectiveSectionId !== null) {
-    if (!effectiveClassId) {
-      throw new ValidationError('Cannot assign a section without an assigned class');
-    }
-    const sectionEntity = await prisma.section.findFirst({
-      where: {
-        id: effectiveSectionId,
-        classId: effectiveClassId,
-        schoolId
+      if (effectiveSectionId !== null) {
+        if (!effectiveClassId) {
+          throw new ValidationError('Cannot assign a section without an assigned class');
+        }
+        const sectionEntity = await prisma.section.findFirst({
+          where: { id: effectiveSectionId, classId: effectiveClassId, schoolId }
+        });
+        if (!sectionEntity) {
+          throw new ValidationError('Selected section does not belong to the assigned class in this institution');
+        }
       }
-    });
-    if (!sectionEntity) {
-      throw new ValidationError('Selected section does not belong to the assigned class in this institution');
     }
+
+    if (isCurrentYearTarget) {
+      if (data.classId !== undefined) updatePayload.classId = data.classId;
+      if (data.sectionId !== undefined) updatePayload.sectionId = data.sectionId;
+    }
+    if (data.classId !== undefined) yearEnrollmentPatch.classId = data.classId;
+    if (data.sectionId !== undefined) yearEnrollmentPatch.sectionId = data.sectionId;
   }
 
   // 3. Name fields
@@ -375,17 +485,25 @@ export async function updateStudent(schoolId, studentId, data, actor = null) {
 
   if (data.rollNumber !== undefined) {
     const newRoll = data.rollNumber ? data.rollNumber.trim() : null;
-    if (newRoll !== existingStudent.rollNumber) {
-      modifiedFields.rollNumber = { old: existingStudent.rollNumber, new: newRoll };
+    const baseRoll = isCurrentYearTarget ? existingStudent.rollNumber : (existingEnrollment?.rollNumber ?? null);
+    if (newRoll !== baseRoll) {
+      modifiedFields.rollNumber = { old: baseRoll, new: newRoll };
     }
-    updatePayload.rollNumber = newRoll;
+    if (isCurrentYearTarget) updatePayload.rollNumber = newRoll;
+    yearEnrollmentPatch.rollNumber = newRoll;
   }
 
   if (data.status !== undefined) {
-    if (data.status !== existingStudent.status) {
-      modifiedFields.status = { old: existingStudent.status, new: data.status };
+    const mappedEnrollStatus = mapStudentStatusToEnrollmentStatus(data.status);
+    if (isCurrentYearTarget) {
+      if (data.status !== existingStudent.status) {
+        modifiedFields.status = { old: existingStudent.status, new: data.status };
+      }
+      updatePayload.status = data.status;
+    } else if (existingEnrollment && mappedEnrollStatus !== existingEnrollment.status) {
+      modifiedFields.status = { old: existingEnrollment.status, new: mappedEnrollStatus };
     }
-    updatePayload.status = data.status;
+    yearEnrollmentPatch.status = mappedEnrollStatus;
   }
 
   if (data.transportRouteId !== undefined) {
@@ -413,10 +531,45 @@ export async function updateStudent(schoolId, studentId, data, actor = null) {
 
   // 5. No-op check: if no actual field values modified, return current record without DB write or audit log
   if (Object.keys(modifiedFields).length === 0) {
-    return existingStudent;
+    return isCurrentYearTarget ? existingStudent : getStudentById(schoolId, studentId, targetYear);
   }
 
-  const updated = await studentRepository.updateStudent(schoolId, studentId, updatePayload);
+  const updated = await prisma.$transaction(async (tx) => {
+    const savedMaster = Object.keys(updatePayload).length > 0
+      ? await studentRepository.updateStudent(schoolId, studentId, updatePayload, tx)
+      : existingStudent;
+
+    if (targetYear?.id && Object.keys(yearEnrollmentPatch).length > 0 && tx.studentAcademicYearEnrollment?.findFirst) {
+      if (existingEnrollment) {
+        await tx.studentAcademicYearEnrollment.update({
+          where: { id: existingEnrollment.id },
+          data: {
+            ...yearEnrollmentPatch,
+            decidedById: actor?.id || actor?.userId || null,
+            decidedAt: new Date()
+          }
+        });
+        await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
+      } else if (isCurrentYearTarget) {
+        await tx.studentAcademicYearEnrollment.create({
+          data: {
+            schoolId,
+            academicYearId: targetYear.id,
+            studentId,
+            classId: savedMaster.classId || null,
+            sectionId: savedMaster.sectionId || null,
+            rollNumber: savedMaster.rollNumber || null,
+            status: mapStudentStatusToEnrollmentStatus(savedMaster.status || 'Active'),
+            isDraft: false,
+            confirmedAt: new Date()
+          }
+        });
+        await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
+      }
+    }
+
+    return savedMaster;
+  }, { maxWait: 10000, timeout: 25000 });
 
   // 6. Canonical AuditLog integration (non-blocking, post-update)
   await createAuditLog({
@@ -426,19 +579,22 @@ export async function updateStudent(schoolId, studentId, data, actor = null) {
     actionPerformed: `UPDATE_STUDENT: ${updated.firstName}${updated.lastName ? ' ' + updated.lastName : ''}`,
     userName: actor?.email || actor?.userId || 'Administrator',
     userRole: actor?.systemRole || null,
-    modifiedFields
+    modifiedFields: { ...modifiedFields, ...(targetYear ? { academicYear: targetYear.label } : {}) }
   });
 
-  // If class, section or gender changed, give the student any fees that now apply
-  const placementChanged =
-    (data.classId && data.classId !== existingStudent.classId) ||
-    (data.sectionId !== undefined && (data.sectionId || null) !== (existingStudent.sectionId || null)) ||
-    Boolean(modifiedFields.gender);
-  if (placementChanged) {
-    syncStudentClassFeeInvoices(schoolId, studentId, data.classId || existingStudent.classId).catch(() => { });
+  if (isCurrentYearTarget) {
+    // If class, section or gender changed in current year, give the student any fees that now apply
+    const placementChanged =
+      (data.classId && data.classId !== existingStudent.classId) ||
+      (data.sectionId !== undefined && (data.sectionId || null) !== (existingStudent.sectionId || null)) ||
+      Boolean(modifiedFields.gender);
+    if (placementChanged) {
+      syncStudentClassFeeInvoices(schoolId, studentId, data.classId || existingStudent.classId).catch(() => { });
+    }
+    return updated;
   }
 
-  return updated;
+  return getStudentById(schoolId, studentId, targetYear);
 }
 
 /**
@@ -583,15 +739,39 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<void>}
  */
-export async function deleteStudent(schoolId, studentId, actor = null) {
+export async function deleteStudent(schoolId, studentId, actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete student');
+  }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
   }
 
   // Pre-transaction check (fast-path rejection)
   const existingStudent = await studentRepository.findStudentById(schoolId, studentId);
   if (!existingStudent) {
     throw new NotFoundError('Student');
+  }
+
+  if (targetYear && !targetYear.isCurrent && prisma.studentAcademicYearEnrollment?.findMany) {
+    const allEnrollments = await prisma.studentAcademicYearEnrollment.findMany({
+      where: { schoolId, studentId },
+      select: { id: true, academicYearId: true, isDraft: true }
+    });
+    const otherYears = allEnrollments.filter((e) => e.academicYearId !== targetYear.id);
+    if (otherYears.length > 0) {
+      const targetEnroll = allEnrollments.find((e) => e.academicYearId === targetYear.id);
+      if (targetEnroll?.isDraft) {
+        await prisma.studentAcademicYearEnrollment.delete({ where: { id: targetEnroll.id } });
+        await syncStudentModuleSetupState(schoolId, targetYear.id);
+        return;
+      }
+      throw new ConflictError(
+        `Cannot permanently delete student who has enrolment history in another academic year. Change their ${targetYear.label} enrolment decision/status instead.`
+      );
+    }
   }
 
   // Execute safe transactional deletion with explicit row-level locking
@@ -674,10 +854,16 @@ export async function deleteStudent(schoolId, studentId, actor = null) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>} Summary of created, updated, and failed students
  */
-export async function bulkImportStudents(schoolId, studentsPayload = [], actor = null) {
+export async function bulkImportStudents(schoolId, studentsPayload = [], actor = null, explicitYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required for bulk import');
   }
+
+  const targetYear = explicitYear ? await resolveServiceYearScope(schoolId, explicitYear) : null;
+  if (targetYear) {
+    assertAcademicYearWritable(targetYear);
+  }
+  const isCurrentYearTarget = !targetYear || Boolean(targetYear.isCurrent);
 
   if (!Array.isArray(studentsPayload) || studentsPayload.length === 0) {
     throw new ValidationError('Bulk import payload must contain at least one student object');
@@ -715,10 +901,18 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
         admissionNumber: { in: admissionNumbers, mode: 'insensitive' }
       }
     }),
-    uniqueClassIds.length > 0
-      ? prisma.feeStructure.findMany({
-        where: { schoolId, classId: { in: uniqueClassIds } }
-      })
+    uniqueClassIds.length > 0 && isCurrentYearTarget
+      ? (async () => {
+          const currentYear = targetYear || (await resolveCurrentYear(schoolId));
+          return prisma.feeStructure.findMany({
+            where: {
+              AND: [
+                { schoolId, classId: { in: uniqueClassIds } },
+                currentYearBillingWhere(currentYear?.id)
+              ]
+            }
+          });
+        })()
       : Promise.resolve([])
   ]);
 
@@ -764,13 +958,16 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
         bloodGroup: data.bloodGroup || (existing?.bloodGroup || null),
         aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : (existing?.aadhaarNumber || null),
         photoUrl: data.photoUrl ? data.photoUrl.trim() : (existing?.photoUrl || null),
-        rollNumber: data.rollNumber ? data.rollNumber.trim() : (existing?.rollNumber || null),
-        classId: data.classId || (existing?.classId || null),
-        sectionId: data.sectionId || (existing?.sectionId || null),
+        rollNumber: isCurrentYearTarget ? (data.rollNumber ? data.rollNumber.trim() : (existing?.rollNumber || null)) : null,
+        classId: isCurrentYearTarget ? (data.classId || (existing?.classId || null)) : null,
+        sectionId: isCurrentYearTarget ? (data.sectionId || (existing?.sectionId || null)) : null,
         transportRouteId: data.transportRouteId || (existing?.transportRouteId || null),
         pickupStopId: data.pickupStopId || (existing?.pickupStopId || null),
         status: data.status || (existing?.status || 'Active'),
-        customData: data.customData ? { ...(existing?.customData || {}), ...data.customData } : (existing?.customData || {})
+        customData: data.customData ? { ...(existing?.customData || {}), ...data.customData } : (existing?.customData || {}),
+        _targetClassId: data.classId || null,
+        _targetSectionId: data.sectionId || null,
+        _targetRollNumber: data.rollNumber ? data.rollNumber.trim() : null
       };
 
       if (existing) {
@@ -798,13 +995,13 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
         if (newPhotoUrl !== (existing.photoUrl || null)) updateData.photoUrl = newPhotoUrl;
 
         const newRollNumber = data.rollNumber ? data.rollNumber.trim() : null;
-        if (newRollNumber !== (existing.rollNumber || null)) updateData.rollNumber = newRollNumber;
+        if (isCurrentYearTarget && newRollNumber !== (existing.rollNumber || null)) updateData.rollNumber = newRollNumber;
 
         const newClassId = data.classId || null;
-        if (newClassId !== (existing.classId || null)) updateData.classId = newClassId;
+        if (isCurrentYearTarget && newClassId !== (existing.classId || null)) updateData.classId = newClassId;
 
         const newSectionId = data.sectionId || null;
-        if (newSectionId !== (existing.sectionId || null)) updateData.sectionId = newSectionId;
+        if (isCurrentYearTarget && newSectionId !== (existing.sectionId || null)) updateData.sectionId = newSectionId;
 
         const newTransportRouteId = data.transportRouteId || null;
         if (newTransportRouteId !== (existing.transportRouteId || null)) updateData.transportRouteId = newTransportRouteId;
@@ -813,7 +1010,7 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
         if (newPickupStopId !== (existing.pickupStopId || null)) updateData.pickupStopId = newPickupStopId;
 
         const newStatus = data.status || 'Active';
-        if (newStatus !== (existing.status || 'Active')) updateData.status = newStatus;
+        if (isCurrentYearTarget && newStatus !== (existing.status || 'Active')) updateData.status = newStatus;
 
         if (data.customData) {
           const mergedCustomData = { ...(existing.customData || {}), ...data.customData };
@@ -848,16 +1045,65 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
       updatedCount += updatedList.length;
     }
 
-    if (toCreatePayloads.length > 0) {
-      const createdList = await studentRepository.createStudentsInBulk(toCreatePayloads, tx);
-      for (const created of createdList) {
-        resultStudents.push(created);
+    const bulkPlacementByIdx = toCreatePayloads.map(({ _targetClassId, _targetSectionId, _targetRollNumber }) => ({
+      classId: _targetClassId,
+      sectionId: _targetSectionId,
+      rollNumber: _targetRollNumber
+    }));
+    const cleanCreatePayloads = toCreatePayloads.map(({ _targetClassId, _targetSectionId, _targetRollNumber, ...rest }) => rest);
+
+    if (cleanCreatePayloads.length > 0) {
+      const createdList = await studentRepository.createStudentsInBulk(cleanCreatePayloads, tx);
+      for (let k = 0; k < createdList.length; k++) {
+        const created = createdList[k];
+        resultStudents.push({ ...created, _targetPlacement: bulkPlacementByIdx[k] });
         newlyCreatedStudents.push(created);
       }
     }
 
-    // Batch Invoice Synchronization for newly created students
-    if (newlyCreatedStudents.length > 0 && feeStructureMap.size > 0) {
+    // Record academic-year enrolments for all bulk-processed students in targetYear
+    if (targetYear?.id && resultStudents.length > 0 && tx.studentAcademicYearEnrollment?.upsert) {
+      const now = new Date();
+      const actorId = actor?.id || actor?.userId || null;
+      for (const st of resultStudents) {
+        const tp = st._targetPlacement || { classId: st.classId, sectionId: st.sectionId, rollNumber: st.rollNumber };
+        await tx.studentAcademicYearEnrollment.upsert({
+          where: {
+            schoolId_academicYearId_studentId: {
+              schoolId,
+              academicYearId: targetYear.id,
+              studentId: st.id
+            }
+          },
+          create: {
+            schoolId,
+            academicYearId: targetYear.id,
+            studentId: st.id,
+            classId: tp.classId || null,
+            sectionId: tp.sectionId || null,
+            rollNumber: tp.rollNumber || null,
+            status: mapStudentStatusToEnrollmentStatus(st.status || 'Active'),
+            isDraft: false,
+            decision: 'NEW_ADMISSION',
+            allocationStrategy: 'DIRECT',
+            decidedById: actorId,
+            decidedAt: now,
+            confirmedById: actorId,
+            confirmedAt: now
+          },
+          update: {
+            classId: tp.classId || null,
+            sectionId: tp.sectionId || null,
+            rollNumber: tp.rollNumber || null,
+            status: mapStudentStatusToEnrollmentStatus(st.status || 'Active')
+          }
+        });
+      }
+      await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
+    }
+
+    // Batch Invoice Synchronization for newly created students in the Current academic year only
+    if (isCurrentYearTarget && newlyCreatedStudents.length > 0 && feeStructureMap.size > 0) {
       const invoicePayloads = [];
       for (const st of newlyCreatedStudents) {
         if (!st.classId) continue;

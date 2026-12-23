@@ -53,6 +53,9 @@ export async function findFeeConcessions(schoolId, options = {}, tx = prisma) {
 
   // Deleted concessions (Cancelled) and concessions on cancelled fees are never listed
   const and = [{ schoolId, status: 'Active', invoice: { status: { not: 'Cancelled' } } }];
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    and.push({ invoice: { feeStructure: options.yearWhere } });
+  }
 
   const studentFilter = {};
   if (options.classId) studentFilter.classId = options.classId;
@@ -97,9 +100,13 @@ export async function findFeeConcessions(schoolId, options = {}, tx = prisma) {
 }
 
 /** Pending fees of one student with the concessions already given on each. */
-export async function findPendingInvoicesForStudent(schoolId, studentId, tx = prisma) {
+export async function findPendingInvoicesForStudent(schoolId, studentId, tx = prisma, yearWhere = null) {
+  const and = [{ schoolId, studentId, status: 'Pending' }];
+  if (yearWhere && Object.keys(yearWhere).length > 0) {
+    and.push({ feeStructure: yearWhere });
+  }
   return tx.invoice.findMany({
-    where: { schoolId, studentId, status: 'Pending' },
+    where: and.length === 1 ? and[0] : { AND: and },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
     select: {
       id: true,

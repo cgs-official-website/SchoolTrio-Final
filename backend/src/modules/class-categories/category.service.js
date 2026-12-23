@@ -5,6 +5,7 @@ import {
   ConflictError,
   TenantAccessError
 } from '../../utils/app-error.js';
+import { assertAcademicYearWritable } from '../academic-years/year-setup.helper.js';
 
 /**
  * Class Category Business Logic Service Layer
@@ -37,10 +38,11 @@ export async function listCategories(schoolId) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>}
  */
-export async function createCategory(schoolId, data, actor = null) {
+export async function createCategory(schoolId, data, actor = null, targetYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create category');
   }
+  assertAcademicYearWritable(targetYear);
 
   const categoryName = data.name.trim();
 
@@ -81,10 +83,11 @@ export async function createCategory(schoolId, data, actor = null) {
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<void>}
  */
-export async function deleteCategory(schoolId, id, actor = null) {
+export async function deleteCategory(schoolId, id, actor = null, targetYear = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete category');
   }
+  assertAcademicYearWritable(targetYear);
 
   const category = await categoryRepository.findCategoryById(schoolId, id);
   if (!category) {

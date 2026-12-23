@@ -1,6 +1,7 @@
 import { prisma } from '../database/prisma.client.js';
 import { SYSTEM_ROLES } from '../config/constants.js';
 import { hasAdminPanelScope } from './access-scope.js';
+import { liveTimetableWhere } from '../modules/timetables/timetable-year.helper.js';
 
 export function isTeacherActor(actor) {
   // A teaching staff member holding an admin-panel role is not limited to their own classes
@@ -79,9 +80,10 @@ export async function getTeacherScope(schoolId, userId) {
   const rawUnitIds = [...new Set([...idList(assignments.subjectClassIds), ...idList(custom.subjectClassIds)])];
   const teachingUnits = [];
 
-  // Timetable first: exact class + section + subject
+  // Timetable first: exact class + section + subject (live published current year only)
+  const liveTtWhere = await liveTimetableWhere(schoolId);
   const periods = await prisma.timetablePeriod.findMany({
-    where: { schoolId, teacherId: profile.id, subjectId: { not: null } },
+    where: { ...liveTtWhere, teacherId: profile.id, subjectId: { not: null } },
     select: { classId: true, sectionId: true, subjectId: true }
   });
   periods.forEach((p) =>

@@ -6,11 +6,14 @@ import {
   ValidationError,
   NotFoundError,
   ForbiddenError,
-  TenantAccessError
+  TenantAccessError,
+  ConflictError
 } from '../../utils/app-error.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { getTeacherAssignments } from '../classes/class.service.js';
 import { notifyResourceRecipients, RESOURCE_NOTIFICATION_TYPE, resourceMessagePrefix } from './academic-resource.notify.js';
+import { ensureCurrentYear, findYearByIdOrLabel } from '../academic-years/academic-year.service.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 const ADMIN_ROLE_SET = new Set([
   'SUPER_ADMIN',
@@ -103,9 +106,10 @@ export async function getResourceAccess(schoolId, actor) {
     map.get(key).add(subjectId);
   };
 
-  // Subject teacher from timetable (authoritative "teaches X in section Y")
+  // Subject teacher from timetable (authoritative "teaches X in section Y", live published current year only)
+  const liveTtWhere = await liveTimetableWhere(schoolId);
   const periods = await prisma.timetablePeriod.findMany({
-    where: { schoolId, teacherId: staffProfile.id, subjectId: { not: null } },
+    where: { ...liveTtWhere, teacherId: staffProfile.id, subjectId: { not: null } },
     select: { classId: true, sectionId: true, subjectId: true }
   });
   for (const p of periods) {
@@ -355,7 +359,8 @@ export async function listAcademicResources(schoolId, query = {}, actor = null) 
     subjectId: query.subjectId,
     type: query.type,
     uploaderId: query.uploaderId,
-    search: query.search
+    search: query.search,
+    ...(await viewScope(schoolId, actor, query.yearId))
   };
 
   const [records, total] = await Promise.all([
@@ -421,6 +426,7 @@ export async function listAcademicResourcesForStudent(schoolId, actor, studentId
 
   const filters = {
     studentTarget: { classId: student.classId, sectionId: student.sectionId || null },
+    academicYearId: (await ensureCurrentYear(schoolId)).id,
     subjectId: query.subjectId,
     type: query.type,
     search: query.search
@@ -492,7 +498,8 @@ export async function countUnreadResources(schoolId, actor) {
       OR: buildVisibilityOr(access)
     };
   }
-
+  
+  where.academicYearId = (await ensureCurrentYear(schoolId)).id;
   const rows = await prisma.academicResource.findMany({ where, select: { id: true, batchId: true } });
   return new Set(rows.map(r => r.batchId || r.id)).size;
 }
@@ -522,6 +529,7 @@ export async function getAcademicResourceById(schoolId, id, actor = null) {
     if (!canAccessResource(access, record)) {
       throw new NotFoundError('Academic resource not found');
     }
+    await assertCanViewYear(schoolId, actor, record);
   }
 
   const nameMap = await resolveUploaderNames(schoolId, [record.uploaderId]);
@@ -722,6 +730,7 @@ export async function updateAcademicResource(schoolId, actor, id, payload) {
     throw new ForbiddenError('Authenticated user identifier missing');
   }
   const isAdmin = isAcademicResourceAdmin(actor);
+  await assertResourceYearOpen(schoolId, id);
 
   const updated = await prisma.$transaction(
     async tx => {
@@ -817,7 +826,7 @@ export async function deleteAcademicResource(schoolId, actor, id) {
     throw new ForbiddenError('Authenticated user identifier missing');
   }
   const isAdmin = isAcademicResourceAdmin(actor);
-
+  await assertResourceYearOpen(schoolId, id);
   const existing = await prisma.$transaction(
     async tx => {
       // 1. Fetch resource with row lock
@@ -880,4 +889,30 @@ export async function deleteAcademicResource(schoolId, actor, id) {
     success: true,
     message: 'Academic resource deleted successfully'
   };
+}
+
+/** Which year's resources this user is listing. Past years: admins see all, others only their own uploads. */
+async function viewScope(schoolId, actor, yearId) {
+  const current = await ensureCurrentYear(schoolId);
+  if (!yearId || yearId === current.id) return { academicYearId: current.id };
+  const year = await findYearByIdOrLabel(schoolId, yearId);
+  if (!year) throw new NotFoundError('Academic year');
+  if (!actor || isAcademicResourceAdmin(actor)) return { academicYearId: year.id };
+  return { academicYearId: year.id, uploaderId: actor.id || actor.userId };
+}
+
+async function assertCanViewYear(schoolId, actor, record) {
+  if (isAcademicResourceAdmin(actor) || record.uploaderId === (actor.id || actor.userId)) return;
+  if (record.academicYearId !== (await ensureCurrentYear(schoolId)).id) {
+    throw new NotFoundError('Academic resource not found');
+  }
+}
+
+async function assertResourceYearOpen(schoolId, id) {
+  const record = await academicResourceRepo.findAcademicResourceById(schoolId, id);
+  if (!record?.academicYearId) return;
+  const year = await findYearByIdOrLabel(schoolId, record.academicYearId);
+  if (year?.status === 'CLOSED') {
+    throw new ConflictError(`Academic year ${year.label} is closed. Its resources are view-only.`);
+  }
 }

@@ -1,13 +1,21 @@
 import * as substitutionService from './substitution.service.js';
 import { ApiResponse } from '../../utils/api-response.js';
 
+function buildYearOptions(req) {
+  return {
+    academicYear: req.requestedAcademicYear || req.academicYear || null,
+    requestedYearHeader: req.rawAcademicYearHeader || req.headers?.['x-academic-year'] || null,
+    yearScopingEnabled: Boolean(req.academicYearScoped)
+  };
+}
+
 /**
  * GET /api/v1/substitution/absences
  */
 export async function listAbsences(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.listAbsences(schoolId, req.query);
+    const result = await substitutionService.listAbsences(schoolId, req.query, buildYearOptions(req));
 
     return ApiResponse.paginated(
       res,
@@ -27,7 +35,7 @@ export async function getAbsenceDetail(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const { leaveId } = req.params;
-    const result = await substitutionService.getAbsenceDetail(schoolId, leaveId);
+    const result = await substitutionService.getAbsenceDetail(schoolId, leaveId, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -48,7 +56,8 @@ export async function generateSubstitutions(req, res, next) {
     const { leaveId } = req.params;
     const actor = req.auth || req.user;
     const result = await substitutionService.generateSubstitutions(schoolId, leaveId, actor, {
-      date: req.body?.date
+      date: req.body?.date,
+      yearOptions: buildYearOptions(req)
     });
 
     return ApiResponse.success(
@@ -67,7 +76,7 @@ export async function generateSubstitutions(req, res, next) {
 export async function getAvailableTeachers(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.getAvailableTeachers(schoolId, req.query);
+    const result = await substitutionService.getAvailableTeachers(schoolId, req.query, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -85,7 +94,7 @@ export async function getAvailableTeachers(req, res, next) {
 export async function suggestSubstitutions(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.suggestSubstitutions(schoolId, req.body);
+    const result = await substitutionService.suggestSubstitutions(schoolId, req.body, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -104,7 +113,7 @@ export async function assignSubstitutions(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
-    const result = await substitutionService.assignSubstitutions(schoolId, req.body, actor);
+    const result = await substitutionService.assignSubstitutions(schoolId, req.body, actor, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -123,7 +132,7 @@ export async function updateSubstitution(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
-    const result = await substitutionService.updateSubstitution(schoolId, req.params.id, req.body, actor);
+    const result = await substitutionService.updateSubstitution(schoolId, req.params.id, req.body, actor, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -144,7 +153,7 @@ export async function publishSubstitutions(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
-    const result = await substitutionService.publishSubstitutions(schoolId, req.body, actor);
+    const result = await substitutionService.publishSubstitutions(schoolId, req.body, actor, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -221,7 +230,7 @@ export async function cancelSubstitution(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
-    const result = await substitutionService.cancelSubstitution(schoolId, req.params.id, req.body, actor);
+    const result = await substitutionService.cancelSubstitution(schoolId, req.params.id, req.body, actor, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -239,7 +248,7 @@ export async function cancelSubstitution(req, res, next) {
 export async function getDailySubstitutions(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.getDailySubstitutions(schoolId, req.query);
+    const result = await substitutionService.getDailySubstitutions(schoolId, req.query, buildYearOptions(req));
 
     return ApiResponse.success(
       res,
@@ -257,7 +266,7 @@ export async function getDailySubstitutions(req, res, next) {
 export async function getSubstitutionHistory(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.getSubstitutionHistory(schoolId, req.query);
+    const result = await substitutionService.getSubstitutionHistory(schoolId, req.query, buildYearOptions(req));
 
     return ApiResponse.paginated(
       res,
@@ -276,7 +285,7 @@ export async function getSubstitutionHistory(req, res, next) {
 export async function getSubstitutionSummary(req, res, next) {
   try {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
-    const result = await substitutionService.getSubstitutionSummary(schoolId, req.query);
+    const result = await substitutionService.getSubstitutionSummary(schoolId, req.query, buildYearOptions(req));
 
     return ApiResponse.success(
       res,

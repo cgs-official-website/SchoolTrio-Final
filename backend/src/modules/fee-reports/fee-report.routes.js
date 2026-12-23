@@ -11,11 +11,12 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 const router = Router();
 
-// Every report needs a signed-in user of a school with read access to fees
-const guard = [authenticate, tenantContext({ requireTenant: true }), requirePermission('fees', 'read')];
+// Every report needs a signed-in user of a school with read access to fees and academic-year context
+const guard = [authenticate, tenantContext({ requireTenant: true }), requirePermission('fees', 'read'), academicYearContext];
 
 // Daily collection
 router.get('/day', ...guard, validate(schemas.dayReportSchema), controller.getDayReport);
@@ -29,7 +30,7 @@ router.get(
 router.get('/ledger/:studentId', ...guard, validate(schemas.ledgerSchema), controller.getStudentLedger);
 
 // Fee analysis
-router.get('/analysis', ...guard, controller.getFeeAnalysis);
+router.get('/analysis', ...guard, validate(schemas.analysisSchema), controller.getFeeAnalysis);
 
 // Concession reports
 router.get(

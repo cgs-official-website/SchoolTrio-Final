@@ -83,7 +83,7 @@ export async function listStudentReportCards(req, res, next) {
     const { reportCards, pagination } = await reportCardService.listStudentReportCards(
       schoolId,
       studentId,
-      req.query,
+      { ...req.query, yearScope: req.academicYearScoped ? req.academicYear : null },
       actor
     );
 
@@ -106,7 +106,7 @@ export async function listClassReportCards(req, res, next) {
     const { reportCards, pagination } = await reportCardService.listClassReportCards(
       schoolId,
       classId,
-      req.query,
+      { ...req.query, yearScope: req.academicYearScoped ? req.academicYear : null },
       actor
     );
 
