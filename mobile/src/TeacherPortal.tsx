@@ -7,6 +7,7 @@ import React, { forwardRef, useCallback, useEffect, useMemo, useRef, useState } 
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Appearance,
   BackHandler,
   DeviceEventEmitter,
@@ -415,6 +416,99 @@ export default function TeacherPortal({
     room: true,
     teacher: true,
   });
+  const [mySubstitutions, setMySubstitutions] = useState<any[]>([]);
+  const [mySubList, setMySubList] = useState<any[]>([]);
+  const [mySubLoading, setMySubLoading] = useState(false);
+  const [mySubError, setMySubError] = useState<string | null>(null);
+  const [mySubUnseenMap, setMySubUnseenMap] = useState<Record<string, boolean>>({});
+  const [unseenSubCount, setUnseenSubCount] = useState(0);
+  const [mySubTotal, setMySubTotal] = useState(0);
+  const [mySubScope, setMySubScope] = useState<'upcoming' | 'history'>('upcoming');
+  const subMarkInFlightRef = useRef<Record<string, boolean>>({});
+
+  const toLocalIso = useCallback((dt = new Date()) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, []);
+
+  const refreshSubUnseenCount = useCallback(async () => {
+    try {
+      const res: any = await apiFetch('/api/v1/substitution/my-classes/unseen-count');
+      const cnt = Number(res?.data?.unseenCount ?? res?.unseenCount ?? 0) || 0;
+      setUnseenSubCount(Math.max(0, cnt));
+    } catch { }
+  }, []);
+
+  const markSubIdsSeen = useCallback(async (ids: string[]) => {
+    const pending = (ids || []).filter((id) => id && !subMarkInFlightRef.current[id]);
+    if (pending.length === 0) return;
+    pending.forEach((id) => { subMarkInFlightRef.current[id] = true; });
+    try {
+      const markRes: any = await apiFetch('/api/v1/substitution/my-classes/mark-seen', {
+        method: 'PATCH',
+        body: JSON.stringify({ ids: pending }),
+      });
+      const seenIso = new Date().toISOString();
+      const idSet = new Set(pending);
+      setMySubstitutions((prev) =>
+        prev.map((item) => (idSet.has(String(item?.id)) && !item?.seenAt ? { ...item, seenAt: seenIso } : item))
+      );
+      const nextUnseen = markRes?.data?.unseenCount ?? markRes?.unseenCount;
+      if (typeof nextUnseen === 'number') {
+        setUnseenSubCount(Math.max(0, nextUnseen));
+      } else {
+        await refreshSubUnseenCount();
+      }
+    } catch {
+      // ignore non-blocking mark-seen error
+    } finally {
+      pending.forEach((id) => { delete subMarkInFlightRef.current[id]; });
+    }
+  }, [refreshSubUnseenCount]);
+
+  const fetchMySubstitutionsForWeek = useCallback(async () => {
+    try {
+      const todayDt = new Date();
+      const weekEndDt = new Date(todayDt.getFullYear(), todayDt.getMonth(), todayDt.getDate() + 6);
+      const res: any = await apiFetch(
+        `/api/v1/substitution/my-classes?dateFrom=${toLocalIso(todayDt)}&dateTo=${toLocalIso(weekEndDt)}&limit=100`
+      );
+      setMySubstitutions(toArr(res));
+    } catch { }
+  }, [toLocalIso]);
+
+  const fetchMySubstitutionsModule = useCallback(async (scopeOverride?: 'upcoming' | 'history') => {
+    const activeScope = scopeOverride || mySubScope;
+    setMySubLoading(true);
+    setMySubError(null);
+    try {
+      const res: any = await apiFetch(`/api/v1/substitution/my-classes?scope=${activeScope}&limit=50`);
+      const items = toArr(res);
+      setMySubList(items);
+      const total = Number(res?.pagination?.total ?? items.length) || 0;
+      setMySubTotal(total);
+      if (activeScope === 'upcoming') {
+        const unseenIds = items.filter((r: any) => r?.id && !r?.seenAt).map((r: any) => String(r.id));
+        const unseenLookup: Record<string, boolean> = {};
+        unseenIds.forEach((id) => { unseenLookup[id] = true; });
+        setMySubUnseenMap(unseenLookup);
+        if (unseenIds.length > 0) {
+          await markSubIdsSeen(unseenIds);
+        } else {
+          await refreshSubUnseenCount();
+        }
+      } else {
+        setMySubUnseenMap({});
+      }
+    } catch (err: any) {
+      setMySubError(err?.message || 'Failed to load substitution classes.');
+      setMySubList([]);
+    } finally {
+      setMySubLoading(false);
+    }
+  }, [mySubScope, markSubIdsSeen, refreshSubUnseenCount]);
 
   // ==========================================================================
   // HOMEWORK MANAGEMENT - STATE
@@ -577,11 +671,20 @@ export default function TeacherPortal({
       const res: any = await apiFetch('/api/v1/notifications?unread=true&limit=40');
       setTeacherBackendNotifs(toArr(res));
     } catch { }
-  }, []);
+    refreshSubUnseenCount();
+  }, [refreshSubUnseenCount]);
   useEffect(() => {
     fetchTeacherBackendNotifs();
     const timer = setInterval(fetchTeacherBackendNotifs, 20000);
-    return () => clearInterval(timer);
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        fetchTeacherBackendNotifs();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      appStateSub.remove();
+    };
   }, [fetchTeacherBackendNotifs]);
   var El = async (id: string, isDbNotif = false) => {
     if (id) {
@@ -1507,6 +1610,12 @@ export default function TeacherPortal({
         } else if (t.includes('resource')) {
           U('All Modules');
           K('Resources');
+        } else if (t.includes('substit')) {
+          U('All Modules');
+          K('My Substitutions');
+        } else if (t.includes('timetable') || t.includes('schedule')) {
+          K(null);
+          U('Timetable');
         } else if (t.includes('exam') || t.includes('performance') || t.includes('grade') || t.includes('assess')) {
           U('All Modules');
           K('Grades & Exams');
@@ -1694,6 +1803,14 @@ export default function TeacherPortal({
       color: '#B07FA8',
       badge: 'Weekly',
       desc: 'Weekly teaching timetable and class schedule',
+    },
+    {
+      id: 'sm_sub',
+      name: 'My Substitutions',
+      icon: 'swap-horizontal-outline',
+      color: '#059669',
+      badge: unseenSubCount > 0 ? `${unseenSubCount} New` : 'Schedule',
+      desc: 'Published substitution periods assigned to you',
     },
     {
       id: 'sm15',
@@ -1904,6 +2021,8 @@ export default function TeacherPortal({
           transportRes,
           salaryRes,
           examsRes,
+          subWeekRes,
+          subUnseenRes,
           savedProfileRes,
         ] = await Promise.allSettled([
           apiFetch('/api/v1/staff/me'),
@@ -1923,6 +2042,14 @@ export default function TeacherPortal({
           apiFetch('/api/v1/transport/assignments?limit=500'),
           apiFetch('/api/v1/hr-payroll/my-salary'),
           apiFetch('/api/v1/exams?limit=100'),
+          (() => {
+            const todayDt = new Date();
+            const weekEndDt = new Date(todayDt.getFullYear(), todayDt.getMonth(), todayDt.getDate() + 6);
+            return apiFetch(
+              `/api/v1/substitution/my-classes?dateFrom=${toLocalIso(todayDt)}&dateTo=${toLocalIso(weekEndDt)}&limit=100`
+            );
+          })(),
+          apiFetch('/api/v1/substitution/my-classes/unseen-count'),
           AsyncStorage.getItem(`@zuna_saved_teacher_profile_${userId || 'default'}`),
         ]);
 
@@ -2124,6 +2251,17 @@ export default function TeacherPortal({
             ts(toArr(examsRes.value));
           } catch { }
         }
+        if (subWeekRes.status === 'fulfilled') {
+          try {
+            setMySubstitutions(toArr(subWeekRes.value));
+          } catch { }
+        }
+        if (subUnseenRes.status === 'fulfilled') {
+          try {
+            const cnt = Number(subUnseenRes.value?.data?.unseenCount ?? subUnseenRes.value?.unseenCount ?? 0) || 0;
+            setUnseenSubCount(Math.max(0, cnt));
+          } catch { }
+        }
         if (allClsRes.status === 'fulfilled') {
           try {
             var clsLookupArr = toArr(allClsRes.value);
@@ -2311,7 +2449,7 @@ export default function TeacherPortal({
   }, [userId]);
   var zm = (function () {
     var e = async () => {
-      Z(true), Op({}), await Em(), setPerfSyncTick((n) => n + 1), Z(false), showToast('Portal refreshed successfully!');
+      Z(true), Op({}), await Em(), 'My Substitutions' === q && (await fetchMySubstitutionsModule()), setPerfSyncTick((n) => n + 1), Z(false), showToast('Portal refreshed successfully!');
     };
     return function () {
       return e.apply(this, arguments);
@@ -3102,7 +3240,7 @@ export default function TeacherPortal({
       off = true;
     };
   }, [q, de, xe]);
-  // Refresh timetable & template whenever Timetable tab or module is opened
+  // Refresh timetable, template & upcoming substitutions whenever Timetable tab or module is opened
   useEffect(() => {
     if ('Timetable' !== H && 'Timetable' !== q) return;
     let off = false;
@@ -3111,6 +3249,8 @@ export default function TeacherPortal({
         const [schedRes, tplRes]: any[] = await Promise.all([
           apiFetch('/api/v1/timetables/my-schedule').catch(() => null),
           apiFetch('/api/v1/timetables/template').catch(() => null),
+          fetchMySubstitutionsForWeek(),
+          refreshSubUnseenCount(),
         ]);
         if (off) return;
         const sData = schedRes?.data ?? schedRes;
@@ -3127,7 +3267,30 @@ export default function TeacherPortal({
       } catch { }
     })();
     return () => { off = true; };
-  }, [H, q]);
+  }, [H, q, fetchMySubstitutionsForWeek, refreshSubUnseenCount]);
+
+  useEffect(() => {
+    if ('My Substitutions' === q) {
+      fetchMySubstitutionsModule();
+    }
+  }, [q, fetchMySubstitutionsModule]);
+
+  // Mark unseen substitution cards when viewing Subject Timetable on mobile
+  useEffect(() => {
+    if ('Timetable' !== H || 'class' === Br) return;
+    const unseenIds = (Array.isArray(mySubstitutions) ? mySubstitutions : [])
+      .filter((sub: any) => {
+        if (!sub?.id || sub?.seenAt) return false;
+        const [yy, mm, dd] = String(sub?.date || '').split('-').map(Number);
+        if (!yy || !mm || !dd) return false;
+        const dow = new Date(yy, mm - 1, dd).getDay();
+        return dow >= 1 && dow <= 6;
+      })
+      .map((sub: any) => String(sub.id));
+    if (unseenIds.length > 0) {
+      markSubIdsSeen(unseenIds);
+    }
+  }, [H, Br, mySubstitutions, markSubIdsSeen]);
 
   // Lesson plans: units + subjects this teacher is allowed to plan for (1:1 Web LessonPlans.jsx)
   useEffect(() => {
@@ -6254,6 +6417,63 @@ export default function TeacherPortal({
         Ku(false);
       }
     }, [apiFetch, Nm, toArr, chatUnit?.key]);
+  const [messagesRefreshing, setMessagesRefreshing] = useState<boolean>(false);
+  const handleRefreshTeacherMessages = useCallback(async () => {
+    if (messagesRefreshing) return;
+    setMessagesRefreshing(true);
+    try {
+      const tasks: Promise<any>[] = [Lg(), $g()];
+      if ('dms' === yu && ju?.id && ju?.roomId) {
+        tasks.push((async () => {
+          const i = await apiFetch(`/api/v1/chats/rooms/${ju.roomId}/messages?limit=50&sort=createdAt&order=desc`);
+          const n = toArr(i).slice().sort((a: any, b: any) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+          const mapped = n.map((m: any) => {
+            const isDeleted = Boolean(m.deleted || m.isDeletedForEveryone);
+            const rawUrl = isDeleted ? null : (m.mediaUrl || null);
+            let mType = isDeleted ? null : (m.mediaType || null);
+            if (!isDeleted && !mType && rawUrl) {
+              const lu = String(rawUrl).toLowerCase();
+              if (/\.(m4a|mp3|wav|aac|ogg|webm)(\?|$)/i.test(lu) || lu.includes('audio') || lu.includes('voice')) mType = 'audio';
+              else if (/\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(lu) || lu.startsWith('data:image')) mType = 'image';
+              else mType = 'document';
+            }
+            let mName = m.mediaName || m.fileName || null;
+            if (!mName && rawUrl && !String(rawUrl).startsWith('data:')) {
+              try { mName = decodeURIComponent(String(rawUrl).split('?')[0].split('/').pop() || '') || null; } catch { }
+            }
+            return {
+              id: m.id,
+              senderId: m.senderId || null,
+              senderRole: m.senderRole || null,
+              sender: teacherActorIdSet.has(String(m.senderId || '').trim().toLowerCase()) || 'teacher' === m.senderRole || 'Teacher' === m.sender ? 'Teacher' : 'Parent',
+              text: isDeleted ? '' : (m.text || m.content || ''),
+              editedAt: m.editedAt || null,
+              deleted: isDeleted,
+              isDeletedForEveryone: Boolean(m.isDeletedForEveryone || m.deleted),
+              mediaUrl: rawUrl,
+              mediaType: mType,
+              mediaName: isDeleted ? null : mName,
+              duration: m.duration || m.mediaDuration || ('audio' === mType ? '0:05' : null),
+              createdAt: m.createdAt,
+              time: m.createdAt
+                ? new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : '',
+            };
+          });
+          teacherRoomCacheRef.current[ju.id] = mapped;
+          Au((prev: any) => ({ ...prev, [ju.id]: mapped }));
+        })());
+      } else if ('channels' === yu && Vx?.id) {
+        tasks.push((async () => {
+          const r = toArr(await apiFetch(`/api/v1/chats/channels/${Vx.id}/posts?limit=100`));
+          Ox((prev: any) => ({ ...prev, [Vx.id]: r }));
+        })());
+      }
+      await Promise.all(tasks);
+    } catch { } finally {
+      setMessagesRefreshing(false);
+    }
+  }, [messagesRefreshing, Lg, $g, yu, ju?.id, ju?.roomId, Vx?.id, apiFetch, toArr, teacherActorIdSet]);
   useEffect(() => {
     'Messages' === q && (Lg(), $g());
   }, [q, Lg, $g]),
@@ -7084,8 +7304,43 @@ export default function TeacherPortal({
     // ==========================================================================
     // TIMETABLE - SCHEDULE MERGE & EXCEL EXPORT
     // ==========================================================================
+    subjectScheduleMerged = useMemo(() => {
+      const DAYS6 = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+      const merged: any = {};
+      DAYS6.forEach((d) => {
+        merged[d] = Array.isArray((Nr as any)?.[d]) ? [...(Nr as any)[d]] : [];
+      });
+      (Array.isArray(mySubstitutions) ? mySubstitutions : []).forEach((sub: any) => {
+        const [yy, mm, dd] = String(sub?.date || '').split('-').map(Number);
+        if (!yy || !mm || !dd) return;
+        const dow = new Date(yy, mm - 1, dd).getDay();
+        const dayName = DAYS6[dow - 1];
+        if (!dayName) return;
+        merged[dayName].push({
+          id: `substitution-${sub.id}`,
+          substitutionId: sub.id,
+          seenAt: sub.seenAt ?? null,
+          isSubstitution: true,
+          substitutionDate: sub.date,
+          periodNumber: sub.periodNumber,
+          startTime: sub.startTime,
+          endTime: sub.endTime,
+          className: sub.className,
+          sectionName: sub.sectionName,
+          subjectName: sub.subjectName,
+          substitution: {
+            role: 'SUBSTITUTE',
+            originalTeacher: { name: sub.originalTeacherName },
+          },
+        });
+      });
+      DAYS6.forEach((d) => {
+        merged[d].sort((a: any, b: any) => String(a?.startTime || '').localeCompare(String(b?.startTime || '')));
+      });
+      return merged;
+    }, [Nr, mySubstitutions]),
     oy = useMemo(() => {
-      if ('class' !== Br) return Nr;
+      if ('class' !== Br) return subjectScheduleMerged;
       if (ttUnits.length < 2) return Vr;
       const DAYS6 = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       if (ttActiveKey === 'all') {
@@ -7102,7 +7357,7 @@ export default function TeacherPortal({
         return merged;
       }
       return ttByUnit[ttActiveKey as string] || {};
-    }, [Br, Vr, Nr, ttUnits, ttByUnit, ttActiveKey]),
+    }, [Br, Vr, subjectScheduleMerged, ttUnits, ttByUnit, ttActiveKey]),
     ay =
       (useMemo(() => oy[Fr] || [], [oy, Fr]),
         (function () {
@@ -7804,6 +8059,7 @@ export default function TeacherPortal({
     if (t.includes('exam') || t.includes('grade') || t.includes('assess')) return 'Grades & Exams';
     if (t.includes('perf')) return 'Performance';
     if (t.includes('calendar') || t.includes('event')) return 'Academic Calendar';
+    if (t.includes('substit')) return 'My Substitutions';
     if (t.includes('timetable') || t.includes('schedule')) return 'Timetable';
     if (t.includes('transport') || m.includes('bus') || m.includes('transport')) return 'Transport';
     if (t.includes('chat') || t.includes('message')) return 'Messages';
@@ -7992,6 +8248,7 @@ export default function TeacherPortal({
       Attendance: dbCountFor('Attendance'),
       Homework: dbCountFor('Homework'),
       Timetable: dbCountFor('Timetable'),
+      'My Substitutions': Math.max(dbCountFor('My Substitutions'), unseenSubCount),
       Settings: 0,
     } as Record<string, number>;
   }, [
@@ -8009,6 +8266,7 @@ export default function TeacherPortal({
     ql,
     Hc,
     Yn,
+    unseenSubCount,
   ]);
 
   const teacherAllModulesBadgeCount = useMemo(
@@ -9104,44 +9362,87 @@ export default function TeacherPortal({
                                       key={day}
                                       style={{
                                         width: DAY_COL_W,
-                                        padding: 7,
+                                        padding: 6,
                                         borderLeftWidth: 1,
                                         borderLeftColor: fl ? '#1E293B' : '#E2E8F0',
-                                        minHeight: 80,
+                                        height: 104,
+                                        overflow: 'hidden',
                                         justifyContent: 'center',
-                                        gap: 6,
                                       }}
                                     >
                                       {matches.length > 0 ? (
                                         matches.map((p: any, mIdx: number) => {
                                           const cLbl = classLabelOf(p);
                                           const tName = teacherOf(p);
+                                          const isSubCard = Boolean(p?.isSubstitution || p?.substitution?.role === 'SUBSTITUTE');
+                                          const origTeacher = p?.substitution?.originalTeacher?.name || 'Teacher';
+                                          if ('class' !== Br && isSubCard) {
+                                            return (
+                                              <View
+                                                key={`${p.__unitKey || ''}${p.id || mIdx}`}
+                                                style={{
+                                                  flex: 1,
+                                                  backgroundColor: fl ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5',
+                                                  borderRadius: 10,
+                                                  borderWidth: 1,
+                                                  borderColor: fl ? '#065F46' : '#A7F3D0',
+                                                  padding: 7,
+                                                  justifyContent: 'space-between',
+                                                  overflow: 'hidden',
+                                                }}
+                                              >
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                                                  <View style={{ backgroundColor: '#059669', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4 }}>
+                                                    <Text style={{ fontSize: 9.5, fontWeight: '800', color: '#FFFFFF' }}>
+                                                      {`SUB · P${p.periodNumber || ''}`}
+                                                    </Text>
+                                                  </View>
+                                                  {Boolean(cLbl) && (
+                                                    <View style={{ backgroundColor: fl ? 'rgba(6, 78, 59, 0.7)' : '#D1FAE5', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4, flexShrink: 1 }}>
+                                                      <Text style={{ fontSize: 9.5, fontWeight: '700', color: fl ? '#A7F3D0' : '#065F46' }} numberOfLines={1}>
+                                                        {cLbl}
+                                                      </Text>
+                                                    </View>
+                                                  )}
+                                                </View>
+                                                <Text style={{ fontSize: 11.5, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A' }} numberOfLines={1}>
+                                                  {subjectOf(p)}
+                                                </Text>
+                                                <Text style={{ fontSize: 10, fontWeight: '600', color: fl ? '#A7F3D0' : '#065F46' }} numberOfLines={1}>
+                                                  {`Original: ${origTeacher}`}
+                                                </Text>
+                                              </View>
+                                            );
+                                          }
                                           return (
                                             <View
                                               key={`${p.__unitKey || ''}${p.id || mIdx}`}
                                               style={{
+                                                flex: 1,
                                                 backgroundColor: fl ? '#0F172A' : '#FFFFFF',
-                                                borderRadius: 12,
+                                                borderRadius: 10,
                                                 borderWidth: 1,
                                                 borderColor: fl ? '#334155' : '#E2E8F0',
-                                                padding: 8,
+                                                padding: 7,
+                                                justifyContent: 'space-between',
+                                                overflow: 'hidden',
                                               }}
                                             >
-                                              <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}>
-                                                <O name="book-outline" size={12} color="#B07FA8" style={{ marginTop: 2 }} />
-                                                <Text style={{ fontSize: 12, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flex: 1 }} numberOfLines={2}>
+                                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                                <O name="book-outline" size={11} color="#B07FA8" />
+                                                <Text style={{ fontSize: 11.5, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A', flex: 1 }} numberOfLines={1}>
                                                   {subjectOf(p)}
                                                 </Text>
                                               </View>
                                               {Boolean(cLbl) && (
-                                                <View style={{ marginTop: 5, backgroundColor: fl ? 'rgba(176,127,168,0.2)' : '#FAEDF7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, alignSelf: 'flex-start' }}>
+                                                <View style={{ backgroundColor: fl ? 'rgba(176,127,168,0.2)' : '#FAEDF7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, alignSelf: 'flex-start', maxWidth: '100%' }}>
                                                   <Text style={{ fontSize: 10, fontWeight: '700', color: fl ? '#D8B4D2' : '#8C5E85' }} numberOfLines={1}>
                                                     {cLbl}
                                                   </Text>
                                                 </View>
                                               )}
                                               {'class' === Br && Boolean(tName) && (
-                                                <View style={{ marginTop: 4, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                                                   <O name="person-outline" size={10} color={fl ? '#94A3B8' : '#64748B'} />
                                                   <Text style={{ fontSize: 10, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569', flexShrink: 1 }} numberOfLines={1}>
                                                     {tName}
@@ -9256,15 +9557,40 @@ export default function TeacherPortal({
                                     o = subjectOf(e),
                                     a = classLabelOf(e),
                                     i = e.roomNumber || e.room || 'Room (Auto)',
-                                    l = teacherOf(e);
+                                    l = teacherOf(e),
+                                    isSubCard = Boolean(e?.isSubstitution || e?.substitution?.role === 'SUBSTITUTE'),
+                                    origTeacher = e?.substitution?.originalTeacher?.name || 'Teacher';
                                   return (
-                                    <View key={e.id || t} style={Tl.ttPeriodCard}>
-                                      <View style={Tl.ttPeriodTimeRow}>
-                                        <O name="time-outline" size={13} color="#B07FA8" />
-                                        <Text style={Tl.ttPeriodTimeText}>{r}</Text>
+                                    <View
+                                      key={e.id || t}
+                                      style={[
+                                        Tl.ttPeriodCard,
+                                        isSubCard && 'class' !== Br && {
+                                          backgroundColor: fl ? 'rgba(16, 185, 129, 0.14)' : '#ECFDF5',
+                                          borderColor: fl ? '#065F46' : '#A7F3D0',
+                                        },
+                                      ]}
+                                    >
+                                      <View style={[Tl.ttPeriodTimeRow, { justifyContent: 'space-between' }]}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                          <O name="time-outline" size={13} color={isSubCard && 'class' !== Br ? '#059669' : '#B07FA8'} />
+                                          <Text style={[Tl.ttPeriodTimeText, isSubCard && 'class' !== Br && { color: '#059669' }]}>{r}</Text>
+                                        </View>
+                                        {isSubCard && 'class' !== Br && (
+                                          <View style={{ backgroundColor: '#059669', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                            <Text style={{ fontSize: 10, fontWeight: '800', color: '#FFFFFF' }}>
+                                              {`SUB · P${e.periodNumber || ''}`}
+                                            </Text>
+                                          </View>
+                                        )}
                                       </View>
                                       <Text style={Tl.ttPeriodSubjectTitle}>{o}</Text>
                                       {!!a && <Text style={Tl.ttPeriodClassSub}>{a}</Text>}
+                                      {isSubCard && 'class' !== Br && (
+                                        <Text style={[Tl.ttPeriodTeacherSub, { color: fl ? '#A7F3D0' : '#065F46' }]}>
+                                          {`Original: ${origTeacher}`}
+                                        </Text>
+                                      )}
                                       {'class' === Br && !!l && (
                                         <Text style={Tl.ttPeriodTeacherSub}>
                                           {'Teacher: '}
@@ -15479,12 +15805,44 @@ export default function TeacherPortal({
                               style={{
                                 marginBottom: 16,
                                 marginTop: 10,
+                                flexDirection: 'row',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 10,
                               }}
                             >
-                              <Text style={Tl.sectionHeaderTitle}>Parent Messaging</Text>
-                              <Text style={Tl.sectionHeaderSubtitle}>
-                                Communicate directly with parents of your students.
-                              </Text>
+                              <View style={{ flex: 1 }}>
+                                <Text style={Tl.sectionHeaderTitle}>Parent Messaging</Text>
+                                <Text style={Tl.sectionHeaderSubtitle}>
+                                  Communicate directly with parents of your students.
+                                </Text>
+                              </View>
+                              <TouchableOpacity
+                                onPress={handleRefreshTeacherMessages}
+                                disabled={messagesRefreshing}
+                                activeOpacity={0.75}
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 7,
+                                  borderRadius: 10,
+                                  backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                  borderWidth: 1,
+                                  borderColor: fl ? '#334155' : '#E2E8F0',
+                                  opacity: messagesRefreshing ? 0.7 : 1,
+                                }}
+                              >
+                                {messagesRefreshing ? (
+                                  <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                ) : (
+                                  <O name="refresh-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
+                                )}
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: fl ? '#CBD5E1' : '#475569' }}>
+                                  {messagesRefreshing ? 'Refreshing...' : 'Refresh'}
+                                </Text>
+                              </TouchableOpacity>
                             </View>
                             {myUnitsAll.length > 1 && (
                               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
@@ -15645,68 +16003,28 @@ export default function TeacherPortal({
                                         </Text>
                                       </View>
                                     </View>
-                                    <TouchableOpacity
-                                      style={[
-                                        Tl.chatMarkCompletedBtn,
-                                        {
-                                          flexShrink: 0,
-                                        },
-                                        'completed' === ju.status && Tl.chatMarkCompletedBtnDone,
-                                      ]}
-                                      activeOpacity={0.7}
-                                      onPress={() => {
-                                        var e = 'completed' === ju.status ? 'active' : 'completed';
-                                        Cu((t) => ({
-                                          ...t,
-                                          status: e,
-                                        })),
-                                          Uu((t) =>
-                                            t.map((t) =>
-                                              t.id === ju.id
-                                                ? {
-                                                  ...t,
-                                                  status: e,
-                                                }
-                                                : t
-                                            )
-                                          ),
-                                          showToast(`Chat marked as ${e}`),
-                                          ju.roomId &&
-                                          apiFetch(`/api/v1/chats/rooms/${ju.roomId}/status`, {
-                                            method: 'PATCH',
-                                            body: JSON.stringify({
-                                              status: e,
-                                            }),
-                                          }).catch(() => { });
-                                      }}
-                                    >
-                                      <O
-                                        name={
-                                          'completed' === ju.status
-                                            ? 'checkmark-circle'
-                                            : 'time-outline'
-                                        }
-                                        size={14}
-                                        color={
-                                          'completed' === ju.status
-                                            ? fl
-                                              ? '#6EE7B7'
-                                              : '#15803D'
-                                            : fl
-                                              ? '#94A3B8'
-                                              : '#475569'
-                                        }
-                                      />
-                                      <Text
-                                        style={[
-                                          Tl.chatMarkCompletedText,
-                                          'completed' === ju.status && Tl.chatMarkCompletedTextDone,
-                                        ]}
-                                      >
-                                        {'completed' === ju.status ? 'Completed' : 'Mark Completed'}
-                                      </Text>
-                                    </TouchableOpacity>
                                   </View>
+                                  <TouchableOpacity
+                                    onPress={handleRefreshTeacherMessages}
+                                    disabled={messagesRefreshing}
+                                    activeOpacity={0.75}
+                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                    style={{
+                                      padding: 7,
+                                      borderRadius: 10,
+                                      backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                      borderWidth: 1,
+                                      borderColor: fl ? '#334155' : '#E2E8F0',
+                                      marginLeft: 8,
+                                      opacity: messagesRefreshing ? 0.7 : 1,
+                                    }}
+                                  >
+                                    {messagesRefreshing ? (
+                                      <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                    ) : (
+                                      <O name="refresh-outline" size={17} color={fl ? '#CBD5E1' : '#475569'} />
+                                    )}
+                                  </TouchableOpacity>
                                 </View>
                                 <ScrollView
                                   ref={bx}
@@ -16604,6 +16922,27 @@ export default function TeacherPortal({
                                         : 'School Channel'}
                                   </Text>
                                 </View>
+                                <TouchableOpacity
+                                  onPress={handleRefreshTeacherMessages}
+                                  disabled={messagesRefreshing}
+                                  activeOpacity={0.75}
+                                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                  style={{
+                                    padding: 7,
+                                    borderRadius: 10,
+                                    backgroundColor: fl ? '#1E293B' : '#F1F5F9',
+                                    borderWidth: 1,
+                                    borderColor: fl ? '#334155' : '#E2E8F0',
+                                    marginLeft: 8,
+                                    opacity: messagesRefreshing ? 0.7 : 1,
+                                  }}
+                                >
+                                  {messagesRefreshing ? (
+                                    <ActivityIndicator size="small" color={fl ? '#CBD5E1' : '#475569'} />
+                                  ) : (
+                                    <O name="refresh-outline" size={17} color={fl ? '#CBD5E1' : '#475569'} />
+                                  )}
+                                </TouchableOpacity>
                               </View>
                               <ScrollView
                                 ref={bx}
@@ -16939,6 +17278,243 @@ export default function TeacherPortal({
                             </View>
                           </ScrollView>
                         </View>
+                      </View>
+                    )}
+                    {/* ========================================================
+                        MY SUBSTITUTIONS - MODULE VIEW
+                        ======================================================== */}
+                    {'My Substitutions' === q && (
+                      <View>
+                        <TouchableOpacity style={Tl.attBackToModulesBtn} onPress={() => K(null)}>
+                          <O name="arrow-back-outline" size={16} color={fl ? '#D8B4D2' : '#8C5E85'} />
+                          <Text style={Tl.attBackToModulesText}>Back to Modules</Text>
+                        </TouchableOpacity>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'flex-start',
+                            marginBottom: 14,
+                            gap: 10,
+                          }}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <Text style={[Tl.sectionHeaderTitle, fl && Tl.textWhite]}>My Substitution Classes</Text>
+                            <Text style={[Tl.sectionHeaderSubtitle, fl && Tl.textMuted]}>
+                              {mySubScope === 'history'
+                                ? 'Past published substitution periods assigned to you, ordered newest first.'
+                                : 'Published substitution periods assigned to you, ordered upcoming first.'}
+                            </Text>
+                            {!mySubLoading && !mySubError && (
+                              <View
+                                style={{
+                                  marginTop: 8,
+                                  alignSelf: 'flex-start',
+                                  backgroundColor: fl ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 4,
+                                  borderRadius: 999,
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '800', color: fl ? '#D8B4D2' : '#8C5E85' }}>
+                                  {`${mySubTotal} ${mySubScope === 'history' ? 'past' : 'upcoming'} period${mySubTotal === 1 ? '' : 's'}`}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                          <TouchableOpacity
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 6,
+                              paddingHorizontal: 12,
+                              paddingVertical: 8,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: fl ? '#334155' : '#E2E8F0',
+                              backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                            }}
+                            onPress={() => {
+                              fetchMySubstitutionsModule();
+                              refreshSubUnseenCount();
+                            }}
+                          >
+                            <O name="refresh-outline" size={14} color={fl ? '#E2E8F0' : '#334155'} />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: fl ? '#E2E8F0' : '#334155' }}>
+                              Refresh
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+
+                        {/* Upcoming / History Scope Tabs */}
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            backgroundColor: fl ? '#0F172A' : '#F1F5F9',
+                            borderRadius: 12,
+                            padding: 4,
+                            marginBottom: 14,
+                            borderWidth: 1,
+                            borderColor: fl ? '#334155' : '#E2E8F0',
+                            gap: 4,
+                          }}
+                        >
+                          {(['upcoming', 'history'] as const).map((tabKey) => {
+                            const active = mySubScope === tabKey;
+                            return (
+                              <TouchableOpacity
+                                key={tabKey}
+                                onPress={() => {
+                                  if (mySubScope !== tabKey) {
+                                    setMySubScope(tabKey);
+                                  }
+                                }}
+                                style={{
+                                  flex: 1,
+                                  paddingVertical: 8,
+                                  borderRadius: 9,
+                                  alignItems: 'center',
+                                  backgroundColor: active ? (fl ? '#1E293B' : '#FFFFFF') : 'transparent',
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 12,
+                                    fontWeight: '800',
+                                    color: active ? (fl ? '#D8B4D2' : '#8C5E85') : (fl ? '#94A3B8' : '#64748B'),
+                                  }}
+                                >
+                                  {tabKey === 'upcoming' ? 'Upcoming' : 'History'}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+
+                        {mySubLoading ? (
+                          <View style={{ paddingVertical: 48, alignItems: 'center' }}>
+                            <ActivityIndicator size="large" color="#059669" />
+                          </View>
+                        ) : mySubError ? (
+                          <View
+                            style={{
+                              padding: 24,
+                              borderRadius: 16,
+                              borderWidth: 1,
+                              borderColor: fl ? '#334155' : '#E2E8F0',
+                              backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                              alignItems: 'center',
+                              gap: 10,
+                            }}
+                          >
+                            <Text style={{ fontSize: 13, fontWeight: '700', color: '#E11D48', textAlign: 'center' }}>
+                              {mySubError}
+                            </Text>
+                            <TouchableOpacity
+                              style={{ backgroundColor: '#B07FA8', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10 }}
+                              onPress={() => fetchMySubstitutionsModule()}
+                            >
+                              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>Retry</Text>
+                            </TouchableOpacity>
+                          </View>
+                        ) : mySubList.length === 0 ? (
+                          <View
+                            style={{
+                              padding: 36,
+                              borderRadius: 16,
+                              borderWidth: 1,
+                              borderColor: fl ? '#334155' : '#E2E8F0',
+                              backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                              alignItems: 'center',
+                              gap: 8,
+                            }}
+                          >
+                            <O name="calendar-outline" size={38} color="#94A3B8" />
+                            <Text style={{ fontSize: 15, fontWeight: '800', color: fl ? '#F8FAFC' : '#1E293B', textAlign: 'center' }}>
+                              {mySubScope === 'history' ? 'No past substitution history found' : 'No substitution classes assigned to you'}
+                            </Text>
+                            <Text style={{ fontSize: 12, color: '#64748B', textAlign: 'center' }}>
+                              {mySubScope === 'history'
+                                ? 'Your past published substitution periods will appear here.'
+                                : 'Published substitution schedules assigned to you will appear here.'}
+                            </Text>
+                          </View>
+                        ) : (
+                          <View style={{ gap: 12 }}>
+                            {mySubList.map((row: any) => {
+                              const todayIso = toLocalIso();
+                              const isToday = row.date === todayIso;
+                              const isUnseen = Boolean(mySubUnseenMap[String(row.id)] || !row.seenAt);
+                              const clsSec = [row.className, row.sectionName].filter(Boolean).join(' - ') || 'Class';
+                              return (
+                                <View
+                                  key={row.id}
+                                  style={{
+                                    borderRadius: 16,
+                                    borderWidth: 1,
+                                    borderColor: isToday ? '#059669' : (fl ? '#334155' : '#E2E8F0'),
+                                    backgroundColor: isToday
+                                      ? (fl ? 'rgba(16, 185, 129, 0.14)' : '#ECFDF5')
+                                      : (fl ? '#0F172A' : '#FFFFFF'),
+                                    padding: 14,
+                                    gap: 6,
+                                  }}
+                                >
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                                      {isUnseen && (
+                                        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#EF4444' }} />
+                                      )}
+                                      <Text style={{ fontSize: 14, fontWeight: '800', color: fl ? '#F8FAFC' : '#0F172A' }}>
+                                        {row.date}
+                                      </Text>
+                                      {isToday && (
+                                        <View style={{ backgroundColor: '#059669', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
+                                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#FFFFFF' }}>TODAY</Text>
+                                        </View>
+                                      )}
+                                    </View>
+                                    <View
+                                      style={{
+                                        backgroundColor: fl ? 'rgba(16, 185, 129, 0.2)' : '#D1FAE5',
+                                        paddingHorizontal: 9,
+                                        paddingVertical: 3,
+                                        borderRadius: 999,
+                                      }}
+                                    >
+                                      <Text style={{ fontSize: 11, fontWeight: '800', color: fl ? '#A7F3D0' : '#065F46' }}>
+                                        Published
+                                      </Text>
+                                    </View>
+                                  </View>
+
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                    <O name="time-outline" size={13} color="#059669" />
+                                    <Text style={{ fontSize: 12, fontWeight: '700', color: fl ? '#A7F3D0' : '#065F46' }}>
+                                      {`Period ${row.periodNumber} · ${k(row.startTime)} – ${k(row.endTime)}`}
+                                    </Text>
+                                  </View>
+
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                      <O name="book-outline" size={13} color="#B07FA8" />
+                                      <Text style={{ fontSize: 13, fontWeight: '800', color: fl ? '#F8FAFC' : '#1E293B' }}>
+                                        {row.subjectName || 'Subject'}
+                                      </Text>
+                                    </View>
+                                    <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
+                                      {`· ${clsSec}`}
+                                    </Text>
+                                  </View>
+
+                                  <Text style={{ fontSize: 12, color: fl ? '#94A3B8' : '#64748B' }}>
+                                    {`Original Teacher: ${row.originalTeacherName || '—'}`}
+                                  </Text>
+                                </View>
+                              );
+                            })}
+                          </View>
+                        )}
                       </View>
                     )}
                     {/* ========================================================
@@ -18978,18 +19554,6 @@ export default function TeacherPortal({
                                 </Text>
                               )}
                             </View>
-                            <TouchableOpacity
-                              style={Tl.hwRosterEvaluateBtn}
-                              onPress={() => {
-                                ha(r),
-                                  ma(e.grade || e.marks || 'A'),
-                                  ba(e.feedback || ''),
-                                  ja(e.status || 'Completed');
-                              }}
-                            >
-                              <O name="create-outline" size={13} color="#B07FA8" />
-                              <Text style={Tl.hwRosterEvaluateBtnText}>Evaluate</Text>
-                            </TouchableOpacity>
                           </View>
                         )}
                       </View>

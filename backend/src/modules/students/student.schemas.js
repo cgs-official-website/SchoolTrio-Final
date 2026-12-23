@@ -39,6 +39,11 @@ export const listStudentsSchema = {
     status: z.enum(STUDENT_STATUSES, {
       errorMap: () => ({ message: `Status must be one of: ${STUDENT_STATUSES.join(', ')}` })
     }).optional(),
+    enrollmentStatus: z.enum(['ACTIVE', 'PROMOTED', 'RETAINED', 'TRANSFERRED', 'WITHDRAWN', 'GRADUATED', 'DRAFT', 'all']).optional(),
+    excludeDrafts: z.preprocess(
+      (v) => (v === undefined ? undefined : v === true || v === 'true' || v === '1'),
+      z.boolean()
+    ).optional(),
     gender: z.string().trim().max(20).optional(),
     bloodGroup: z.enum(BLOOD_GROUPS, {
       errorMap: () => ({ message: `Blood group must be one of: ${BLOOD_GROUPS.join(', ')}` })
@@ -357,5 +362,76 @@ export const updateStudentPerformanceStatusSchema = {
       })
     })
     .strict()
+};
+
+const PROMOTION_DECISIONS = ['PROMOTE', 'RETAIN', 'TRANSFER', 'WITHDRAW', 'GRADUATE'];
+const ALLOCATION_STRATEGIES = ['BALANCED', 'MANUAL', 'RETAIN_SECTION', 'SHUFFLE', 'DIRECT'];
+const ENROLLMENT_STATUSES = ['ACTIVE', 'PROMOTED', 'RETAINED', 'TRANSFERRED', 'WITHDRAWN', 'GRADUATED'];
+
+export const saveProgressionsSchema = {
+  body: z.object({
+    progressions: z.array(z.object({
+      sourceClassId: z.string().regex(REGEX.UUID, 'Invalid sourceClassId UUID'),
+      targetClassId: z.string().regex(REGEX.UUID, 'Invalid targetClassId UUID').nullable().optional(),
+      isTerminal: z.boolean().optional()
+    })).min(1, 'At least one progression rule is required')
+  })
+};
+
+export const startPromotionSchema = {
+  body: z.object({
+    progressions: z.array(z.object({
+      sourceClassId: z.string().regex(REGEX.UUID),
+      targetClassId: z.string().regex(REGEX.UUID).nullable().optional(),
+      isTerminal: z.boolean().optional()
+    })).optional()
+  }).optional().default({})
+};
+
+export const updatePromotionDraftsSchema = {
+  body: z.object({
+    updates: z.array(z.object({
+      enrollmentId: z.string().regex(REGEX.UUID, 'Invalid enrollmentId UUID'),
+      decision: z.enum(PROMOTION_DECISIONS).optional(),
+      classId: z.string().regex(REGEX.UUID, 'Invalid classId UUID').nullable().optional(),
+      sectionId: z.string().regex(REGEX.UUID, 'Invalid sectionId UUID').nullable().optional(),
+      rollNumber: z.string().trim().max(50).nullable().optional(),
+      decisionNotes: z.string().trim().max(1000).nullable().optional(),
+      allocationStrategy: z.enum(ALLOCATION_STRATEGIES).optional(),
+      exceptionConfirmed: z.boolean().optional()
+    })).min(1, 'At least one draft update is required')
+  })
+};
+
+export const allocateSectionsSchema = {
+  body: z.object({
+    strategy: z.enum(ALLOCATION_STRATEGIES).default('BALANCED'),
+    classId: z.string().regex(REGEX.UUID, 'Invalid classId UUID').optional(),
+    sectionIds: z.array(z.string().regex(REGEX.UUID)).optional(),
+    maxPerSection: z.coerce.number().int().min(1).max(500).nullable().optional(),
+    sectionCount: z.coerce.number().int().min(1).max(50).nullable().optional(),
+    enrollmentIds: z.array(z.string().regex(REGEX.UUID)).optional(),
+    allocations: z.array(z.object({
+      enrollmentId: z.string().regex(REGEX.UUID),
+      sectionId: z.string().regex(REGEX.UUID).nullable().optional()
+    })).optional()
+  })
+};
+
+export const confirmPromotionSchema = {
+  body: z.object({
+    allowCapacityOverride: z.boolean().optional().default(false)
+  }).optional().default({})
+};
+
+export const correctYearEnrollmentSchema = {
+  params: studentParamsSchema.params,
+  body: z.object({
+    status: z.enum(ENROLLMENT_STATUSES).optional(),
+    classId: z.string().regex(REGEX.UUID).nullable().optional(),
+    sectionId: z.string().regex(REGEX.UUID).nullable().optional(),
+    rollNumber: z.string().trim().max(50).nullable().optional(),
+    reason: z.string().trim().min(3, 'Audit reason is required').max(500)
+  })
 };
 

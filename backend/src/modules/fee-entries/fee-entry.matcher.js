@@ -1,4 +1,13 @@
 import { prisma } from '../../database/prisma.client.js';
+import {
+  assertStructureBillableForCurrentYear,
+  currentYearBillingWhere,
+  resolveCurrentYear
+} from '../fees/fee-year.helper.js';
+import {
+  isCarryForwardStructure,
+  nonCarryForwardStructureWhere
+} from '../invoices/invoice-year.helper.js';
 import { isSameFee, periodOf } from './fee-period.js';
 
 /**
@@ -49,6 +58,9 @@ export function resolveTargetIds(structure) {
  */
 export async function findMatchingStudents(schoolId, structure, tx = prisma) {
   const type = structure.targetType || 'CLASS';
+  if (isCarryForwardStructure(structure) || !TARGET_TYPES.includes(type)) {
+    return [];
+  }
   const ids = resolveTargetIds(structure);
 
   const where = { schoolId, status: { in: ACTIVE_STATUSES } };
@@ -82,6 +94,10 @@ export async function findMatchingStudents(schoolId, structure, tx = prisma) {
  * @returns {Promise<{ matched: number, generated: number, skipped: number }>}
  */
 export async function generateInvoicesForStructure(schoolId, structure, tx = prisma) {
+  if (isCarryForwardStructure(structure) || !TARGET_TYPES.includes(structure?.targetType || 'CLASS')) {
+    return { matched: 0, generated: 0, skipped: 0 };
+  }
+  await assertStructureBillableForCurrentYear(schoolId, structure, tx);
   const students = await findMatchingStudents(schoolId, structure, tx);
   const matched = students.length;
   if (matched === 0) return { matched: 0, generated: 0, skipped: 0 };
@@ -89,22 +105,27 @@ export async function generateInvoicesForStructure(schoolId, structure, tx = pri
   const blocked = new Set();
 
   for (const ids of chunk(students.map((s) => s.id), ID_CHUNK)) {
-    // 1. Already billed by this very structure (any status, so deleted fees stay deleted)
+    // 1. Already billed by this very structure (any status, so Cancelled / CarriedForward / WrittenOff stay never regenerated)
     const sameStructure = await tx.invoice.findMany({
       where: { schoolId, feeStructureId: structure.id, studentId: { in: ids } },
       select: { studentId: true }
     });
     sameStructure.forEach((r) => blocked.add(r.studentId));
 
-    // 2. Same fee category + due date already billed by another structure
+    // 2. Same fee category + due date already billed by another ordinary structure (ignores carry-forward / historical closed rows)
     if (structure.feeCategoryId) {
       const sameCategory = await tx.invoice.findMany({
         where: {
           schoolId,
           studentId: { in: ids },
-          status: { not: 'Cancelled' },
+          status: { notIn: ['Cancelled', 'CarriedForward', 'WrittenOff'] },
+          carriedFromInvoiceId: null,
           feeStructureId: { not: structure.id },
-          feeStructure: { feeCategoryId: structure.feeCategoryId }
+          dueDate: structure.dueDate,
+          feeStructure: {
+            feeCategoryId: structure.feeCategoryId,
+            ...nonCarryForwardStructureWhere()
+          }
         },
         select: { studentId: true, dueDate: true, feeStructure: { select: { customData: true } } }
       });
@@ -126,6 +147,7 @@ export async function generateInvoicesForStructure(schoolId, structure, tx = pri
         studentId: student.id,
         feeStructureId: structure.id,
         collectionPeriodId: structure.collectionPeriodId || null,
+        academicYearId: structure.academicYearId ?? null,
         feeName: structure.name,
         amount: structure.amount,
         dueDate: structure.dueDate,
@@ -163,10 +185,25 @@ export async function syncStudentFeeInvoices(schoolId, studentId, tx = prisma) {
     applies.push({ targetType: 'SECTION', targetIds: { has: student.sectionId } });
   }
 
-  const structures = await tx.feeStructure.findMany({ where: { schoolId, OR: applies } });
+  const currentYear = await resolveCurrentYear(schoolId, tx);
+  const billingWhere = currentYearBillingWhere(currentYear?.id);
+  const structures = await tx.feeStructure.findMany({
+    where: {
+      AND: [
+        { schoolId },
+        billingWhere,
+        nonCarryForwardStructureWhere(),
+        { OR: applies }
+      ]
+    },
+    include: {
+      feeCategory: { select: { id: true, name: true, categoryType: true } }
+    }
+  });
   let created = 0;
 
   for (const fs of structures) {
+    if (isCarryForwardStructure(fs)) continue;
     if (!sameGender(fs.gender, student.gender)) continue;
 
     const own = await tx.invoice.findFirst({
@@ -180,8 +217,13 @@ export async function syncStudentFeeInvoices(schoolId, studentId, tx = prisma) {
         where: {
           schoolId,
           studentId: student.id,
-          status: { not: 'Cancelled' },
-          feeStructure: { feeCategoryId: fs.feeCategoryId }
+          status: { notIn: ['Cancelled', 'CarriedForward', 'WrittenOff'] },
+          carriedFromInvoiceId: null,
+          dueDate: fs.dueDate,
+          feeStructure: {
+            feeCategoryId: fs.feeCategoryId,
+            ...nonCarryForwardStructureWhere()
+          }
         },
         select: { dueDate: true, feeStructure: { select: { customData: true } } }
       });
@@ -195,6 +237,7 @@ export async function syncStudentFeeInvoices(schoolId, studentId, tx = prisma) {
         studentId: student.id,
         feeStructureId: fs.id,
         collectionPeriodId: fs.collectionPeriodId || null,
+        academicYearId: fs.academicYearId ?? currentYear?.id ?? null,
         feeName: fs.name,
         amount: fs.amount,
         dueDate: fs.dueDate,

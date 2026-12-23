@@ -3,10 +3,10 @@ import toast from 'react-hot-toast';
 import { LuPlus as Plus, LuSearch as Search, LuMapPin as MapPin } from 'react-icons/lu';
 import { Edit, Trash2 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
-import { listBusStops, createBusStop, updateBusStop, deleteBusStop } from '../../../api/transport';
 import { useLiveDataRefresh } from '../../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../../utils/liveData';
 import { exportRowsToExcel, exportRowsToPdf } from '../../../utils/transportExport';
+import { createTransportDataAdapter } from './transportDataAdapter';
 import {
     inputCls, primaryBtn, ghostBtn, cardCls, thCls, tdCls, theadRowCls,
     Field, Modal, ExportButtons, EmptyState
@@ -17,18 +17,23 @@ const EMPTY = { id: null, stopName: '', routeIds: [], distanceKm: '', geocode: '
 // "TN-33-BU-8569 - thindal"
 const busLabel = (r) => `${r.vehicleName ? `${r.vehicleName} · ` : ''}${r.vehicleNumber && r.vehicleNumber !== 'N/A' ? r.vehicleNumber : 'No bus assigned'} - ${r.name}`;
 
-export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onChanged }) {
+export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onChanged, adapter = null, readOnly = false, highlightRowId = null }) {
+    const ops = useMemo(() => adapter || createTransportDataAdapter({ mode: 'live' }), [adapter]);
+    const allowCreate = canCreate && !readOnly;
+    const allowEdit = canEdit && !readOnly;
+    const allowDelete = canDelete && !readOnly;
     const [stops, setStops] = useState([]);
     const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
     const [vehicleFilter, setVehicleFilter] = useState('ALL');
     const [form, setForm] = useState(null);
+    const [busQuery, setBusQuery] = useState('');
     const [saving, setSaving] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState({ isOpen: false, id: null, name: '' });
 
     const load = useCallback(async () => {
         try {
-            const res = await listBusStops();
+            const res = await ops.listStops();
             setStops(Array.isArray(res?.data) ? res.data : []);
         } catch (err) {
             console.error(err);
@@ -36,9 +41,16 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [ops]);
 
     useEffect(() => { load(); }, [load]);
+
+    // Start with an empty bus search each time the Add / Edit window is closed
+    const isFormOpen = Boolean(form);
+    useEffect(() => { if (!isFormOpen) setBusQuery(''); }, [isFormOpen]);
+
+    // Matches route name, bus name or bus number
+    const visibleBuses = routes.filter((r) => busLabel(r).toLowerCase().includes(busQuery.trim().toLowerCase()));
     useLiveDataRefresh(load, [load], 'transport');
 
     const vehicleNamesOf = (s) => [...new Set((s.buses || []).map((b) => b.vehicleName || b.busNumber).filter(Boolean))];
@@ -84,7 +96,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
 
     const handleSave = async (e) => {
         e.preventDefault();
-        if (form.id ? !canEdit : !canCreate) {
+        if (form.id ? !allowEdit : !allowCreate) {
             toast.error('You do not have permission for this action.');
             return;
         }
@@ -103,8 +115,8 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                 distanceKm: Number(form.distanceKm),
                 geocode: form.geocode.trim() || null
             };
-            if (form.id) await updateBusStop(form.id, payload);
-            else await createBusStop(payload);
+            if (form.id) await ops.updateStop(form.id, payload);
+            else await ops.createStop(payload);
             toast.success(form.id ? 'Bus stop updated successfully!' : 'Bus stop added successfully!');
             notifyDataChanged('transport');
             setForm(null);
@@ -119,9 +131,9 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
     };
 
     const handleDelete = async () => {
-        if (!canDelete) return toast.error('You do not have permission to delete bus stops.');
+        if (!allowDelete) return toast.error('You do not have permission to delete bus stops.');
         try {
-            await deleteBusStop(confirmDelete.id);
+            await ops.deleteStop(confirmDelete.id);
             toast.success('Bus stop deleted successfully');
             setConfirmDelete({ isOpen: false, id: null, name: '' });
             notifyDataChanged('transport');
@@ -172,7 +184,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                         onExcel={() => exportRowsToExcel('Bus_Stops', headers, rowsForExport(), 'Bus Stops', 'BUS STOP LIST')}
                         onPdf={() => exportRowsToPdf('Bus_Stops', 'Bus Stops', headers, rowsForExport())}
                     />
-                    {canCreate && (
+                    {allowCreate && (
                         <button type="button" onClick={() => setForm({ ...EMPTY })} className={primaryBtn}>
                             <Plus size={18} /> Add Bus Stop
                         </button>
@@ -207,7 +219,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                 </tr>
                             ) : (
                                 filtered.map((s, i) => (
-                                    <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                                    <tr key={s.id} id={`transport-stop-row-${s.id}`} className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors ${highlightRowId === s.id ? 'bg-amber-50/70 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400' : ''}`}>
                                         <td className={tdCls}>{i + 1}</td>
                                         <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{s.stopName}</td>
                                         <td className="py-3 px-4 max-w-md">
@@ -231,13 +243,13 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                         <td className={tdCls}>{s.geocode || '-'}</td>
                                         <td className={tdCls}>{s.studentCount}</td>
                                         <td className={`${tdCls} text-right`}>
-                                            {canEdit && (
+                                            {allowEdit && (
                                                 <button type="button" onClick={() => openEdit(s)} title="Edit Bus Stop"
                                                     className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Edit size={18} />
                                                 </button>
                                             )}
-                                            {canDelete && (
+                                            {allowDelete && (
                                                 <button type="button" onClick={() => setConfirmDelete({ isOpen: true, id: s.id, name: s.stopName })} title="Delete Bus Stop"
                                                     className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Trash2 size={18} />
@@ -271,11 +283,27 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                         </Field>
 
                         <Field label="Buses that stop here" required>
+                            {routes.length > 0 && (
+                                <div className="relative mb-2">
+                                    <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="search"
+                                        value={busQuery}
+                                        onChange={(e) => setBusQuery(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                                        placeholder="Search by route or bus name"
+                                        aria-label="Search by route or bus name"
+                                        className={`${inputCls} !pl-9`}
+                                    />
+                                </div>
+                            )}
                             <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800">
                                 {routes.length === 0 ? (
                                     <p className="p-3 text-sm text-slate-400">No buses available. Register a vehicle and add a bus route first.</p>
+                                ) : visibleBuses.length === 0 ? (
+                                    <p className="p-3 text-sm text-slate-400">No bus or route matches your search.</p>
                                 ) : (
-                                    routes.map((r) => (
+                                    visibleBuses.map((r) => (
                                         <label key={r.id} className="flex items-center gap-3 px-4 py-2 text-sm cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                                             <input type="checkbox" checked={form.routeIds.includes(r.id)} onChange={() => toggleRoute(r.id)} />
                                             <span className="font-medium text-slate-700 dark:text-slate-200">{busLabel(r)}</span>
@@ -284,7 +312,7 @@ export default function BusStopTab({ routes, canCreate, canEdit, canDelete, onCh
                                 )}
                             </div>
                             <div className="flex gap-3 mt-1 text-xs">
-                                <button type="button" className="text-primary-600 font-semibold" onClick={() => setForm({ ...form, routeIds: routes.map((r) => r.id) })}>Select all</button>
+                                <button type="button" className="text-primary-600 font-semibold" onClick={() => setForm({ ...form, routeIds: [...new Set([...form.routeIds, ...visibleBuses.map((r) => r.id)])] })}>Select all</button>
                                 <button type="button" className="text-slate-500 font-semibold" onClick={() => setForm({ ...form, routeIds: [] })}>Clear</button>
                                 <span className="text-slate-400 ml-auto">{form.routeIds.length} selected</span>
                             </div>

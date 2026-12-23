@@ -1,6 +1,7 @@
 import { prisma } from '../../database/prisma.client.js';
 import { logger } from '../../utils/logger.js';
 import { resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 /**
  * Bulk-creates per-user Notification rows non-blockingly.
@@ -283,9 +284,10 @@ export async function homeworkTeacherUserIds(schoolId, { classId = null, section
 
   if (classId && prisma.timetablePeriod?.findMany) {
     try {
+      const liveTtWhere = await liveTimetableWhere(schoolId);
       const periods = await prisma.timetablePeriod.findMany({
         where: {
-          schoolId,
+          ...liveTtWhere,
           classId,
           ...(subjectId ? { subjectId } : {}),
           ...(sectionId ? { OR: [{ sectionId }, { sectionId: null }] } : {}),
@@ -325,3 +327,53 @@ export async function homeworkTeacherUserIds(schoolId, { classId = null, section
 
   return Array.from(userIds);
 }
+
+/**
+ * Resolves all active administrative User IDs in a school (built-in admin/principal systemRoles
+ * and active custom roles with loginPanel === 'admin').
+ *
+ * @param {string} schoolId
+ * @returns {Promise<Array<string>>}
+ */
+export async function adminUserIdsForSchool(schoolId) {
+  if (!schoolId || !prisma.user?.findMany) return [];
+
+  try {
+    const users = await prisma.user.findMany({
+      where: {
+        schoolId,
+        isActive: true,
+        OR: [
+          {
+            systemRole: {
+              in: ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN', 'ADMIN', 'TENANT_ADMIN']
+            }
+          },
+          {
+            roleAssignments: {
+              some: {
+                schoolRole: {
+                  loginPanel: {
+                    equals: 'admin',
+                    mode: 'insensitive'
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      select: { id: true }
+    });
+
+    return Array.from(new Set(users.map((u) => u?.id).filter(Boolean)));
+  } catch (err) {
+    logger.warn({
+      msg: '[NOTIFICATIONS] Failed to resolve admin userIds for school',
+      schoolId,
+      error: err?.message
+    });
+    return [];
+  }
+}
+

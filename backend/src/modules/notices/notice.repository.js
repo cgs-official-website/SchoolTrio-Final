@@ -490,6 +490,21 @@ export async function findNoticeById(schoolId, noticeId, tx = prisma) {
 }
 
 /**
+ * Returns the school's configured IANA timezone (null when unset).
+ *
+ * @param {string} schoolId - Tenant UUID
+ * @param {Object} [tx=prisma] - Transaction client
+ * @returns {Promise<string|null>}
+ */
+export async function findSchoolTimezone(schoolId, tx = prisma) {
+  const school = await tx.school.findUnique({
+    where: { id: schoolId },
+    select: { timezone: true }
+  });
+  return school?.timezone || null;
+}
+
+/**
  * Retrieves paginated notices list for tenant with filtering.
  *
  * @param {string} schoolId - Tenant UUID
@@ -525,6 +540,14 @@ export async function findNoticesList(schoolId, options = {}, tx = prisma) {
   }
 
   const andConditions = [];
+
+  // Academic-year window: only notices posted between the selected year's start and end dates
+  if (options.createdFrom || options.createdTo) {
+    where.createdAt = {
+      ...(options.createdFrom && { gte: options.createdFrom }),
+      ...(options.createdTo && { lt: options.createdTo })
+    };
+  }
 
   // Section ID filter (include legacy class-wide notices with sectionId = null)
   if (options.sectionId) {

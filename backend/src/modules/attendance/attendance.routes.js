@@ -3,6 +3,7 @@ import * as attendanceController from './attendance.controller.js';
 import * as attendanceSchemas from './attendance.schemas.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
@@ -33,6 +34,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('attendance', 'read'),
+  academicYearContext,
   validate(attendanceSchemas.dashboardStatsQuerySchema),
   attendanceController.getDashboardStats
 );
@@ -63,6 +65,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requireAttendanceReadOrParent,
+  academicYearContext,
   validate(attendanceSchemas.studentAttendanceParamsSchema),
   attendanceController.getStudentAttendance
 );
@@ -73,6 +76,7 @@ router.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('attendance', 'read'),
+  academicYearContext,
   validate(attendanceSchemas.listAttendanceSessionsSchema),
   attendanceController.listSessions
 );

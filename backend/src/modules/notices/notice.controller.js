@@ -11,7 +11,12 @@ export async function listNotices(req, res, next) {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
 
-    const result = await noticeService.listNotices(schoolId, req.query, actor);
+    const result = await noticeService.listNotices(
+      schoolId,
+      req.query,
+      actor,
+      req.academicYearScoped ? req.academicYear : null
+    );
 
     return ApiResponse.paginated(
       res,

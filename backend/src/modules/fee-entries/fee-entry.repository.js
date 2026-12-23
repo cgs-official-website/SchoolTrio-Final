@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { nonCarryForwardStructureWhere } from '../invoices/invoice-year.helper.js';
 
 /**
  * Fee Entry Data Access Repository
@@ -62,8 +63,14 @@ export async function findFeeEntries(schoolId, options = {}, tx = prisma) {
   const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
   const skip = (page - 1) * limit;
 
-  // Deleted fees are stored as Cancelled and never listed
-  const and = [{ schoolId, status: { not: 'Cancelled' } }];
+  // Deleted fees are stored as Cancelled and never listed; system carry-forward rows are excluded from Fee Entry
+  const and = [
+    { schoolId, status: { not: 'Cancelled' }, carriedFromInvoiceId: null },
+    { feeStructure: nonCarryForwardStructureWhere() }
+  ];
+  if (options.yearWhere && Object.keys(options.yearWhere).length > 0) {
+    and.push({ feeStructure: options.yearWhere });
+  }
 
   const studentFilter = {};
   if (options.classId) studentFilter.classId = options.classId;
@@ -158,7 +165,8 @@ export async function createFeeEntryStructure(schoolId, data, tx = prisma) {
       targetType: data.targetType,
       targetIds: data.targetIds,
       gender: data.gender ?? null,
-      customData: data.customData ?? undefined
+      customData: data.customData ?? undefined,
+      ...(data.academicYearId !== undefined && { academicYearId: data.academicYearId })
     }
   });
 }

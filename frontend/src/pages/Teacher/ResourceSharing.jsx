@@ -10,6 +10,7 @@ import { sortClassesAscending, formatClassSection } from '../../utils/classSorti
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import usePermissions from '../../hooks/usePermissions';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 
 /** Turns an ApiError into a readable message (includes backend field-level validation details). */
 function describeApiError(err, fallback) {
@@ -154,6 +155,10 @@ export default function ResourceSharing() {
   const hasDeletePermission = canDelete('resources'); // backend still limits non-admins to their own uploads
   const schoolId = userProfile?.schoolId;
   const currentUserId = userProfile?.id || userProfile?.userId || currentUser?.id || currentUser?.uid;
+  const { years, selected } = useAcademicYear();
+  const [pickedYearId, setPickedYearId] = useState('');
+  const viewYear = years.find(y => y.id === pickedYearId) || selected;
+  const viewYearId = viewYear?.id;
   const isAdmin = userProfile?.role?.toLowerCase() === 'admin' ||
     userProfile?.role?.toLowerCase() === 'superadmin' ||
     userProfile?.systemRole?.toLowerCase() === 'admin' ||
@@ -266,7 +271,8 @@ export default function ResourceSharing() {
       do {
         const res = await listAcademicResources({
           page: currentPage,
-          limit: 100
+          limit: 100,
+          yearId: viewYearId
         });
 
         const pageData = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
@@ -287,7 +293,7 @@ export default function ResourceSharing() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [schoolId]);
+  }, [schoolId, viewYearId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -329,6 +335,19 @@ export default function ResourceSharing() {
       subjectId: '',
       url: '',
       description: ''
+    });
+    setSelectedKeys(targetOptions[0] ? [targetOptions[0].key] : []);
+    setSelectedFile(null);
+    setShowModal(true);
+  };
+  
+  const handleShareAgain = (resource) => {
+    setFormData({
+      title: resource.title || '',
+      type: resource.type || resource.fileType || 'document',
+      subjectId: resource.subjectId || '',
+      url: resource.fileUrl || resource.url || '',
+      description: resource.description || ''
     });
     setSelectedKeys(targetOptions[0] ? [targetOptions[0].key] : []);
     setSelectedFile(null);
@@ -539,6 +558,15 @@ export default function ResourceSharing() {
         </div>
 
         <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex gap-4 shrink-0">
+          {years.length > 1 && (
+            <select
+              value={viewYearId || ''}
+              onChange={(e) => setPickedYearId(e.target.value)}
+              className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              {years.map(y => <option key={y.id} value={y.id}>{y.label}{y.isCurrent ? ' (Current)' : ''}</option>)}
+            </select>
+          )}
           <div className="relative flex-1 max-w-md">
             <LuSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={20} />
             <input
@@ -643,6 +671,14 @@ export default function ResourceSharing() {
                             <LuDownload size={16} />
                           )}
                         </a>
+                        {viewYear && !viewYear.isCurrent && hasCreatePermission && (
+                          <button
+                            onClick={() => handleShareAgain(resource)}
+                            className="px-2 py-1 text-xs font-bold text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
+                          >
+                            Share again
+                          </button>
+                        )}
                         {canDeleteThis && (
                           <button
                             onClick={() => handleDeleteClick(resource.id, resource.title)}

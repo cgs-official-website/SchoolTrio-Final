@@ -13,10 +13,10 @@ import {
 import { PTM_STATUS, PTM_TYPES } from './ptm.schema.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
 import { logger } from '../../utils/logger.js';
 import {
   notifyUsers,
-  parentUserIdsForStudent,
   teacherUserIdForStaffProfile,
   classTeacherUserIdsForSection
 } from '../notifications/notifications.helpers.js';
@@ -147,7 +147,7 @@ async function resolveTeacherProfile(schoolId, actor, tx = prisma) {
  * @param {Object} actor - Authenticated teacher context
  * @returns {Promise<{ data: Array, pagination: Object }>}
  */
-export async function listTeacherPtms(schoolId, query = {}, actor) {
+export async function listTeacherPtms(schoolId, query = {}, actor, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -206,6 +206,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
   const todayStr = new Date().toISOString().split('T')[0];
 
   const filterOptions = {
+    yearWhere: await ptmYearWhere(schoolId, yearScope, todayStr),
     teacherId,
     classId: targetClassId,
     sectionId: targetSectionId,
@@ -252,7 +253,7 @@ export async function listTeacherPtms(schoolId, query = {}, actor) {
  * @param {Object} actor - Authenticated parent/staff context
  * @returns {Promise<{ data: Array, pagination: Object }>}
  */
-export async function listStudentPtms(schoolId, studentId, query = {}, actor) {
+export async function listStudentPtms(schoolId, studentId, query = {}, actor, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required');
   }
@@ -280,6 +281,7 @@ export async function listStudentPtms(schoolId, studentId, query = {}, actor) {
   const todayStr = new Date().toISOString().split('T')[0];
 
   const filterOptions = {
+    yearWhere: await ptmYearWhere(schoolId, yearScope, todayStr),
     studentId,
     tab: query.tab,
     status: query.status,
@@ -368,6 +370,8 @@ export async function createPtm(schoolId, inputData, actor) {
   let classId = inputData.classId || null;
 
   try {
+    await assertPtmDateOpen(schoolId, inputData.date);
+
     // 1. Verify student & authorize actor BEFORE opening an interactive transaction
     //    so read-only queries do not hold transaction locks/connections across remote DB round-trips.
     let student = null;
@@ -631,6 +635,7 @@ export async function updatePtmStatus(schoolId, id, inputData, actor) {
       }
     }
 
+    await assertPtmDateOpen(schoolId, appointment.date);
     currentStatus = appointment.status;
 
     // 2. Status Transition Validation
@@ -858,6 +863,8 @@ export async function deletePtm(schoolId, id, actor) {
       throw new ForbiddenError('You are not authorized to delete this appointment');
     }
   }
+
+  await assertPtmDateOpen(schoolId, appointment.date);
 
   const deleted = await ptmRepository.deleteAppointment(schoolId, id);
   if (!deleted) {

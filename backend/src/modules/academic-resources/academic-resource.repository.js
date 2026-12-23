@@ -1,4 +1,5 @@
 import { prisma } from '../../database/prisma.client.js';
+import { ensureCurrentYear } from '../academic-years/academic-year.service.js';
 
 /**
  * Academic Resource Repository Layer
@@ -158,7 +159,9 @@ function buildWhereClause(schoolId, filters = {}) {
   const where = {
     schoolId
   };
-
+  if (filters.academicYearId) {
+    where.academicYearId = filters.academicYearId;
+  }
   if (filters.classId) {
     where.classId = filters.classId;
   }
@@ -270,7 +273,8 @@ export async function createAcademicResource(schoolId, data, tx = prisma) {
       audience: data.audience || 'teachers',
       batchId: data.batchId || null,
       allClasses: data.allClasses === true,
-      description: data.description || null
+      description: data.description || null,
+      academicYearId: (await ensureCurrentYear(schoolId, tx)).id
     },
     include: RESOURCE_INCLUDE
   });

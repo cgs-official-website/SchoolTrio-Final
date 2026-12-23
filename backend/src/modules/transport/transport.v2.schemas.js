@@ -133,11 +133,16 @@ export const myTransportSchema = z.object({
 });
 
 // ---------------- FEE REPORTS: TRANSPORT ----------------
-export const transportReportStudentsSchema = z.object({ query: z.object({}).passthrough() });
+export const transportReportStudentsSchema = z.object({
+    query: z.object({
+        academicYearId: z.string().uuid().optional()
+    }).passthrough()
+});
 
 export const transportReportPaymentsSchema = z.object({
     query: z.object({
         from: z.string().regex(DATE_REGEX, { message: 'From date must be in YYYY-MM-DD format' }).optional(),
-        to: z.string().regex(DATE_REGEX, { message: 'To date must be in YYYY-MM-DD format' }).optional()
+        to: z.string().regex(DATE_REGEX, { message: 'To date must be in YYYY-MM-DD format' }).optional(),
+        academicYearId: z.string().uuid().optional()
     })
 });

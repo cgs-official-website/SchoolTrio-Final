@@ -5,6 +5,9 @@ import { REGEX } from '../../config/constants.js';
  * Canonical Zod validation schemas for Staff & Staff Profiles REST API.
  */
 
+const STAFF_LIFECYCLE_STATUSES = ['Active', 'Inactive', 'On Leave', 'Resigned', 'Relieved', 'Terminated'];
+const ROSTER_DECISION_STATUSES = ['PENDING', 'CONTINUING', 'NEW', 'NOT_CONTINUING'];
+
 export const listStaffSchema = {
   query: z.object({
     search: z.string().trim().max(100).optional(),
@@ -13,9 +16,12 @@ export const listStaffSchema = {
     staffType: z.enum(['teaching', 'non-teaching'], {
       errorMap: () => ({ message: 'staffType must be either "teaching" or "non-teaching"' })
     }).optional(),
-    status: z.enum(['Active', 'Inactive', 'On Leave'], {
-      errorMap: () => ({ message: 'status must be "Active", "Inactive", or "On Leave"' })
+    status: z.enum(STAFF_LIFECYCLE_STATUSES, {
+      errorMap: () => ({ message: 'Invalid staff status filter' })
     }).optional(),
+    rosterStatus: z.enum([...ROSTER_DECISION_STATUSES, 'all']).optional(),
+    suggestPreviousAssignments: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
+    excludeNonStaff: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
     roleId: z.string().regex(REGEX.UUID, 'Invalid role ID format').optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     page: z.coerce.number().int().min(1, 'Page must be at least 1').optional(),
@@ -96,10 +102,15 @@ export const createStaffSchema = {
       .nullable()
       .optional(),
     status: z
-      .enum(['Active', 'Inactive', 'On Leave'], {
-        errorMap: () => ({ message: 'status must be "Active", "Inactive", or "On Leave"' })
+      .enum(STAFF_LIFECYCLE_STATUSES, {
+        errorMap: () => ({ message: 'Invalid staff lifecycle status' })
       })
       .default('Active'),
+    employmentEndDate: z.string().trim().max(10).nullable().optional(),
+    exitReason: z.string().trim().max(255).nullable().optional(),
+    exitNotes: z.string().trim().max(2000).nullable().optional(),
+    rosterStatus: z.enum(ROSTER_DECISION_STATUSES).optional(),
+    rosterNotes: z.string().trim().max(1000).nullable().optional(),
     dob: z
       .string()
       .trim()
@@ -235,10 +246,15 @@ export const updateStaffSchema = {
         .nullable()
         .optional(),
       status: z
-        .enum(['Active', 'Inactive', 'On Leave'], {
-          errorMap: () => ({ message: 'status must be "Active", "Inactive", or "On Leave"' })
+        .enum(STAFF_LIFECYCLE_STATUSES, {
+          errorMap: () => ({ message: 'Invalid staff lifecycle status' })
         })
         .optional(),
+      employmentEndDate: z.string().trim().max(10).nullable().optional(),
+      exitReason: z.string().trim().max(255).nullable().optional(),
+      exitNotes: z.string().trim().max(2000).nullable().optional(),
+      rosterStatus: z.enum(ROSTER_DECISION_STATUSES).optional(),
+      rosterNotes: z.string().trim().max(1000).nullable().optional(),
       dob: z
         .string()
         .trim()
@@ -501,7 +517,10 @@ export const bulkImportStaffSchema = {
           roleId: z.string().regex(REGEX.UUID).nullable().optional(),
           assignedClassId: z.string().regex(REGEX.UUID).nullable().optional(),
           baseSalary: z.coerce.number().min(0).nullable().optional(),
-          status: z.enum(['Active', 'Inactive', 'On Leave']).optional().default('Active'),
+          status: z.enum(STAFF_LIFECYCLE_STATUSES).optional().default('Active'),
+          employmentEndDate: z.string().trim().max(10).nullable().optional(),
+          exitReason: z.string().trim().max(255).nullable().optional(),
+          exitNotes: z.string().trim().max(2000).nullable().optional(),
           dob: z.string().trim().max(30).nullable().optional(),
           gender: z.string().trim().max(20).optional().default('Male'),
           bloodGroup: z.string().trim().max(10).nullable().optional(),
@@ -522,4 +541,41 @@ export const bulkImportStaffSchema = {
       .min(1, 'Bulk import payload must contain at least one staff object')
       .max(100, 'Cannot import more than 100 staff members in a single request')
   })
+};
+
+export const prepareStaffRosterSchema = {
+  body: z.object({
+    sourceAcademicYearId: z.string().regex(REGEX.UUID, 'Invalid source academic year ID').nullable().optional(),
+    suggestPreviousAssignments: z.boolean().optional()
+  }).optional().default({})
+};
+
+export const bulkUpdateStaffRosterSchema = {
+  body: z.object({
+    staffIds: z.array(z.string().regex(REGEX.UUID, 'Invalid staff ID format')).optional(),
+    rosterStatus: z.enum(ROSTER_DECISION_STATUSES).optional(),
+    designation: z.string().trim().max(100).nullable().optional(),
+    roleName: z.string().trim().max(100).nullable().optional(),
+    notes: z.string().trim().max(1000).nullable().optional(),
+    updates: z.array(z.object({
+      staffId: z.string().regex(REGEX.UUID, 'Invalid staff ID format'),
+      rosterStatus: z.enum(ROSTER_DECISION_STATUSES).optional(),
+      designation: z.string().trim().max(100).nullable().optional(),
+      roleName: z.string().trim().max(100).nullable().optional(),
+      notes: z.string().trim().max(1000).nullable().optional()
+    })).optional()
+  }).refine(
+    (d) => (Array.isArray(d.updates) && d.updates.length > 0) || (Array.isArray(d.staffIds) && d.staffIds.length > 0),
+    'Provide either updates[] or staffIds[]'
+  )
+};
+
+export const updateStaffYearRosterSchema = {
+  params: staffParamsSchema.params,
+  body: z.object({
+    rosterStatus: z.enum(ROSTER_DECISION_STATUSES).optional(),
+    designation: z.string().trim().max(100).nullable().optional(),
+    roleName: z.string().trim().max(100).nullable().optional(),
+    notes: z.string().trim().max(1000).nullable().optional()
+  }).refine((d) => Object.keys(d).length > 0, 'At least one field must be provided')
 };

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import { noticesApi } from '../../api/notices';
 import { listClasses, listClassCategories } from '../../api/classes';
 import { listStudents } from '../../api/students';
@@ -28,10 +29,17 @@ import usePermissions from '../../hooks/usePermissions';
 import { notifyDataChanged } from '../../utils/liveData.js';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 
+const fmtYmd = (v) => {
+  const [y, m, d] = String(v || '').slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : String(v || '');
+};
+
 export default function Noticeboard() {
   const { userProfile, currentUser } = useAuth();
   const currentUserId = userProfile?.id || userProfile?.userId || currentUser?.uid;
   const schoolId = userProfile?.schoolId;
+  const { selected: selectedYear } = useAcademicYear();
+  const selectedYearId = selectedYear?.id;
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('noticeboard');
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('noticeboard');
@@ -145,7 +153,9 @@ export default function Noticeboard() {
         setLoading(false);
       }
     }
-  }, [activeTab, classFilterKey, resolveTargetFromKey, markUnreadAsViewed]);
+    // selectedYearId: refetch whenever the navbar academic-year dropdown changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, classFilterKey, resolveTargetFromKey, markUnreadAsViewed, selectedYearId]);
 
   // Load Classes from REST API for display mapping and class-notice targeting
   useEffect(() => {
@@ -594,12 +604,21 @@ export default function Noticeboard() {
           {displayedNotices.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 p-12 text-center text-slate-500 dark:text-slate-400">
               <Bell size={48} className="mx-auto mb-4 text-slate-300" />
-              <p className="text-lg font-medium text-slate-900 dark:text-white">No active notices</p>
+              <p className="text-lg font-medium text-slate-900 dark:text-white">No notices found</p>
               <p>
-                {activeTab === 'global'
-                  ? "Click 'Create Global Notice' to broadcast an announcement."
-                  : "No class notices yet. Click 'Create Class Notice' to send a notice to any class."}
+                {selectedYear
+                  ? `No ${activeTab === 'global' ? 'global' : 'class'} notices have been posted for ${String(selectedYear.label).replace('-', '–')} (${fmtYmd(selectedYear.startDate)} to ${fmtYmd(selectedYear.endDate)}).`
+                  : (activeTab === 'global'
+                    ? "Click 'Create Global Notice' to broadcast an announcement."
+                    : "No class notices yet. Click 'Create Class Notice' to send a notice to any class.")}
               </p>
+              {selectedYear && selectedYear?.isCurrent !== false && (
+                <p className="mt-1 text-sm">
+                  {activeTab === 'global'
+                    ? "Click 'Create Global Notice' to broadcast an announcement."
+                    : "Click 'Create Class Notice' to send a notice to any class."}
+                </p>
+              )}
             </div>
           ) : (
             displayedNotices.map((notice) => {

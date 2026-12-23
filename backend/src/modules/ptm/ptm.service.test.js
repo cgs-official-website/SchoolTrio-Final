@@ -8,10 +8,16 @@ import { PTM_STATUS } from './ptm.schema.js';
 
 vi.mock('./ptm.repository.js');
 vi.mock('../../database/prisma.client.js', () => {
-  const txMock = { __isTx: true };
+  const txMock = {
+    __isTx: true,
+    schoolSetting: { findFirst: vi.fn().mockResolvedValue(null) },
+    academicYear: { findMany: vi.fn().mockResolvedValue([]) }
+  };
   return {
     prisma: {
-      $transaction: vi.fn(async (cb) => cb(txMock))
+      $transaction: vi.fn(async (cb) => cb(txMock)),
+      schoolSetting: { findFirst: vi.fn().mockResolvedValue(null) },
+      academicYear: { findMany: vi.fn().mockResolvedValue([]) }
     }
   };
 });

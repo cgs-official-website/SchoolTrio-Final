@@ -18,7 +18,7 @@ export const DAY_OF_WEEK_MAP = Object.freeze({
   Saturday: 6
 });
 
-const ALLOWED_QUERY_KEYS = ['classId', 'teacherId', 'subjectId', 'sectionId', 'dayOfWeek'];
+const ALLOWED_QUERY_KEYS = ['classId', 'teacherId', 'subjectId', 'sectionId', 'dayOfWeek', 'date', 'needsReview', 'includeYearMeta'];
 
 /**
  * Normalizes day string or number into 1..6 (Monday..Saturday).
@@ -100,7 +100,18 @@ export async function getClassTimetable(classId, options = {}) {
   if (!classId) {
     throw new Error('Class ID is required to fetch class timetable');
   }
-  const qs = options?.sectionId ? `?sectionId=${encodeURIComponent(options.sectionId)}` : '';
+  const searchParams = new URLSearchParams();
+  if (options?.sectionId) {
+    searchParams.append('sectionId', String(options.sectionId));
+  }
+  if (options?.date) {
+    searchParams.append('date', String(options.date));
+  }
+  if (options?.includeYearMeta) {
+    searchParams.append('includeYearMeta', '1');
+  }
+  const qsStr = searchParams.toString();
+  const qs = qsStr ? `?${qsStr}` : '';
   return apiClient(`/api/v1/timetables/classes/${encodeURIComponent(classId)}${qs}`, {
     method: 'GET'
   });
@@ -180,8 +191,9 @@ export async function deleteTimetablePeriod(id) {
  *
  * @returns {Promise<{ status: string, data: Object }>}
  */
-export async function getMyTimetable() {
-  return apiClient('/api/v1/timetables/my-schedule', {
+export async function getMyTimetable(options = {}) {
+  const qs = options?.date ? `?date=${encodeURIComponent(String(options.date))}` : '';
+  return apiClient(`/api/v1/timetables/my-schedule${qs}`, {
     method: 'GET'
   });
 }
@@ -206,3 +218,56 @@ export async function saveTimetableTemplate(payload = {}) {
     body: JSON.stringify(payload)
   });
 }
+
+export const TIMETABLE_YEAR_STATUS_META = Object.freeze({
+  NOT_STARTED: {
+    label: 'Not Started',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+  },
+  DRAFT: {
+    label: 'Draft',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800/50'
+  },
+  PUBLISHED: {
+    label: 'Published',
+    badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/50 dark:text-emerald-200 dark:border-emerald-700'
+  },
+  CLOSED: {
+    label: 'Closed (Read-Only)',
+    badgeClass: 'bg-slate-200 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+  }
+});
+
+export const timetableYearSetupApi = {
+  getOverview: (params = {}) => {
+    const clean = new URLSearchParams();
+    if (params.sourceYearId) clean.set('sourceYearId', String(params.sourceYearId));
+    const qs = clean.toString();
+    return apiClient(`/api/v1/timetable-year-setup/overview${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  },
+  startSetup: (body = {}) =>
+    apiClient('/api/v1/timetable-year-setup/start', { method: 'POST', body: JSON.stringify(body) }),
+  getTemplate: () => apiClient('/api/v1/timetable-year-setup/template', { method: 'GET' }),
+  saveTemplate: (body) =>
+    apiClient('/api/v1/timetable-year-setup/template', { method: 'PUT', body: JSON.stringify(body) }),
+  copyTemplate: (body, { dryRun = false } = {}) =>
+    apiClient(`/api/v1/timetable-year-setup/template/copy${dryRun ? '?dryRun=true' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify(body || {})
+    }),
+  carryForward: (body, { dryRun = false } = {}) =>
+    apiClient(`/api/v1/timetable-year-setup/carry-forward${dryRun ? '?dryRun=true' : ''}`, {
+      method: 'POST',
+      body: JSON.stringify(body || {})
+    }),
+  toggleNoTimetableClass: (classId, noTimetable) =>
+    apiClient(`/api/v1/timetable-year-setup/classes/${encodeURIComponent(classId)}/no-timetable`, {
+      method: 'PUT',
+      body: JSON.stringify({ noTimetable: Boolean(noTimetable) })
+    }),
+  getReview: () => apiClient('/api/v1/timetable-year-setup/review', { method: 'GET' }),
+  publish: (body = {}) =>
+    apiClient('/api/v1/timetable-year-setup/publish', { method: 'POST', body: JSON.stringify(body || {}) }),
+  unpublish: (body = {}) =>
+    apiClient('/api/v1/timetable-year-setup/unpublish', { method: 'POST', body: JSON.stringify(body || {}) })
+};

@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
+import { AcademicYearProvider } from './context/AcademicYearContext';
 import { NotificationProvider } from './context/NotificationContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import usePermissions from './hooks/usePermissions';
@@ -54,6 +55,7 @@ const FeeManagement = lazy(() => import('./pages/Admin/FeeManagement'));
 const FeeCollection = lazy(() => import('./pages/Admin/FeeCollection'));
 const FeeReports = lazy(() => import('./pages/Admin/FeeReports'));
 const TimetableManagement = lazy(() => import('./pages/Admin/TimetableManagement'));
+const SubstitutionTimetable = lazy(() => import('./pages/Admin/SubstitutionTimetable'));
 const TransportManagement = lazy(() => import('./pages/Admin/TransportManagement'));
 const LibraryManagement = lazy(() => import('./pages/Admin/LibraryManagement'));
 const ExamManagement = lazy(() => import('./pages/Admin/ExamManagement'));
@@ -99,6 +101,7 @@ const TeacherNoticeboard = lazy(() => import('./pages/Teacher/TeacherNoticeboard
 const HomeworkManagement = lazy(() => import('./pages/Teacher/HomeworkManagement'));
 const TeacherCalendar = lazy(() => import('./pages/Teacher/Calendar'));
 const TeacherTimetable = lazy(() => import('./pages/Teacher/TeacherTimetable'));
+const MySubstitutionClasses = lazy(() => import('./pages/Teacher/MySubstitutionClasses'));
 const LessonPlans = lazy(() => import('./pages/Teacher/LessonPlans'));
 const PerformanceTracking = lazy(() => import('./pages/Teacher/PerformanceTracking'));
 const ResourceSharing = lazy(() => import('./pages/Teacher/ResourceSharing'));
@@ -135,7 +138,8 @@ import { Toaster } from 'react-hot-toast';
 function App() {
   return (
     <AuthProvider>
-      <NotificationProvider>
+      <AcademicYearProvider>
+       <NotificationProvider>
         <Toaster
           position="top-right"
           toastOptions={{
@@ -238,6 +242,7 @@ function App() {
                 <Route path="fees/collection" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="fees"><FeeCollection /></ProtectedRoute>} />
                 <Route path="fees/reports" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="fees"><FeeReports /></ProtectedRoute>} />
                 <Route path="timetables" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="timetables"><TimetableManagement /></ProtectedRoute>} />
+                <Route path="substitution" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="timetables" requireAdminPanel><SubstitutionTimetable /></ProtectedRoute>} />
                 <Route path="transport" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="transport"><TransportManagement /></ProtectedRoute>} />
                 <Route path="library" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="library"><LibraryManagement /></ProtectedRoute>} />
                 <Route path="exams" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="exams"><ExamManagement /></ProtectedRoute>} />
@@ -285,6 +290,7 @@ function App() {
                 <Route path="notices" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="noticeboard"><TeacherNoticeboard /></ProtectedRoute>} />
                 <Route path="calendar" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="calendar"><TeacherCalendar /></ProtectedRoute>} />
                 <Route path="timetable" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="timetables"><TeacherTimetable /></ProtectedRoute>} />
+                <Route path="substitutions" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="timetables"><MySubstitutionClasses /></ProtectedRoute>} />
                 <Route path="lesson-plans" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="lesson_plans"><LessonPlans /></ProtectedRoute>} />
                 <Route path="performance" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="performance"><PerformanceTracking /></ProtectedRoute>} />
                 <Route path="resources" element={<ProtectedRoute allowedRoles={['admin', 'staff', 'teacher']} moduleKey="resources"><ResourceSharing /></ProtectedRoute>} />
@@ -330,6 +336,7 @@ function App() {
           </Suspense>
         </Router>
       </NotificationProvider>
+      </AcademicYearProvider>
     </AuthProvider>
   );
 }

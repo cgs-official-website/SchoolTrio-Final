@@ -3,6 +3,7 @@ import { Menu, Search, Bell, RefreshCw, ChevronRight, X, AlertTriangle, ArrowLef
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import RaiseTicketModal from './RaiseTicketModal';
+import AcademicYearPicker from './AcademicYearPicker';
 import { useNotifications } from '../context/NotificationContext';
 import { noticesApi } from '../api/notices';
 import { notificationsApi } from '../api/notifications';
@@ -196,6 +197,7 @@ export function getNotificationTargetPath(notice, userProfile) {
   if (sourceType === 'transport') return '/parent/transport';
   if (sourceType === 'resource') return `/${baseRoute}/resources`;
   if (sourceType === 'attendance_pending') return `/${baseRoute}/attendance`;
+  if (sourceType === 'substitution') return isAdmin ? '/admin/substitution' : '/teacher/substitutions';
   if (notice?.type === 'chat') return isAdmin ? '/admin/chats' : `/${baseRoute}/chat`;
   return null;
 }
@@ -405,7 +407,11 @@ export default function TopNavbar({
     } catch { }
   }, [userProfile?.schoolId]);
 
-  useLiveDataRefresh(refreshNoticesAndAlerts, [refreshNoticesAndAlerts], ['notices', 'notifications', 'all']);
+  useLiveDataRefresh(
+    refreshNoticesAndAlerts,
+    [refreshNoticesAndAlerts],
+    ['notices', 'notifications', 'canteen', 'leaves', 'leave', 'complaints', 'substitution', 'all']
+  );
 
   // Periodic polling for incoming unread notifications / notices
   useEffect(() => {
@@ -432,7 +438,8 @@ export default function TopNavbar({
               : n.type === 'complaint' ? 'New Complaint'
                 : n.type === 'canteen_request' ? 'Canteen Request'
                   : n.type === 'admission_application' ? 'New Admission Application'
-                    : (n.type ? n.type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Notification')
+                    : n.type === 'substitution' ? 'Substitution Alert'
+                      : (n.type ? n.type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Notification')
       ),
       description: n.description || n.message,
       priority: n.priority || (['attendance_pending', 'leave_request', 'complaint'].includes(n.type) ? 'high' : 'normal'),
@@ -455,7 +462,13 @@ export default function TopNavbar({
   const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
   for (let i = allNotifications.length - 1; i >= 0; i--) {
     const n = allNotifications[i];
-    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal')) {
+    const resolvedPendingAdminRow =
+      isAdminUser &&
+      n.type === 'personal' &&
+      ((n.sourceType === 'canteen_request' && (unreadCounts?.canteen || 0) === 0) ||
+        (n.sourceType === 'leave_request' && (unreadCounts?.leaves || 0) === 0) ||
+        (n.sourceType === 'complaint' && (unreadCounts?.complaints || 0) === 0));
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal') || resolvedPendingAdminRow) {
       allNotifications.splice(i, 1);
     }
   }
@@ -635,7 +648,7 @@ export default function TopNavbar({
         >
           <Search size={20} />
         </button>
-
+        {isAdminUser && <AcademicYearPicker />}
         <button
           onClick={handleRefresh}
           className={`p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-all shrink-0 ${isRefreshing ? 'animate-spin text-primary-500' : ''}`}
@@ -770,8 +783,8 @@ export default function TopNavbar({
                           className={`p-4 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer ${notice.priority === 'high' || notice.type !== 'notice' ? 'bg-red-50/10' : ''} ${isUnread ? 'bg-primary-50/30' : 'opacity-70'}`}
                         >
                           <div className="flex gap-3">
-                            <div className={`shrink-0 mt-1 ${notice.priority === 'high' ? 'text-red-500' : 'text-primary-500'}`}>
-                              {notice.priority === 'high' ? <AlertTriangle size={16} /> : <Bell size={16} />}
+                            <div className={`shrink-0 mt-1 ${notice.priority === 'high' ? 'text-red-500' : notice.sourceType === 'substitution' ? 'text-emerald-600' : 'text-primary-500'}`}>
+                              {notice.priority === 'high' ? <AlertTriangle size={16} /> : notice.sourceType === 'substitution' ? <RefreshCw size={16} /> : <Bell size={16} />}
                             </div>
                             <div>
                               <p className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">{notice.title}</p>

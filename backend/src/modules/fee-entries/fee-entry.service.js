@@ -4,6 +4,11 @@ import { generateInvoicesForStructure } from './fee-entry.matcher.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { getAuthoritativeTodayString } from '../fees/fee.schemas.js';
 import {
+  yearStructureWhere,
+  assertCurrentYearWritableForBilling,
+  resolveCurrentYear
+} from '../fees/fee-year.helper.js';
+import {
   NotFoundError,
   ConflictError,
   RelationshipConflictError,
@@ -79,8 +84,9 @@ export function formatFeeEntry(inv) {
   };
 }
 
-export async function listFeeEntries(schoolId, query = {}) {
-  const { entries, total } = await repo.findFeeEntries(schoolId, query);
+export async function listFeeEntries(schoolId, query = {}, yearOptions = null) {
+  const yearWhere = yearOptions?.yearScope ? yearStructureWhere(yearOptions.yearScope, yearOptions) : null;
+  const { entries, total } = await repo.findFeeEntries(schoolId, { ...query, yearWhere });
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(query.limit) || 50));
   const totalPages = Math.ceil(total / limit) || 1;
@@ -103,9 +109,12 @@ export async function listFeeEntries(schoolId, query = {}) {
  *
  * @returns {Promise<{ feeStructureId: string, matched: number, generated: number, skipped: number }>}
  */
-export async function createFeeEntry(schoolId, data, actor) {
+export async function createFeeEntry(schoolId, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertCurrentYearWritableForBilling(yearOptions.yearScope);
+  }
   if (data.dueDate) assertNotPast(data.dueDate, await getSchoolTimezone(schoolId));
-
+  
   const category = await repo.findFeeCategoryInTenant(schoolId, data.feeCategoryId);
   if (!category) {
     throw new RelationshipConflictError('Fee category does not exist in this school');
@@ -135,6 +144,7 @@ export async function createFeeEntry(schoolId, data, actor) {
     throw new RelationshipConflictError('Student category does not exist in this school');
   }
 
+  const resolvedYear = yearOptions?.yearScope || (await resolveCurrentYear(schoolId));
 
   let structure = null;
   let result = null;
@@ -158,7 +168,8 @@ export async function createFeeEntry(schoolId, data, actor) {
             academicYear: academicYearOf(data.dueDate),
             studentType: studentType?.name ?? null,
             studentCategory: studentCategory?.name ?? null
-          }
+          },
+          ...(resolvedYear?.id && { academicYearId: resolvedYear.id })
         },
         tx
       );
@@ -193,7 +204,10 @@ export async function createFeeEntry(schoolId, data, actor) {
 /**
  * Changes the amount and/or due date of one student's pending fee.
  */
-export async function updateFeeEntry(schoolId, id, data, actor) {
+export async function updateFeeEntry(schoolId, id, data, actor, yearOptions = null) {
+  if (yearOptions?.yearScope) {
+    assertCurrentYearWritableForBilling(yearOptions.yearScope);
+  }
   const timeZone = data.dueDate !== undefined ? await getSchoolTimezone(schoolId) : null;
   let changes = null;
 

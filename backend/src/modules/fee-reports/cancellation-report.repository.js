@@ -1,7 +1,12 @@
 import { prisma } from '../../database/prisma.client.js';
+import {
+  reportInvoiceYearWhere,
+  buildReportStudentClassFilter
+} from './report-year.helper.js';
 
 // The invoice report groups in memory, so it reads at most this many cancellations
 const MAX_ROWS = 20000;
+const YEAR_REL_SELECT = { select: { id: true, label: true } };
 
 const SELECT = {
   id: true,
@@ -16,15 +21,30 @@ const SELECT = {
   createdAt: true,
   student: {
     select: {
+      id: true,
+      status: true,
+      rollNumber: true,
       admissionNumber: true,
       firstName: true,
       lastName: true,
-      class: { select: { name: true } },
-      section: { select: { name: true } }
+      class: { select: { id: true, name: true } },
+      section: { select: { id: true, name: true } }
     }
   },
   invoice: {
-    select: { feeStructure: { select: { feeCategory: { select: { id: true, name: true } } } } }
+    select: {
+      academicYearId: true,
+      carriedFromInvoiceId: true,
+      customData: true,
+      academicYear: YEAR_REL_SELECT,
+      feeStructure: {
+        select: {
+          academicYearId: true,
+          academicYear: YEAR_REL_SELECT,
+          feeCategory: { select: { id: true, name: true } }
+        }
+      }
+    }
   }
 };
 
@@ -46,14 +66,29 @@ function paymentModeVariants(mode) {
   return [...new Set([spaced, spaced.replace(/ /g, '_'), spaced.replace(/ /g, '-'), spaced.replace(/ /g, '')])];
 }
 
+function resolveCancelYearMode(feeYearFilter) {
+  if (feeYearFilter === 'ALL') return null;
+  if (feeYearFilter === 'PREVIOUS_YEARS') return 'PREVIOUS_YEARS';
+  return 'OWN';
+}
+
 /** range: { start, end } - the cancel date window (either side can be null). */
 function buildWhere(schoolId, range, options = {}) {
   const and = [{ schoolId }];
 
-  const studentFilter = {};
-  if (options.classId) studentFilter.classId = options.classId;
-  if (options.sectionId) studentFilter.sectionId = options.sectionId;
-  if (Object.keys(studentFilter).length > 0) and.push({ student: studentFilter });
+  const yearMode = resolveCancelYearMode(options.feeYearFilter);
+  if (options.yearCtx && yearMode) {
+    const yearFilter = reportInvoiceYearWhere(options.yearCtx, yearMode);
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+      and.push({ invoice: yearFilter });
+    }
+  }
+
+  const studentClassFilter = buildReportStudentClassFilter(options.yearCtx, {
+    classId: options.classId,
+    sectionId: options.sectionId
+  });
+  if (studentClassFilter) and.push({ student: studentClassFilter });
 
   if (options.studentId) and.push({ studentId: options.studentId });
   if (options.feeCategoryId) and.push({ invoice: { feeStructure: { feeCategoryId: options.feeCategoryId } } });
@@ -63,7 +98,7 @@ function buildWhere(schoolId, range, options = {}) {
         paymentMode: { equals: m, mode: 'insensitive' }
       }))
     });
-  }  
+  }
   const created = {};
   if (range.start) created.gte = range.start;
   if (range.end) created.lt = range.end;
@@ -133,12 +168,118 @@ export async function findAllCancellations(schoolId, range, options = {}, tx = p
   });
 }
 
-/** Payment modes that appear on any cancellation, for the Pay Mode filter. */
-export async function findCancellationPaymentModes(schoolId, tx = prisma) {
+/** Payment modes that appear on matching cancellations, for the Pay Mode filter. */
+export async function findCancellationPaymentModes(schoolId, optionsOrTx = {}, maybeTx = prisma) {
+  const isTx = Boolean(optionsOrTx && (optionsOrTx.feeCancellation || optionsOrTx.$transaction));
+  const options = isTx ? {} : optionsOrTx || {};
+  const tx = isTx ? optionsOrTx : maybeTx;
+
+  const where = { schoolId };
+  const yearMode = resolveCancelYearMode(options.feeYearFilter);
+  if (options.yearCtx && yearMode) {
+    const yearFilter = reportInvoiceYearWhere(options.yearCtx, yearMode);
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+      where.invoice = yearFilter;
+    }
+  }
+
   const rows = await tx.feeCancellation.findMany({
-    where: { schoolId },
+    where,
     distinct: ['paymentMode'],
     select: { paymentMode: true }
   });
   return rows.map((r) => r.paymentMode);
+}
+
+/** Read-only active FeeWriteOff entries for the selected year (strictly separated from cancellations). */
+export async function findWrittenOffReport(schoolId, range = {}, options = {}, tx = prisma) {
+  if (!tx?.feeWriteOff?.findMany) return [];
+
+  const and = [{ schoolId, status: 'ACTIVE' }];
+  const yearMode = resolveCancelYearMode(options.feeYearFilter);
+  if (options.yearCtx && yearMode) {
+    const yearFilter = reportInvoiceYearWhere(options.yearCtx, yearMode);
+    if (yearFilter && Object.keys(yearFilter).length > 0) {
+      and.push({ invoice: yearFilter });
+    }
+  }
+
+  const studentClassFilter = buildReportStudentClassFilter(options.yearCtx, {
+    classId: options.classId,
+    sectionId: options.sectionId
+  });
+  if (studentClassFilter) and.push({ student: studentClassFilter });
+  if (options.studentId) and.push({ studentId: options.studentId });
+  if (options.feeCategoryId) and.push({ invoice: { feeStructure: { feeCategoryId: options.feeCategoryId } } });
+
+  const created = {};
+  if (range.start) created.gte = range.start;
+  if (range.end) created.lt = range.end;
+  if (Object.keys(created).length > 0) and.push({ createdAt: created });
+
+  if (options.search && typeof options.search === 'string' && options.search.trim()) {
+    const term = options.search.trim();
+    and.push({
+      OR: [
+        { reason: { contains: term, mode: 'insensitive' } },
+        { invoice: { feeName: { contains: term, mode: 'insensitive' } } },
+        {
+          student: {
+            OR: [
+              { firstName: { contains: term, mode: 'insensitive' } },
+              { lastName: { contains: term, mode: 'insensitive' } },
+              { admissionNumber: { contains: term, mode: 'insensitive' } }
+            ]
+          }
+        }
+      ]
+    });
+  }
+
+  return tx.feeWriteOff.findMany({
+    where: { AND: and },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+    take: MAX_ROWS,
+    select: {
+      id: true,
+      studentId: true,
+      invoiceId: true,
+      amount: true,
+      reason: true,
+      writtenOffByName: true,
+      createdAt: true,
+      academicYearId: true,
+      academicYear: YEAR_REL_SELECT,
+      student: {
+        select: {
+          id: true,
+          status: true,
+          rollNumber: true,
+          admissionNumber: true,
+          firstName: true,
+          lastName: true,
+          class: { select: { id: true, name: true } },
+          section: { select: { id: true, name: true } }
+        }
+      },
+      invoice: {
+        select: {
+          id: true,
+          feeName: true,
+          dueDate: true,
+          academicYearId: true,
+          carriedFromInvoiceId: true,
+          customData: true,
+          academicYear: YEAR_REL_SELECT,
+          feeStructure: {
+            select: {
+              academicYearId: true,
+              academicYear: YEAR_REL_SELECT,
+              feeCategory: { select: { id: true, name: true } }
+            }
+          }
+        }
+      }
+    }
+  });
 }

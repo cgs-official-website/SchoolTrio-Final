@@ -17,10 +17,12 @@ import StudentSelect from '../../FeeManagement/FeeConcession/StudentSelect';
 import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSectionOptions';
 import { SummaryCards } from '../shared/ReportParts';
 import { formatMoney, todayKey } from '../shared/reportUtils';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const PAGE_SIZE = 20;
-const EMPTY_FILTERS = { classId: '', sectionId: '', student: null, feeCategoryId: '', paymentMode: '' };
-const EMPTY_SUMMARY = { count: 0, feeAmount: 0, concessionAmount: 0, netAmount: 0, paymentModes: [] };
+const EMPTY_FILTERS = { classId: '', sectionId: '', student: null, feeCategoryId: '', paymentMode: '', feeYearFilter: '' };
+const EMPTY_SUMMARY = { count: 0, feeAmount: 0, concessionAmount: 0, netAmount: 0, paymentModes: [], arrearsCollected: { count: 0, amount: 0 } };
 const PAYMENT_MODES = ['Cash', 'Cheque', 'UPI', 'Bank Transfer', 'Card'];
 
 const EXPORT_COLUMNS = [
@@ -29,6 +31,7 @@ const EXPORT_COLUMNS = [
     { key: 'className', label: 'Class', value: (r) => r.className },
     { key: 'sectionName', label: 'Section', value: (r) => r.sectionName },
     { key: 'feeCategory', label: 'Category Name', value: (r) => r.feeCategory },
+    { key: 'academicYearName', label: 'Fee Year', value: (r) => (r.isArrears || r.isCarryForward ? `${r.academicYearName || '-'} (Arrears)` : r.academicYearName || '-') },
     { key: 'receiptNumber', label: 'Receipt No', value: (r) => r.receiptNumber },
     { key: 'paymentMode', label: 'Pay Mode', value: (r) => r.paymentMode },
     { key: 'feeMonth', label: 'Fee Month', value: (r) => r.feeMonth },
@@ -41,9 +44,18 @@ const EXPORT_COLUMNS = [
 const money = (value) => <span className="font-mono whitespace-nowrap">{formatMoney(value)}</span>;
 
 export default function DailyCollectionReport() {
+    const { selected } = useAcademicYear();
+    const hasPreviousYear = useHasPreviousYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
-    const [date, setDate] = useState(todayKey());
+    const today = todayKey();
+    const defaultDateForYear =
+        selected && !selected.isCurrent
+            ? selected.endDate && selected.endDate < today
+                ? selected.endDate
+                : selected.startDate || today
+            : today;
+    const [date, setDate] = useState(defaultDateForYear);
     const [showFilters, setShowFilters] = useState(false);
     const [filters, setFilters] = useState(EMPTY_FILTERS);
     const [feeCategories, setFeeCategories] = useState([]);
@@ -71,10 +83,11 @@ export default function DailyCollectionReport() {
         if (filters.student) params.studentId = filters.student.value;
         if (filters.feeCategoryId) params.feeCategoryId = filters.feeCategoryId;
         if (filters.paymentMode) params.paymentMode = filters.paymentMode;
+        if (filters.feeYearFilter) params.feeYearFilter = filters.feeYearFilter;
         return params;
     }, [filters]);
 
-    const hasActiveFilter = Object.keys(filterParams).length > 0 || date !== todayKey();
+    const hasActiveFilter = Object.keys(filterParams).length > 0 || date !== defaultDateForYear;
 
     const filterSections = useMemo(
         () => sectionOptions.filter((s) => s.classId === filters.classId),
@@ -82,8 +95,14 @@ export default function DailyCollectionReport() {
     );
 
     const fetcher = useCallback(
-        (params) => feeReportsApi.getDailyCollection({ ...params, date, ...filterParams }),
-        [date, filterParams]
+        (params) =>
+            feeReportsApi.getDailyCollection({
+                ...params,
+                date,
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                ...filterParams
+            }),
+        [date, filterParams, selected?.id]
     );
 
     const list = useMasterList({
@@ -98,7 +117,7 @@ export default function DailyCollectionReport() {
         columns: EXPORT_COLUMNS,
         fetcher,
         getQuery: () => ({ search: list.search, sortBy: list.sortBy, order: list.order }),
-        defaultFileName: `Daily_Collection_${date}`,
+        defaultFileName: `Daily_Collection_${date}${selected?.label ? `_${selected.label}` : ''}`,
         sheetName: 'Daily Collection'
     });
 
@@ -108,9 +127,14 @@ export default function DailyCollectionReport() {
     useEffect(() => {
         let cancelled = false;
         feeReportsApi
-            .getDailyCollectionSummary({ date, search: debouncedSearch || undefined, ...filterParams })
+            .getDailyCollectionSummary({
+                date,
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                search: debouncedSearch || undefined,
+                ...filterParams
+            })
             .then((res) => {
-                if (!cancelled) setSummary(res?.data || EMPTY_SUMMARY);
+                if (!cancelled) setSummary({ ...EMPTY_SUMMARY, ...(res?.data || {}) });
             })
             .catch((error) => {
                 if (!cancelled) {
@@ -121,7 +145,12 @@ export default function DailyCollectionReport() {
         return () => {
             cancelled = true;
         };
-    }, [date, filterParams, debouncedSearch]);
+    }, [date, filterParams, debouncedSearch, selected?.id]);
+
+    // Switching to the first academic year drops a previous-year filter that can no longer be seen
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYearFilter ? { ...f, feeYearFilter: '' } : f));
+    }, [hasPreviousYear]);
 
     const updateFilter = (patch) => {
         setFilters((prev) => ({ ...prev, ...patch }));
@@ -145,6 +174,21 @@ export default function DailyCollectionReport() {
         { key: 'className', label: 'Class', sortable: true },
         { key: 'sectionName', label: 'Section', sortable: true },
         { key: 'feeCategory', label: 'Category Name', sortable: true, className: 'font-semibold' },
+        {
+            key: 'academicYearName',
+            label: 'Fee Year',
+            sortable: false,
+            render: (row) => (
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span>{row.academicYearName || '-'}</span>
+                    {(row.isArrears || row.isCarryForward) && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 text-[10px] font-bold">
+                            Arrears
+                        </span>
+                    )}
+                </span>
+            )
+        },
         { key: 'receiptNumber', label: 'Receipt No', sortable: true, render: (row) => row.receiptNumber || '-' },
         { key: 'paymentMode', label: 'Pay Mode', sortable: true, render: (row) => row.paymentMode || '-' },
         { key: 'feeMonth', label: 'Fee Month', sortable: true, render: (row) => row.feeMonth || '-' },
@@ -266,6 +310,20 @@ export default function DailyCollectionReport() {
                                 ))}
                             </select>
                         </FormField>
+
+                        {hasPreviousYear && (
+                            <FormField label="Fee Year">
+                                <select
+                                    value={filters.feeYearFilter}
+                                    onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
+                                    className={inputClass}
+                                >
+                                    <option value="">All (Cash-book)</option>
+                                    <option value="THIS_YEAR">This Year Only</option>
+                                    <option value="PREVIOUS_YEARS">Arrears / Opening Balance Only</option>
+                                </select>
+                            </FormField>
+                        )}
                     </div>
 
                     {hasActiveFilter && (
@@ -287,7 +345,7 @@ export default function DailyCollectionReport() {
                     { label: 'Payments', value: summary.count.toLocaleString('en-IN'), hint: `Paid on ${formatExportDate(date)}` },
                     { label: 'Fee Amount', value: formatMoney(summary.feeAmount) },
                     { label: 'Concession', value: formatMoney(summary.concessionAmount) },
-                    { label: 'Total Collected', value: formatMoney(summary.netAmount), hint: 'Fee amount minus concession' }
+                    { label: 'Total Collected', value: formatMoney(summary.netAmount), hint: summary.arrearsCollected?.count > 0 ? `Includes ${formatMoney(summary.arrearsCollected.amount)} arrears` : 'Fee amount minus concession' }
                 ]}
             />
 
@@ -315,7 +373,7 @@ export default function DailyCollectionReport() {
                 onClose={exporter.closeModal}
                 title="Export Daily Collection"
                 subtitle="Customize file settings and select columns to export."
-                defaultFileName={`Daily_Collection_${date}`}
+                defaultFileName={`Daily_Collection_${date}${selected?.label ? `_${selected.label}` : ''}`}
                 availableFields={exporter.availableFields}
                 selectedFields={exporter.selected}
                 onToggleField={exporter.toggleField}

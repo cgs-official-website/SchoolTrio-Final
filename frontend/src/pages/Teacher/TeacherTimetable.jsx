@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { LuCalendarDays, LuClock, LuBookOpen, LuUser, LuCoffee, LuUtensils, LuDownload as LuFileDown, LuX } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
+import { useNotifications } from '../../context/NotificationContext';
 import { getMyTimetable, getTimetableTemplate } from '../../api/timetables';
+import { getMySubstitutionClasses, markMySubstitutionsSeen } from '../../api/substitution';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
+import { formatIsoDateDisplay } from '../../utils/substitutionUi';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 
@@ -30,6 +33,7 @@ const teacherOf = (p) => p.teacherName || (typeof p.teacher === 'object' && p.te
 
 export default function TeacherTimetable() {
   const { userProfile } = useAuth();
+  const { setModuleBadgeCount, refreshSubstitutionBadge } = useNotifications() || {};
   const schoolId = userProfile?.schoolId;
 
   const [viewType, setViewType] = useState('subject'); // 'subject' or 'class'
@@ -39,9 +43,14 @@ export default function TeacherTimetable() {
   const [classUnits, setClassUnits] = useState([]);
   const [classSchedulesByUnit, setClassSchedulesByUnit] = useState({});
   const [selectedUnitKey, setSelectedUnitKey] = useState(null); // null = primary, 'all' = every class
-  const [subjectTimetable, setSubjectTimetable] = useState(EMPTY_WEEK);
+  const [subjectTimetableBase, setSubjectTimetable] = useState(EMPTY_WEEK);
+  const [mySubstitutions, setMySubstitutions] = useState([]);
+  const [selectedDate, setSelectedDate] = useState('');
+  const [dateView, setDateView] = useState(null);
   const [template, setTemplate] = useState(null);
   const [loading, setLoading] = useState(true);
+  const fetchSeqRef = React.useRef(0);
+  const markedSeenIdsRef = React.useRef(new Set());
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFileName, setExportFileName] = useState('');
@@ -97,6 +106,40 @@ export default function TeacherTimetable() {
     return classSchedulesByUnit[activeUnitKey] || EMPTY_WEEK;
   }, [hasMultipleUnits, activeUnitKey, classUnits, classSchedulesByUnit, classTimetable]);
 
+  // Published substitutions for the next 7 days are merged into the weekly grid
+  // so the teacher sees them right in the timetable (class, period, original teacher).
+  const subjectTimetable = useMemo(() => {
+    const merged = {};
+    DAYS.forEach((day) => { merged[day] = [...(subjectTimetableBase[day] || [])]; });
+    mySubstitutions.forEach((sub) => {
+      const [y, m, d] = String(sub.date).split('-').map(Number);
+      const dow = new Date(y, (m || 1) - 1, d || 1).getDay(); // 0 = Sunday
+      const dayName = DAYS[dow - 1];
+      if (!dayName) return;
+      merged[dayName].push({
+        id: `substitution-${sub.id}`,
+        substitutionId: sub.id,
+        seenAt: sub.seenAt ?? null,
+        isSubstitution: true,
+        substitutionDate: sub.date,
+        periodNumber: sub.periodNumber,
+        startTime: sub.startTime,
+        endTime: sub.endTime,
+        className: sub.className,
+        sectionName: sub.sectionName,
+        subjectName: sub.subjectName,
+        substitution: {
+          role: 'SUBSTITUTE',
+          originalTeacher: { name: sub.originalTeacherName }
+        }
+      });
+    });
+    DAYS.forEach((day) => {
+      merged[day].sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+    });
+    return merged;
+  }, [subjectTimetableBase, mySubstitutions]);
+
   const schedule = useMemo(
     () => (viewType === 'class' && isClassTeacher ? classScheduleForView : subjectTimetable),
     [viewType, isClassTeacher, classScheduleForView, subjectTimetable]
@@ -150,14 +193,24 @@ export default function TeacherTimetable() {
   };
 
   const fetchMyTimetable = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
-      const [res, tpl] = await Promise.all([
-        getMyTimetable(),
-        getTimetableTemplate().catch(() => null)
+      const todayDate = new Date();
+      const toIso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const weekEnd = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() + 6);
+      const [res, tpl, subs] = await Promise.all([
+        getMyTimetable(selectedDate ? { date: selectedDate } : {}),
+        getTimetableTemplate().catch(() => null),
+        getMySubstitutionClasses({ dateFrom: toIso(todayDate), dateTo: toIso(weekEnd), limit: 100 }).catch(() => null)
       ]);
+      if (seq !== fetchSeqRef.current) return;
       const data = res.data || {};
       setIsClassTeacher(Boolean(data.isClassTeacher));
       setSubjectTimetable(data.subjectSchedule || EMPTY_WEEK);
+      const subItems = Array.isArray(subs?.data) ? subs.data : [];
+      setMySubstitutions(subItems);
+      setDateView(selectedDate ? (data.dateView || null) : null);
+      refreshSubstitutionBadge?.();
       setClassTimetable(data.classSchedule || EMPTY_WEEK);
       const rawUnits = Array.isArray(data.classUnits) ? data.classUnits : [];
       const rawSchedulesByUnit = data.classSchedulesByUnit || {};
@@ -184,12 +237,65 @@ export default function TeacherTimetable() {
       }
       setTemplate(tpl?.data || null);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       console.error("Error loading teacher timetable:", err);
       toast.error(err.message || "Failed to load timetable.");
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
-  }, []);
+  }, [selectedDate, refreshSubstitutionBadge]);
+
+  // Mark rendered unseen substitution cards as seen and keep NotificationContext badge synced
+  useEffect(() => {
+    if (showingClassView) return;
+    const visibleSlots = selectedDate && dateView
+      ? (dateView.periods || [])
+      : DAYS.flatMap((d) => subjectTimetable[d] || []);
+
+    const unseenIds = Array.from(
+      new Set(
+        visibleSlots
+          .filter(
+            (slot) =>
+              (slot?.isSubstitution || slot?.substitution?.role === 'SUBSTITUTE') &&
+              slot?.substitutionId &&
+              !slot?.seenAt &&
+              !markedSeenIdsRef.current.has(slot.substitutionId)
+          )
+          .map((slot) => slot.substitutionId)
+      )
+    );
+    if (unseenIds.length === 0) return;
+
+    unseenIds.forEach((id) => markedSeenIdsRef.current.add(id));
+    markMySubstitutionsSeen({ ids: unseenIds })
+      .then((markRes) => {
+        const seenAtIso = new Date().toISOString();
+        const idSet = new Set(unseenIds);
+        setMySubstitutions((prev) =>
+          prev.map((item) => (idSet.has(item.id) && !item.seenAt ? { ...item, seenAt: seenAtIso } : item))
+        );
+        setDateView((prev) =>
+          prev
+            ? {
+                ...prev,
+                periods: (prev.periods || []).map((p) =>
+                  idSet.has(p.substitutionId) && !p.seenAt ? { ...p, seenAt: seenAtIso } : p
+                )
+              }
+            : prev
+        );
+        if (typeof markRes?.data?.unseenCount === 'number') {
+          setModuleBadgeCount?.('substitution', markRes.data.unseenCount);
+        } else {
+          refreshSubstitutionBadge?.();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        unseenIds.forEach((id) => markedSeenIdsRef.current.delete(id));
+      });
+  }, [showingClassView, selectedDate, dateView, subjectTimetable, setModuleBadgeCount, refreshSubstitutionBadge]);
 
   useEffect(() => {
     if (schoolId) {
@@ -198,7 +304,7 @@ export default function TeacherTimetable() {
   }, [schoolId, fetchMyTimetable]);
 
   // Live data synchronization for timetables
-  useLiveDataRefresh(fetchMyTimetable, [fetchMyTimetable], ['timetables', 'timetable']);
+  useLiveDataRefresh(fetchMyTimetable, [fetchMyTimetable], ['timetables', 'timetable', 'substitution']);
 
   const slotIdOf = (p) => {
     if (p?.templateSlotId) return p.templateSlotId;
@@ -207,35 +313,114 @@ export default function TeacherTimetable() {
     )?.id || null;
   };
 
-  const PeriodCard = ({ p }) => (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 p-3 shadow-sm h-full min-w-0">
-      <div className="font-bold text-slate-900 dark:text-white flex items-start gap-1.5 leading-tight break-words [overflow-wrap:anywhere]">
-        <LuBookOpen size={14} className="text-primary-500 shrink-0 mt-0.5" />
-        {subjectOf(p)}
-      </div>
-      {showingClassView ? (
-        <>
-          {showUnitOnCards && p.__unitLabel && (
-            <div className="mt-2 mr-1 text-xs font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-2 py-1 rounded-lg inline-block max-w-full truncate">
-              {p.__unitLabel}
-            </div>
-          )}
-          {teacherOf(p) && (
-            <div className="mt-2 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800 max-w-full">
-              <LuUser size={12} className="text-slate-400 dark:text-slate-300 shrink-0" />
-              <span className="truncate">{teacherOf(p)}</span>
-            </div>
-          )}
-        </>
-      ) : (
-        getClassLabel(p) && (
-          <div className="mt-2 text-xs font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-2 py-1 rounded-lg inline-block max-w-full truncate">
-            {getClassLabel(p)}
+  const PeriodCard = ({ p, compact = false }) => {
+    const isSubstituteRole = p.isSubstitution || p.substitution?.role === 'SUBSTITUTE';
+    const subjectText = subjectOf(p);
+    const classLabel = p.__unitLabel || getClassLabel(p);
+    const origTeacher = p.substitution?.originalTeacher?.name || 'Teacher';
+
+    if (!showingClassView && isSubstituteRole) {
+      const subLabel = `SUB · P${p.periodNumber || ''}`;
+      const tooltipText = [subjectText, classLabel, `Original: ${origTeacher}`].filter(Boolean).join(' · ');
+      return (
+        <div
+          title={tooltipText}
+          className={`rounded-xl border shadow-sm h-full min-w-0 overflow-hidden flex flex-col justify-between bg-emerald-50/75 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 ${
+            compact ? 'p-1.5' : 'p-2'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5 min-w-0">
+            <span className="shrink-0 text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white tracking-wide">
+              {subLabel}
+            </span>
+            {classLabel && (
+              <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-100/80 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded truncate min-w-0">
+                {classLabel}
+              </span>
+            )}
           </div>
-        )
-      )}
-    </div>
-  );
+          <div
+            title={subjectText}
+            className="text-xs font-bold text-slate-900 dark:text-white truncate min-w-0"
+          >
+            {subjectText}
+          </div>
+          <div
+            title={`Original: ${origTeacher}`}
+            className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 truncate min-w-0"
+          >
+            Original: {origTeacher}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        title={subjectText}
+        className={`rounded-xl border shadow-sm h-full min-w-0 overflow-hidden flex flex-col justify-between ${
+          isSubstituteRole
+            ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+        } ${compact ? 'p-1.5' : 'p-2'}`}
+      >
+        <div className="font-bold text-xs text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
+          <LuBookOpen size={13} className="text-primary-500 shrink-0" />
+          <span className="truncate">{subjectText}</span>
+        </div>
+        {showingClassView ? (
+          <div className="space-y-1 min-w-0">
+            {showUnitOnCards && p.__unitLabel && (
+              <div
+                title={p.__unitLabel}
+                className="text-[11px] font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-1.5 py-0.5 rounded inline-block max-w-full truncate"
+              >
+                {p.__unitLabel}
+              </div>
+            )}
+            {p.substitution ? (
+              <div
+                title={`Original: ${teacherOf(p) || 'Teacher'} · Substitute: ${p.substitution.substituteTeacher?.name || 'Substitute'}`}
+                className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded flex items-center justify-between gap-1 min-w-0"
+              >
+                <span className="truncate">{p.substitution.substituteTeacher?.name || 'Substitute'}</span>
+                <span className="shrink-0 text-[9px] font-black px-1 py-0.5 rounded bg-emerald-600 text-white">
+                  SUB
+                </span>
+              </div>
+            ) : teacherOf(p) ? (
+              <div
+                title={teacherOf(p)}
+                className="text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-1.5 py-0.5 rounded inline-flex items-center gap-1 border border-slate-100 dark:border-slate-800 max-w-full min-w-0"
+              >
+                <LuUser size={11} className="text-slate-400 dark:text-slate-300 shrink-0" />
+                <span className="truncate">{teacherOf(p)}</span>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="space-y-1 min-w-0">
+            {classLabel && (
+              <div
+                title={classLabel}
+                className="text-[11px] font-semibold text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30 px-1.5 py-0.5 rounded inline-block max-w-full truncate"
+              >
+                {classLabel}
+              </div>
+            )}
+            {p.substitution?.role === 'ABSENT' && (
+              <div
+                title={`Covered by ${p.substitution.substituteTeacher?.name || 'Substitute'}`}
+                className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-800 dark:text-amber-200 truncate"
+              >
+                Covered by {p.substitution.substituteTeacher?.name || 'Substitute'}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   if (loading) {
     return (
@@ -248,7 +433,7 @@ export default function TeacherTimetable() {
   const hasAnyPeriod = DAYS.some((d) => (schedule[d] || []).length > 0);
 
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto h-full flex flex-col min-w-0 w-full">
+    <div className="p-4 sm:p-8 max-w-7xl mx-auto h-full flex flex-col min-w-0 w-full overflow-x-hidden">
       <div className="mb-8 shrink-0 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-4 w-full">
         <div className="min-w-0">
           <h1 className="text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-3 truncate">
@@ -297,67 +482,139 @@ export default function TeacherTimetable() {
         </div>
       </div>
 
+      {selectedDate && showingClassView && (
+        <div className="mb-4 px-4 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <span className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200">
+            Showing substitutions for {formatIsoDateDisplay(selectedDate)}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedDate('');
+              setDateView(null);
+            }}
+            className="text-xs font-bold px-3 py-1 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col flex-1 min-h-0 overflow-hidden">
-        {!hasAnyPeriod ? (
+        {selectedDate && !showingClassView && dateView ? (
+          <div className="flex-1 overflow-auto p-4 sm:p-6 space-y-4">
+            <div className="px-4 py-3 rounded-2xl bg-primary-50/70 dark:bg-primary-950/30 border border-primary-200 dark:border-primary-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-primary-900 dark:text-primary-200">
+                Schedule for {formatIsoDateDisplay(dateView.date)} ({dateView.day})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDate('');
+                  setDateView(null);
+                }}
+                className="text-xs font-bold px-3 py-1 rounded-xl bg-white dark:bg-slate-900 border border-primary-200 dark:border-primary-700 text-primary-700 dark:text-primary-300"
+              >
+                Back to Weekly View
+              </button>
+            </div>
+
+            {dateView.periods?.length === 0 ? (
+              <div className="py-14 text-center text-slate-400 dark:text-slate-500">
+                <LuCalendarDays size={36} className="mx-auto mb-3 opacity-60" />
+                <p className="font-bold text-slate-700 dark:text-slate-200">No classes or substitutions scheduled for this date.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {dateView.periods.map((p) => (
+                  <div key={p.id} className="space-y-1.5">
+                    <div className="text-xs font-bold text-primary-600 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <LuClock size={12} />
+                        Period {p.periodNumber} · {formatTime12hr(p.startTime)} - {formatTime12hr(p.endTime)}
+                      </span>
+                    </div>
+                    <PeriodCard p={p} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : !hasAnyPeriod ? (
           <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-300 py-16">
             <LuCalendarDays size={40} className="mb-3 opacity-60" />
             <p className="font-bold">No classes scheduled yet.</p>
           </div>
         ) : template ? (
-          <div className="flex-1 overflow-auto custom-scrollbar">
-            <div className="min-w-[980px]">
-              <div
-                className="grid bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-10"
-                style={{ gridTemplateColumns: '150px repeat(6, minmax(0, 1fr))' }}
-              >
-                <div className="p-4 text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-300">Period</div>
-                {DAYS.map((day) => (
-                  <div
-                    key={day}
-                    className={`p-4 text-center font-bold uppercase tracking-wider text-sm border-l border-slate-200 dark:border-slate-700 ${day === todayName ? 'text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30' : 'text-slate-700 dark:text-slate-200'}`}
-                  >
-                    {day}
-                  </div>
-                ))}
+          <div className="flex-1 min-w-0 overflow-x-auto overflow-y-auto custom-scrollbar">
+            <div
+              className="grid min-w-[960px]"
+              style={{ gridTemplateColumns: '140px repeat(6, minmax(0, 1fr))' }}
+            >
+              <div className="p-4 text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-300 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-10">
+                Period
               </div>
+              {DAYS.map((day) => (
+                <div
+                  key={day}
+                  className={`p-4 text-center font-bold uppercase tracking-wider text-sm border-l border-b border-slate-200 dark:border-slate-700 sticky top-0 z-10 ${
+                    day === todayName
+                      ? 'text-primary-700 dark:text-primary-300 bg-primary-50 dark:bg-primary-900/30'
+                      : 'text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900'
+                  }`}
+                >
+                  {day}
+                </div>
+              ))}
 
               {template.slots.map((tSlot) => {
                 if (tSlot.slotType !== 'PERIOD') {
                   return (
-                    <div key={tSlot.id} className="flex items-center justify-center gap-2 py-2 px-4 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold">
+                    <div
+                      key={tSlot.id}
+                      className="col-span-full flex items-center justify-center gap-2 py-2 px-4 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold"
+                    >
                       {tSlot.slotType === 'LUNCH' ? <LuUtensils size={14} /> : <LuCoffee size={14} />}
                       {tSlot.label} · {formatTime12hr(tSlot.startTime)} - {formatTime12hr(tSlot.endTime)}
                     </div>
                   );
                 }
+
                 return (
-                  <div
-                    key={tSlot.id}
-                    className="grid border-b border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50"
-                    style={{ gridTemplateColumns: '150px repeat(6, minmax(0, 1fr))' }}
-                  >
-                    <div className="p-3 bg-white dark:bg-slate-900">
-                      <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{tSlot.label}</div>
-                      <div className="text-xs font-semibold text-primary-600 mt-1 flex items-center gap-1.5">
-                        <LuClock size={12} />
-                        {formatTime12hr(tSlot.startTime)} - {formatTime12hr(tSlot.endTime)}
+                  <React.Fragment key={tSlot.id}>
+                    <div className="p-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 h-[104px] overflow-hidden flex flex-col justify-center">
+                      <div className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{tSlot.label}</div>
+                      <div className="text-xs font-semibold text-primary-600 mt-1 flex items-center gap-1.5 whitespace-nowrap">
+                        <LuClock size={12} className="shrink-0" />
+                        <span>{formatTime12hr(tSlot.startTime)} - {formatTime12hr(tSlot.endTime)}</span>
                       </div>
                     </div>
                     {DAYS.map((day) => {
                       const matches = (schedule[day] || []).filter((x) => slotIdOf(x) === tSlot.id);
                       return (
-                        <div key={day} className="p-2 border-l border-slate-200 dark:border-slate-700 min-h-[80px] space-y-2">
-                          {matches.length > 0 ? (
-                            matches.map((p) => <PeriodCard key={`${p.__unitKey || ''}${p.id}`} p={p} />)
+                        <div
+                          key={`${tSlot.id}-${day}`}
+                          className="p-1.5 border-l border-b border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-800/40 h-[104px] overflow-hidden min-w-0"
+                        >
+                          {matches.length === 1 ? (
+                            <PeriodCard p={matches[0]} />
+                          ) : matches.length > 1 ? (
+                            <div className="h-full overflow-y-auto space-y-1 pr-0.5">
+                              {matches.map((p) => (
+                                <div key={`${p.__unitKey || ''}${p.id}`} className="h-[72px]">
+                                  <PeriodCard p={p} compact />
+                                </div>
+                              ))}
+                            </div>
                           ) : (
-                            <div className="h-full min-h-[64px] flex items-center justify-center text-xs text-slate-300 dark:text-slate-500 font-semibold">
+                            <div className="h-full flex items-center justify-center text-xs text-slate-300 dark:text-slate-500 font-semibold select-none">
                               {showingClassView ? '—' : 'Free'}
                             </div>
                           )}
                         </div>
                       );
                     })}
-                  </div>
+                  </React.Fragment>
                 );
               })}
 
@@ -365,7 +622,7 @@ export default function TeacherTimetable() {
                 const others = DAYS.flatMap((day) => (schedule[day] || []).filter((p) => !slotIdOf(p)).map((p) => ({ day, p })));
                 if (others.length === 0) return null;
                 return (
-                  <div className="m-4 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
+                  <div className="col-span-full m-4 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
                     <h4 className="text-sm font-bold text-slate-700 dark:text-slate-200 mb-3">Other periods</h4>
                     <div className="space-y-2">
                       {others.map(({ day, p }) => (

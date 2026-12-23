@@ -49,6 +49,17 @@ export const paidAmount = (inv) =>
     inv?.status === 'Paid' ? netAmount(inv) + Number(inv?.customData?.lateFee || 0) : 0;
 export const termName = (inv) => inv?.collectionPeriod?.name || 'No Term';
 export const isChequeMode = (mode) => /cheque|dd|demand/i.test(mode || '');
+export const isCarryForwardFee = (inv) =>
+    Boolean(inv?.isCarryForward || inv?.carriedFromInvoiceId || inv?.customData?.source === 'CARRY_FORWARD');
+/** True only when the fee originates in a year before the one being viewed (decided by the API). */
+export const isPreviousYearDue = (inv) =>
+    Boolean(inv?.isPreviousYearFee ?? (inv?.isPreviousDue || isCarryForwardFee(inv)));
+export const feeYearLabel = (inv) => {
+    if (isCarryForwardFee(inv) && isPreviousYearDue(inv) && inv?.carriedFromYearLabel) {
+        return `Opening balance from ${inv.carriedFromYearLabel}`;
+    }
+    return inv?.academicYearName || '-';
+};
 
 /** Triggers a CSV download. columns: [{ label, value: (row) => any }] */
 export function downloadCsv(filename, columns, rows) {
@@ -90,24 +101,32 @@ export function printTable(title, headers, bodyRows) {
 /** Loads every invoice (all pages) matching the given query. */
 export function useAllInvoices(query = {}) {
     const [invoices, setInvoices] = useState([]);
+    const [meta, setMeta] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
     const key = JSON.stringify(query);
 
     const load = useCallback(async () => {
         setLoading(true);
+        setError('');
         try {
             const all = [];
+            let latestMeta = null;
             let page = 1;
             let totalPages = 1;
             do {
                 const res = await listInvoices({ ...JSON.parse(key), page, limit: 100 });
                 all.push(...(res?.data || []));
+                if (res?.meta) latestMeta = res.meta;
                 totalPages = res?.pagination?.totalPages || 1;
                 page += 1;
             } while (page <= totalPages && page <= 200);
             setInvoices(all);
+            setMeta(latestMeta);
         } catch (err) {
-            toast.error(err?.message || 'Failed to load report data.');
+            const msg = err?.message || 'Failed to load report data.';
+            toast.error(msg);
+            setError(msg);
             setInvoices([]);
         } finally {
             setLoading(false);
@@ -118,5 +137,5 @@ export function useAllInvoices(query = {}) {
         load();
     }, [load]);
 
-    return { invoices, loading, reload: load };
+    return { invoices, meta, loading, error, reload: load };
 }

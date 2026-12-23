@@ -14,7 +14,7 @@ export async function listSessions(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const actor = req.user || req.auth;
-    const { sessions, pagination } = await attendanceService.listSessions(schoolId, req.query, actor);
+    const { sessions, pagination } = await attendanceService.listSessions(schoolId, req.query, actor, req.academicYearScoped ? req.academicYear : null);
     return ApiResponse.paginated(res, sessions, pagination, 'Attendance sessions retrieved successfully');
   } catch (error) {
     return next(error);
@@ -88,7 +88,7 @@ export async function deleteSession(req, res, next) {
 export async function getDashboardStats(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
-    const stats = await attendanceService.getDashboardStats(schoolId, req.query.date, req.query.session);
+    const stats = await attendanceService.getDashboardStats(schoolId, req.query.date, req.query.session, req.academicYearScoped ? req.academicYear : null);
     return ApiResponse.success(res, stats, 'Attendance dashboard stats retrieved successfully');
   } catch (error) {
     return next(error);
@@ -103,7 +103,7 @@ export async function getStudentAttendance(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const result = await attendanceService.getStudentAttendance(schoolId, req.params.studentId, req.query, requester);
+    const result = await attendanceService.getStudentAttendance(schoolId, req.params.studentId, req.query, requester, req.academicYearScoped ? req.academicYear : null);
     return ApiResponse.success(res, result, 'Student attendance retrieved successfully');
   } catch (error) {
     return next(error);

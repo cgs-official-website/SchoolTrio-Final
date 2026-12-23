@@ -24,6 +24,14 @@ export const updateSchoolSettingsSchema = {
       currentYear: z.string().trim().max(50).optional(),
       termType: z.string().trim().max(100).optional()
     }).passthrough().optional().nullable(),
+    substitution: z.object({
+      maxPeriodsPerDay: z.coerce
+        .number()
+        .int('Max periods per day must be an integer')
+        .min(1, 'Max periods per day must be at least 1')
+        .max(20, 'Max periods per day cannot exceed 20')
+        .optional()
+    }).passthrough().optional().nullable(),
     customData: z.record(z.any()).optional().nullable()
   }).strict()
 };

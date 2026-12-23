@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import {
   listVehicles,
   createVehicle,
@@ -10,11 +11,18 @@ import {
   updateRoute,
   deleteRoute,
   listTransportAssignments,
-  unassignStudentFromRoute
+  unassignStudentFromRoute,
+  getTransportYearOverview,
+  startTransportYearSetup,
+  approveTransportYearSetup,
+  reopenTransportYearSetup,
+  cancelTransportYearSetup,
+  generateTransportYearInvoices
 } from '../../api/transport';
 import BusStopTab from './transport/BusStopTab';
 import BusFeeTab from './transport/BusFeeTab';
 import StudentMappingTab from './transport/StudentMappingTab';
+import { createTransportDataAdapter } from './transport/transportDataAdapter';
 import { ExportButtons, Field, Modal, EmptyState, inputCls, primaryBtn, ghostBtn, cardCls, thCls, tdCls, theadRowCls } from './transport/ui';
 import { exportRowsToExcel, exportRowsToPdf, exportReportWithHeader, formatDisplayDate } from '../../utils/transportExport';
 import { getSchoolSettings } from '../../api/settings';
@@ -32,7 +40,10 @@ import {
   LuFilter as Filter,
   LuShieldAlert as ShieldAlert,
   LuMapPin as MapPin,
-  LuIndianRupee as IndianRupee
+  LuIndianRupee as IndianRupee,
+  LuLock as Lock,
+  LuRotateCcw as RotateCcw,
+  LuBan as Ban
 } from 'react-icons/lu';
 import { Edit, Trash2, Eye, FileSpreadsheet, FileText } from 'lucide-react';
 import ConfirmModal from '../../components/ConfirmModal';
@@ -44,6 +55,13 @@ import { notifyDataChanged } from '../../utils/liveData';
 
 export default function TransportManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
+  const isCurrentYearView = !selectedYear || selectedYear.isCurrent;
+  const isClosedYear = Boolean(selectedYear && selectedYear.status === 'CLOSED');
+  const adapter = useMemo(
+    () => createTransportDataAdapter({ mode: isCurrentYearView ? 'live' : 'year', yearId: selectedYear?.id }),
+    [isCurrentYearView, selectedYear?.id]
+  );
   const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('transport');
   const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('transport');
@@ -53,6 +71,34 @@ export default function TransportManagement() {
   const [mappingPreset, setMappingPreset] = useState(null);
   const [assignmentRows, setAssignmentRows] = useState([]);
   const [schoolInfo, setSchoolInfo] = useState({ name: '', address: '', academicYear: '' });
+  const [currentYearOverview, setCurrentYearOverview] = useState(null);
+  const [generatingInvoices, setGeneratingInvoices] = useState(false);
+
+  // Upcoming / non-current academic year workflow state
+  const [yearOverview, setYearOverview] = useState(null);
+  const [overviewError, setOverviewError] = useState(null);
+  const [sourceYearId, setSourceYearId] = useState('');
+  const [startingSetup, setStartingSetup] = useState(false);
+  const [startError, setStartError] = useState(null);
+  const [highlightRowId, setHighlightRowId] = useState(null);
+  const [blockersModalOpen, setBlockersModalOpen] = useState(false);
+  const [reopenModalOpen, setReopenModalOpen] = useState(false);
+  const [reopenReason, setReopenReason] = useState('');
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const yearStatus = yearOverview?.status || (isClosedYear ? 'CLOSED' : 'NOT_STARTED');
+  const hasActiveYearSetup = Boolean(
+    yearOverview?.hasActiveSetup ||
+    yearStatus === 'DRAFT' ||
+    yearStatus === 'APPROVED' ||
+    yearStatus === 'ACTIVATED'
+  );
+  const isYearReadOnly = adapter.isYearMode && (yearStatus === 'APPROVED' || yearStatus === 'ACTIVATED' || isClosedYear);
+  const canCreateThisView = hasCreatePermission && !isYearReadOnly;
+  const canEditThisView = hasEditPermission && !isYearReadOnly;
+  const canDeleteThisView = hasDeletePermission && !isYearReadOnly;
 
   // school name / address / academic year printed at the top of the bus route list
   useEffect(() => {
@@ -159,10 +205,46 @@ export default function TransportManagement() {
     setLoading(true);
     setLoadingVehicles(true);
     try {
+      if (adapter.isYearMode) {
+        let ov = null;
+        try {
+          const ovRes = await getTransportYearOverview(
+            selectedYear.id,
+            sourceYearId ? { sourceYearId } : {}
+          );
+          ov = ovRes?.data || ovRes || null;
+          setYearOverview(ov);
+          setOverviewError(null);
+        } catch (ovErr) {
+          setOverviewError(ovErr?.message || `Failed to load transport setup for ${selectedYear?.label || 'selected year'}.`);
+          const vehRes = await listVehicles().catch(() => ({ data: [] }));
+          setVehicles((Array.isArray(vehRes?.data) ? vehRes.data : []).map(mapVehicleFromRest));
+          setRoutes([]);
+          setAssignmentRows([]);
+          return;
+        }
+
+        const setupActive = Boolean(
+          ov?.hasActiveSetup ||
+          ov?.status === 'DRAFT' ||
+          ov?.status === 'APPROVED' ||
+          ov?.status === 'ACTIVATED'
+        );
+
+        if (!setupActive && !isClosedYear) {
+          const vehRes = await listVehicles();
+          const rawVehicles = Array.isArray(vehRes?.data) ? vehRes.data : [];
+          setVehicles(rawVehicles.map(mapVehicleFromRest));
+          setRoutes([]);
+          setAssignmentRows([]);
+          return;
+        }
+      }
+
       const [routesRes, vehiclesRes, assignmentsRes] = await Promise.all([
-        listRoutes(),
+        adapter.listRoutes(),
         listVehicles(),
-        listTransportAssignments().catch(() => ({ data: [] }))
+        adapter.listAssignments().catch(() => ({ data: [] }))
       ]);
 
       const rawRoutes = Array.isArray(routesRes?.data) ? routesRes.data : [];
@@ -174,13 +256,15 @@ export default function TransportManagement() {
 
       // Students per bus route
       const routeStudentMap = new Map();
-      rawAssignments.forEach(a => {
-        if (!a.transportRouteId) return;
-        if (!routeStudentMap.has(a.transportRouteId)) routeStudentMap.set(a.transportRouteId, []);
-        routeStudentMap.get(a.transportRouteId).push(a.id);
+      rawAssignments.forEach((a) => {
+        if (a.status === 'REJECTED') return;
+        const rId = a.transportRouteId || a.yearRouteId || a.routeId;
+        if (!rId) return;
+        if (!routeStudentMap.has(rId)) routeStudentMap.set(rId, []);
+        routeStudentMap.get(rId).push(a.id);
       });
 
-      const routesWithStudents = mappedRoutes.map(r => ({
+      const routesWithStudents = mappedRoutes.map((r) => ({
         ...r,
         assignedStudents: routeStudentMap.get(r.id) || r.assignedStudents || []
       }));
@@ -195,7 +279,7 @@ export default function TransportManagement() {
       setLoading(false);
       setLoadingVehicles(false);
     }
-  }, [mapVehicleFromRest, mapRouteFromRest]);
+  }, [adapter, selectedYear?.id, selectedYear?.label, sourceYearId, isClosedYear, mapVehicleFromRest, mapRouteFromRest]);
 
   useEffect(() => {
     loadAllTransportData();
@@ -204,14 +288,154 @@ export default function TransportManagement() {
   // Live data synchronization for transport routes, vehicles, and student assignments
   useLiveDataRefresh(loadAllTransportData, [loadAllTransportData], 'transport');
 
+  // Clear transient UI filters & reload overview when global selected Academic Year changes
+  useEffect(() => {
+    setRouteSearch('');
+    setMappingPreset(null);
+    setHighlightRowId(null);
+    setSourceYearId('');
+    setStartError(null);
+    setOverviewError(null);
+    setYearOverview(null);
+    setRoutes([]);
+    setAssignmentRows([]);
+    setBlockersModalOpen(false);
+    setReopenModalOpen(false);
+    setReopenReason('');
+    setCancelModalOpen(false);
+    setCancelReason('');
+    setShowCreateModal(false);
+    setShowViewModal(false);
+    setSelectedRouteToView(null);
+    setActiveTab('routes');
+    if (selectedYear?.id && isCurrentYearView) {
+      getTransportYearOverview(selectedYear.id)
+        .then((res) => setCurrentYearOverview(res?.data || res || null))
+        .catch(() => setCurrentYearOverview(null));
+    } else {
+      setCurrentYearOverview(null);
+    }
+  }, [selectedYear?.id, isCurrentYearView]);
+
+  const handleStartSetup = async () => {
+    if (!selectedYear?.id) return;
+    setStartingSetup(true);
+    setStartError(null);
+    try {
+      const res = await startTransportYearSetup(
+        selectedYear.id,
+        sourceYearId ? { sourceYearId } : {}
+      );
+      toast.success(res?.message || `Started transport setup for ${selectedYear.label}`);
+      notifyDataChanged('transport');
+      await loadAllTransportData();
+    } catch (err) {
+      const msg = err?.message || 'Failed to start transport setup.';
+      setStartError(msg);
+      toast.error(msg);
+    } finally {
+      setStartingSetup(false);
+    }
+  };
+
+  const handleApproveClick = async () => {
+    if (!selectedYear?.id) return;
+    const currentBlockers = yearOverview?.blockers || [];
+    if (currentBlockers.length > 0) {
+      setBlockersModalOpen(true);
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await approveTransportYearSetup(selectedYear.id);
+      toast.success(res?.message || `${selectedYear.label} transport setup approved.`);
+      notifyDataChanged('transport');
+      await loadAllTransportData();
+    } catch (err) {
+      toast.error(err?.message || 'Cannot approve setup while blockers remain.');
+      await loadAllTransportData();
+      setBlockersModalOpen(true);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleJumpToBlocker = (blocker) => {
+    setBlockersModalOpen(false);
+    if (blocker?.tab) setActiveTab(blocker.tab);
+    setHighlightRowId(blocker?.rowId || null);
+  };
+
+  const handleReopenSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedYear?.id) return;
+    if (!reopenReason.trim()) {
+      toast.error('Please enter a reason to reopen setup.');
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await reopenTransportYearSetup(selectedYear.id, reopenReason.trim());
+      toast.success('Setup reopened for editing.');
+      setReopenModalOpen(false);
+      setReopenReason('');
+      notifyDataChanged('transport');
+      await loadAllTransportData();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to reopen setup.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCancelSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedYear?.id) return;
+    setActionBusy(true);
+    try {
+      await cancelTransportYearSetup(selectedYear.id, cancelReason.trim() || null);
+      toast.success('Transport setup cancelled. No active year data was changed.');
+      setCancelModalOpen(false);
+      setCancelReason('');
+      setActiveTab('routes');
+      notifyDataChanged('transport');
+      await loadAllTransportData();
+    } catch (err) {
+      toast.error(err?.message || 'Failed to cancel setup.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleGenerateCurrentYearInvoices = async () => {
+    if (!selectedYear?.id) return;
+    setGeneratingInvoices(true);
+    try {
+      const res = await generateTransportYearInvoices(selectedYear.id);
+      const d = res?.data || res;
+      toast.success(`Transport invoices synced: ${d?.created || 0} created, ${d?.updated || 0} updated`);
+      notifyDataChanged('transport');
+      const ov = await getTransportYearOverview(selectedYear.id);
+      setCurrentYearOverview(ov?.data || ov || null);
+    } catch (err) {
+      toast.error(err?.message || 'Failed to generate transport invoices');
+    } finally {
+      setGeneratingInvoices(false);
+    }
+  };
+
   // Route Handlers
   const handleCreateRoute = async (e) => {
     e.preventDefault();
-    if (newRoute.id && !hasEditPermission) {
+    if (isYearReadOnly) {
+      toast.error('Setup is locked while approved or activated. Reopen setup to edit.');
+      return;
+    }
+    if (newRoute.id && !canEditThisView) {
       toast.error("You do not have permission to edit transport routes.");
       return;
     }
-    if (!newRoute.id && !hasCreatePermission) {
+    if (!newRoute.id && !canCreateThisView) {
       toast.error("You do not have permission to create transport routes.");
       return;
     }
@@ -257,10 +481,10 @@ export default function TransportManagement() {
       };
 
       if (newRoute.id) {
-        await updateRoute(newRoute.id, routePayload);
+        await adapter.updateRoute(newRoute.id, routePayload);
         toast.success("Bus route updated successfully!");
       } else {
-        await createRoute(routePayload);
+        await adapter.createRoute(routePayload);
         toast.success("Bus route created successfully!");
       }
 
@@ -276,32 +500,45 @@ export default function TransportManagement() {
     }
   };
 
+  const BUS_ASSIGNED_DELETE_ERROR =
+    'Students are currently assigned to this bus. Please reassign them to another bus before deleting this record.';
+
+  const getRouteAssignedCount = (route) =>
+    Number(route?.assignedStudents?.length ?? route?._count?.students ?? 0);
+
   const handleDeleteRoute = async () => {
-    if (!hasDeletePermission) {
+    if (!canDeleteThisView) {
       toast.error("You do not have permission to delete transport routes.");
       return;
     }
     if (!confirmDeleteState.id) return;
+    const targetRoute = routes.find((r) => r.id === confirmDeleteState.id);
+    if (targetRoute && getRouteAssignedCount(targetRoute) > 0) {
+      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+      setConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      return;
+    }
     try {
-      await deleteRoute(confirmDeleteState.id);
+      await adapter.deleteRoute(confirmDeleteState.id);
       notifyDataChanged('transport');
       toast.success("Route deleted successfully");
       setConfirmDeleteState({ isOpen: false, id: null, name: '' });
       await loadAllTransportData();
     } catch (error) {
       console.error("Error deleting route:", error);
-      toast.error(error.message || "Failed to delete route");
+      setConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      toast.error(error?.message || "Failed to delete route");
     }
   };
 
-  const handleUnassignStudent = async (routeId, studentId) => {
-    if (!hasEditPermission) {
+  const handleUnassignStudent = async (routeId, studentId, assignmentId) => {
+    if (!canEditThisView) {
       toast.error("You do not have permission to modify student assignments.");
       return;
     }
     if (!routeId || !studentId) return;
     try {
-      await unassignStudentFromRoute(routeId, { studentId });
+      await adapter.unassignRouteStudent(routeId, { studentId, assignmentId: assignmentId || studentId });
 
       if (selectedRouteToView) {
         setSelectedRouteToView(prev => ({
@@ -464,13 +701,13 @@ export default function TransportManagement() {
       const toUnassign = previousRouteIds.filter(id => !selectedRouteIds.includes(id));
 
       let routeSyncFailed = false;
-      if (savedVehicleId) {
+      if (!adapter.isYearMode && savedVehicleId) {
         const results = await Promise.allSettled([
           ...toAssign.map(id => updateRoute(id, { vehicleId: savedVehicleId })),
           ...toUnassign.map(id => updateRoute(id, { vehicleId: null }))
         ]);
         routeSyncFailed = results.some(r => r.status === 'rejected');
-      } else if (selectedRouteIds.length > 0) {
+      } else if (!adapter.isYearMode && selectedRouteIds.length > 0) {
         routeSyncFailed = true;
       }
 
@@ -499,6 +736,14 @@ export default function TransportManagement() {
       return;
     }
     if (!vehicleConfirmDeleteState.id) return;
+    const hasAssignedStudents = routes.some(
+      (r) => r.vehicleId === vehicleConfirmDeleteState.id && getRouteAssignedCount(r) > 0
+    );
+    if (hasAssignedStudents) {
+      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+      setVehicleConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      return;
+    }
     try {
       await deleteVehicle(vehicleConfirmDeleteState.id);
       notifyDataChanged('transport');
@@ -507,7 +752,8 @@ export default function TransportManagement() {
       await loadAllTransportData();
     } catch (error) {
       console.error("Error deleting vehicle:", error);
-      toast.error(error.message || "Failed to delete vehicle");
+      setVehicleConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      toast.error(error?.message || "Failed to delete vehicle");
     }
   };
 
@@ -559,7 +805,7 @@ export default function TransportManagement() {
       schoolName: schoolInfo.name,
       address: schoolInfo.address,
       title: `BUS ROUTE LIST - ${route.name}${route.vehicleName ? ` (${route.vehicleName})` : ''}`,
-      academicYear: schoolInfo.academicYear,
+      academicYear: selectedYear?.label || schoolInfo.academicYear,
       headers: ['SL. NO.', 'STUDENT NAME', 'ADM NO', 'CLASS', 'SEC', 'MOBILE', 'STOP', 'DISTANCE (KM)'],
       rows
     });
@@ -598,9 +844,9 @@ export default function TransportManagement() {
         </div>
 
         {/* Actions based on active tab */}
-        {hasCreatePermission && (
+        {((canCreateThisView && activeTab === 'routes' && (isCurrentYearView || hasActiveYearSetup)) || (hasCreatePermission && activeTab === 'vehicles')) && (
           <div className="w-full sm:w-auto">
-            {activeTab === 'routes' && (
+            {canCreateThisView && activeTab === 'routes' && (isCurrentYearView || hasActiveYearSetup) && (
               <button
                 onClick={() => {
                   if (vehicles.length === 0) {
@@ -616,7 +862,7 @@ export default function TransportManagement() {
                 <Plus size={18} /> Add Bus Route
               </button>
             )}
-            {activeTab === 'vehicles' && (
+            {hasCreatePermission && activeTab === 'vehicles' && (
               <button
                 onClick={() => {
                   setNewVehicle({
@@ -645,67 +891,275 @@ export default function TransportManagement() {
         )}
       </div>
 
-      {/* Tabs Switcher */}
-      <div className="flex items-center gap-2 mb-6 border-b border-slate-200 dark:border-slate-700 pb-3 overflow-x-auto w-full custom-scrollbar">
-        <button
-          onClick={() => setActiveTab('routes')}
-          className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'routes'
-            ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-        >
-          <Navigation size={18} />
-          <span>Bus Route</span>
-        </button>
+      {/* Optional billing action banner on an ACTIVATED current year */}
+      {isCurrentYearView && currentYearOverview?.canGenerateInvoices && hasEditPermission && (
+        <div className="mb-6 p-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap justify-between items-center gap-3">
+          <div className="text-sm text-emerald-900 dark:text-emerald-200">
+            <strong>{selectedYear?.label} Transport Setup Activated:</strong>{' '}
+            {currentYearOverview.counts?.assignmentsApproved || 0} approved student(s),{' '}
+            {currentYearOverview.counts?.billedInvoicesCount || 0} transport invoice(s) generated.
+          </div>
+          <button
+            type="button"
+            disabled={generatingInvoices}
+            onClick={handleGenerateCurrentYearInvoices}
+            className={primaryBtn}
+          >
+            <IndianRupee size={16} /> Generate / Sync Year Invoices
+          </button>
+        </div>
+      )}
 
-        <button
-          onClick={() => setActiveTab('stops')}
-          className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'stops'
-            ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-        >
-          <MapPin size={18} />
-          <span>Bus Stop</span>
-        </button>
+      {/* Non-Current Year Overview Error State */}
+      {!isCurrentYearView && overviewError && (
+        <div className={`${cardCls} p-6 mb-6 border-red-200 bg-red-50/60 dark:bg-red-950/20 flex flex-wrap items-center justify-between gap-4`}>
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
+            <div>
+              <p className="font-bold text-red-900 dark:text-red-200">
+                Unable to load Transport setup for {selectedYear?.label}
+              </p>
+              <p className="text-sm text-red-700 dark:text-red-300 mt-0.5">{overviewError}</p>
+            </div>
+          </div>
+          <button type="button" onClick={loadAllTransportData} className={ghostBtn}>
+            Retry
+          </button>
+        </div>
+      )}
 
-        <button
-          onClick={() => setActiveTab('fees')}
-          className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'fees'
-            ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-        >
-          <IndianRupee size={18} />
-          <span>Bus Fee Entry</span>
-        </button>
+      {/* Upcoming Year Start Card (no setup started yet) */}
+      {!isCurrentYearView && !overviewError && yearOverview && !hasActiveYearSetup && !isClosedYear && (
+        <div className={`${cardCls} p-6 sm:p-8 mb-6 max-w-3xl`}>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-primary-50 text-primary-700 border border-primary-200 mb-3">
+            <Calendar size={14} /> Upcoming Year Setup
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+            {yearOverview.preview?.sourceYearLabel
+              ? `Set up transport for ${selectedYear?.label} by copying from ${yearOverview.preview.sourceYearLabel}`
+              : `Set up transport for ${selectedYear?.label}`}
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+            {yearOverview.preview?.sourceYearLabel
+              ? `Creates an independent draft copy for ${selectedYear?.label} without modifying ${yearOverview.preview.sourceYearLabel} or billing students yet.`
+              : `No previous year configuration was found. Start a fresh draft setup for ${selectedYear?.label}.`}
+          </p>
 
-        <button
-          onClick={() => setActiveTab('assignments')}
-          className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'assignments'
-            ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-        >
-          <Users size={18} />
-          <span>Manage Transport Students</span>
-        </button>
+          {(yearOverview.preview?.sourceYears?.length || 0) > 1 && (
+            <div className="mt-4 max-w-xs">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                Copy data from
+              </label>
+              <select
+                value={sourceYearId || yearOverview.preview?.sourceYearId || ''}
+                onChange={(e) => setSourceYearId(e.target.value)}
+                className={inputCls}
+              >
+                {yearOverview.preview.sourceYears.map((sy) => (
+                  <option key={sy.id} value={sy.id}>
+                    {sy.label} ({sy.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-        <button
-          onClick={() => setActiveTab('vehicles')}
-          className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'vehicles'
-            ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
-            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-            }`}
-        >
-          <Bus size={18} />
-          <span>Vehicle</span>
-        </button>
+          {yearOverview.preview?.counts && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Routes</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{yearOverview.preview.counts.routes ?? 0}</span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Stop links</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{yearOverview.preview.counts.stopLinks ?? 0}</span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Fee rows</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{yearOverview.preview.counts.feeRows ?? 0}</span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 block">Eligible students</span>
+                <span className="text-lg font-extrabold text-slate-900 dark:text-white">{yearOverview.preview.counts.eligibleStudents ?? 0}</span>
+              </div>
+            </div>
+          )}
 
-      </div>
+          {startError && (
+            <div className="mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center gap-2">
+              <AlertTriangle size={16} className="shrink-0" />
+              <span>{startError}</span>
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {hasCreatePermission ? (
+              <button
+                type="button"
+                disabled={startingSetup}
+                onClick={handleStartSetup}
+                className={primaryBtn}
+              >
+                <Plus size={16} />
+                {startingSetup ? 'Starting setup...' : 'Start setup'}
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500">You need transport creation permission to start year setup.</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Slim Status Bar for Non-Current Years with Active Setup or Closed Past Year */}
+      {!isCurrentYearView && !overviewError && (hasActiveYearSetup || isClosedYear) && (
+        <div className={`${cardCls} p-4 mb-5 flex flex-wrap items-center justify-between gap-3`}>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-slate-900 dark:text-white text-sm">{selectedYear?.label}</span>
+            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${yearStatus === 'ACTIVATED'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : yearStatus === 'APPROVED'
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  : yearStatus === 'DRAFT'
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}>
+              {isYearReadOnly && <Lock size={12} />}
+              {yearStatus}
+            </span>
+            {yearOverview?.counts && (
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                <span>Routes: <b>{yearOverview.counts.routes ?? routes.length}</b></span>
+                <span>Stops: <b>{yearOverview.counts.stopsTotal ?? 0}</b></span>
+                <span>Fees ready: <b>{yearOverview.counts.feeDraftsReady ?? 0}/{yearOverview.counts.feeDraftsTotal ?? 0}</b></span>
+                <span>Students approved: <b>{yearOverview.counts.assignmentsApproved ?? 0}/{(yearOverview.counts.assignmentsApproved ?? 0) + (yearOverview.counts.assignmentsProposed ?? 0)}</b></span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {yearStatus === 'DRAFT' && hasEditPermission && !isClosedYear && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={handleApproveClick}
+                className={primaryBtn}
+              >
+                <CheckCircle2 size={15} /> Approve setup
+                {(yearOverview?.blockers?.length || 0) > 0 && (
+                  <span className="ml-1 px-1.5 py-0.2 rounded-full text-[11px] bg-white/20">
+                    {yearOverview.blockers.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {yearStatus === 'APPROVED' && hasEditPermission && !isClosedYear && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setReopenModalOpen(true)}
+                className={ghostBtn}
+              >
+                <RotateCcw size={15} /> Reopen
+              </button>
+            )}
+            {(yearStatus === 'DRAFT' || yearStatus === 'APPROVED') && hasDeletePermission && !isClosedYear && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setCancelModalOpen(true)}
+                className="px-3 py-2 rounded-xl text-xs font-bold text-red-600 border border-red-200 hover:bg-red-50 inline-flex items-center gap-1.5"
+              >
+                <Ban size={14} /> Cancel setup
+              </button>
+            )}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled
+                title={`Available once ${selectedYear?.label || 'this year'} becomes the current academic year`}
+                className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700 cursor-not-allowed inline-flex items-center gap-1.5"
+              >
+                <IndianRupee size={14} /> Generate invoices
+              </button>
+              <span className="text-[11px] text-slate-400 hidden lg:inline">
+                Available once {selectedYear?.label} becomes current
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Same 5 Tabs for Current Year and Any Year with Setup (or Vehicle-only fallback before setup) */}
+      {(isCurrentYearView || hasActiveYearSetup || isClosedYear || !overviewError) && (
+        <div className="flex items-center gap-2 mb-6 border-b border-slate-200 dark:border-slate-700 pb-3 overflow-x-auto w-full custom-scrollbar">
+          {(isCurrentYearView || hasActiveYearSetup || isClosedYear) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('routes')}
+                className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'routes'
+                  ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+              >
+                <Navigation size={18} />
+                <span>Bus Route</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('stops')}
+                className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'stops'
+                  ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+              >
+                <MapPin size={18} />
+                <span>Bus Stop</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('fees')}
+                className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'fees'
+                  ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+              >
+                <IndianRupee size={18} />
+                <span>Bus Fee Entry</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('assignments')}
+                className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'assignments'
+                  ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+              >
+                <Users size={18} />
+                <span>Manage Transport Students</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('vehicles')}
+            className={`flex items-center gap-2.5 px-5 py-2.5 rounded-xl font-bold text-sm whitespace-nowrap transition-all ${activeTab === 'vehicles'
+              ? 'bg-primary-600 text-white shadow-md shadow-primary-500/20'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+          >
+            <Bus size={18} />
+            <span>Vehicle</span>
+          </button>
+        </div>
+      )}
 
       {/* -------------------- TAB 1: BUS ROUTES -------------------- */}
-      {activeTab === 'routes' && (
+      {(isCurrentYearView || hasActiveYearSetup || isClosedYear) && activeTab === 'routes' && (
         <div className="space-y-6">
           <div className={`${cardCls} flex flex-col md:flex-row justify-between items-center gap-4 p-4`}>
             <div className="relative w-full md:max-w-md">
@@ -755,8 +1209,12 @@ export default function TransportManagement() {
                     filteredRoutes.map((route, i) => {
                       const count = route.assignedStudents?.length || 0;
                       const isFull = count >= route.capacity;
+                      const isHighlighted = Boolean(highlightRowId && highlightRowId === route.id);
                       return (
-                        <tr key={route.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                        <tr
+                          key={route.id}
+                          className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors ${isHighlighted ? 'bg-amber-50/80 dark:bg-amber-950/30 ring-2 ring-amber-400' : ''}`}
+                        >
                           <td className={tdCls}>{i + 1}</td>
                           <td className={`${tdCls} font-semibold text-slate-800 dark:text-slate-100`}>{route.vehicleName || '-'}</td>
                           <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{route.name}</td>
@@ -795,7 +1253,7 @@ export default function TransportManagement() {
                             >
                               <FileText size={18} />
                             </button>
-                            {hasEditPermission && (
+                            {canEditThisView && (
                               <button
                                 type="button"
                                 onClick={() => { setNewRoute(route); setShowCreateModal(true); }}
@@ -805,10 +1263,16 @@ export default function TransportManagement() {
                                 <Edit size={18} />
                               </button>
                             )}
-                            {hasDeletePermission && (
+                            {canDeleteThisView && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteState({ isOpen: true, id: route.id, name: route.name })}
+                                onClick={() => {
+                                  if (count > 0) {
+                                    toast.error(BUS_ASSIGNED_DELETE_ERROR);
+                                    return;
+                                  }
+                                  setConfirmDeleteState({ isOpen: true, id: route.id, name: route.name });
+                                }}
                                 className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                                 title="Delete Bus Route"
                               >
@@ -833,6 +1297,12 @@ export default function TransportManagement() {
       {/* -------------------- TAB 2: VEHICLE MANAGEMENT -------------------- */}
       {activeTab === 'vehicles' && (
         <div className="space-y-6">
+          {!isCurrentYearView && (
+            <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+              <Bus size={16} className="text-primary-600 shrink-0" />
+              <span>Vehicles are shared across all academic years. Adding or editing a vehicle here updates the shared fleet.</span>
+            </div>
+          )}
           {/* Vehicle Dashboard Metrics */}
           <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
             <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col justify-between">
@@ -998,7 +1468,16 @@ export default function TransportManagement() {
                               )}
                               {hasDeletePermission && (
                                 <button
-                                  onClick={() => setVehicleConfirmDeleteState({ isOpen: true, id: vehicle.id, name: vehicle.vehicleName || vehicle.registrationNumber })}
+                                  onClick={() => {
+                                    const hasAssignedStudents = routes.some(
+                                      (r) => r.vehicleId === vehicle.id && getRouteAssignedCount(r) > 0
+                                    );
+                                    if (hasAssignedStudents) {
+                                      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+                                      return;
+                                    }
+                                    setVehicleConfirmDeleteState({ isOpen: true, id: vehicle.id, name: vehicle.vehicleName || vehicle.registrationNumber });
+                                  }}
                                   className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                                   title="Delete Vehicle"
                                 >
@@ -1019,32 +1498,44 @@ export default function TransportManagement() {
       )}
 
       {/* -------------------- TAB: BUS STOP -------------------- */}
-      {activeTab === 'stops' && (
+      {(isCurrentYearView || hasActiveYearSetup || isClosedYear) && activeTab === 'stops' && (
         <BusStopTab
           routes={routes}
-          canCreate={hasCreatePermission}
-          canEdit={hasEditPermission}
-          canDelete={hasDeletePermission}
+          adapter={isCurrentYearView ? null : adapter}
+          readOnly={isYearReadOnly}
+          highlightRowId={highlightRowId}
+          canCreate={canCreateThisView}
+          canEdit={canEditThisView}
+          canDelete={canDeleteThisView}
           onChanged={loadAllTransportData}
         />
       )}
 
       {/* -------------------- TAB: BUS FEE ENTRY -------------------- */}
-      {activeTab === 'fees' && (
+      {(isCurrentYearView || hasActiveYearSetup || isClosedYear) && activeTab === 'fees' && (
         <BusFeeTab
-          canCreate={hasCreatePermission}
-          canEdit={hasEditPermission}
-          canDelete={hasDeletePermission}
+          adapter={isCurrentYearView ? null : adapter}
+          readOnly={isYearReadOnly}
+          highlightRowId={highlightRowId}
+          canCreate={canCreateThisView}
+          canEdit={canEditThisView}
+          canDelete={canDeleteThisView}
+          onChanged={loadAllTransportData}
         />
       )}
 
       {/* -------------------- TAB: MANAGE TRANSPORT STUDENTS -------------------- */}
-      {activeTab === 'assignments' && (
+      {(isCurrentYearView || hasActiveYearSetup || isClosedYear) && activeTab === 'assignments' && (
         <StudentMappingTab
           routes={routes}
-          canCreate={hasCreatePermission}
-          canEdit={hasEditPermission}
-          canDelete={hasDeletePermission}
+          adapter={isCurrentYearView ? null : adapter}
+          readOnly={isYearReadOnly}
+          yearLabel={selectedYear?.label || ''}
+          defaultEffectFrom={selectedYear?.startDate ? String(selectedYear.startDate).slice(0, 10) : ''}
+          highlightRowId={highlightRowId}
+          canCreate={canCreateThisView}
+          canEdit={canEditThisView}
+          canDelete={canDeleteThisView}
           preset={mappingPreset}
           onPresetUsed={() => setMappingPreset(null)}
           onChanged={loadAllTransportData}
@@ -1130,7 +1621,7 @@ export default function TransportManagement() {
       {/* -------------------- MODAL: STUDENT LIST OF A BUS ROUTE -------------------- */}
       {showViewModal && selectedRouteToView && (() => {
         const viewRoute = routes.find(r => r.id === selectedRouteToView.id) || selectedRouteToView;
-        const rows = assignmentRows.filter(a => a.transportRouteId === viewRoute.id);
+        const rows = assignmentRows.filter(a => (a.transportRouteId || a.yearRouteId || a.routeId) === viewRoute.id && a.status !== 'REJECTED');
         return (
           <Modal title={`Student List - ${viewRoute.name}`} onClose={() => setShowViewModal(false)} xwide>
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -1161,13 +1652,13 @@ export default function TransportManagement() {
                     <th className={thCls}>Stop Name</th>
                     <th className={thCls}>Distance (KM)</th>
                     <th className={thCls}>Travel Mode</th>
-                    {hasEditPermission && <th className={`${thCls} text-right`}>Action</th>}
+                    {canEditThisView && <th className={`${thCls} text-right`}>Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-600 dark:text-slate-300 font-medium">
                   {rows.length === 0 ? (
                     <tr>
-                      <td colSpan={hasEditPermission ? 9 : 8} className="p-6 text-center text-sm text-slate-400">
+                      <td colSpan={canEditThisView ? 9 : 8} className="p-6 text-center text-sm text-slate-400">
                         No students are assigned to this bus yet. Use the Manage Transport Students tab to add them.
                       </td>
                     </tr>
@@ -1184,11 +1675,11 @@ export default function TransportManagement() {
                           <td className={tdCls}>{a.busStop?.stopName || a.pickupStop?.stopName || '-'}</td>
                           <td className={tdCls}>{km ? `${Number(km[1])} KM` : '-'}</td>
                           <td className={tdCls}>{a.travelMode || '-'}</td>
-                          {hasEditPermission && (
+                          {canEditThisView && (
                             <td className={`${tdCls} text-right`}>
                               <button
                                 type="button"
-                                onClick={() => handleUnassignStudent(viewRoute.id, a.id)}
+                                onClick={() => handleUnassignStudent(viewRoute.id, a.id, a.id)}
                                 className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 px-2.5 py-1 rounded-lg transition-colors"
                               >
                                 Unassign
@@ -1486,7 +1977,7 @@ export default function TransportManagement() {
       <ConfirmModal
         isOpen={confirmDeleteState.isOpen}
         title="Delete Transport Route"
-        message={`Are you sure you want to delete "${confirmDeleteState.name}"? All student assignments will be unlinked.`}
+        message={`Are you sure you want to delete "${confirmDeleteState.name}"? This action cannot be undone.`}
         confirmText="Delete Route"
         onConfirm={handleDeleteRoute}
         onCancel={() => setConfirmDeleteState({ isOpen: false, id: null, name: '' })}
@@ -1501,6 +1992,100 @@ export default function TransportManagement() {
         onConfirm={handleDeleteVehicle}
         onCancel={() => setVehicleConfirmDeleteState({ isOpen: false, id: null, name: '' })}
       />
+
+      {/* Approve Blockers Modal */}
+      {blockersModalOpen && (
+        <Modal title={`Resolve items before approving ${selectedYear?.label || ''}`} onClose={() => setBlockersModalOpen(false)}>
+          <div className="space-y-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Complete each item below, then click <b>Approve setup</b> again.
+            </p>
+            <div className="space-y-2 max-h-80 overflow-y-auto">
+              {(yearOverview?.blockers || []).map((b, idx) => (
+                <div
+                  key={`${b.code || 'blocker'}-${b.rowId || idx}`}
+                  className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 dark:bg-amber-950/20 flex items-center justify-between gap-3"
+                >
+                  <div className="text-sm text-amber-900 dark:text-amber-200">
+                    <span className="font-semibold block">{b.message}</span>
+                    {b.tab && (
+                      <span className="text-xs text-amber-700 dark:text-amber-300">
+                        Tab: {b.tab === 'routes' ? 'Bus Route' : b.tab === 'stops' ? 'Bus Stop' : b.tab === 'fees' ? 'Bus Fee Entry' : 'Manage Transport Students'}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToBlocker(b)}
+                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 text-xs font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-100 shrink-0"
+                  >
+                    Go to item
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="pt-2 flex justify-end">
+              <button type="button" onClick={() => setBlockersModalOpen(false)} className={ghostBtn}>
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Reopen Setup Modal */}
+      {reopenModalOpen && (
+        <Modal title={`Reopen ${selectedYear?.label || ''} Transport Setup`} onClose={() => setReopenModalOpen(false)}>
+          <form onSubmit={handleReopenSubmit} className="space-y-4">
+            <Field label="Reason for reopening" required>
+              <textarea
+                required
+                rows={3}
+                placeholder="Describe what needs to be updated..."
+                value={reopenReason}
+                onChange={(e) => setReopenReason(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReopenModalOpen(false)} className={ghostBtn}>Cancel</button>
+              <button type="submit" disabled={actionBusy} className={primaryBtn}>
+                {actionBusy ? 'Reopening...' : 'Reopen setup'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Cancel Setup Modal */}
+      {cancelModalOpen && (
+        <Modal title={`Cancel ${selectedYear?.label || ''} Transport Setup`} onClose={() => setCancelModalOpen(false)}>
+          <form onSubmit={handleCancelSubmit} className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Cancelling discards draft setup data for {selectedYear?.label}. Current-year transport routes, vehicles, and billing are not affected.
+            </p>
+            <Field label="Reason (optional)">
+              <input
+                type="text"
+                placeholder="Optional note..."
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setCancelModalOpen(false)} className={ghostBtn}>Keep setup</button>
+              <button
+                type="submit"
+                disabled={actionBusy}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-sm font-bold hover:bg-red-700 disabled:opacity-50"
+              >
+                {actionBusy ? 'Cancelling...' : 'Confirm cancel setup'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

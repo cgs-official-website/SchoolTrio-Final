@@ -7,6 +7,11 @@ import { uploadFileToCloudinaryOrFirebase } from '../../utils/cloudinary';
 import toast from 'react-hot-toast';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../utils/liveData';
+import { getLeaveStatusMeta } from '../../utils/leaveStatus';
+import { formatDate } from '../../utils/dateUtils';
+import { formatDecisionAttribution } from '../../utils/leaveReason';
+import ExpandableReasonText from '../../components/ExpandableReasonText';
+import { downloadAttachment } from '../../utils/fileDownload';
 
 export default function LeaveRequests() {
   const { userProfile } = useAuth();
@@ -133,6 +138,23 @@ export default function LeaveRequests() {
       return;
     }
 
+    const clash = leaves.find((leave) => {
+      const status = String(leave.status || 'Pending').toLowerCase();
+      if (!['pending', 'approved'].includes(status)) return false;
+      if (leave.id === editingLeave?.id) return false; // ignore the one being edited
+
+      const start = String(leave.startDate || '').slice(0, 10);
+      const end = String(leave.endDate || '').slice(0, 10);
+      return formData.startDate <= end && formData.endDate >= start;
+    });
+
+  if (clash) {
+    toast.error(
+      `A ${String(clash.status || 'Pending').toLowerCase()} leave request already exists from ${formatDate(clash.startDate)} to ${formatDate(clash.endDate)}.`
+    );
+    return;
+  }
+
     setSubmitting(true);
     try {
       let finalLeaveType = formData.leaveType;
@@ -184,11 +206,17 @@ export default function LeaveRequests() {
   };
 
   const getStatusBadge = (status) => {
-    switch(status) {
-      case 'Approved': return <span className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-700 rounded-full text-xs font-bold"><LuCircleCheck size={14} /> Approved</span>;
-      case 'Rejected': return <span className="flex items-center gap-1.5 px-3 py-1 bg-red-50 text-red-700 rounded-full text-xs font-bold"><LuCircleX size={14} /> Rejected</span>;
-      default: return <span className="flex items-center gap-1.5 px-3 py-1 bg-amber-50 text-amber-700 rounded-full text-xs font-bold animate-pulse"><LuClock size={14} /> Pending</span>;
-    }
+    const meta = getLeaveStatusMeta(status);
+    const icon = meta.key === 'approved'
+      ? <LuCircleCheck size={14} />
+      : meta.key === 'pending'
+      ? <LuClock size={14} />
+      : <LuCircleX size={14} />;
+    return (
+      <span className={`flex items-center gap-1.5 px-3 py-1 ${meta.pillClass} rounded-full text-xs font-bold`}>
+        {icon} {meta.label}
+      </span>
+    );
   };
 
   return (
@@ -214,32 +242,73 @@ export default function LeaveRequests() {
           <span className="text-xs text-slate-400 dark:text-slate-300 font-semibold">{leaves.length} Applications</span>
         </div>
 
-        <div className="flex-1 overflow-auto p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
           {loading ? (
             <div className="flex justify-center items-center py-12">
               <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-600 border-t-transparent"></div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 min-w-0">
               {leaves.map(leave => (
-                <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between">
-                  <div>
-                    <div className="flex justify-between items-start mb-4 gap-2">
-                      <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide">
+                <div key={leave.id} className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-350 hover:shadow-md transition-all flex flex-col justify-between min-w-0 max-w-full overflow-hidden">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap justify-between items-start mb-4 gap-2 min-w-0">
+                      <span className="px-3 py-1 bg-primary-50 text-primary-700 rounded-lg text-xs font-extrabold uppercase tracking-wide max-w-full truncate">
                         {leave.leaveType}
                       </span>
                       {getStatusBadge(leave.status)}
                     </div>
 
-                    <div className="space-y-2 mb-4">
+                    <div className="space-y-2 mb-4 min-w-0">
                       <p className="text-xs font-bold text-slate-400 dark:text-slate-300 flex items-center gap-2">
-                        <LuCalendar size={14} className="text-slate-400 dark:text-slate-300" />
-                        {new Date(leave.startDate).toLocaleDateString('en-GB')} — {new Date(leave.endDate).toLocaleDateString('en-GB')}
+                        <LuCalendar size={14} className="text-slate-400 dark:text-slate-300 shrink-0" />
+                        {formatDate(leave.startDate)} — {formatDate(leave.endDate)}
                       </p>
-                      <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed line-clamp-3">
+                      <ExpandableReasonText
+                        rawText={leave.reason || ''}
+                        clampClass="line-clamp-3"
+                        className="text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed"
+                        toggleClass="text-xs font-bold text-primary-600 dark:text-primary-400 underline underline-offset-2 mt-1"
+                      >
                         "{leave.reason}"
-                      </h4>
+                      </ExpandableReasonText>
                     </div>
+
+                    {leave.status === 'Rejected' && (
+                      <div className="mb-4 bg-red-50/80 dark:bg-red-900/20 border border-red-200/80 dark:border-red-800/60 rounded-xl p-3 space-y-1 min-w-0 max-w-full overflow-hidden">
+                        <ExpandableReasonText
+                          rawText={leave.reviewRemarks || ''}
+                          clampClass="line-clamp-4"
+                          className="text-xs font-bold text-red-800 dark:text-red-200 leading-relaxed"
+                          toggleClass="text-[11px] font-bold text-red-700 dark:text-red-300 underline underline-offset-2 mt-1"
+                        >
+                          Rejected: {leave.reviewRemarks || 'No reason provided'}
+                        </ExpandableReasonText>
+                        {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt) && (
+                          <p className="text-[11px] font-medium text-red-700 dark:text-red-300 break-words min-w-0">
+                            By {formatDecisionAttribution(leave.reviewedByName, leave.reviewedAt)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {leave.status === 'Cancelled' && (
+                      <div className="mb-4 bg-amber-50/80 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800/60 rounded-xl p-3 space-y-1 min-w-0 max-w-full overflow-hidden">
+                        <ExpandableReasonText
+                          rawText={leave.cancelReason || ''}
+                          clampClass="line-clamp-4"
+                          className="text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed"
+                          toggleClass="text-[11px] font-bold text-amber-800 dark:text-amber-300 underline underline-offset-2 mt-1"
+                        >
+                          Cancelled: {leave.cancelReason || 'No reason provided'}
+                        </ExpandableReasonText>
+                        {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt) && (
+                          <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 break-words min-w-0">
+                            By {formatDecisionAttribution(leave.cancelledByName, leave.cancelledAt)}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {leave.supportingDoc && (
@@ -248,21 +317,20 @@ export default function LeaveRequests() {
                         <span className="truncate max-w-[120px]">{leave.supportingDoc.name}</span>
                         <span className="text-slate-400 dark:text-slate-300 shrink-0">({leave.supportingDoc.size})</span>
                       </div>
-                      <a
-                        href={leave.supportingDoc.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => {
-                          if (!leave.supportingDoc.url || leave.supportingDoc.url === '#') {
-                            e.preventDefault();
-                            toast.error('Document URL is invalid or not available.');
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await downloadAttachment(leave.supportingDoc);
+                          } catch (err) {
+                            toast.error(err?.message || 'Document URL is invalid or not available.');
                           }
                         }}
-                        className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0"
+                        className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                       >
                         <LuDownload size={12} />
                         Download
-                      </a>
+                      </button>
                     </div>
                   )}
 
@@ -320,10 +388,10 @@ export default function LeaveRequests() {
                 <select
                   value={formData.leaveType}
                   onChange={(e) => setFormData({ ...formData, leaveType: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 >
-                  <option value="sick">Sick Leave</option>
-                  <option value="others">Others</option>
+                  <option value="sick" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Sick Leave</option>
+                  <option value="others" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Others</option>
                 </select>
               </div>
 
@@ -336,7 +404,7 @@ export default function LeaveRequests() {
                     placeholder="e.g. Travel / Family Function"
                     value={formData.customType}
                     onChange={(e) => setFormData({ ...formData, customType: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
               )}
@@ -349,7 +417,7 @@ export default function LeaveRequests() {
                     required
                     value={formData.startDate}
                     onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
                 <div>
@@ -359,7 +427,7 @@ export default function LeaveRequests() {
                     required
                     value={formData.endDate}
                     onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
               </div>
@@ -372,7 +440,7 @@ export default function LeaveRequests() {
                   placeholder="Explain why the student requires leave..."
                   value={formData.reason}
                   onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 />
               </div>
 

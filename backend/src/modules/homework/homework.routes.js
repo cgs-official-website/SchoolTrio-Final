@@ -7,6 +7,7 @@ import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { ForbiddenError } from '../../utils/app-error.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * Custom Authorization Gate for Reading Homework:
@@ -66,6 +67,7 @@ homeworkRouter.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('homework', 'read'),
   validate(homeworkSchemas.listHomeworkSchema),
   homeworkController.listHomework
@@ -182,6 +184,7 @@ studentHomeworkRouter.get(
   '/:studentId/homework',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requireHomeworkReadOrParent,
   validate(homeworkSchemas.listStudentHomeworkSchema),
   homeworkController.getStudentHomework

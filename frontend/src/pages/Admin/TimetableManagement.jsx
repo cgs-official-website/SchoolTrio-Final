@@ -4,7 +4,9 @@ import { useAuth } from '../../context/AuthContext';
 import { listClasses } from '../../api/classes';
 import { listStaff } from '../../api/staff';
 import { listSubjects } from '../../api/subjects';
-import { listTimetables, getClassTimetable, replaceClassTimetable, getTimetableTemplate, saveTimetableTemplate } from '../../api/timetables';
+import { listTimetables, getClassTimetable, replaceClassTimetable, getTimetableTemplate, saveTimetableTemplate, timetableYearSetupApi } from '../../api/timetables';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import TimetableYearSetupPanel from './TimetableYearSetup/TimetableYearSetupPanel';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../utils/liveData';
 import { LuCalendar as Calendar, LuPlus as Plus, LuX as X, LuClock as Clock, LuBookOpen as BookOpen, LuUser as User, LuTrash2 as Trash2, LuPencil as Edit2, LuCircleAlert as AlertCircle, LuSettings as Settings, LuCoffee as Coffee, LuUtensils as Utensils } from 'react-icons/lu';
@@ -14,6 +16,7 @@ import CustomFieldsRenderer from '../../components/CustomFieldsRenderer';
 import { uploadCustomDataFiles } from '../../utils/cloudinary';
 import usePermissions from '../../hooks/usePermissions';
 import { sortClassesAscending, formatClassSection, getSectionName, flattenClassesWithSections } from '../../utils/classSorting';
+import { formatIsoDateDisplay } from '../../utils/substitutionUi';
 
 export const formatTime12hr = (time24) => {
   if (!time24) return '';
@@ -55,6 +58,33 @@ export const addMinutesToTime = (time24, mins) => {
   if (t === null) return '';
   const total = Math.min(t + mins, 23 * 60 + 55);
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+};
+
+export const findSlotIdForTemplate = (slot, templateSlots = []) => {
+  if (slot?.templateSlotId) return slot.templateSlotId;
+  return (templateSlots || []).find(
+    s => s.slotType === 'PERIOD' && s.startTime === slot?.startTime && s.endTime === slot?.endTime
+  )?.id || null;
+};
+
+export const findOverlappingUnmatchedSlot = (daySlots = [], tSlot, templateSlots = []) => {
+  if (!tSlot) return null;
+  return (daySlots || []).find(s =>
+    !findSlotIdForTemplate(s, templateSlots) &&
+    areTimeIntervalsOverlapping(tSlot.startTime, tSlot.endTime, s.startTime, s.endTime)
+  ) || null;
+};
+
+export const removeUnmatchedOldSlots = (schedule = {}, days = [], templateSlots = []) => {
+  const nextSchedule = { ...schedule };
+  let removedCount = 0;
+  for (const day of days) {
+    const daySlots = schedule[day] || [];
+    const kept = daySlots.filter(s => Boolean(findSlotIdForTemplate(s, templateSlots)));
+    removedCount += daySlots.length - kept.length;
+    nextSchedule[day] = kept;
+  }
+  return { nextSchedule, removedCount };
 };
 
 const TimePicker12Hour = ({ value, onChange, required }) => {
@@ -216,11 +246,18 @@ export function getEligibleTeachersForSubject(subNameOrId, currentClassId, teach
 
 export default function TimetableManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
+  const isReadOnlyYear = selectedYear?.status === 'CLOSED';
   const schoolId = userProfile?.schoolId;
   const { canCreate, canEdit, canDelete } = usePermissions();
-  const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('timetables');
-  const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('timetables');
-  const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('timetables');
+  const hasCreatePermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('timetables'));
+  const hasEditPermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('timetables'));
+  const hasDeletePermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('timetables'));
+
+  const [yearOverview, setYearOverview] = useState(null);
+  const [loadingYearOverview, setLoadingYearOverview] = useState(false);
+  const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
+  const yearLoadSeq = useRef(0);
 
   const [classes, setClasses] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -240,13 +277,16 @@ export default function TimetableManagement() {
 
   const [allTimetables, setAllTimetables] = useState({});
   const [masterDay, setMasterDay] = useState('Monday');
+  const [overlayDate, setOverlayDate] = useState('');
+  const [unmatchedSubstitutions, setUnmatchedSubstitutions] = useState([]);
+  const isOverlayActive = Boolean(overlayDate);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   // Modal State
   const [showAddModal, setShowAddModal] = useState(false);
-  const [confirmModalState, setConfirmModalState] = useState({ isOpen: false, day: null, slotId: null });
+  const [confirmModalState, setConfirmModalState] = useState({ isOpen: false, day: null, slotId: null, clearAllOld: false });
   const [activeDay, setActiveDay] = useState('Monday');
   const [editingSlotId, setEditingSlotId] = useState(null);
   const [newSlot, setNewSlot] = useState({
@@ -287,9 +327,14 @@ export default function TimetableManagement() {
     return cls ? formatClassSection(cls) : 'another class';
   };
 
-  const fetchAllTimetables = useCallback(async () => {
+  const fetchAllTimetables = useCallback(async (targetDate = overlayDate) => {
+    const reqYearId = selectedYear?.id || null;
     try {
-      const res = await listTimetables();
+      const res = await listTimetables({
+        ...(targetDate ? { date: targetDate } : {}),
+        includeYearMeta: 1
+      });
+      if ((selectedYear?.id || null) !== reqYearId) return;
       const periods = res.data || [];
       const timetablesMap = {};
       periods.forEach(p => {
@@ -317,7 +362,10 @@ export default function TimetableManagement() {
             teacher: teacherName,
             teacherId: p.teacherId || (typeof p.teacher === 'object' && p.teacher !== null ? p.teacher.id : null),
             sectionId: p.sectionId,
-            roomNumber: p.roomNumber
+            roomNumber: p.roomNumber,
+            needsReview: Boolean(p.needsReview),
+            reviewReason: p.reviewReason || null,
+            substitution: p.substitution || null
           });
         }
       });
@@ -325,19 +373,44 @@ export default function TimetableManagement() {
     } catch (err) {
       console.error("Error fetching all timetables:", err);
     }
-  }, []);
+  }, [overlayDate, selectedYear?.id]);
 
   const fetchTemplate = useCallback(async () => {
+    const reqYearId = selectedYear?.id || null;
     try {
       const res = await getTimetableTemplate();
+      if ((selectedYear?.id || null) !== reqYearId) return;
       setTemplate(res.data || null);
     } catch (err) {
       console.error('Error fetching timetable template:', err);
     }
-  }, []);
+  }, [selectedYear?.id]);
+
+  const loadYearOverview = useCallback(async () => {
+    if (!schoolId) return;
+    const reqYearId = selectedYear?.id || null;
+    setLoadingYearOverview(true);
+    try {
+      const res = await timetableYearSetupApi.getOverview();
+      if ((selectedYear?.id || null) !== reqYearId) return;
+      setYearOverview(res?.data || null);
+    } catch {
+      if ((selectedYear?.id || null) === reqYearId) setYearOverview(null);
+    } finally {
+      if ((selectedYear?.id || null) === reqYearId) setLoadingYearOverview(false);
+    }
+  }, [schoolId, selectedYear?.id]);
 
   useEffect(() => {
     if (!schoolId) return;
+    const seq = ++yearLoadSeq.current;
+    // Clear stale previous-year state immediately on academic-year switch
+    setSelectedUnitId('');
+    setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
+    setAllTimetables({});
+    setTemplate(null);
+    setOverlayDate('');
+    setNeedsReviewOnly(false);
     setLoading(true);
     let isMounted = true;
 
@@ -348,31 +421,32 @@ export default function TimetableManagement() {
           listStaff({ limit: 100 }),
           listSubjects({ limit: 100 })
         ]);
-        if (!isMounted) return;
+        if (!isMounted || seq !== yearLoadSeq.current) return;
 
         const classesData = Array.isArray(classesRes?.data) ? classesRes.data : (Array.isArray(classesRes) ? classesRes : []);
         setClasses(sortClassesAscending(classesData));
 
         const staffData = Array.isArray(staffRes?.data) ? staffRes.data : (Array.isArray(staffRes) ? staffRes : []);
-        setTeachers(staffData);
+        setTeachers(staffData.filter((t) => t?.rosterStatus !== 'NOT_CONTINUING'));
 
         const subjectsData = Array.isArray(subjectsRes?.data) ? subjectsRes.data : (Array.isArray(subjectsRes) ? subjectsRes : []);
         setSubjects(subjectsData);
       } catch (err) {
         console.error("Error loading timetable reference data:", err);
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && seq === yearLoadSeq.current) setLoading(false);
       }
     };
 
     fetchInitialData();
     fetchAllTimetables();
     fetchTemplate();
+    loadYearOverview();
 
     return () => {
       isMounted = false;
     };
-  }, [schoolId, fetchAllTimetables, fetchTemplate]);
+  }, [schoolId, selectedYear?.id, fetchAllTimetables, fetchTemplate, loadYearOverview]);
 
   const fetchSeq = useRef(0);
 
@@ -415,7 +489,7 @@ export default function TimetableManagement() {
     };
   }, [isDirty, navigator]);
 
-  const fetchClassSchedule = useCallback((targetClassId, targetSectionId = null, showSpinner = true) => {
+  const fetchClassSchedule = useCallback((targetClassId, targetSectionId = null, showSpinner = true, targetDate = overlayDate) => {
     const seq = ++fetchSeq.current;
     const emptyWeek = { Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] };
 
@@ -423,6 +497,7 @@ export default function TimetableManagement() {
       setSchedule(emptyWeek);
       setCustomData({});
       setUsingSharedFallback(false);
+      setUnmatchedSubstitutions([]);
       return;
     }
     if (showSpinner) {
@@ -430,14 +505,20 @@ export default function TimetableManagement() {
       setSchedule(emptyWeek);
       setCustomData({});
       setUsingSharedFallback(false);
+      setUnmatchedSubstitutions([]);
       setLoading(true);
     }
-    getClassTimetable(targetClassId, { sectionId: targetSectionId })
+    getClassTimetable(targetClassId, {
+      sectionId: targetSectionId,
+      ...(targetDate ? { date: targetDate } : {}),
+      includeYearMeta: 1
+    })
       .then((res) => {
         if (seq !== fetchSeq.current) return; // a newer request has started; ignore this one
         if (!showSpinner && isDirtyRef.current) return; // never overwrite unsaved periods
         const fetchedPeriods = Array.isArray(res.data?.periods) ? res.data.periods : [];
         setUsingSharedFallback(Boolean(targetSectionId) && fetchedPeriods.length > 0 && fetchedPeriods.every(p => !p.sectionId));
+        setUnmatchedSubstitutions(Array.isArray(res.data?.unmatchedSubstitutions) ? res.data.unmatchedSubstitutions : []);
         const scheduleData = res.data?.schedule || {};
         const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
         const normalizedSchedule = {};
@@ -474,37 +555,38 @@ export default function TimetableManagement() {
         setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
         setCustomData({});
         setUsingSharedFallback(false);
+        setUnmatchedSubstitutions([]);
       })
       .finally(() => {
         if (showSpinner && seq === fetchSeq.current) setLoading(false);
       });
-  }, []);
+  }, [overlayDate]);
 
   useEffect(() => {
     setIsDirty(false);
-    fetchClassSchedule(selectedClassId, selectedSectionId, true);
-  }, [selectedClassId, selectedSectionId, fetchClassSchedule, setIsDirty]);
+    fetchClassSchedule(selectedClassId, selectedSectionId, true, overlayDate);
+  }, [selectedClassId, selectedSectionId, overlayDate, fetchClassSchedule, setIsDirty]);
 
   // Live data synchronization for timetables
   const handleLiveRefresh = useCallback(() => {
-    fetchAllTimetables();
+    fetchAllTimetables(overlayDate);
     fetchTemplate();
+    loadYearOverview();
     if (selectedClassId && !isDirtyRef.current) {
-      fetchClassSchedule(selectedClassId, selectedSectionId, false);
+      fetchClassSchedule(selectedClassId, selectedSectionId, false, overlayDate);
     }
-  }, [fetchAllTimetables, fetchTemplate, fetchClassSchedule, selectedClassId, selectedSectionId]);
+  }, [fetchAllTimetables, fetchTemplate, loadYearOverview, fetchClassSchedule, selectedClassId, selectedSectionId, overlayDate]);
 
   useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['timetables', 'timetable', 'subjects']);
 
   // Which template slot does this period belong to? Legacy periods are matched by identical times.
-  const slotIdOf = (slot) => {
-    if (slot?.templateSlotId) return slot.templateSlotId;
-    return template?.slots?.find(
-      s => s.slotType === 'PERIOD' && s.startTime === slot?.startTime && s.endTime === slot?.endTime
-    )?.id || null;
-  };
+  const slotIdOf = (slot) => findSlotIdForTemplate(slot, template?.slots || []);
 
   const openAssignModal = (day, tSlot) => {
+    if (isOverlayActive) {
+      toast.error('Clear the date overlay before editing the base timetable.');
+      return;
+    }
     setActiveDay(day);
     setEditingSlotId(null);
     setNewSlot({
@@ -587,6 +669,7 @@ export default function TimetableManagement() {
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
       fetchAllTimetables();
+      loadYearOverview();
       if (selectedClassId) fetchClassSchedule(selectedClassId, selectedSectionId, false);
     } catch (error) {
       toast.error(error.message || 'Failed to save template.');
@@ -711,7 +794,7 @@ export default function TimetableManagement() {
   };
 
   const handleEditSlot = (day, slot) => {
-    if (!hasEditPermission) return;
+    if (!hasEditPermission || isOverlayActive) return;
     setActiveDay(day);
     setEditingSlotId(slot.id);
 
@@ -738,13 +821,28 @@ export default function TimetableManagement() {
   };
 
   const handleDeleteClick = (day, slotId) => {
-    if (!hasDeletePermission) return;
-    setConfirmModalState({ isOpen: true, day, slotId });
+    if (!hasDeletePermission || isOverlayActive) return;
+    setConfirmModalState({ isOpen: true, day, slotId, clearAllOld: false });
+  };
+
+  const handleClearOldPeriodsClick = () => {
+    if (!hasDeletePermission || isOverlayActive) return;
+    setConfirmModalState({ isOpen: true, day: null, slotId: null, clearAllOld: true });
   };
 
   const executeDelete = () => {
     if (!hasDeletePermission) {
       toast.error("You do not have permission to delete periods.");
+      return;
+    }
+    if (confirmModalState.clearAllOld) {
+      const { nextSchedule, removedCount } = removeUnmatchedOldSlots(schedule, daysOfWeek, template?.slots || []);
+      if (removedCount > 0) {
+        setSchedule(nextSchedule);
+        setIsDirty(true);
+        toast.success(`Removed ${removedCount} old-timing period${removedCount === 1 ? '' : 's'}. Click Save Changes to apply.`);
+      }
+      setConfirmModalState({ isOpen: false, day: null, slotId: null, clearAllOld: false });
       return;
     }
     const { day, slotId } = confirmModalState;
@@ -753,7 +851,7 @@ export default function TimetableManagement() {
     newSchedule[day] = (newSchedule[day] || []).filter(s => s.id !== slotId);
     setSchedule(newSchedule);
     setIsDirty(true);
-    setConfirmModalState({ isOpen: false, day: null, slotId: null });
+    setConfirmModalState({ isOpen: false, day: null, slotId: null, clearAllOld: false });
   };
 
   // Helper to detect if a specific slot has a conflict
@@ -926,6 +1024,7 @@ export default function TimetableManagement() {
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
       fetchAllTimetables();
+      loadYearOverview();
       return true;
     } catch (error) {
       console.error("Error saving timetable:", error);
@@ -971,7 +1070,7 @@ export default function TimetableManagement() {
           <p className="text-slate-500 dark:text-slate-400 mt-1">Structure the weekly schedule for each class section.</p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-4 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm w-full md:w-auto">
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 sm:gap-3 bg-white dark:bg-slate-900 p-2 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm w-full md:w-auto">
           <select
             value={selectedUnitId}
             onChange={(e) => {
@@ -979,7 +1078,7 @@ export default function TimetableManagement() {
               if (isDirty) setPendingUnitId(value);
               else openUnit(value);
             }}
-            className="px-4 py-2 bg-transparent border-none focus:ring-0 text-slate-700 dark:text-slate-200 font-medium w-full sm:w-64"
+            className="px-4 py-2 bg-transparent border-none focus:ring-0 text-slate-700 dark:text-slate-200 font-medium w-full sm:w-56"
           >
             <option value="">Select a Class...</option>
             {units.map(u => (
@@ -989,10 +1088,13 @@ export default function TimetableManagement() {
             ))}
           </select>
 
+
           {hasEditPermission && (
             <button
               onClick={openTemplateModal}
-              className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap flex items-center justify-center gap-2"
+              disabled={isOverlayActive}
+              title={isOverlayActive ? 'Clear date overlay to edit period template' : 'Period Template'}
+              className="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap flex items-center justify-center gap-2"
             >
               <Settings size={16} /> Period Template
             </button>
@@ -1005,7 +1107,8 @@ export default function TimetableManagement() {
           {(hasCreatePermission || hasEditPermission) && (
             <button
               onClick={handleSaveTimetable}
-              disabled={!selectedUnitId || saving}
+              disabled={!selectedUnitId || saving || isOverlayActive}
+              title={isOverlayActive ? 'Clear date overlay to save base timetable changes' : 'Save Changes'}
               className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               {saving ? 'Saving...' : 'Save Changes'}
@@ -1013,6 +1116,66 @@ export default function TimetableManagement() {
           )}
         </div>
       </div>
+
+      <TimetableYearSetupPanel
+        selectedYear={selectedYear}
+        overview={yearOverview}
+        loadingOverview={loadingYearOverview}
+        onReloadAll={async () => {
+          await Promise.all([fetchAllTimetables(), fetchTemplate(), loadYearOverview()]);
+          if (selectedClassId) fetchClassSchedule(selectedClassId, selectedSectionId, false);
+        }}
+        onOpenTemplateModal={openTemplateModal}
+        onJumpToUnit={(targetClassId, targetSectionId) => {
+          const match = units.find(
+            (u) => u.classId === targetClassId && (u.sectionId || null) === (targetSectionId || null)
+          );
+          if (match) openUnit(match.id);
+        }}
+        needsReviewOnly={needsReviewOnly}
+        onToggleNeedsReviewOnly={setNeedsReviewOnly}
+        canEdit={hasEditPermission || hasCreatePermission}
+      />
+
+      {isOverlayActive && (
+        <div className="mb-4 px-4 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+            <Calendar size={16} className="shrink-0" />
+            <span>
+              Showing substitutions for {formatIsoDateDisplay(overlayDate)}. Base timetable editing is disabled while viewing a date.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOverlayDate('')}
+            className="px-3 py-1 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {isOverlayActive && unmatchedSubstitutions.length > 0 && (
+        <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 shrink-0 space-y-1.5">
+          <div className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+            <AlertCircle size={15} className="shrink-0" />
+            <span>
+              {unmatchedSubstitutions.length} published substitution(s) no longer match any slot in the edited base timetable:
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {unmatchedSubstitutions.map((u) => (
+              <span
+                key={u.id}
+                className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200"
+              >
+                Period {u.periodNumber} · {u.subjectName || 'Subject'} · {u.originalTeacher?.name || 'Absent'} →{' '}
+                {u.substituteTeacher?.name || 'Substitute'}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {!selectedUnitId ? (
         <div className="flex-1 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col min-h-0 overflow-hidden animate-fade-in-up">
@@ -1044,8 +1207,16 @@ export default function TimetableManagement() {
                 <p className="font-bold">No classes available.</p>
               </div>
             ) : (
-              units.map(cls => {
-                const classSchedule = getUnitTimetable(cls)?.[masterDay] || [];
+              units
+                .filter((cls) => {
+                  if (!needsReviewOnly) return true;
+                  const grid = getUnitTimetable(cls) || {};
+                  return daysOfWeek.some((d) => (grid[d] || []).some((s) => s.needsReview));
+                })
+                .map(cls => {
+                const classSchedule = (getUnitTimetable(cls)?.[masterDay] || []).filter((s) =>
+                  !needsReviewOnly || s.needsReview
+                );
                 return (
                   <div key={cls.id} className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm bg-white dark:bg-slate-900 hover:border-primary-200 dark:hover:border-slate-700 transition-colors">
                     <div className="bg-slate-50/80 px-5 py-3 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center">
@@ -1081,10 +1252,27 @@ export default function TimetableManagement() {
                                 <BookOpen size={14} className="text-primary-500 shrink-0" />
                                 <span className="truncate">{formatDisplayValue(slot.subject, 'Subject')}</span>
                               </div>
-                              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 truncate bg-slate-100 dark:bg-slate-700 px-2 py-1 rounded-md" title={formatTeacherDisplay(slot.teacher, 'Not Assigned')}>
-                                <User size={12} className="text-slate-400 shrink-0" />
-                                {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
-                              </div>
+                              {slot.substitution ? (
+                                <div className="space-y-1">
+                                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-md">
+                                    <span className="line-through truncate">{formatTeacherDisplay(slot.teacher, 'Not Assigned')}</span>
+                                    <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                      ON LEAVE
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-1 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2 py-1 rounded-md">
+                                    <span className="truncate">{slot.substitution.substituteTeacher?.name || 'Substitute'}</span>
+                                    <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                      SUBSTITUTION
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 truncate bg-slate-100 dark:bg-slate-700 px-2 py-1 rounded-md" title={formatTeacherDisplay(slot.teacher, 'Not Assigned')}>
+                                  <User size={12} className="text-slate-400 shrink-0" />
+                                  {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
+                                </div>
+                              )}
                             </div>
                           </div>
                         ))
@@ -1111,6 +1299,57 @@ export default function TimetableManagement() {
 
           {template ? (
             <>
+              {/* Old periods whose times match no template slot — shown at top so blocking slots are never hidden */}
+              {(() => {
+                const unmatched = daysOfWeek.flatMap(day =>
+                  (schedule[day] || []).filter(s => !slotIdOf(s)).map(s => ({ day, slot: s }))
+                );
+                if (unmatched.length === 0) return null;
+                return (
+                  <div className="px-4 py-3 border-b border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 shrink-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs sm:text-sm font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                          <AlertCircle size={16} className="shrink-0" />
+                          {unmatched.length} period{unmatched.length === 1 ? '' : 's'} with old timings (blocking matching template slots)
+                        </h4>
+                        <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                          Delete old-timing periods below (and click Save Changes) before assigning the new period template timings.
+                        </p>
+                      </div>
+                      {hasDeletePermission && !isOverlayActive && (
+                        <button
+                          type="button"
+                          onClick={handleClearOldPeriodsClick}
+                          className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors"
+                        >
+                          <Trash2 size={13} /> Clear All Old Periods
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap gap-2 max-h-28 overflow-y-auto">
+                      {unmatched.map(({ day, slot }) => (
+                        <div key={slot.id} className="inline-flex items-center gap-2 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          <span>
+                            {day} · {formatTime12hr(slot.startTime)} - {formatTime12hr(slot.endTime)} · {formatDisplayValue(slot.subject, 'Subject')} · {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
+                          </span>
+                          {hasDeletePermission && !isOverlayActive && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteClick(day, slot.id)}
+                              className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg shrink-0"
+                              title="Delete Old Period"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="flex-1 overflow-auto custom-scrollbar">
                 <div className="min-w-[980px]">
                   {/* Day header */}
@@ -1154,6 +1393,9 @@ export default function TimetableManagement() {
                         {daysOfWeek.map(day => {
                           const slot = (schedule[day] || []).find(s => slotIdOf(s) === tSlot.id);
                           const conflictInfo = slot ? getSlotConflict(day, slot) : null;
+                          const overlappingOldSlot = !slot
+                            ? findOverlappingUnmatchedSlot(schedule[day] || [], tSlot, template.slots)
+                            : null;
 
                           return (
                             <div key={day} className="p-2 border-l border-slate-200 dark:border-slate-700 min-h-[96px]">
@@ -1163,10 +1405,27 @@ export default function TimetableManagement() {
                                     <BookOpen size={14} className="text-primary-500 shrink-0 mt-0.5" />
                                     {formatDisplayValue(slot.subject, 'Subject')}
                                   </div>
-                                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800 max-w-full">
-                                    <User size={12} className="text-slate-400 dark:text-slate-300 shrink-0" />
-                                    <span className="truncate">{formatTeacherDisplay(slot.teacher, 'Not Assigned')}</span>
-                                  </div>
+                                  {slot.substitution ? (
+                                    <div className="space-y-1.5">
+                                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg flex items-center justify-between gap-1.5">
+                                        <span className="line-through truncate">{formatTeacherDisplay(slot.teacher, 'Not Assigned')}</span>
+                                        <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                          ON LEAVE
+                                        </span>
+                                      </div>
+                                      <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2 py-1 rounded-lg flex items-center justify-between gap-1.5">
+                                        <span className="truncate">{slot.substitution.substituteTeacher?.name || 'Substitute'}</span>
+                                        <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                          SUBSTITUTION
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800 max-w-full">
+                                      <User size={12} className="text-slate-400 dark:text-slate-300 shrink-0" />
+                                      <span className="truncate">{formatTeacherDisplay(slot.teacher, 'Not Assigned')}</span>
+                                    </div>
+                                  )}
 
                                   {conflictInfo && (
                                     <div
@@ -1178,28 +1437,69 @@ export default function TimetableManagement() {
                                     </div>
                                   )}
 
-                                  <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
-                                    {hasEditPermission && (
+                                  {slot.needsReview && (
+                                    <div
+                                      className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-lg px-2 py-1 flex items-center gap-1.5 mt-2"
+                                      title={slot.reviewReason || 'Needs teacher or subject assignment'}
+                                    >
+                                      <AlertCircle size={13} className="text-amber-500 shrink-0" />
+                                      <span className="truncate">Review: {slot.reviewReason || 'Assign teacher/subject'}</span>
+                                    </div>
+                                  )}
+
+                                  {!isOverlayActive && (
+                                    <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                                      {hasEditPermission && (
+                                        <button
+                                          onClick={() => handleEditSlot(day, slot)}
+                                          className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
+                                          title="Edit Period"
+                                        >
+                                          <Edit2 size={14} />
+                                        </button>
+                                      )}
+                                      {hasDeletePermission && (
+                                        <button
+                                          onClick={() => handleDeleteClick(day, slot.id)}
+                                          className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg"
+                                          title="Delete Period"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : overlappingOldSlot ? (
+                                <div className="bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-300 dark:border-amber-800 p-2.5 h-full min-h-[80px] flex flex-col justify-between gap-1.5">
+                                  <div className="flex items-start justify-between gap-1">
+                                    <div className="min-w-0">
+                                      <div className="text-[10px] font-black uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                                        Old Timing
+                                      </div>
+                                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate" title={formatDisplayValue(overlappingOldSlot.subject, 'Subject')}>
+                                        {formatDisplayValue(overlappingOldSlot.subject, 'Subject')}
+                                      </div>
+                                      <div className="text-[11px] font-medium text-amber-800 dark:text-amber-200 truncate">
+                                        {formatTime12hr(overlappingOldSlot.startTime)} - {formatTime12hr(overlappingOldSlot.endTime)}
+                                      </div>
+                                    </div>
+                                    {hasDeletePermission && !isOverlayActive && (
                                       <button
-                                        onClick={() => handleEditSlot(day, slot)}
-                                        className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
-                                        title="Edit Period"
+                                        type="button"
+                                        onClick={() => handleDeleteClick(day, overlappingOldSlot.id)}
+                                        className="p-1.5 text-amber-700 hover:text-red-600 hover:bg-red-50 dark:text-amber-300 dark:hover:bg-slate-800 rounded-lg shrink-0"
+                                        title="Remove old period so this slot can be assigned"
                                       >
-                                        <Edit2 size={14} />
-                                      </button>
-                                    )}
-                                    {hasDeletePermission && (
-                                      <button
-                                        onClick={() => handleDeleteClick(day, slot.id)}
-                                        className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg"
-                                        title="Delete Period"
-                                      >
-                                        <Trash2 size={14} />
+                                        <Trash2 size={13} />
                                       </button>
                                     )}
                                   </div>
+                                  <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 truncate">
+                                    {formatTeacherDisplay(overlappingOldSlot.teacher, 'Not Assigned')}
+                                  </div>
                                 </div>
-                              ) : hasCreatePermission ? (
+                              ) : hasCreatePermission && !isOverlayActive ? (
                                 <button
                                   onClick={() => openAssignModal(day, tSlot)}
                                   className="w-full h-full min-h-[80px] flex items-center justify-center gap-1.5 text-xs font-bold text-slate-400 dark:text-slate-300 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl hover:text-primary-600 hover:border-primary-300 hover:bg-primary-50 dark:hover:bg-slate-800 transition-colors"
@@ -1215,42 +1515,6 @@ export default function TimetableManagement() {
                       </div>
                     );
                   })}
-
-                  {/* Old periods whose times match no template slot */}
-                  {(() => {
-                    const unmatched = daysOfWeek.flatMap(day =>
-                      (schedule[day] || []).filter(s => !slotIdOf(s)).map(s => ({ day, slot: s }))
-                    );
-                    if (unmatched.length === 0) return null;
-                    return (
-                      <div className="m-4 p-4 rounded-2xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30">
-                        <h4 className="text-sm font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                          <AlertCircle size={16} /> Periods with old timings
-                        </h4>
-                        <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 mb-3">
-                          These periods don't match any slot in the template. They keep their own timings until you delete them and assign the subject in a template slot.
-                        </p>
-                        <div className="space-y-2">
-                          {unmatched.map(({ day, slot }) => (
-                            <div key={slot.id} className="flex items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                              <span className="truncate">
-                                {day} · {formatTime12hr(slot.startTime)} - {formatTime12hr(slot.endTime)} · {formatDisplayValue(slot.subject, 'Subject')} · {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
-                              </span>
-                              {hasDeletePermission && (
-                                <button
-                                  onClick={() => handleDeleteClick(day, slot.id)}
-                                  className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg shrink-0"
-                                  title="Delete Period"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
                 </div>
               </div>
             </>
@@ -1268,7 +1532,7 @@ export default function TimetableManagement() {
                 {daysOfWeek.map(day => (
                   <div key={day} className="p-4 text-center font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-sm flex justify-between items-center md:block">
                     <span>{day}</span>
-                    {hasCreatePermission && (
+                    {hasCreatePermission && !isOverlayActive && (
                       <button
                         onClick={() => {
                           setActiveDay(day);
@@ -1321,10 +1585,27 @@ export default function TimetableManagement() {
                                 {formatDisplayValue(slot.subject, 'Subject')}
                               </div>
 
-                              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800">
-                                <User size={12} className="text-slate-400 dark:text-slate-300" />
-                                {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
-                              </div>
+                              {slot.substitution ? (
+                                <div className="space-y-1.5">
+                                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg flex items-center justify-between gap-1.5">
+                                    <span className="line-through truncate">{formatTeacherDisplay(slot.teacher, 'Not Assigned')}</span>
+                                    <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                      ON LEAVE
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-2 py-1 rounded-lg flex items-center justify-between gap-1.5">
+                                    <span className="truncate">{slot.substitution.substituteTeacher?.name || 'Substitute'}</span>
+                                    <span className="shrink-0 text-[9px] font-black px-1.5 py-0.5 rounded bg-emerald-600 text-white">
+                                      SUBSTITUTION
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 border border-slate-100 dark:border-slate-800">
+                                  <User size={12} className="text-slate-400 dark:text-slate-300" />
+                                  {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
+                                </div>
+                              )}
 
                               {conflictInfo && (
                                 <div
@@ -1336,8 +1617,9 @@ export default function TimetableManagement() {
                                 </div>
                               )}
 
-                              {/* Edit and Delete Buttons (visible on hover) */}
-                              <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                              {/* Edit and Delete Buttons (visible on hover when base timetable is editable) */}
+                              {!isOverlayActive && (
+                                <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
                                 {hasEditPermission && (
                                   <button
                                     onClick={() => handleEditSlot(day, slot)}
@@ -1357,6 +1639,7 @@ export default function TimetableManagement() {
                                   </button>
                                 )}
                               </div>
+                              )}
                             </div>
                           );
                         })
@@ -1665,11 +1948,15 @@ export default function TimetableManagement() {
 
       <ConfirmModal
         isOpen={confirmModalState.isOpen}
-        onClose={() => setConfirmModalState({ isOpen: false, day: null, slotId: null })}
+        onClose={() => setConfirmModalState({ isOpen: false, day: null, slotId: null, clearAllOld: false })}
         onConfirm={executeDelete}
-        title="Delete Timetable Slot"
-        message="Are you sure you want to delete this class period? This action cannot be undone."
-        confirmText="Delete"
+        title={confirmModalState.clearAllOld ? 'Clear Old-Timing Periods' : 'Delete Timetable Slot'}
+        message={
+          confirmModalState.clearAllOld
+            ? 'Remove all periods with old timings from this section? You will still need to click Save Changes to update the timetable.'
+            : 'Are you sure you want to delete this class period? This action cannot be undone.'
+        }
+        confirmText={confirmModalState.clearAllOld ? 'Clear All' : 'Delete'}
         type="danger"
       />
     </div>

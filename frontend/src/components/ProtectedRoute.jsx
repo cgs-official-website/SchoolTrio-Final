@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import usePermissions from '../hooks/usePermissions';
 
-const ProtectedRoute = ({ children, allowedRoles, moduleKey }) => {
+const ProtectedRoute = ({ children, allowedRoles, moduleKey, requireAdminPanel = false }) => {
   const { currentUser, userProfile, loading: authLoading, authError, retrySession, logoutUser } = useAuth();
   const { canRead, loading: permissionsLoading, error: permissionsError, refreshPermissions } = usePermissions();
 
@@ -71,6 +71,20 @@ const ProtectedRoute = ({ children, allowedRoles, moduleKey }) => {
     const isAuthorized = allowedRoles.includes(effectiveRole) || (allowedRoles.includes('teacher') && effectiveRole === 'staff');
     
     if (!isAuthorized) {
+      return <Navigate to="/unauthorized" replace />;
+    }
+  }
+
+  // 4b. Admin Panel Gate (prevents teacher-panel users from opening admin-only substitution routes)
+  if (requireAdminPanel) {
+    const roleLower = String(userProfile.role || '').toLowerCase();
+    const hasAdminPanel =
+      roleLower === 'admin' ||
+      roleLower === 'superadmin' ||
+      String(userProfile.loginPanel || '').toLowerCase() === 'admin' ||
+      (Array.isArray(userProfile.roleAssignments) &&
+        userProfile.roleAssignments.some((ra) => String(ra?.schoolRole?.loginPanel || '').toLowerCase() === 'admin'));
+    if (!hasAdminPanel) {
       return <Navigate to="/unauthorized" replace />;
     }
   }

@@ -6,6 +6,7 @@ import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission, requireRole } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 /**
  * Custom Authorization Gate for Reading Leaves:
@@ -172,6 +173,25 @@ staffLeaveRouter.delete(
 );
 
 /**
+ * Cancel own APPROVED leave application
+ * POST /api/v1/staff/me/leaves/:id/cancel
+ */
+staffLeaveRouter.post(
+  '/me/leaves/:id/cancel',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requireRole(
+    SYSTEM_ROLES.SCHOOL_ADMIN,
+    SYSTEM_ROLES.PRINCIPAL,
+    SYSTEM_ROLES.TEACHER,
+    SYSTEM_ROLES.STAFF
+  ),
+  requirePermission('leaves', 'edit'),
+  validate(leaveSchemas.cancelLeaveSchema),
+  leaveController.cancelStaffLeave
+);
+
+/**
  * Class Teacher: Student Leave Requests of own class (read-only)
  * GET /api/v1/staff/me/class-leaves
  */
@@ -225,6 +245,7 @@ leaveRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('leaves', 'read'),
+  academicYearContext,
   validate(leaveSchemas.listLeavesSchema),
   leaveController.listTenantLeaves
 );
@@ -298,7 +319,7 @@ leaveRouter.get(
 );
 
 /**
- * Update Leave Application Status (Approve / Reject) (Admin)
+ * Update Leave Application Status (Approve / Reject / Cancel) (Admin)
  * PATCH /api/v1/leaves/:id/status
  */
 leaveRouter.patch(
@@ -308,6 +329,19 @@ leaveRouter.patch(
   requirePermission('leaves', 'edit'),
   validate(leaveSchemas.updateLeaveStatusSchema),
   leaveController.updateLeaveStatus
+);
+
+/**
+ * Cancel Approved Leave Application (Admin)
+ * POST /api/v1/leaves/:id/cancel
+ */
+leaveRouter.post(
+  '/:id/cancel',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('leaves', 'edit'),
+  validate(leaveSchemas.cancelLeaveSchema),
+  leaveController.cancelLeave
 );
 
 /**

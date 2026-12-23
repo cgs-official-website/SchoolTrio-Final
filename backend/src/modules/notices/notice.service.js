@@ -485,6 +485,28 @@ async function validateTargetStudentsForNotice(schoolId, targetStudentIds = [], 
   return uniqueStudentIds;
 }
 
+/** Adds `days` to a YYYY-MM-DD string and returns YYYY-MM-DD (calendar arithmetic, timezone-free). */
+function addDays(ymd, days) {
+  const [y, m, d] = String(ymd).slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+/** UTC instant at which the given YYYY-MM-DD begins (00:00) in the given IANA timezone. */
+function zonedDayStartUtc(ymd, timeZone) {
+  const [y, m, d] = String(ymd).slice(0, 10).split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: 'numeric', minute: 'numeric', second: 'numeric'
+  }).formatToParts(new Date(guess));
+  const get = (t) => Number(parts.find((p) => p.type === t).value);
+  const asZoned = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+  return new Date(guess - (asZoned - guess));
+}
+
+
 /**
  * Lists notices for the authenticated user, applying strict tenant isolation and role-specific visibility rules.
  *
@@ -493,7 +515,18 @@ async function validateTargetStudentsForNotice(schoolId, targetStudentIds = [], 
  * @param {Object} actor - Authenticated actor
  * @returns {Promise<{ notices: Array, pagination: Object }>}
  */
-export async function listNotices(schoolId, query = {}, actor = {}) {
+export async function listNotices(schoolId, rawQuery = {}, actor = {}, yearScope = null) {
+  // Restrict to the selected academic year (start/end dates come from Environment Setup > Academic Configuration)
+  let query = rawQuery;
+  if (yearScope?.startDate && yearScope?.endDate) {
+    const timeZone = (await noticeRepository.findSchoolTimezone(schoolId)) || 'Asia/Kolkata';
+    query = {
+      ...rawQuery,
+      createdFrom: zonedDayStartUtc(yearScope.startDate, timeZone),
+      createdTo: zonedDayStartUtc(addDays(yearScope.endDate, 1), timeZone)
+    };
+  }
+
   const systemRole = (actor.systemRole || actor.role || '').toUpperCase();
   const userId = actor.userId || actor.id;
 

@@ -13,6 +13,8 @@ import { formatClassSection, getSectionName, flattenClassesWithSections } from '
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import AiDailyBriefing from '../../components/AiDailyBriefing';
 import { getMyTimetable } from '../../api/timetables';
+import { getMySubstitutionClasses } from '../../api/substitution';
+import { getLocalTodayIso, formatTime12hr } from '../../utils/substitutionUi';
 
 export default function ClassRoster() {
   const { userProfile } = useAuth();
@@ -124,6 +126,7 @@ export default function ClassRoster() {
   const [transportRoutes, setTransportRoutes] = useState([]);
   const [attendanceRecords, setAttendanceRecords] = useState({});
   const [todayDate] = useState(new Date().toISOString().split('T')[0]); // YYYY-MM-DD
+  const [todaySubstitutions, setTodaySubstitutions] = useState([]);
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFileName, setExportFileName] = useState('');
@@ -407,6 +410,24 @@ export default function ClassRoster() {
   const currentOption = flattenedClassOptions.find(o => o.key === currentSelectedKey)
     || flattenedClassOptions.find(o => o.classId === classId);
 
+  useEffect(() => {
+    if (!schoolId) return;
+    let mounted = true;
+    const localToday = getLocalTodayIso();
+    getMySubstitutionClasses({ dateFrom: localToday, dateTo: localToday, limit: 10 })
+      .then((res) => {
+        if (!mounted) return;
+        const rows = Array.isArray(res?.data) ? res.data : [];
+        setTodaySubstitutions(rows);
+      })
+      .catch(() => {
+        if (mounted) setTodaySubstitutions([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [schoolId]);
+
   if (loading || !classListReady) {
     return (
       <div className="flex justify-center items-center h-[80vh]">
@@ -415,20 +436,49 @@ export default function ClassRoster() {
     );
   }
 
+  const todaySubstitutionsCard = todaySubstitutions.length > 0 ? (
+    <div
+      onClick={() => navigate('/teacher/substitutions')}
+      className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-5 shadow-sm cursor-pointer hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+    >
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-600 text-white">
+            Today&rsquo;s Substitution Classes ({todaySubstitutions.length})
+          </span>
+        </div>
+        <p className="text-sm font-bold text-slate-900 dark:text-white">
+          {todaySubstitutions
+            .slice(0, 3)
+            .map((s) => `P${s.periodNumber} · ${[s.className, s.sectionName].filter(Boolean).join('-')} (${s.subjectName || 'Class'} · ${formatTime12hr(s.startTime)})`)
+            .join('  |  ')}
+          {todaySubstitutions.length > 3 ? `  +${todaySubstitutions.length - 3} more` : ''}
+        </p>
+      </div>
+      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+        View Schedule →
+      </span>
+    </div>
+  ) : null;
+
   if (!classId) {
     return (
-      <div className="p-8 text-center mt-20">
-        <div className="w-16 h-16 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
-          <Users size={32} className="text-slate-400 dark:text-slate-300" />
+      <div className="p-8 max-w-4xl mx-auto mt-8 space-y-6">
+        {todaySubstitutionsCard}
+        <div className="p-8 text-center">
+          <div className="w-16 h-16 bg-slate-100 dark:bg-slate-700 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Users size={32} className="text-slate-400 dark:text-slate-300" />
+          </div>
+          <p className="text-xl font-bold text-slate-900 dark:text-white mb-2">Not a Class Teacher</p>
+          <p className="text-slate-500 dark:text-slate-400">You are not a class teacher of any class. The Class Dashboard is available only for class in-charge teachers. You can view your subject classes' students from the Attendance page.</p>
         </div>
-        <p className="text-xl font-bold text-slate-900 dark:text-white mb-2">Not a Class Teacher</p>
-        <p className="text-slate-500 dark:text-slate-400">You are not a class teacher of any class. The Class Dashboard is available only for class in-charge teachers. You can view your subject classes' students from the Attendance page.</p>
       </div>
     );
   }
 
   return (
     <div className="p-8 max-w-7xl mx-auto pb-24 space-y-6">
+      {todaySubstitutionsCard}
       {/*  {todaySchedule && (
         <AiDailyBriefing
           stats={{

@@ -37,6 +37,7 @@ export const listAcademicResourcesQuerySchema = z.object({
   subjectId: z.string().uuid({ message: 'subjectId must be a valid UUID' }).optional(),
   type: resourceTypeEnumSchema.optional(),
   uploaderId: z.string().uuid({ message: 'uploaderId must be a valid UUID' }).optional(),
+  yearId: z.string().uuid({ message: 'yearId must be a valid UUID' }).optional(),
   search: z.string().trim().max(100, { message: 'Search term must not exceed 100 characters' }).optional(),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20)

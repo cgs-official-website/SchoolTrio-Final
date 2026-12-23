@@ -10,6 +10,8 @@ import parentRoutes from '../modules/parents/parent.routes.js';
 import staffRoutes from '../modules/staff/staff.routes.js';
 import attendanceRoutes from '../modules/attendance/attendance.routes.js';
 import { feeCollectionPeriodRoutes, feeStructureRoutes } from '../modules/fees/fee.routes.js';
+import feeYearSetupRoutes from '../modules/fee-year-setup/fee-year-setup.routes.js';
+import feeYearCarryForwardRoutes from '../modules/fee-year-carry-forward/fee-year-carry-forward.routes.js';
 import feeCategoryRoutes from '../modules/fee-categories/fee-category.routes.js';
 import bankRoutes from '../modules/banks/bank.routes.js';
 import concessionCategoryRoutes from '../modules/concession-categories/concession-category.routes.js';
@@ -33,6 +35,8 @@ import notificationRoutes from '../modules/notifications/notifications.routes.js
 import { canteenRoutes } from '../modules/canteen/canteen.routes.js';
 import { complaintRoutes } from '../modules/complaints/complaint.routes.js';
 import timetableRoutes from '../modules/timetables/timetable.routes.js';
+import timetableYearSetupRoutes from '../modules/timetable-year-setup/timetable-year-setup.routes.js';
+import substitutionRoutes from '../modules/substitution/substitution.routes.js';
 import transportRoutes from '../modules/transport/transport.routes.js';
 import calendarRoutes from '../modules/calendar/calendar.routes.js';
 import lessonPlanRoutes from '../modules/lesson-plans/lesson-plan.routes.js';
@@ -55,6 +59,7 @@ import { platformBrandingRouter } from '../modules/platform-branding/platform-br
 import { emailsRouter } from '../modules/emails/emails.routes.js';
 import { publicContactMessagesRouter, superAdminContactMessagesRouter } from '../modules/contact-messages/contact-messages.routes.js';
 import dashboardRoutes from '../modules/dashboard/dashboard.routes.js';
+import academicYearRoutes from '../modules/academic-years/academic-year.routes.js';
 import zunaSupportRoutes from '../modules/zuna-support/zuna-support.routes.js';
 import whatsappRoutes from '../modules/whatsapp/whatsapp.routes.js';
 import studentTypeRoutes from '../modules/student-type/student-type.routes.js';
@@ -146,6 +151,9 @@ router.use('/fee-collection-periods', feeCollectionPeriodRoutes);
  * Fee Structure Endpoints mounted under /api/v1/fee-structures
  */
 router.use('/fee-structures', feeStructureRoutes);
+
+router.use('/fee-year-setup', feeYearSetupRoutes);
+router.use('/fee-year-carry-forward', feeYearCarryForwardRoutes);
 
 /**
  * Fee Master: Fee Category Endpoints mounted under /api/v1/fee-categories
@@ -254,6 +262,16 @@ router.use('/complaints', complaintRoutes);
  * Timetable & Scheduling Endpoints mounted under /api/v1/timetables
  */
 router.use('/timetables', timetableRoutes);
+
+/**
+ * Academic-Year Timetable Setup Endpoints mounted under /api/v1/timetable-year-setup
+ */
+router.use('/timetable-year-setup', timetableYearSetupRoutes);
+
+/**
+ * Substitution Timetable Endpoints mounted under /api/v1/substitution
+ */
+router.use('/substitution', substitutionRoutes);
 
 /**
  * Transport & Vehicle Fleet Endpoints mounted under /api/v1/transport
@@ -402,7 +420,7 @@ router.use('/emails', emailsRouter);
  * Dynamic Dashboard & AI Briefing Endpoints mounted under /api/v1/dashboard
  */
 router.use('/dashboard', dashboardRoutes);
-
+router.use('/academic-years', academicYearRoutes);
 /**
  * WhatsApp Cloud API Dispatch & Test Endpoints mounted under /api/v1/whatsapp-service
  */

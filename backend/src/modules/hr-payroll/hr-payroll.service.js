@@ -8,6 +8,7 @@ import {
   TenantAccessError,
   ValidationError
 } from '../../utils/app-error.js';
+import { resolveYearForNewPayroll, assertPayrollYearWritable } from './hr-payroll-year.js';
 
 /**
  * HR & Payroll Business Logic Service Layer
@@ -43,7 +44,7 @@ export function calculateDeductions(salary) {
  * @param {Object} query - Query options
  * @returns {Promise<{ records: Array, total: number }>}
  */
-export async function listPayrolls(schoolId, query = {}) {
+export async function listPayrolls(schoolId, query = {}, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list payroll records');
   }
@@ -58,7 +59,8 @@ export async function listPayrolls(schoolId, query = {}) {
     month: query.month?.trim(),
     status: query.status,
     staffId: query.staffId,
-    search: query.search?.trim()
+    search: query.search?.trim(),
+    yearScope
   };
 
   const [records, total] = await Promise.all([
@@ -137,9 +139,30 @@ export async function generatePayroll(schoolId, body, actor = {}) {
 
   const month = body.month.trim();
 
+  // Work out the pay month and academic year first (also blocks closed/missing years)
+  const { payPeriod, year: payYear } = await resolveYearForNewPayroll(
+    schoolId,
+    { period: body.period, month }
+  );
+
   // Execute atomically
   const createdRecords = await prisma.$transaction(async (tx) => {
     let staffList = [];
+
+    const staffInclude = {
+      user: {
+        select: {
+          systemRole: true,
+          roleAssignments: {
+            select: {
+              schoolRole: {
+                select: { name: true, slug: true }
+              }
+            }
+          }
+        }
+      }
+    };
 
     if (body.records && body.records.length > 0) {
       // Overrides provided: validate all staff IDs belong to this tenant
@@ -148,11 +171,16 @@ export async function generatePayroll(schoolId, body, actor = {}) {
         where: {
           schoolId,
           id: { in: staffIds }
-        }
+        },
+        include: staffInclude
       });
 
       if (fetchedStaff.length !== staffIds.length) {
         throw new ValidationError('One or more staff members not found in this tenant');
+      }
+
+      if (fetchedStaff.some((s) => staffRepository.isNonStaffProfile(s))) {
+        throw new ValidationError('Parent or non-staff accounts cannot be included in payroll generation');
       }
 
       staffList = body.records.map((rec) => {
@@ -169,28 +197,35 @@ export async function generatePayroll(schoolId, body, actor = {}) {
           schoolId,
           id: { in: body.staffIds },
           status: 'Active'
-        }
+        },
+        include: staffInclude
       });
 
       if (fetchedStaff.length !== body.staffIds.length) {
         throw new ValidationError('One or more selected staff members not found or inactive');
       }
 
+      if (fetchedStaff.some((s) => staffRepository.isNonStaffProfile(s))) {
+        throw new ValidationError('Parent or non-staff accounts cannot be included in payroll generation');
+      }
+
       staffList = fetchedStaff.map((staff) => ({ staff, override: null }));
     } else {
-      // All active staff in tenant
+      // All active staff in tenant (excluding any non-staff/parent profiles)
       const fetchedStaff = await tx.staffProfile.findMany({
         where: {
           schoolId,
           status: 'Active'
-        }
+        },
+        include: staffInclude
       });
 
-      if (fetchedStaff.length === 0) {
+      const eligibleStaff = fetchedStaff.filter((s) => !staffRepository.isNonStaffProfile(s));
+      if (eligibleStaff.length === 0) {
         throw new ValidationError('No active staff members found in this tenant to generate payroll');
       }
 
-      staffList = fetchedStaff.map((staff) => ({ staff, override: null }));
+      staffList = eligibleStaff.map((staff) => ({ staff, override: null }));
     }
 
     const results = [];
@@ -226,6 +261,8 @@ export async function generatePayroll(schoolId, body, actor = {}) {
         schoolId,
         teacherId: staff.id,
         month,
+        payPeriod,
+        academicYearId: payYear?.id ?? null,
         baseSalary,
         pfCalculated,
         esiCalculated,
@@ -241,7 +278,6 @@ export async function generatePayroll(schoolId, body, actor = {}) {
 
     return results;
   });
-
   // Non-blocking Audit log
   createAuditLog({
     schoolId,
@@ -292,6 +328,12 @@ export async function updatePayroll(schoolId, id, body, actor = {}) {
     const locked = await hrPayrollRepository.findPayrollByIdForUpdate(schoolId, id, tx);
     if (!locked) {
       throw new NotFoundError('Payroll record not found');
+    }
+
+    // Settling a salary (status/paidAt only) is allowed in a closed year. Any other change is not.
+    const isStatusOnly = Object.keys(body).every((k) => ['status', 'paidAt'].includes(k));
+    if (!isStatusOnly) {
+      await assertPayrollYearWritable(schoolId, locked.academic_year_id, tx);
     }
 
     const updateData = {};
@@ -434,7 +476,7 @@ export async function deletePayroll(schoolId, id, actor = {}) {
         `Cannot delete payroll record in '${locked.status}' status. Only draft records in 'Pending' status can be deleted.`
       );
     }
-
+    await assertPayrollYearWritable(schoolId, locked.academic_year_id, tx);
     await hrPayrollRepository.deletePayroll(schoolId, id, tx);
   });
 

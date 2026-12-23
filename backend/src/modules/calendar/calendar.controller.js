@@ -10,7 +10,8 @@ export async function listCalendarEvents(req, res, next) {
     const schoolId = req.tenant?.schoolId;
     const actor = req.auth || req.user;
 
-    const result = await calendarService.listCalendarEvents(schoolId, actor, req.query);
+    const yearScope = req.academicYearScoped ? req.academicYear : null;
+    const result = await calendarService.listCalendarEvents(schoolId, actor, req.query, yearScope);
 
     return ApiResponse.success(
       res,

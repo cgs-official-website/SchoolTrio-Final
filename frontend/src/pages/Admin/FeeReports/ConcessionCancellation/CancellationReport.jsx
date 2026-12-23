@@ -16,6 +16,7 @@ const COLUMNS = [
     { key: 'receiptNumber', label: 'Receipt No', sortable: true, render: (row) => row.receiptNumber || '-' },
     { key: 'paymentMode', label: 'Pay Mode', sortable: true, render: (row) => row.paymentMode || '-' },
     { key: 'feeCategory', label: 'Category Name', sortable: true, className: 'font-semibold' },
+    { key: 'academicYearName', label: 'Fee Year', sortable: false, render: (row) => row.academicYearName || '-' },
     { key: 'paidAt', label: 'Paid Date', sortable: true, render: (row) => date(row.paidAt) },
     { key: 'cancelDate', label: 'Cancel Date', sortable: true, render: (row) => date(row.cancelDate) },
     {
@@ -42,6 +43,7 @@ const EXPORT_COLUMNS = [
     { key: 'receiptNumber', label: 'Receipt No', value: (r) => r.receiptNumber },
     { key: 'paymentMode', label: 'Pay Mode', value: (r) => r.paymentMode },
     { key: 'feeCategory', label: 'Category Name', value: (r) => r.feeCategory },
+    { key: 'academicYearName', label: 'Fee Year', value: (r) => r.academicYearName },
     { key: 'paidAt', label: 'Paid Date', value: (r) => formatExportDate(r.paidAt) },
     { key: 'cancelDate', label: 'Cancel Date', value: (r) => formatExportDate(r.cancelDate) },
     { key: 'amount', label: 'Pay Amount', value: (r) => r.amount },
@@ -65,7 +67,8 @@ export default function CancellationReport() {
             sheetName="Cancellation Report"
             summaryCards={(s) => [
                 { label: 'Total Amount', value: formatMoney(s.amount) },
-                { label: 'Cancelled Fees', value: s.count.toLocaleString('en-IN'), hint: 'One row per fee' }
+                { label: 'Cancelled Fees', value: s.count.toLocaleString('en-IN'), hint: 'One row per fee' },
+                ...(s.writtenOff ? [{ label: 'Written Off (Separate)', value: formatMoney(s.writtenOff.amount || 0), hint: `${s.writtenOff.count || 0} written-off fee(s)` }] : [])
             ]}
             defaultSortBy="cancelDate"
             defaultOrder="desc"

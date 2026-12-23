@@ -7,6 +7,7 @@ import * as uploadController from './upload.controller.js';
 export const uploadRoutes = Router();
 
 uploadRoutes.get('/config', uploadController.getUploadConfig);
+uploadRoutes.get('/files/:schoolId/:filename', uploadController.downloadUploadedFile);
 
 uploadRoutes.post(
   '/',

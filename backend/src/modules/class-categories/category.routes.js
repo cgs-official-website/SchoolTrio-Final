@@ -5,6 +5,7 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 
 const router = Router();
 
@@ -27,6 +28,7 @@ router.post(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'create'),
+  academicYearContext,
   validate(categorySchemas.createCategorySchema),
   categoryController.createCategory
 );
@@ -37,6 +39,7 @@ router.delete(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('classes', 'delete'),
+  academicYearContext,
   validate(categorySchemas.categoryParamsSchema),
   categoryController.deleteCategory
 );

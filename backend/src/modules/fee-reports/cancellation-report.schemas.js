@@ -47,6 +47,8 @@ const build = (sortFields) => ({
       studentId: uuid('student ID').optional(),
       feeCategoryId: uuid('fee category ID').optional(),
       paymentMode: z.string().trim().max(50).optional(),
+      academicYearId: uuid('academic year ID').optional(),
+      feeYearFilter: z.enum(['THIS_YEAR', 'PREVIOUS_YEARS', 'ALL']).optional(),
       fromDate: dateField.optional(),
       toDate: dateField.optional(),
       sortBy: z.enum(sortFields).default('cancelDate'),

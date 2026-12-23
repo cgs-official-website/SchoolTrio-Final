@@ -22,6 +22,9 @@ export const STAFF_SELECT_CONFIG = {
   assignedClassId: true,
   baseSalary: true,
   status: true,
+  employmentEndDate: true,
+  exitReason: true,
+  exitNotes: true,
   customData: true,
   createdAt: true,
   updatedAt: true,
@@ -100,6 +103,9 @@ export const LEAN_STAFF_SELECT_CONFIG = {
   assignedClassId: true,
   baseSalary: true,
   status: true,
+  employmentEndDate: true,
+  exitReason: true,
+  exitNotes: true,
   customData: true,
   createdAt: true,
   updatedAt: true,
@@ -140,7 +146,7 @@ export const LEAN_STAFF_SELECT_CONFIG = {
  * @param {Object} [tx] - Optional transaction client
  * @returns {Promise<Array>}
  */
-export async function findStaff(schoolId, options = {}, tx = prisma) {
+function buildStaffWhere(schoolId, options = {}) {
   const where = { schoolId };
 
   if (options.search) {
@@ -168,6 +174,10 @@ export async function findStaff(schoolId, options = {}, tx = prisma) {
     where.status = options.status;
   }
 
+  if (Array.isArray(options.staffIds)) {
+    where.id = { in: options.staffIds };
+  }
+
   if (options.classId) {
     where.OR = [
       ...(where.OR || []),
@@ -184,6 +194,55 @@ export async function findStaff(schoolId, options = {}, tx = prisma) {
       }
     };
   }
+
+  if (options.excludeNonStaff) {
+    where.AND = [
+      ...(where.AND || []),
+      { NOT: { user: { is: { systemRole: { in: ['PARENT', 'STUDENT'] } } } } },
+      { NOT: { designation: { contains: 'parent', mode: 'insensitive' } } },
+      { NOT: { designation: { contains: 'student', mode: 'insensitive' } } },
+      { NOT: { staffType: { contains: 'parent', mode: 'insensitive' } } },
+      { NOT: { staffType: { contains: 'student', mode: 'insensitive' } } },
+      {
+        NOT: {
+          user: {
+            is: {
+              roleAssignments: {
+                some: {
+                  schoolRole: {
+                    slug: { in: ['parent', 'student'] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ];
+  }
+
+  return where;
+}
+
+export function isNonStaffProfile(staff) {
+  if (!staff) return true;
+  const systemRole = String(staff.user?.systemRole || '').trim().toUpperCase();
+  if (systemRole === 'PARENT' || systemRole === 'STUDENT') return true;
+  const designation = String(staff.designation || '').trim().toLowerCase();
+  const staffType = String(staff.staffType || '').trim().toLowerCase();
+  if (designation.includes('parent') || designation.includes('student')) return true;
+  if (staffType.includes('parent') || staffType.includes('student')) return true;
+  const roleAssignments = Array.isArray(staff.user?.roleAssignments) ? staff.user.roleAssignments : [];
+  const roleTexts = roleAssignments.map((r) => `${r.schoolRole?.slug || ''} ${r.schoolRole?.name || ''}`.toLowerCase());
+  if (roleTexts.some((t) => t.includes('parent') || t.includes('student'))) {
+    const hasStaffRole = roleTexts.some((t) => !t.includes('parent') && !t.includes('student') && t.trim().length > 0);
+    if (!hasStaffRole) return true;
+  }
+  return false;
+}
+
+export async function findStaff(schoolId, options = {}, tx = prisma) {
+  const where = buildStaffWhere(schoolId, options);
 
   const orderBy = [];
   if (options.sort === 'email') {
@@ -218,50 +277,7 @@ export async function findStaff(schoolId, options = {}, tx = prisma) {
  * @returns {Promise<number>}
  */
 export async function countStaff(schoolId, options = {}, tx = prisma) {
-  const where = { schoolId };
-
-  if (options.search) {
-    where.OR = [
-      { name: { contains: options.search, mode: 'insensitive' } },
-      { email: { contains: options.search, mode: 'insensitive' } },
-      { employeeId: { contains: options.search, mode: 'insensitive' } },
-      { phone: { contains: options.search, mode: 'insensitive' } }
-    ];
-  }
-
-  if (options.phone) {
-    where.phone = { contains: options.phone, mode: 'insensitive' };
-  }
-
-  if (options.email) {
-    where.email = { contains: options.email, mode: 'insensitive' };
-  }
-
-  if (options.staffType) {
-    where.staffType = options.staffType;
-  }
-
-  if (options.status) {
-    where.status = options.status;
-  }
-
-  if (options.classId) {
-    where.OR = [
-      ...(where.OR || []),
-      { assignedClassId: options.classId },
-      { headedClasses: { some: { id: options.classId } } },
-      { sectionClassTeacherLinks: { some: { section: { classId: options.classId } } } }
-    ];
-  }
-
-  if (options.roleId) {
-    where.user = {
-      roleAssignments: {
-        some: { schoolRoleId: options.roleId }
-      }
-    };
-  }
-
+  const where = buildStaffWhere(schoolId, options);
   return tx.staffProfile.count({ where });
 }
 
@@ -406,6 +422,7 @@ export async function countStaffDependencies(schoolId, staffProfileId, tx = pris
     tx.hRPayrollRecord.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.chatRoom.count({ where: { schoolId, teacherId: staffProfileId } }),
     tx.ptmAppointment.count({ where: { schoolId, teacherId: staffProfileId } }),
+    // Intentionally all-years so a staff profile referenced by any academic year's timetable stays protected
     tx.timetablePeriod.count({ where: { schoolId, teacherId: staffProfileId } })
   ]);
 

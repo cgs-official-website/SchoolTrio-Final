@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import { listCanteenRequests, updateCanteenRequestStatus } from '../../api/canteen';
 import { listStudents } from '../../api/students';
 import { listClasses } from '../../api/classes';
@@ -25,8 +26,8 @@ import { notifyDataChanged } from '../../utils/liveData';
 export default function CanteenManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
-  const { clearBadge } = useNotifications();
-
+  const { refreshModuleBadge } = useNotifications() || {};
+  const { selected } = useAcademicYear();
   // State Variables
   const [requests, setRequests] = useState([]);
   const [students, setStudents] = useState([]);
@@ -40,10 +41,14 @@ export default function CanteenManagement() {
   const [mealFilter, setMealFilter] = useState('All');
   const [dateFilter, setDateFilter] = useState('Today'); // Today, All, Past
 
-  // Clear notifications for canteen on component mount
   useEffect(() => {
-    clearBadge('canteen');
-  }, [clearBadge]);
+    setDateFilter(selected && !selected.isCurrent ? 'All' : 'Today');
+  }, [selected?.id, selected?.isCurrent]);
+
+  // Keep sidebar & bell pending count in sync on mount (only hide when live count reaches 0)
+  useEffect(() => {
+    refreshModuleBadge?.('canteen');
+  }, [refreshModuleBadge]);
 
   // Fetch Canteen Requests via REST API
   const fetchRequests = useCallback(async () => {
@@ -116,12 +121,14 @@ export default function CanteenManagement() {
     setUpdatingId(requestId);
     try {
       await updateCanteenRequestStatus(requestId, { status: newStatus });
+      await refreshModuleBadge?.('canteen');
       notifyDataChanged('canteen');
+      notifyDataChanged('notifications');
       toast.success(`Request status updated to ${newStatus}`);
       await fetchRequests();
     } catch (error) {
       console.error("Error updating request:", error);
-      const errorMessage = error?.message || "Failed to update status.";
+      const errorMessage = error?.data?.message || error?.message || "Failed to update status.";
       toast.error(errorMessage);
       await fetchRequests();
     } finally {
@@ -129,20 +136,27 @@ export default function CanteenManagement() {
     }
   };
 
-  // Helper to extract YYYY-MM-DD string reliably
+  const getLocalIsoDate = (dt = new Date()) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  };
+
+  // Helper to extract YYYY-MM-DD string reliably in local date
   const getReqDateStr = (r) => {
-    if (r.date) return r.date;
+    if (r.date && /^\d{4}-\d{2}-\d{2}$/.test(String(r.date).trim())) return String(r.date).trim();
     if (r.timestamp) {
-      return new Date(r.timestamp).toISOString().split('T')[0];
+      return getLocalIsoDate(new Date(r.timestamp));
     }
     if (r.createdAt) {
-      return new Date(r.createdAt).toISOString().split('T')[0];
+      return getLocalIsoDate(new Date(r.createdAt));
     }
     return '';
   };
 
   // Filter Logic
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalIsoDate();
 
   const filteredRequests = React.useMemo(() => {
     return requests
@@ -150,6 +164,7 @@ export default function CanteenManagement() {
         const student = req.student || studentMap[req.studentId];
         const studentClass = student?.class ? student.class : (student ? classMap[student.classId] : null);
         const resolvedDateStr = getReqDateStr(req);
+        const isPastDate = Boolean(resolvedDateStr && resolvedDateStr < todayStr);
         const studentSec = student?.section?.name || student?.sectionName || (typeof student?.section === 'string' ? student.section : null);
         const formattedStudentClass = studentClass
           ? (studentSec ? `${studentClass.name} - Section ${studentSec}` : formatClassSection(studentClass))
@@ -159,7 +174,8 @@ export default function CanteenManagement() {
           studentName: req.student?.name || student?.name || (student?.firstName ? `${student.firstName} ${student.lastName || ''}`.trim() : 'Unknown Student'),
           admissionNumber: req.student?.admissionNumber || student?.admissionNumber || 'N/A',
           className: req.student?.className || formattedStudentClass,
-          resolvedDateStr
+          resolvedDateStr,
+          isPastDate
         };
       })
       .filter(req => {
@@ -426,9 +442,9 @@ export default function CanteenManagement() {
                           {req.status === 'Pending' && (
                             <button
                               onClick={() => handleUpdateStatus(req.id, 'Approved')}
-                              disabled={updatingId !== null}
-                              className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 hover:border-blue-300 dark:hover:border-slate-700 transition-all active:scale-95 disabled:opacity-50"
-                              title="Approve Request"
+                              disabled={updatingId !== null || req.isPastDate}
+                              className="p-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-600 border border-blue-200 hover:border-blue-300 dark:hover:border-slate-700 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                              title={req.isPastDate ? 'Past-dated canteen requests cannot be accepted, rejected or delivered.' : 'Approve Request'}
                             >
                               <Check size={16} />
                             </button>
@@ -436,9 +452,9 @@ export default function CanteenManagement() {
                           {(req.status === 'Pending' || req.status === 'Approved') && (
                             <button
                               onClick={() => handleUpdateStatus(req.id, 'Delivered')}
-                              disabled={updatingId !== null}
-                              className="p-2 rounded-xl bg-green-50 hover:bg-green-100 text-green-600 border border-green-200 hover:border-green-300 transition-all active:scale-95 disabled:opacity-50"
-                              title="Mark Delivered"
+                              disabled={updatingId !== null || req.isPastDate}
+                              className="p-2 rounded-xl bg-green-50 hover:bg-green-100 text-green-600 border border-green-200 hover:border-green-300 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                              title={req.isPastDate ? 'Past-dated canteen requests cannot be accepted, rejected or delivered.' : 'Mark Delivered'}
                             >
                               <Utensils size={16} />
                             </button>
@@ -446,9 +462,9 @@ export default function CanteenManagement() {
                           {req.status === 'Pending' && (
                             <button
                               onClick={() => handleUpdateStatus(req.id, 'Cancelled')}
-                              disabled={updatingId !== null}
-                              className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 hover:border-red-300 dark:hover:border-slate-700 transition-all active:scale-95 disabled:opacity-50"
-                              title="Cancel Request"
+                              disabled={updatingId !== null || req.isPastDate}
+                              className="p-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 hover:border-red-300 dark:hover:border-slate-700 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+                              title={req.isPastDate ? 'Past-dated canteen requests cannot be accepted, rejected or delivered.' : 'Cancel Request'}
                             >
                               <X size={16} />
                             </button>

@@ -1,17 +1,15 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
-import { LuPlus as Plus, LuSearch as Search, LuUsers as Users, LuFileSpreadsheet as SheetIcon, LuFileText as PdfIcon } from 'react-icons/lu';
+import { LuPlus as Plus, LuSearch as Search, LuUsers as Users, LuFileSpreadsheet as SheetIcon, LuFileText as PdfIcon, LuCheck as Check, LuRefreshCw as RefreshCw, LuChevronRight as ChevronRight } from 'react-icons/lu';
 import { Edit, Trash2 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
-import {
-    listTransportAssignments, listBusStops, createStudentMappings, updateStudentMapping, deleteStudentMapping
-} from '../../../api/transport';
 import { listStudents } from '../../../api/students';
 import { listClasses } from '../../../api/classes';
 import { sortClassesAscending, sortSectionsAscending } from '../../../utils/classSorting';
 import { useLiveDataRefresh } from '../../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../../utils/liveData';
 import { exportRowsToExcel, exportRowsToPdf, formatDisplayDate, formatAmount } from '../../../utils/transportExport';
+import { createTransportDataAdapter } from './transportDataAdapter';
 import {
     inputCls, primaryBtn, ghostBtn, cardCls, thCls, tdCls, theadRowCls,
     Field, Modal, ExportButtons, EmptyState, todayStr
@@ -25,20 +23,29 @@ const busName = (r) => {
     return r?.vehicleNumber && r.vehicleNumber !== 'N/A' ? r.vehicleNumber : 'No bus';
 };
 const routeLabel = (r) => `${r.name} - ${busName(r)}`;
+// Each route record holds one bus, so records with the same route name are that route's buses
+const routeKey = (r) => String(r?.name || '').trim().toLowerCase();
 const kmOf = (label) => {
     const m = /(\d+(?:\.\d+)?)/.exec(String(label ?? ''));
     return m ? `${Number(m[1])} KM` : label || '';
 };
 
 const emptyForm = (extra = {}) => ({
-    id: null, routeId: '', busStopId: '', travelMode: 'Pickup & Drop', effectFrom: todayStr(),
+    id: null, routeName: '', routeId: '', busStopId: '', travelMode: 'Pickup & Drop', effectFrom: todayStr(),
     classId: '', sectionId: '', studentIds: [], ...extra
 });
 
-export default function StudentMappingTab({ routes, canCreate, canEdit, canDelete, preset, onPresetUsed, onChanged }) {
+export default function StudentMappingTab({ routes, canCreate, canEdit, preset, onPresetUsed, onChanged, adapter = null, readOnly = false, yearLabel = '', defaultEffectFrom = '', highlightRowId = null }) {
+    const ops = useMemo(() => adapter || createTransportDataAdapter({ mode: 'live' }), [adapter]);
+    const isYearMode = Boolean(adapter?.isYearMode);
+    const allowCreate = canCreate && !readOnly;
+    const allowEdit = canEdit && !readOnly;
+
     const [assignments, setAssignments] = useState([]);
     const [classes, setClasses] = useState([]);
     const [stops, setStops] = useState([]);
+    const [eligibleYearPool, setEligibleYearPool] = useState([]);
+    const [nonContinuing, setNonContinuing] = useState([]);
     const [loading, setLoading] = useState(true);
     const [search, setSearch] = useState('');
     const [routeFilter, setRouteFilter] = useState('ALL');
@@ -49,36 +56,75 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
     const [candidates, setCandidates] = useState([]); // students of the chosen class/section
     const [loadingCandidates, setLoadingCandidates] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [refreshingProposals, setRefreshingProposals] = useState(false);
+    const [approvingBulk, setApprovingBulk] = useState(false);
     const [confirmUnmap, setConfirmUnmap] = useState({ isOpen: false, id: null, name: '' });
 
     const load = useCallback(async () => {
         try {
-            const [aRes, cRes, stopsRes] = await Promise.all([
-                listTransportAssignments(),
-                listClasses({ limit: 100 }).catch(() => ({ data: [] })),
-                listBusStops().catch(() => ({ data: [] }))
-            ]);
-            setAssignments(Array.isArray(aRes?.data) ? aRes.data : []);
-            setClasses(sortClassesAscending(Array.isArray(cRes?.data) ? cRes.data : []));
-            setStops(Array.isArray(stopsRes?.data) ? stopsRes.data : []);
+            if (isYearMode) {
+                const [aRes, elRes, stopsRes, ncRes] = await Promise.all([
+                    ops.listAssignments(),
+                    ops.listEligibleStudents().catch(() => ({ data: [] })),
+                    ops.listStops().catch(() => ({ data: [] })),
+                    ops.listNonContinuing ? ops.listNonContinuing().catch(() => ({ data: [] })) : Promise.resolve({ data: [] })
+                ]);
+                const nextAssignments = Array.isArray(aRes?.data) ? aRes.data : [];
+                const nextEligible = Array.isArray(elRes?.data) ? elRes.data : [];
+                const nextStops = Array.isArray(stopsRes?.data) ? stopsRes.data : [];
+                const nextNc = Array.isArray(ncRes?.data) ? ncRes.data : [];
+
+                const classMap = new Map();
+                for (const s of nextEligible) {
+                    if (!s.classId || !s.className) continue;
+                    if (!classMap.has(s.classId)) {
+                        classMap.set(s.classId, { id: s.classId, name: s.className, sections: new Map() });
+                    }
+                    if (s.sectionId && s.sectionName) {
+                        classMap.get(s.classId).sections.set(s.sectionId, { id: s.sectionId, name: s.sectionName });
+                    }
+                }
+                const derivedClasses = [...classMap.values()].map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    sections: [...c.sections.values()]
+                }));
+
+                setAssignments(nextAssignments);
+                setEligibleYearPool(nextEligible);
+                setClasses(sortClassesAscending(derivedClasses));
+                setStops(nextStops);
+                setNonContinuing(nextNc);
+            } else {
+                const [aRes, cRes, stopsRes] = await Promise.all([
+                    ops.listAssignments(),
+                    listClasses({ limit: 100 }).catch(() => ({ data: [] })),
+                    ops.listStops().catch(() => ({ data: [] }))
+                ]);
+                setAssignments(Array.isArray(aRes?.data) ? aRes.data : []);
+                setEligibleYearPool([]);
+                setNonContinuing([]);
+                setClasses(sortClassesAscending(Array.isArray(cRes?.data) ? cRes.data : []));
+                setStops(Array.isArray(stopsRes?.data) ? stopsRes.data : []);
+            }
         } catch (err) {
             console.error(err);
             toast.error(err.message || 'Failed to load transport students.');
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [isYearMode, ops]);
 
     useEffect(() => { load(); }, [load]);
     useLiveDataRefresh(load, [load], 'transport');
 
     useEffect(() => {
-        if (preset?.routeId && canCreate) {
-            setForm(emptyForm({ routeId: preset.routeId }));
+        if (preset?.routeId && allowCreate) {
+            setForm(emptyForm({ routeId: preset.routeId, effectFrom: defaultEffectFrom || todayStr() }));
             setStudentQuery('');
             onPresetUsed?.();
         }
-    }, [preset, canCreate, onPresetUsed]);
+    }, [preset, allowCreate, defaultEffectFrom, onPresetUsed]);
 
     // Load only the students of the chosen standard (+ section) in the add form
     const pickClassId = form && !form.id ? form.classId : '';
@@ -86,6 +132,23 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
     useEffect(() => {
         if (!pickClassId) {
             setCandidates([]);
+            return undefined;
+        }
+        if (isYearMode) {
+            const matched = eligibleYearPool
+                .filter((s) => s.classId === pickClassId && (!pickSectionId || s.sectionId === pickSectionId))
+                .map((s) => ({
+                    id: s.studentId,
+                    studentId: s.studentId,
+                    firstName: s.firstName || s.studentName || '',
+                    lastName: s.lastName || '',
+                    admissionNumber: s.admissionNumber || '',
+                    transportRouteId: s.assignmentStatus === 'PROPOSED' || s.assignmentStatus === 'APPROVED'
+                        ? (s.assignment?.routeId || 'mapped')
+                        : null
+                }));
+            setCandidates(matched);
+            setLoadingCandidates(false);
             return undefined;
         }
         let cancelled = false;
@@ -100,14 +163,20 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
             })
             .finally(() => { if (!cancelled) setLoadingCandidates(false); });
         return () => { cancelled = true; };
-    }, [pickClassId, pickSectionId]);
+    }, [pickClassId, pickSectionId, isYearMode, eligibleYearPool]);
 
-    const mappedIds = useMemo(() => new Set(assignments.map((a) => a.id)), [assignments]);
+    const mappedIds = useMemo(
+        () => new Set(assignments.map((a) => (isYearMode ? a.studentId : a.id))),
+        [assignments, isYearMode]
+    );
     const unmappedCandidates = useMemo(
         () => candidates.filter((s) => !mappedIds.has(s.id) && !s.transportRouteId),
         [candidates, mappedIds]
     );
-    const assignmentById = useMemo(() => new Map(assignments.map((a) => [a.id, a])), [assignments]);
+    const assignmentById = useMemo(
+        () => new Map(assignments.map((a) => [isYearMode ? a.studentId : a.id, a])),
+        [assignments, isYearMode]
+    );
     const isAlreadyMapped = (st) => mappedIds.has(st.id) || Boolean(st.transportRouteId);
 
     const vehicleNo = (a) => a.transportRoute?.vehicle?.registrationNumber || a.transportRoute?.routeNumber || '-';
@@ -180,7 +249,7 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
     const stopsForRoute = (routeId) => stops.filter((s) => (s.routes || []).some((r) => r.id === routeId));
 
     const openAdd = () => {
-        setForm(emptyForm());
+        setForm(emptyForm({ effectFrom: defaultEffectFrom || todayStr() }));
         setStudentQuery('');
     };
 
@@ -188,8 +257,8 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
         setForm({
             id: a.id, studentLabel: `${studentName(a)} (${a.admissionNumber || 'No Adm No'})`,
             routeId: a.transportRouteId || '', busStopId: a.busStopId || a.busStop?.id || '',
-            travelMode: a.travelMode || 'Pickup & Drop', effectFrom: a.transportEffectFrom || todayStr(),
-            classId: '', sectionId: '', studentIds: [a.id]
+            travelMode: a.travelMode || 'Pickup & Drop', effectFrom: a.transportEffectFrom || defaultEffectFrom || todayStr(),
+            classId: '', sectionId: '', studentIds: [isYearMode ? a.studentId : a.id]
         });
     };
 
@@ -226,12 +295,25 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
     const sectionsOfClass = useMemo(() => sortSectionsAscending(selectedClass?.sections || []), [selectedClass]);
 
     const selectedRoute = routes.find((r) => r.id === form?.routeId);
-    const routeCount = assignments.filter((a) => a.transportRouteId === form?.routeId && !(form?.studentIds || []).includes(a.id)).length;
+    const routeNames = [...new Map(routes.map((r) => [routeKey(r), r.name])).entries()];
+    const selectedRouteName = selectedRoute ? routeKey(selectedRoute) : (form?.routeName || '');
+    const busesOfRoute = routes.filter((r) => routeKey(r) === selectedRouteName);
+    // Add the vehicle number only when two buses on this route share a name
+    const busOptionLabel = (r) => (busesOfRoute.filter((x) => busName(x) === busName(r)).length > 1 && r.vehicleNumber && r.vehicleNumber !== busName(r)
+        ? `${busName(r)} (${r.vehicleNumber})`
+        : busName(r));
+    const chooseRoute = (name) => {
+        const buses = routes.filter((r) => routeKey(r) === name);
+        // Only one bus on the route: select it automatically
+        setForm({ ...form, routeName: name, routeId: buses.length === 1 ? buses[0].id : '', busStopId: '' });
+    };
+    const routeCount = assignments.filter((a) => a.transportRouteId === form?.routeId && !(form?.studentIds || []).includes(isYearMode ? a.studentId : a.id)).length;
 
     const handleSave = async (e) => {
         e.preventDefault();
-        if (form.id ? !canEdit : !canCreate) return toast.error('You do not have permission for this action.');
-        if (!form.routeId) return toast.error('Please select a bus route.');
+        if (form.id ? !allowEdit : !allowCreate) return toast.error('You do not have permission for this action.');
+        if (!selectedRouteName) return toast.error('Please select a bus route.');
+        if (!form.routeId) return toast.error('Please select a bus.');
         if (!form.busStopId) return toast.error('Please select a bus stop.');
         if (!form.effectFrom) return toast.error('Please select the effect from date.');
         if (form.studentIds.length === 0) return toast.error('Please select at least one student.');
@@ -242,8 +324,8 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
         setSaving(true);
         try {
             const base = { routeId: form.routeId, busStopId: form.busStopId, travelMode: form.travelMode, effectFrom: form.effectFrom };
-            if (form.id) await updateStudentMapping(form.id, base);
-            else await createStudentMappings({ ...base, studentIds: form.studentIds });
+            if (form.id) await ops.updateAssignment(form.id, base);
+            else await ops.createAssignments({ ...base, studentIds: form.studentIds });
             toast.success(form.id ? 'Mapping updated successfully!' : `${form.studentIds.length} student(s) mapped successfully!`);
             notifyDataChanged('transport');
             setForm(null);
@@ -257,10 +339,43 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
         }
     };
 
-    const handleUnmap = async () => {
-        if (!canEdit) return toast.error('You do not have permission to modify student mappings.');
+    const handleApproveAssignments = async (ids) => {
+        if (!allowEdit || !ops.approveAssignments || !ids?.length) return;
+        setApprovingBulk(true);
         try {
-            await deleteStudentMapping(confirmUnmap.id);
+            const res = await ops.approveAssignments(ids);
+            toast.success(`Approved ${res?.data?.count ?? ids.length} student assignment(s).`);
+            notifyDataChanged('transport');
+            await load();
+            onChanged?.();
+        } catch (err) {
+            toast.error(err.message || 'Failed to approve student assignments.');
+        } finally {
+            setApprovingBulk(false);
+        }
+    };
+
+    const handleRefreshProposals = async () => {
+        if (!allowEdit || !ops.refreshProposals) return;
+        setRefreshingProposals(true);
+        try {
+            const res = await ops.refreshProposals();
+            const d = res?.data || res;
+            toast.success(`Proposals refreshed: ${d?.created || 0} added.`);
+            notifyDataChanged('transport');
+            await load();
+            onChanged?.();
+        } catch (err) {
+            toast.error(err.message || 'Failed to refresh proposals.');
+        } finally {
+            setRefreshingProposals(false);
+        }
+    };
+
+    const handleUnmap = async () => {
+        if (!allowEdit) return toast.error('You do not have permission to modify student mappings.');
+        try {
+            await ops.deleteAssignment(confirmUnmap.id);
             toast.success('Student unmapped successfully');
             notifyDataChanged('transport');
             await load();
@@ -272,6 +387,11 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
             setConfirmUnmap({ isOpen: false, id: null, name: '' });
         }
     };
+
+    const proposedIds = useMemo(
+        () => (isYearMode ? assignments.filter((a) => a.assignmentStatus === 'PROPOSED').map((a) => a.id) : []),
+        [isYearMode, assignments]
+    );
 
     if (loading) {
         return (
@@ -315,13 +435,34 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
                         {sectionOptions.map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
                 </div>
-                <div className="flex items-center gap-3 justify-end shrink-0">
+                <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
                     <ExportButtons
                         disabled={filtered.length === 0}
                         onExcel={() => exportRowsToExcel('Transport_Students', headers, rowsForExport(), 'Transport Students', 'TRANSPORT STUDENTS LIST')}
                         onPdf={() => exportRowsToPdf('Transport_Students', 'Transport Student List', headers, rowsForExport())}
                     />
-                    {canCreate && (
+                    {isYearMode && allowEdit && (
+                        <button
+                            type="button"
+                            disabled={refreshingProposals}
+                            onClick={handleRefreshProposals}
+                            className={`${ghostBtn} whitespace-nowrap !px-3 !py-2 text-xs`}
+                            title="Check for students whose enrolment/promotion was recently confirmed"
+                        >
+                            <RefreshCw size={14} className={refreshingProposals ? 'animate-spin' : ''} /> Refresh proposals
+                        </button>
+                    )}
+                    {isYearMode && allowEdit && proposedIds.length > 0 && (
+                        <button
+                            type="button"
+                            disabled={approvingBulk}
+                            onClick={() => handleApproveAssignments(proposedIds)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-semibold text-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap transition-colors"
+                        >
+                            <Check size={16} /> {approvingBulk ? 'Approving...' : `Approve all (${proposedIds.length})`}
+                        </button>
+                    )}
+                    {allowCreate && (
                         <button type="button" onClick={openAdd} className={`${primaryBtn} whitespace-nowrap !px-4 !py-2 text-sm`}>
                             <Plus size={16} /> Student Add
                         </button>
@@ -362,10 +503,24 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
                                 </tr>
                             ) : (
                                 filtered.map((a, i) => (
-                                    <tr key={a.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                                    <tr key={a.id} id={`transport-assignment-row-${a.id}`} className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors ${highlightRowId === a.id ? 'bg-amber-50/70 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400' : ''}`}>
                                         <td className={tdCls}>{i + 1}</td>
                                         <td className={`${tdCls} font-mono text-xs`}>{a.admissionNumber || 'N/A'}</td>
-                                        <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{studentName(a)}</td>
+                                        <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>
+                                            <div>{studentName(a)}</div>
+                                            {isYearMode && (
+                                                <span className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[11px] font-bold border ${a.assignmentStatus === 'APPROVED'
+                                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                                    : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300'}`}
+                                                >
+                                                    {a.assignmentStatus === 'APPROVED'
+                                                        ? 'Approved'
+                                                        : a.source === 'CARRIED'
+                                                            ? 'Carried, proposed'
+                                                            : 'Proposed'}
+                                                </span>
+                                            )}
+                                        </td>
                                         <td className={tdCls}>{a.parents?.[0]?.parent?.phone || '-'}</td>
                                         <td className={tdCls}>{a.class?.name || '-'}</td>
                                         <td className={tdCls}>{a.section?.name || '-'}</td>
@@ -404,7 +559,13 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
                                                 className="p-1.5 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/30 rounded-lg transition-colors">
                                                 <PdfIcon size={18} />
                                             </button>
-                                            {canEdit && (
+                                            {isYearMode && allowEdit && a.assignmentStatus === 'PROPOSED' && (
+                                                <button type="button" onClick={() => handleApproveAssignments([a.id])} disabled={approvingBulk} title="Approve Assignment"
+                                                    className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 rounded-lg transition-colors">
+                                                    <Check size={18} />
+                                                </button>
+                                            )}
+                                            {allowEdit && (
                                                 <>
                                                     <button type="button" onClick={() => openEdit(a)} title="Edit Mapping"
                                                         className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
@@ -428,14 +589,70 @@ export default function StudentMappingTab({ routes, canCreate, canEdit, canDelet
                 </div>
             </div>
 
+            {isYearMode && (
+                <details className={`${cardCls} overflow-hidden group`}>
+                    <summary className="px-5 py-3.5 cursor-pointer select-none flex items-center justify-between text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <span className="flex items-center gap-2">
+                            <ChevronRight size={16} className="transition-transform group-open:rotate-90 text-slate-400" />
+                            Not continuing in {yearLabel || 'selected year'} ({nonContinuing.length})
+                        </span>
+                        <span className="text-xs font-medium text-slate-400">Informational only — automatically excluded</span>
+                    </summary>
+                    <div className="border-t border-slate-100 dark:border-slate-800">
+                        {nonContinuing.length === 0 ? (
+                            <p className="px-5 py-4 text-sm text-slate-500 dark:text-slate-400">
+                                All previous-year transport students have confirmed eligible enrolments in {yearLabel || 'this year'}.
+                            </p>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse min-w-max">
+                                    <thead>
+                                        <tr className={theadRowCls}>
+                                            <th className={thCls}>S.No</th>
+                                            <th className={thCls}>Admission No</th>
+                                            <th className={thCls}>Student Name</th>
+                                            <th className={thCls}>Previous Route</th>
+                                            <th className={thCls}>Previous Stop</th>
+                                            <th className={thCls}>Reason</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm text-slate-600 dark:text-slate-300 font-medium">
+                                        {nonContinuing.map((nc, idx) => (
+                                            <tr key={nc.studentId}>
+                                                <td className={tdCls}>{idx + 1}</td>
+                                                <td className={`${tdCls} font-mono text-xs`}>{nc.admissionNumber || 'N/A'}</td>
+                                                <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{nc.studentName}</td>
+                                                <td className={tdCls}>{nc.currentRouteName || '-'}</td>
+                                                <td className={tdCls}>{nc.currentStopName || '-'}</td>
+                                                <td className={tdCls}>
+                                                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                                        {nc.reason}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                </details>
+            )}
+
             {form && (
                 <Modal title={form.id ? 'Edit Bus Student Mapping' : 'Add Bus Student Mapping'} onClose={() => setForm(null)} wide>
                     <form onSubmit={handleSave} className="space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <Field label="Bus Route" required>
-                                <select value={form.routeId} onChange={(e) => setForm({ ...form, routeId: e.target.value, busStopId: '' })} className={inputCls} required>
+                                <select value={selectedRouteName} onChange={(e) => chooseRoute(e.target.value)} className={inputCls} required>
                                     <option value="">Please select Bus Route</option>
-                                    {routes.map((r) => <option key={r.id} value={r.id}>{routeLabel(r)}</option>)}
+                                    {routeNames.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+                                </select>
+                            </Field>
+                            <Field label="Bus Name" required>
+                                <select value={form.routeId} onChange={(e) => setForm({ ...form, routeName: selectedRouteName, routeId: e.target.value, busStopId: '' })} className={inputCls} required disabled={!selectedRouteName}>
+                                    <option value="">Please select Bus</option>
+                                    {busesOfRoute.map((r) => <option key={r.id} value={r.id}>{busOptionLabel(r)}</option>)}
                                 </select>
                             </Field>
                             <Field label="Bus Stop" required>

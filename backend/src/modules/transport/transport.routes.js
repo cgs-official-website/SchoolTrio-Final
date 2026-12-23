@@ -3,10 +3,15 @@ import * as transportController from './transport.controller.js';
 import * as transportSchemas from './transport.schemas.js';
 import * as v2Controller from './transport.v2.controller.js';
 import * as v2Schemas from './transport.v2.schemas.js';
+import * as yearController from './transport.year.controller.js';
+import * as yearSchemas from './transport.year.schemas.js';
 import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
+import { hasAdminPanelScope } from '../../utils/access-scope.js';
+import { ForbiddenError } from '../../utils/app-error.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 
 /**
@@ -264,6 +269,7 @@ router.get(
   '/fees',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('transport', 'read'),
   validate(v2Schemas.listBusFeesSchema),
   v2Controller.listBusFees
@@ -340,11 +346,321 @@ router.delete(
   v2Controller.deleteMapping
 );
 
+const ADMIN_ROLES = new Set([SYSTEM_ROLES.SUPER_ADMIN, SYSTEM_ROLES.SCHOOL_ADMIN, SYSTEM_ROLES.PRINCIPAL]);
+
+const requireTransportAdmin = (req, _res, next) => {
+  const user = req.auth || req.user;
+  const role = String(user?.systemRole || user?.role || '').toUpperCase();
+  if (ADMIN_ROLES.has(role) || hasAdminPanelScope(user)) {
+    return next();
+  }
+  return next(new ForbiddenError('Administrator role required for transport approval or activation actions'));
+};
+
+// ============================================================
+// TRANSPORT ACADEMIC-YEAR WORKFLOW (PREPARE -> REVIEW -> APPROVE -> ACTIVATE)
+// ============================================================
+
+router.get(
+  '/year/:yearId/overview',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearOverviewQuerySchema),
+  yearController.getOverview
+);
+
+router.post(
+  '/year/:yearId/start',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.startYearSetupSchema),
+  yearController.startSetup
+);
+
+router.post(
+  '/year/:yearId/approve',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.approveSetup
+);
+
+router.post(
+  '/year/:yearId/reopen',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.reopenYearSetupSchema),
+  yearController.reopenSetup
+);
+
+router.post(
+  '/year/:yearId/cancel',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.cancelYearSetupSchema),
+  yearController.cancelSetup
+);
+
+router.post(
+  '/year/:yearId/generate-invoices',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.generateInvoices
+);
+
+router.post(
+  '/year/stamp-legacy-nulls',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  yearController.stampLegacyYears
+);
+
+router.get(
+  '/year/:yearId/routes',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.listRoutes
+);
+
+router.post(
+  '/year/:yearId/routes',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.createYearRouteSchema),
+  yearController.createRoute
+);
+
+router.patch(
+  '/year/:yearId/routes/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.updateYearRouteSchema),
+  yearController.updateRoute
+);
+
+router.delete(
+  '/year/:yearId/routes/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearChildParamSchema),
+  yearController.deleteRoute
+);
+
+router.get(
+  '/year/:yearId/stops',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.listStops
+);
+
+router.post(
+  '/year/:yearId/stops',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.createYearStopSchema),
+  yearController.createStop
+);
+
+router.patch(
+  '/year/:yearId/stops/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.updateYearStopSchema),
+  yearController.updateStop
+);
+
+router.delete(
+  '/year/:yearId/stops/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearChildParamSchema),
+  yearController.deleteStop
+);
+
+router.get(
+  '/year/:yearId/stop-links',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.listStopLinks
+);
+
+router.post(
+  '/year/:yearId/stop-links',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.createYearStopLinkSchema),
+  yearController.createStopLink
+);
+
+router.delete(
+  '/year/:yearId/stop-links/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearChildParamSchema),
+  yearController.deleteStopLink
+);
+
+router.get(
+  '/year/:yearId/fee-drafts',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.listYearFeeDraftsSchema),
+  yearController.listFeeDrafts
+);
+
+router.post(
+  '/year/:yearId/fee-drafts/confirm-all',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.confirmAllFeeDrafts
+);
+
+router.post(
+  '/year/:yearId/fee-drafts',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.createYearFeeDraftSchema),
+  yearController.createFeeDraft
+);
+
+router.patch(
+  '/year/:yearId/fee-drafts/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.updateYearFeeDraftSchema),
+  yearController.updateFeeDraft
+);
+
+router.delete(
+  '/year/:yearId/fee-drafts/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearChildParamSchema),
+  yearController.deleteFeeDraft
+);
+
+router.get(
+  '/year/:yearId/assignments',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.listAssignments
+);
+
+router.get(
+  '/year/:yearId/non-continuing',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.listNonContinuing
+);
+
+router.get(
+  '/year/:yearId/students',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'read'),
+  validate(yearSchemas.listYearStudentsSchema),
+  yearController.listEligibleStudents
+);
+
+router.post(
+  '/year/:yearId/assignments',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.createYearAssignmentSchema),
+  yearController.createAssignments
+);
+
+router.patch(
+  '/year/:yearId/assignments/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.updateYearAssignmentSchema),
+  yearController.updateAssignment
+);
+
+router.delete(
+  '/year/:yearId/assignments/:id',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearChildParamSchema),
+  yearController.deleteAssignment
+);
+
+router.post(
+  '/year/:yearId/assignments/approve',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.bulkAssignmentDecisionSchema),
+  yearController.approveAssignments
+);
+
+router.post(
+  '/year/:yearId/assignments/reject',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  requireTransportAdmin,
+  validate(yearSchemas.bulkAssignmentDecisionSchema),
+  yearController.rejectAssignments
+);
+
+router.post(
+  '/year/:yearId/assignments/refresh-proposals',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('transport', 'edit'),
+  validate(yearSchemas.yearIdParamSchema),
+  yearController.refreshProposals
+);
+
 // Fee Reports -> Transport Report (read-only, needs fees.read)
 router.get(
   '/reports/students',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('fees', 'read'),
   validate(v2Schemas.transportReportStudentsSchema),
   v2Controller.getReportStudents
@@ -354,6 +670,7 @@ router.get(
   '/reports/payments',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requirePermission('fees', 'read'),
   validate(v2Schemas.transportReportPaymentsSchema),
   v2Controller.getReportPayments

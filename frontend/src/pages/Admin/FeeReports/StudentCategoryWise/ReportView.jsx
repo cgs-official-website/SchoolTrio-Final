@@ -8,9 +8,10 @@ import {
 } from 'react-icons/lu';
 import {
     formatMoney, formatDate, toDateKey, todayKey, studentName, termName,
-    byNatural, downloadCsv
+    byNatural, downloadCsv, isPreviousYearDue, netAmount, feeYearLabel
 } from '../shared/reportUtils';
 import { getSchoolSettings } from '../../../../api/settings';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const inputClass =
     'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
@@ -80,8 +81,14 @@ ${summary ? `<p class="summary">${escapeHtml(summary)}</p>` : ''}
 /** Applies the shared filters; each report adds its own baseFilter on top. */
 function applyFilters(invoices, f, def) {
     const q = (f.search || '').trim().toLowerCase();
+    // A carried-forward fee and its closed original are the same money: count it once
+    const replaced = new Set(invoices.map((i) => i.carriedFromInvoiceId).filter(Boolean));
     return invoices.filter((inv) => {
         if (inv.status === 'Cancelled') return false;
+        if (inv.status === 'CarriedForward' && f.status !== 'CarriedForward' && replaced.has(inv.id)) return false;
+        const prevDue = isPreviousYearDue(inv);
+        if (f.feeYear === 'THIS_YEAR' && prevDue) return false;
+        if (f.feeYear === 'PREVIOUS_YEARS' && !prevDue) return false;
         const s = inv.student;
         if (f.classId && s?.class?.id !== f.classId) return false;
         if (f.sectionId && s?.section?.id !== f.sectionId) return false;
@@ -95,15 +102,21 @@ function applyFilters(invoices, f, def) {
             if (!d || (f.from && d < f.from) || (f.to && d > f.to)) return false;
         }
         if (q) {
-            const hay = `${studentName(s)} ${s?.admissionNumber || ''} ${inv.receiptNumber || ''} ${inv.feeName || ''} ${inv.transactionReference || ''}`.toLowerCase();
+            const hay = `${studentName(s)} ${s?.admissionNumber || ''} ${s?.status || ''} ${feeYearLabel(inv)} ${inv.receiptNumber || ''} ${inv.feeName || ''} ${inv.transactionReference || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
         }
+        // "Previous dues only" must also list what is still unpaid, not just what was collected
+        if (def.showsPendingPreviousDues && f.feeYear === 'PREVIOUS_YEARS' && inv.status === 'Pending') return true;
         return def.baseFilter ? def.baseFilter(inv, f) : true;
     });
 }
 
-export default function ReportView({ def, invoices, loading, classOptions, sectionOptions }) {
-    const [filters, setFilters] = useState(() => ({ ...(def.defaults ? def.defaults() : {}) }));
+export default function ReportView({ def, invoices, loading, classOptions, sectionOptions, selectedYear = null }) {
+    const [filters, setFilters] = useState(() => ({ feeYear: 'ALL', ...(def.defaults ? def.defaults() : {}) }));
+    const hasPreviousYear = useHasPreviousYear();
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYear && f.feeYear !== 'ALL' ? { ...f, feeYear: 'ALL' } : f));
+    }, [hasPreviousYear]);
     const [showFilters, setShowFilters] = useState(true);
     const [sort, setSort] = useState({ key: null, dir: 'asc' });
     const [page, setPage] = useState(1);
@@ -177,7 +190,7 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
     const toggleSort = (key) =>
         setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
 
-    const slug = def.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const slug = `${def.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}${selectedYear?.label ? `-${selectedYear.label}` : ''}`;
     const exportCsv = () =>
         downloadCsv(`${slug}.csv`, columns.map((c) => ({ label: c.label, value: (r) => exportValue(c, r) })), sortedRows);
     const printValue = (c, v) => (c.type === 'money' ? formatMoney(v) : v);
@@ -188,7 +201,7 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
         const html = buildPrintHtml({
             schoolName,
             schoolAddress,
-            title: def.label,
+            title: selectedYear?.label ? `${def.label} (${selectedYear.label})` : def.label,
             summary: summaryText,
             headers: ['S.No', ...columns.map((c) => c.label)],
             rightCols: [false, ...columns.map((c) => c.type === 'money' || c.align === 'right')],
@@ -210,6 +223,9 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
     const summaryText = useMemo(() => {
         const parts = [];
         const label = (list, v) => list.find((o) => o.value === v)?.label;
+        if (selectedYear?.label) parts.push(`Academic Year: ${selectedYear.label}`);
+        if (filters.feeYear === 'THIS_YEAR') parts.push('Fee Year: This year');
+        else if (filters.feeYear === 'PREVIOUS_YEARS') parts.push('Fee Year: Previous years / Opening balance');
         if (filters.classId) parts.push(`Class: ${label(classOptions, filters.classId) || ''}`);
         if (filters.classes?.length) parts.push(`Classes: ${filters.classes.map((id) => label(classOptions, id)).filter(Boolean).join(', ')}`);
         if (filters.sectionId) parts.push(`Section: ${label(sectionOptions, filters.sectionId) || ''}`);
@@ -229,12 +245,24 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
     }, [filters, def, classOptions, sectionOptions]);
 
     const reset = () => {
-        setFilters({ ...(def.defaults ? def.defaults() : {}) });
+        setFilters({ feeYear: 'ALL', ...(def.defaults ? def.defaults() : {}) });
         setPage(1);
     };
 
-    const activeCount = Object.entries(filters).filter(([k, v]) =>
-        (Array.isArray(v) ? v.length : v) && !(def.defaults && def.defaults()[k] === v)).length;
+    const previousDueStats = useMemo(() => {
+        const prev = invoices.filter((i) => i.status !== 'Cancelled' && isPreviousYearDue(i));
+        const pendingPrev = prev.filter((i) => i.status === 'Pending');
+        return {
+            totalCount: prev.length,
+            pendingCount: pendingPrev.length,
+            pendingAmount: pendingPrev.reduce((s, i) => s + netAmount(i), 0)
+        };
+    }, [invoices]);
+
+    const activeCount = Object.entries(filters).filter(([k, v]) => {
+        if (k === 'feeYear') return v && v !== 'ALL';
+        return (Array.isArray(v) ? v.length : v) && !(def.defaults && def.defaults()[k] === v);
+    }).length;
 
     return (
         <div>
@@ -307,6 +335,17 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
                                     <option value="">All</option>
                                     <option value="Paid">Paid</option>
                                     <option value="Pending">Pending</option>
+                                    <option value="CarriedForward">CarriedForward</option>
+                                    <option value="WrittenOff">WrittenOff</option>
+                                </select>
+                            </Field>
+                        )}
+                        {hasPreviousYear && (
+                            <Field label="Fee Year">
+                                <select className={inputClass} value={filters.feeYear || 'ALL'} onChange={(e) => setFilter({ feeYear: e.target.value })}>
+                                    <option value="ALL">All (This Year + Previous Dues)</option>
+                                    <option value="THIS_YEAR">This Year Only</option>
+                                    <option value="PREVIOUS_YEARS">Previous Years / Opening Balance</option>
                                 </select>
                             </Field>
                         )}
@@ -372,12 +411,32 @@ export default function ReportView({ def, invoices, loading, classOptions, secti
                 def.render(filtered)
             ) : (
                 <>
-                    {built?.total && (
-                        <div className="inline-flex items-center gap-3 px-4 py-3 mb-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
-                            <span className="font-semibold text-slate-500">{built.total.label} :</span>
-                            <span className="font-bold text-emerald-600">{formatMoney(built.total.value)}</span>
-                        </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-3 mb-4">
+                        {built?.total && (
+                            <div className="inline-flex items-center gap-3 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm">
+                                <span className="font-semibold text-slate-500">{built.total.label} :</span>
+                                <span className="font-bold text-emerald-600">{formatMoney(built.total.value)}</span>
+                            </div>
+                        )}
+                        {hasPreviousYear && previousDueStats.totalCount > 0 && (
+                            <div className="inline-flex flex-wrap items-center gap-2 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200">
+                                <span className="font-bold">Previous year dues / Opening balance:</span>
+                                <span>{previousDueStats.totalCount} fee(s) loaded</span>
+                                {previousDueStats.pendingCount > 0 && (
+                                    <span className="font-bold text-amber-700 dark:text-amber-300">
+                                        ({previousDueStats.pendingCount} pending · {formatMoney(previousDueStats.pendingAmount)})
+                                    </span>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={() => setFilter({ feeYear: filters.feeYear === 'PREVIOUS_YEARS' ? 'ALL' : 'PREVIOUS_YEARS' })}
+                                    className="ml-1 px-2.5 py-0.5 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700"
+                                >
+                                    {filters.feeYear === 'PREVIOUS_YEARS' ? 'Show all years' : 'Show previous dues only'}
+                                </button>
+                            </div>
+                        )}
+                    </div>
 
                     <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
                         <div className="overflow-x-auto">

@@ -7,7 +7,11 @@ import * as hrPayrollService from './hr-payroll.service.js';
 export const listPayrolls = async (req, res, next) => {
   try {
     const schoolId = req.tenant.schoolId;
-    const { records, total } = await hrPayrollService.listPayrolls(schoolId, req.query);
+    const { records, total } = await hrPayrollService.listPayrolls(
+      schoolId,
+      req.query,
+      req.academicYearScoped ? req.academicYear : null
+    );
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 50;
 

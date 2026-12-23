@@ -129,10 +129,16 @@ export function AnalysisReport({
     ctx, title, fileBase, excelTitle, columns, rows, totals, controls, emptyText
 }) {
     const [search, setSearch] = useState('');
+    const yearSuffix = ctx?.selectedYear?.label ? ` (${ctx.selectedYear.label})` : '';
+    const fileYearSlug = ctx?.selectedYear?.label ? `-${ctx.selectedYear.label}` : '';
     const table = useReportTable(rows, columns, search);
     const exports = useReportExports({
-        fileBase, sheetName: title, excelTitle: excelTitle || title.toUpperCase(), pdfTitle: title,
-        visibleColumns: table.visibleColumns, sorted: table.sorted
+        fileBase: `${fileBase}${fileYearSlug}`,
+        sheetName: title,
+        excelTitle: `${(excelTitle || title.toUpperCase())}${yearSuffix}`,
+        pdfTitle: `${title}${yearSuffix}`,
+        visibleColumns: table.visibleColumns,
+        sorted: table.sorted
     });
     const strip = useMemo(() => totals || [], [totals]);
 

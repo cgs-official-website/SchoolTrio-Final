@@ -45,6 +45,7 @@ export const corsMiddleware = cors({
     'Authorization',
     'X-Request-Id',
     'X-Tenant-Id',
+    'X-Academic-Year',
     'Accept',
     'Origin',
     'Cache-Control',

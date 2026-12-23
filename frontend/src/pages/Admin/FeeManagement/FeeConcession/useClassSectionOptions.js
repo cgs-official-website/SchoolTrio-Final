@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 import { classesApi } from '../../../../api/classes';
 import { sortClassesAscending, sortSectionsAscending } from '../../../../utils/classSorting';
 
@@ -9,11 +10,14 @@ const needsSectionFetch = (c) =>
 
 /** Returns { classOptions: [{value,label}], sectionOptions: [{value,label,classId}] } */
 export default function useClassSectionOptions() {
+  const { selected } = useAcademicYear();
   const [classOptions, setClassOptions] = useState([]);
   const [sectionOptions, setSectionOptions] = useState([]);
 
   useEffect(() => {
     let cancelled = false;
+    setClassOptions([]);
+    setSectionOptions([]);
 
     (async () => {
       try {
@@ -55,7 +59,7 @@ export default function useClassSectionOptions() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [selected?.id]);
 
   return { classOptions, sectionOptions };
 }

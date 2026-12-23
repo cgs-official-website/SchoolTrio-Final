@@ -1,6 +1,7 @@
 import * as invoiceService from './invoice.service.js';
 import { ApiResponse } from '../../utils/api-response.js';
 import { HTTP_STATUS } from '../../config/constants.js';
+import { resolveRequestFeeYear } from '../fees/fee-year.helper.js';
 
 /**
  * Invoice Domain Controller Handlers (Phase 4C.6-B1)
@@ -14,8 +15,15 @@ export async function listInvoices(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const { invoices, pagination } = await invoiceService.listInvoices(schoolId, req.query, requester);
-    return ApiResponse.paginated(res, invoices, pagination, 'Invoices retrieved successfully');
+    const yearOptions = await resolveRequestFeeYear(req);
+    const { invoices, pagination, meta } = await invoiceService.listInvoices(schoolId, req.query, requester, yearOptions);
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      message: 'Invoices retrieved successfully',
+      data: invoices,
+      pagination,
+      ...(meta ? { meta } : {})
+    });
   } catch (error) {
     return next(error);
   }
@@ -29,8 +37,36 @@ export async function getInvoiceStats(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const stats = await invoiceService.getInvoiceStats(schoolId, req.query, requester);
+    const yearOptions = await resolveRequestFeeYear(req);
+    const stats = await invoiceService.getInvoiceStats(schoolId, req.query, requester, yearOptions);
     return ApiResponse.success(res, stats, 'Invoice statistics retrieved successfully');
+  } catch (error) {
+    return next(error);
+  }
+}
+
+/**
+ * Searches students who still have Pending previous-year dues (including inactive/transferred/graduated students).
+ * GET /api/v1/invoices/previous-dues/students
+ */
+export async function getPreviousDuesStudents(req, res, next) {
+  try {
+    const schoolId = req.tenant.schoolId;
+    const requester = req.user || req.auth;
+    const yearOptions = await resolveRequestFeeYear(req);
+    const { students, pagination, meta } = await invoiceService.getPreviousDuesStudents(
+      schoolId,
+      req.query,
+      requester,
+      yearOptions
+    );
+    return res.status(HTTP_STATUS.OK).json({
+      success: true,
+      message: 'Students with previous dues retrieved successfully',
+      data: students,
+      pagination,
+      ...(meta ? { meta } : {})
+    });
   } catch (error) {
     return next(error);
   }
@@ -89,7 +125,8 @@ export async function getInvoice(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const invoice = await invoiceService.getInvoiceById(schoolId, req.params.id, requester);
+    const yearOptions = await resolveRequestFeeYear(req);
+    const invoice = await invoiceService.getInvoiceById(schoolId, req.params.id, requester, yearOptions);
     return ApiResponse.success(res, invoice, 'Invoice retrieved successfully');
   } catch (error) {
     return next(error);
@@ -104,11 +141,13 @@ export async function getStudentInvoices(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const { invoices, pagination, summary } = await invoiceService.getStudentInvoices(
+    const yearOptions = await resolveRequestFeeYear(req);
+    const { invoices, pagination, summary, meta } = await invoiceService.getStudentInvoices(
       schoolId,
       req.params.studentId,
       req.query,
-      requester
+      requester,
+      yearOptions
     );
 
     return res.status(HTTP_STATUS.OK).json({
@@ -116,7 +155,8 @@ export async function getStudentInvoices(req, res, next) {
       message: 'Student invoices retrieved successfully',
       data: invoices,
       pagination,
-      summary
+      summary,
+      ...(meta ? { meta } : {})
     });
   } catch (error) {
     return next(error);
@@ -131,7 +171,8 @@ export async function cancelInvoice(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const actor = req.user || req.auth;
-    const cancelled = await invoiceService.cancelInvoice(schoolId, req.params.id, req.body, actor);
+    const yearOptions = await resolveRequestFeeYear(req);
+    const cancelled = await invoiceService.cancelInvoice(schoolId, req.params.id, req.body, actor, yearOptions);
     return ApiResponse.success(res, cancelled, 'Invoice cancelled successfully');
   } catch (error) {
     return next(error);
@@ -146,7 +187,8 @@ export async function payInvoice(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const actor = req.user || req.auth;
-    const paid = await invoiceService.payInvoice(schoolId, req.params.id, req.body, actor);
+    const yearOptions = await resolveRequestFeeYear(req);
+    const paid = await invoiceService.payInvoice(schoolId, req.params.id, req.body, actor, yearOptions);
     return ApiResponse.success(res, paid, 'Payment recorded successfully');
   } catch (error) {
     return next(error);
@@ -161,7 +203,8 @@ export async function getStudentFeeLedger(req, res, next) {
   try {
     const schoolId = req.tenant.schoolId;
     const requester = req.user || req.auth;
-    const ledger = await invoiceService.getStudentFeeLedger(schoolId, req.params.studentId, req.query, requester);
+    const yearOptions = await resolveRequestFeeYear(req);
+    const ledger = await invoiceService.getStudentFeeLedger(schoolId, req.params.studentId, req.query, requester, yearOptions);
     return ApiResponse.success(res, ledger, 'Student fee ledger retrieved successfully');
   } catch (error) {
     return next(error);

@@ -15,7 +15,10 @@ import {
 import StudentSelect from '../../FeeManagement/FeeConcession/StudentSelect';
 import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSectionOptions';
 import { SummaryCards } from './ReportParts';
-import { todayKey } from './reportUtils';
+import { todayKey, formatMoney } from './reportUtils';
+import { formatExportDate } from '../../../../utils/excelExport';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS = {
@@ -25,10 +28,11 @@ const EMPTY_FILTERS = {
     feeCategoryId: '',
     concessionCategoryId: '',
     paymentMode: '',
+    feeYearFilter: '',
     fromDate: '',
     toDate: ''
 };
-const EMPTY_SUMMARY = { count: 0, amount: 0, paymentModes: [] };
+const EMPTY_SUMMARY = { count: 0, amount: 0, paymentModes: [], writtenOff: null };
 
 const byOrder = (a, b) =>
     (a.paymentOrder ?? 0) - (b.paymentOrder ?? 0) || String(a.name).localeCompare(String(b.name));
@@ -60,6 +64,8 @@ export default function FilteredReport({
     emptyMessage = 'Nothing to show yet.',
     paymentModes
 }) {
+    const { selected } = useAcademicYear();
+    const hasPreviousYear = useHasPreviousYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
     const has = (key) => filterKeys.includes(key);
     const needsConcessionCategories = has('concessionCategory');
@@ -109,6 +115,7 @@ export default function FilteredReport({
         if (filters.feeCategoryId) params.feeCategoryId = filters.feeCategoryId;
         if (filters.concessionCategoryId) params.concessionCategoryId = filters.concessionCategoryId;
         if (filters.paymentMode) params.paymentMode = filters.paymentMode;
+        if (filters.feeYearFilter) params.feeYearFilter = filters.feeYearFilter;
         if (filters.fromDate) params.fromDate = filters.fromDate;
         if (filters.toDate) params.toDate = filters.toDate;
         return params;
@@ -121,7 +128,15 @@ export default function FilteredReport({
         [sectionOptions, filters.classId]
     );
 
-    const fetcher = useCallback((params) => listApi({ ...params, ...filterParams }), [listApi, filterParams]);
+    const fetcher = useCallback(
+        (params) =>
+            listApi({
+                ...params,
+                ...(selected?.id ? { academicYearId: selected.id } : {}),
+                ...filterParams
+            }),
+        [listApi, filterParams, selected?.id]
+    );
 
     const list = useMasterList({
         fetcher,
@@ -134,12 +149,13 @@ export default function FilteredReport({
     const ctx = { feeCategories, concessionCategories };
     const tableColumns = typeof columns === 'function' ? columns(ctx) : columns;
     const exportCols = typeof exportColumns === 'function' ? exportColumns(ctx) : exportColumns;
+    const yearFileName = selected?.label ? `${exportFileName}_${selected.label}` : exportFileName;
 
     const exporter = useExcelExport({
         columns: exportCols,
         fetcher,
         getQuery: () => ({ search: list.search, sortBy: list.sortBy, order: list.order }),
-        defaultFileName: exportFileName,
+        defaultFileName: yearFileName,
         sheetName
     });
 
@@ -148,7 +164,11 @@ export default function FilteredReport({
 
     useEffect(() => {
         let cancelled = false;
-        summaryApi({ search: debouncedSearch || undefined, ...filterParams })
+        summaryApi({
+            ...(selected?.id ? { academicYearId: selected.id } : {}),
+            search: debouncedSearch || undefined,
+            ...filterParams
+        })
             .then((res) => {
                 if (!cancelled) setSummary({ ...EMPTY_SUMMARY, ...(res?.data || {}) });
             })
@@ -161,7 +181,12 @@ export default function FilteredReport({
         return () => {
             cancelled = true;
         };
-    }, [summaryApi, filterParams, debouncedSearch]);
+    }, [summaryApi, filterParams, debouncedSearch, selected?.id]);
+
+    // Switching to the first academic year drops a previous-year filter that can no longer be seen
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYearFilter ? { ...f, feeYearFilter: '' } : f));
+    }, [hasPreviousYear]);
 
     const updateFilter = (patch) => {
         setFilters((prev) => ({ ...prev, ...patch }));
@@ -281,11 +306,25 @@ export default function FilteredReport({
                                     className={inputClass}
                                 >
                                     <option value="">All pay modes</option>
-                                        {(paymentModes || summary.paymentModes).map((mode) => (
+                                    {(paymentModes || summary.paymentModes).map((mode) => (
                                         <option key={mode} value={mode}>
                                             {mode}
                                         </option>
                                     ))}
+                                </select>
+                            </FormField>
+                        )}
+
+                        {hasPreviousYear && (
+                            <FormField label="Fee Year">
+                                <select
+                                    value={filters.feeYearFilter}
+                                    onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
+                                    className={inputClass}
+                                >
+                                    <option value="">Selected Year ({selected?.label || 'Current'})</option>
+                                    <option value="PREVIOUS_YEARS">Previous Years Only</option>
+                                    <option value="ALL">All Academic Years</option>
                                 </select>
                             </FormField>
                         )}
@@ -352,9 +391,9 @@ export default function FilteredReport({
             <ExportModal
                 isOpen={exporter.open}
                 onClose={exporter.closeModal}
-                title={exportTitle || `Export ${title}`}
+                title={exportTitle || `Export ${title}${selected?.label ? ` (${selected.label})` : ''}`}
                 subtitle="Customize file settings and select columns to export."
-                defaultFileName={exportFileName}
+                defaultFileName={yearFileName}
                 availableFields={exporter.availableFields}
                 selectedFields={exporter.selected}
                 onToggleField={exporter.toggleField}
@@ -363,6 +402,57 @@ export default function FilteredReport({
                 exporting={exporter.exporting}
                 exportButtonText="Generate Excel"
             />
+
+            {summary?.writtenOff && (
+                <div className="mt-8 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50/40 dark:bg-rose-950/20 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                                Written-Off Fees (Read-Only · Not Mixed With Cancellations)
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Fees closed as written off via Year-end Dues ({summary.writtenOff.count || 0} item(s) · {formatMoney(summary.writtenOff.amount || 0)})
+                            </p>
+                        </div>
+                    </div>
+                    {summary.writtenOff.rows?.length > 0 ? (
+                        <div className="overflow-x-auto rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-white dark:bg-slate-900">
+                            <table className="w-full text-sm">
+                                <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs uppercase text-slate-500">
+                                    <tr>
+                                        <th className="px-3 py-2 text-left">Adm. No</th>
+                                        <th className="px-3 py-2 text-left">Student Name</th>
+                                        <th className="px-3 py-2 text-left">Class - Sec</th>
+                                        <th className="px-3 py-2 text-left">Fee Category</th>
+                                        <th className="px-3 py-2 text-left">Fee Year</th>
+                                        <th className="px-3 py-2 text-left">Written-Off Date</th>
+                                        <th className="px-3 py-2 text-right">Amount</th>
+                                        <th className="px-3 py-2 text-left">Reason</th>
+                                        <th className="px-3 py-2 text-left">Written Off By</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                    {summary.writtenOff.rows.map((w) => (
+                                        <tr key={w.id}>
+                                            <td className="px-3 py-2 font-mono">{w.admissionNumber || '-'}</td>
+                                            <td className="px-3 py-2 font-semibold">{w.studentName}</td>
+                                            <td className="px-3 py-2">{w.classSection || '-'}</td>
+                                            <td className="px-3 py-2">{w.feeCategory || '-'}</td>
+                                            <td className="px-3 py-2">{w.academicYearName || '-'}</td>
+                                            <td className="px-3 py-2">{formatExportDate(w.writtenOffDate) || '-'}</td>
+                                            <td className="px-3 py-2 text-right font-mono font-bold">{formatMoney(w.amount)}</td>
+                                            <td className="px-3 py-2">{w.reason || '-'}</td>
+                                            <td className="px-3 py-2">{w.writtenOffBy || '-'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    ) : (
+                        <p className="text-xs text-slate-500 dark:text-slate-400">No written-off fees for the selected filters and academic year.</p>
+                    )}
+                </div>
+            )}
         </div>
     );
 }

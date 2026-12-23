@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { LuPlus as Plus, LuSearch as Search, LuIndianRupee as Rupee, LuTriangleAlert as Warn } from 'react-icons/lu';
+import { LuPlus as Plus, LuSearch as Search, LuIndianRupee as Rupee, LuTriangleAlert as Warn, LuCheck as Check } from 'react-icons/lu';
 import { Edit, Trash2 } from 'lucide-react';
 import ConfirmModal from '../../../components/ConfirmModal';
-import { listBusFees, listBusStops, createBusFee, updateBusFee, deleteBusFee } from '../../../api/transport';
 import { useLiveDataRefresh } from '../../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../../utils/liveData';
 import { exportRowsToExcel, exportRowsToPdf, formatDisplayDate, formatAmount } from '../../../utils/transportExport';
+import { createTransportDataAdapter } from './transportDataAdapter';
 import {
     inputCls, primaryBtn, ghostBtn, cardCls, thCls, tdCls, theadRowCls,
     Field, Modal, ExportButtons, EmptyState
@@ -33,7 +33,12 @@ const slabCovers = (slabFee, km) => {
     return Number(km) >= from && Number(km) <= to;
 };
 
-export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
+export default function BusFeeTab({ canCreate, canEdit, canDelete, adapter = null, readOnly = false, highlightRowId = null, onChanged = null }) {
+    const ops = useMemo(() => adapter || createTransportDataAdapter({ mode: 'live' }), [adapter]);
+    const isYearMode = Boolean(adapter?.isYearMode);
+    const allowCreate = canCreate && !readOnly;
+    const allowEdit = canEdit && !readOnly;
+    const allowDelete = canDelete && !readOnly;
     const [fees, setFees] = useState([]);
     const [stops, setStops] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -41,13 +46,15 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
     const [kindFilter, setKindFilter] = useState('ALL');
     const [form, setForm] = useState(null);
     const [saving, setSaving] = useState(false);
+    const [confirmingAll, setConfirmingAll] = useState(false);
+    const [bulkDueDate, setBulkDueDate] = useState('');
     const [confirmDelete, setConfirmDelete] = useState({ isOpen: false, id: null, name: '' });
 
     const load = useCallback(async () => {
         try {
             const [feesRes, stopsRes] = await Promise.all([
-                listBusFees(),
-                listBusStops().catch(() => ({ data: [] }))
+                ops.listFees(),
+                ops.listStops().catch(() => ({ data: [] }))
             ]);
             setFees(Array.isArray(feesRes?.data) ? feesRes.data : []);
             setStops(Array.isArray(stopsRes?.data) ? stopsRes.data : []);
@@ -57,7 +64,7 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [ops]);
 
     useEffect(() => { load(); }, [load]);
     useLiveDataRefresh(load, [load], 'transport');
@@ -104,13 +111,60 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
             busStopId: f.busStopId || '',
             distanceFromKm: f.kind === 'SLAB' ? (f.distanceFromKm ?? f.distanceKm ?? '') : '',
             distanceToKm: f.kind === 'SLAB' ? (f.distanceToKm ?? f.distanceKm ?? '') : '',
-            dueDate: f.dueDate,
-            amount: String(f.amount)
+            dueDate: f.dueDate || '',
+            amount: f.amount !== null && f.amount !== undefined ? String(f.amount) : ''
         });
+
+    const handleConfirmOne = async (f) => {
+        if (!allowEdit) return;
+        const dueDate = f.dueDate || bulkDueDate;
+        if (!dueDate || f.amount === null || f.amount === undefined) {
+            openEdit(f);
+            toast('Please set due date and amount to confirm this carried fee.');
+            return;
+        }
+        setSaving(true);
+        try {
+            const payload = {
+                kind: f.kind,
+                busStopId: f.kind === 'STOP' ? f.busStopId : null,
+                distanceFromKm: f.kind === 'SLAB' ? (f.distanceFromKm ?? f.distanceKm ?? null) : null,
+                distanceToKm: f.kind === 'SLAB' ? (f.distanceToKm ?? f.distanceKm ?? null) : null,
+                dueDate,
+                amount: Number(f.amount)
+            };
+            await ops.updateFee(f.id, payload);
+            toast.success('Carried fee entry confirmed!');
+            notifyDataChanged('transport');
+            await load();
+            onChanged?.();
+        } catch (err) {
+            toast.error(err.message || 'Failed to confirm fee entry.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleConfirmAll = async () => {
+        if (!allowEdit || !ops.confirmAllFees) return;
+        setConfirmingAll(true);
+        try {
+            const res = await ops.confirmAllFees(bulkDueDate || undefined);
+            const confirmed = res?.data?.confirmed ?? 0;
+            toast.success(confirmed > 0 ? `Confirmed ${confirmed} carried fee entry(s).` : 'All fee entries are already confirmed.');
+            notifyDataChanged('transport');
+            await load();
+            onChanged?.();
+        } catch (err) {
+            toast.error(err.message || 'Could not confirm all carried fees.');
+        } finally {
+            setConfirmingAll(false);
+        }
+    };
 
     const handleSave = async (e) => {
         e.preventDefault();
-        if (form.id ? !canEdit : !canCreate) return toast.error('You do not have permission for this action.');
+        if (form.id ? !allowEdit : !allowCreate) return toast.error('You do not have permission for this action.');
         if (form.kind === 'STOP' && !form.busStopId) return toast.error('Please select a bus stop.');
         if (form.kind === 'SLAB') {
             const from = Number(form.distanceFromKm);
@@ -134,12 +188,13 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
                 dueDate: form.dueDate,
                 amount
             };
-            if (form.id) await updateBusFee(form.id, payload);
-            else await createBusFee(payload);
+            if (form.id) await ops.updateFee(form.id, payload);
+            else await ops.createFee(payload);
             toast.success(form.id ? 'Fee entry updated successfully!' : 'Fee entry added successfully!');
             notifyDataChanged('transport');
             setForm(null);
             await load();
+            onChanged?.();
         } catch (err) {
             console.error(err);
             toast.error(err.message || 'Failed to save fee entry.');
@@ -152,16 +207,17 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
 
     const handleDelete = async () => {
         if (deletingRef.current) return; // ignore repeated clicks while a delete is running
-        if (!canDelete) return toast.error('You do not have permission to delete fee entries.');
+        if (!allowDelete) return toast.error('You do not have permission to delete fee entries.');
         const id = confirmDelete.id;
         if (!id) return;
         deletingRef.current = true;
         setConfirmDelete({ isOpen: false, id: null, name: '' }); // close the dialog straight away
         try {
-            await deleteBusFee(id);
+            await ops.deleteFee(id);
             toast.success('Fee entry deleted successfully');
             notifyDataChanged('transport');
             await load();
+            onChanged?.();
         } catch (err) {
             console.error(err);
             toast.error(err.message || 'Failed to delete fee entry.');
@@ -169,6 +225,11 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
             deletingRef.current = false;
         }
     };
+
+    const unconfirmedCarriedCount = useMemo(
+        () => (isYearMode ? fees.filter((f) => f.status === 'DRAFT').length : 0),
+        [isYearMode, fees]
+    );
 
     if (loading) {
         return (
@@ -209,7 +270,27 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
                         onExcel={() => exportRowsToExcel('Bus_Fee_Entries', headers, rowsForExport(), 'Bus Fees', 'BUS FEE ENTRY LIST')}
                         onPdf={() => exportRowsToPdf('Bus_Fee_Entries', 'Bus Fee Entries', headers, rowsForExport())}
                     />
-                    {canCreate && (
+                    {isYearMode && allowEdit && unconfirmedCarriedCount > 0 && (
+                        <>
+                            <input
+                                type="date"
+                                value={bulkDueDate}
+                                onChange={(e) => setBulkDueDate(e.target.value)}
+                                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+                                title="Due date for rows marked Date needed"
+                                aria-label="Due date for rows marked Date needed"
+                            />
+                            <button
+                                type="button"
+                                disabled={confirmingAll}
+                                onClick={handleConfirmAll}
+                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold shadow-sm hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap transition-colors"
+                            >
+                                <Check size={18} /> {confirmingAll ? 'Confirming...' : `Confirm all carried fees (${unconfirmedCarriedCount})`}
+                            </button>
+                        </>
+                    )}
+                    {allowCreate && (
                         <>
                             <button type="button" className={`${primaryBtn} whitespace-nowrap`} onClick={() => setForm({ ...emptyStopForm })}>
                                 <Plus size={18} /> Add Stop Fee
@@ -248,7 +329,7 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
                                 </tr>
                             ) : (
                                 filtered.map((f, i) => (
-                                    <tr key={f.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                                    <tr key={f.id} id={`transport-fee-row-${f.id}`} className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors ${highlightRowId === f.id ? 'bg-amber-50/70 dark:bg-amber-950/30 ring-2 ring-inset ring-amber-400' : ''}`}>
                                         <td className={tdCls}>{i + 1}</td>
                                         <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>{appliesTo(f)}</td>
                                         <td className={tdCls}>
@@ -256,16 +337,33 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
                                                 {typeLabel(f)}
                                             </span>
                                         </td>
-                                        <td className={tdCls}>{formatDisplayDate(f.dueDate)}</td>
-                                        <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>₹{formatAmount(f.amount)}</td>
+                                        <td className={tdCls}>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <span>{f.dueDate ? formatDisplayDate(f.dueDate) : <span className="text-amber-600 font-semibold">Date needed</span>}</span>
+                                                {isYearMode && f.status === 'DRAFT' && (
+                                                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                                        Carried, please confirm
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </td>
+                                        <td className={`${tdCls} font-bold text-slate-900 dark:text-white`}>
+                                            {f.amount !== null && f.amount !== undefined ? `₹${formatAmount(f.amount)}` : '-'}
+                                        </td>
                                         <td className={`${tdCls} text-right`}>
-                                            {canEdit && (
+                                            {isYearMode && f.status === 'DRAFT' && allowEdit && (
+                                                <button type="button" onClick={() => handleConfirmOne(f)} disabled={saving} title="Confirm carried fee"
+                                                    className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
+                                                    <Check size={18} />
+                                                </button>
+                                            )}
+                                            {allowEdit && (
                                                 <button type="button" onClick={() => openEdit(f)} title="Edit Fee Entry"
                                                     className="p-1.5 text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Edit size={18} />
                                                 </button>
                                             )}
-                                            {canDelete && (
+                                            {allowDelete && (
                                                 <button type="button" onClick={() => setConfirmDelete({ isOpen: true, id: f.id, name: appliesTo(f) })} title="Delete Fee Entry"
                                                     className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors">
                                                     <Trash2 size={18} />
@@ -396,6 +494,19 @@ export default function BusFeeTab({ canCreate, canEdit, canDelete }) {
                         </div>
 
                         <div className="pt-4 flex justify-end gap-3">
+                            {form.id && allowDelete && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const fee = fees.find((f) => f.id === form.id);
+                                        setConfirmDelete({ isOpen: true, id: form.id, name: fee ? appliesTo(fee) : '' });
+                                        setForm(null);
+                                    }}
+                                    className="mr-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-red-200 text-red-600 font-semibold hover:bg-red-50"
+                                >
+                                    <Trash2 size={18} /> Remove fee
+                                </button>
+                            )}
                             <button type="submit" disabled={saving} className={primaryBtn}>{saving ? 'Saving...' : (form.kind === 'STOP' && form.busStopId && slabsReplacedFor(form.busStopId).length > 0 && !stopsWithOwnFee.has(form.busStopId) ? 'Save & Override Slab Fee' : 'Save')}</button>
                             <button type="button" onClick={() => setForm(null)} className={ghostBtn}>Close</button>
                         </div>

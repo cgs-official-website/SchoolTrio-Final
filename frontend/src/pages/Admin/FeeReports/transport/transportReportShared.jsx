@@ -15,6 +15,7 @@ import {
 import { getTransportReportStudents, getTransportReportPayments } from '../../../../api/transport';
 import { useLiveDataRefresh } from '../../../../hooks/useLiveDataRefresh';
 import { exportRowsToExcel, printRowsPdf } from '../../../../utils/transportExport';
+import { useAcademicYear } from '../../../../context/AcademicYearContext';
 
 export const filterInputClass =
     'w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-primary-500/40';
@@ -85,8 +86,15 @@ function useReportData(fetcher, params) {
     return { rows, loading };
 }
 
-export const useTransportStudents = () => useReportData(getTransportReportStudents, {});
-export const useTransportPayments = (range) => useReportData(getTransportReportPayments, range);
+export const useTransportStudents = () => {
+    const { selected } = useAcademicYear();
+    return useReportData(getTransportReportStudents, selected?.id ? { academicYearId: selected.id } : {});
+};
+export const useTransportPayments = (range) => {
+    const { selected } = useAcademicYear();
+    const params = { ...(range || {}), ...(selected?.id ? { academicYearId: selected.id } : {}) };
+    return useReportData(getTransportReportPayments, params);
+};
 
 // ------------------------------------------------------------------
 // Toolbar: Filter / Export Excel / Print PDF / Settings
@@ -270,6 +278,10 @@ export function buildExport(visibleColumns, sortedRows) {
 
 /** Wires the three export buttons of a report to the existing transport Excel / PDF layouts. */
 export function useReportExports({ fileBase, sheetName, excelTitle, pdfTitle, visibleColumns, sorted }) {
+    const { selected } = useAcademicYear();
+    const yearLabel = selected?.label || '';
+    const withYear = (t) => (yearLabel && t && !String(t).includes(yearLabel) ? `${t} (${yearLabel})` : t);
+    const withFileYear = (f) => (yearLabel && f && !String(f).includes(yearLabel) ? `${f}-${yearLabel}` : f);
     const exportData = () => {
         if (!sorted.length) {
             toast.error('There is no data to export.');
@@ -282,11 +294,11 @@ export function useReportExports({ fileBase, sheetName, excelTitle, pdfTitle, vi
     return {
         onExcel: async () => {
             const d = exportData();
-            if (d) await exportRowsToExcel(fileBase, d.headers, d.rows, sheetName, excelTitle);
+            if (d) await exportRowsToExcel(withFileYear(fileBase), d.headers, d.rows, sheetName, withYear(excelTitle));
         },
         onPrint: () => {
             const d = exportData();
-            if (d) printRowsPdf(pdfTitle, d.headers, d.rows, pdfOpts);
+            if (d) printRowsPdf(withYear(pdfTitle), d.headers, d.rows, pdfOpts);
         }
     };
 }

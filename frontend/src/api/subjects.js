@@ -108,13 +108,47 @@ export async function bulkImportSubjects(data) {
   });
 }
 
+/**
+ * Fetches academic-year setup status and carry-forward metadata for Subject Management.
+ * Calls GET /api/v1/subjects/year-setup.
+ */
+export async function getSubjectYearSetup() {
+  return apiClient('/api/v1/subjects/year-setup', {
+    method: 'GET'
+  });
+}
+
+/**
+ * Carries forward Subjects into the selected academic year without confirming teachers.
+ * Calls POST /api/v1/subjects/carry-forward.
+ */
+export async function carryForwardSubjects(data = {}) {
+  return apiClient('/api/v1/subjects/carry-forward', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+}
+
+/**
+ * Marks Subject Management setup as completed for the selected academic year after validation.
+ * Calls POST /api/v1/subjects/complete-setup.
+ */
+export async function completeSubjectYearSetup() {
+  return apiClient('/api/v1/subjects/complete-setup', {
+    method: 'POST'
+  });
+}
+
 export const subjectsApi = {
   listSubjects,
   getSubject,
   createSubject,
   updateSubject,
   deleteSubject,
-  bulkImportSubjects
+  bulkImportSubjects,
+  getSubjectYearSetup,
+  carryForwardSubjects,
+  completeSubjectYearSetup
 };
 
 export default subjectsApi;
