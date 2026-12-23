@@ -121,6 +121,21 @@ export async function loadYearStaffAssignmentsMap(schoolId, academicYearId, tx =
     }
   }
 
+  // If a staff member is assigned to section(s) of a class (e.g. "XI - A"), omit the redundant
+  // parent class-level entry ("XI") so only the class+section badges are shown.
+  for (const entry of byStaffId.values()) {
+    const sectionClassIds = new Set(
+      entry.classTeacherUnits
+        .filter((u) => u.type === 'SECTION' && u.classId)
+        .map((u) => u.classId)
+    );
+    if (sectionClassIds.size > 0) {
+      entry.classTeacherUnits = entry.classTeacherUnits.filter(
+        (u) => !(u.type === 'CLASS' && sectionClassIds.has(u.classId))
+      );
+    }
+  }
+
   for (const ySub of yearSubjects) {
     const subName = ySub.name || ySub.subject?.name || '';
     const subCode = ySub.code ?? ySub.subject?.code ?? null;

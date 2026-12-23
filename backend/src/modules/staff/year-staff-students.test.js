@@ -6,7 +6,8 @@ import {
   prepareStaffRosterForYear,
   bulkUpdateStaffRoster,
   completeStaffYearSetup,
-  listYearScopedStaff
+  listYearScopedStaff,
+  loadYearStaffAssignmentsMap
 } from './staff-year.service.js';
 import { createStaff, assignStaff } from './staff.service.js';
 import { validateActiveYearStaffIds } from '../classes/year-class.helper.js';
@@ -516,6 +517,41 @@ describe('Academic Year-Wise Staff Directory & Student Directory (Phase E)', () 
       );
       expect(updated.classId).toBe(CLASS_G1);
       expect(updated.sectionId).toBe(SEC_G1_A);
+    });
+
+    it('omits redundant parent CLASS unit from classTeacherUnits when a SECTION unit exists for that class', async () => {
+      prisma.academicYearClass.findMany.mockResolvedValueOnce([
+        {
+          classId: CLASS_G1,
+          name: 'XI',
+          classTeacherId: STAFF_PRIYA.id,
+          class: { id: CLASS_G1, name: 'XI' },
+          classTeachers: [{ staffId: STAFF_PRIYA.id }]
+        }
+      ]);
+      prisma.academicYearSection.findMany.mockResolvedValueOnce([
+        {
+          sectionId: SEC_G1_A,
+          classId: CLASS_G1,
+          name: 'A',
+          classTeacherId: STAFF_PRIYA.id,
+          class: { id: CLASS_G1, name: 'XI' },
+          section: { id: SEC_G1_A, name: 'A' },
+          classTeachers: [{ staffId: STAFF_PRIYA.id }]
+        }
+      ]);
+      prisma.academicYearSubject.findMany.mockResolvedValueOnce([]);
+
+      const { byStaffId } = await loadYearStaffAssignmentsMap(SCHOOL_ID, YEAR_CURRENT.id);
+      const units = byStaffId.get(STAFF_PRIYA.id)?.classTeacherUnits || [];
+      expect(units).toEqual([
+        expect.objectContaining({
+          type: 'SECTION',
+          classId: CLASS_G1,
+          sectionId: SEC_G1_A,
+          label: 'XI - A'
+        })
+      ]);
     });
   });
 });

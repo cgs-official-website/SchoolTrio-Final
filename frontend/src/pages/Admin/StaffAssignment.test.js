@@ -7,7 +7,8 @@ import {
   normalizeStaffMember,
   getStaffStatusBadgeClass,
   canDeactivateStaff,
-  canReactivateStaff
+  canReactivateStaff,
+  filterSectionOverriddenClassUnits
 } from './StaffAssignment.jsx';
 
 describe('BUG-002: Frontend Staff Assignment Stale Subject ID Fix & Regression Tests', () => {
@@ -341,6 +342,24 @@ describe('SD-DEL-001: Staff Directory Deactivation Workflow & Regression Tests',
 
     it('handles non-409 errors without triggering conflict resolution modal', () => {
       expect(fileContent).toContain('toast.error(error.message || "Failed to delete staff member.");');
+    });
+  });
+
+  describe('6. Staff Directory Class/Section Badge Deduplication', () => {
+    it('removes parent class-only entry when section-level unit exists for the same class', () => {
+      const units = [
+        { type: 'CLASS', classId: 'cls-11', sectionId: null, label: 'XI' },
+        { type: 'SECTION', classId: 'cls-11', sectionId: 'sec-11a', label: 'XI - A' },
+        { type: 'CLASS', classId: 'cls-nursery', sectionId: null, label: 'Nursery' }
+      ];
+      expect(filterSectionOverriddenClassUnits(units)).toEqual([
+        { type: 'SECTION', classId: 'cls-11', sectionId: 'sec-11a', label: 'XI - A' },
+        { type: 'CLASS', classId: 'cls-nursery', sectionId: null, label: 'Nursery' }
+      ]);
+    });
+
+    it('renders filtered yearClassTeacherUnits in Staff Directory Class Assignments column', () => {
+      expect(fileContent).toContain('filterSectionOverriddenClassUnits(member.yearAssignments?.classTeacherUnits)');
     });
   });
 });
