@@ -1,0 +1,2101 @@
+{
+  "timetables.list.all": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000071",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000051",
+            "name": "Mathematics",
+            "code": "MATH"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        },
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000072",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "subjectName": "Science",
+          "subjectCode": "SCI",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000052",
+            "name": "Science",
+            "code": "SCI"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        }
+      ]
+    }
+  },
+  "timetables.list.filtered": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000071",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000051",
+            "name": "Mathematics",
+            "code": "MATH"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        },
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000072",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "subjectName": "Science",
+          "subjectCode": "SCI",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000052",
+            "name": "Science",
+            "code": "SCI"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        }
+      ]
+    }
+  },
+  "timetables.list.dateOverlay": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000071",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000051",
+            "name": "Mathematics",
+            "code": "MATH"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          },
+          "substitution": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000091",
+            "status": "PUBLISHED",
+            "date": "2026-12-21",
+            "originalTeacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "onLeave": true
+            },
+            "substituteTeacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000022",
+              "name": "GM Teacher Two"
+            }
+          }
+        },
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000072",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "subjectName": "Science",
+          "subjectCode": "SCI",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000052",
+            "name": "Science",
+            "code": "SCI"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        }
+      ]
+    }
+  },
+  "timetables.list.parent": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000071",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000051",
+            "name": "Mathematics",
+            "code": "MATH"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        },
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000072",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "subjectName": "Science",
+          "subjectCode": "SCI",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "teacherEmail": null,
+          "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30",
+          "roomNumber": null,
+          "class": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000031",
+            "name": "Grade 5"
+          },
+          "section": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000041",
+            "name": "A"
+          },
+          "subject": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000052",
+            "name": "Science",
+            "code": "SCI"
+          },
+          "teacher": {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "email": null,
+            "phone": null
+          }
+        }
+      ]
+    }
+  },
+  "timetables.class.section": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": {
+        "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+        "className": "Grade 5",
+        "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+        "sectionName": "A",
+        "classTeachers": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One"
+          }
+        ],
+        "classTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+        "classTeacherName": "GM Teacher One",
+        "schedule": {
+          "Monday": [
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000071",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            },
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000072",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+              "subjectName": "Science",
+              "subjectCode": "SCI",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 2,
+              "startTime": "09:45",
+              "endTime": "10:30",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                "name": "Science",
+                "code": "SCI"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            }
+          ],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "periods": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000071",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+            "subjectName": "Mathematics",
+            "subjectCode": "MATH",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 1,
+            "startTime": "09:00",
+            "endTime": "09:45",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000051",
+              "name": "Mathematics",
+              "code": "MATH"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000072",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+            "subjectName": "Science",
+            "subjectCode": "SCI",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 2,
+            "startTime": "09:45",
+            "endTime": "10:30",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000052",
+              "name": "Science",
+              "code": "SCI"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "timetables.class.dateOverlay": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": {
+        "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+        "className": "Grade 5",
+        "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+        "sectionName": "A",
+        "classTeachers": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One"
+          }
+        ],
+        "classTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+        "classTeacherName": "GM Teacher One",
+        "schedule": {
+          "Monday": [
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000071",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              },
+              "substitution": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000091",
+                "status": "PUBLISHED",
+                "date": "2026-12-21",
+                "originalTeacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "onLeave": true
+                },
+                "substituteTeacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000022",
+                  "name": "GM Teacher Two"
+                }
+              }
+            },
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000072",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+              "subjectName": "Science",
+              "subjectCode": "SCI",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 2,
+              "startTime": "09:45",
+              "endTime": "10:30",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                "name": "Science",
+                "code": "SCI"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            }
+          ],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "periods": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000071",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+            "subjectName": "Mathematics",
+            "subjectCode": "MATH",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 1,
+            "startTime": "09:00",
+            "endTime": "09:45",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000051",
+              "name": "Mathematics",
+              "code": "MATH"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            },
+            "substitution": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000091",
+              "status": "PUBLISHED",
+              "date": "2026-12-21",
+              "originalTeacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "onLeave": true
+              },
+              "substituteTeacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000022",
+                "name": "GM Teacher Two"
+              }
+            }
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000072",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+            "subjectName": "Science",
+            "subjectCode": "SCI",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 2,
+            "startTime": "09:45",
+            "endTime": "10:30",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000052",
+              "name": "Science",
+              "code": "SCI"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          }
+        ],
+        "overlayDate": "2026-12-21",
+        "overlayApplied": true,
+        "unmatchedSubstitutions": []
+      }
+    }
+  },
+  "timetables.mySchedule.t1": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": {
+        "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+        "teacherName": "GM Teacher One",
+        "isClassTeacher": true,
+        "assignedClassId": "aaaaaaaa-1111-4111-8111-000000000031",
+        "assignedClassName": "Grade 5",
+        "headedSections": [
+          {
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "label": "Grade 5 - Section A",
+            "classSchedule": {
+              "Monday": [
+                {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000071",
+                  "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                  "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "className": "Grade 5",
+                  "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "sectionName": "A",
+                  "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+                  "subjectName": "Mathematics",
+                  "subjectCode": "MATH",
+                  "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "teacherName": "GM Teacher One",
+                  "teacherEmail": null,
+                  "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+                  "dayOfWeek": 1,
+                  "day": "Monday",
+                  "periodNumber": 1,
+                  "startTime": "09:00",
+                  "endTime": "09:45",
+                  "roomNumber": null,
+                  "class": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                    "name": "Grade 5"
+                  },
+                  "section": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                    "name": "A"
+                  },
+                  "subject": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                    "name": "Mathematics",
+                    "code": "MATH"
+                  },
+                  "teacher": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                    "name": "GM Teacher One",
+                    "email": null,
+                    "phone": null
+                  }
+                },
+                {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000072",
+                  "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                  "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "className": "Grade 5",
+                  "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "sectionName": "A",
+                  "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+                  "subjectName": "Science",
+                  "subjectCode": "SCI",
+                  "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "teacherName": "GM Teacher One",
+                  "teacherEmail": null,
+                  "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+                  "dayOfWeek": 1,
+                  "day": "Monday",
+                  "periodNumber": 2,
+                  "startTime": "09:45",
+                  "endTime": "10:30",
+                  "roomNumber": null,
+                  "class": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                    "name": "Grade 5"
+                  },
+                  "section": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                    "name": "A"
+                  },
+                  "subject": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                    "name": "Science",
+                    "code": "SCI"
+                  },
+                  "teacher": {
+                    "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                    "name": "GM Teacher One",
+                    "email": null,
+                    "phone": null
+                  }
+                }
+              ],
+              "Tuesday": [],
+              "Wednesday": [],
+              "Thursday": [],
+              "Friday": [],
+              "Saturday": []
+            },
+            "classPeriods": [
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000071",
+                "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+                "subjectName": "Mathematics",
+                "subjectCode": "MATH",
+                "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                "teacherName": "GM Teacher One",
+                "teacherEmail": null,
+                "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+                "dayOfWeek": 1,
+                "day": "Monday",
+                "periodNumber": 1,
+                "startTime": "09:00",
+                "endTime": "09:45",
+                "roomNumber": null,
+                "class": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "name": "Grade 5"
+                },
+                "section": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "name": "A"
+                },
+                "subject": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                  "name": "Mathematics",
+                  "code": "MATH"
+                },
+                "teacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "email": null,
+                  "phone": null
+                }
+              },
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000072",
+                "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+                "subjectName": "Science",
+                "subjectCode": "SCI",
+                "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                "teacherName": "GM Teacher One",
+                "teacherEmail": null,
+                "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+                "dayOfWeek": 1,
+                "day": "Monday",
+                "periodNumber": 2,
+                "startTime": "09:45",
+                "endTime": "10:30",
+                "roomNumber": null,
+                "class": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "name": "Grade 5"
+                },
+                "section": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "name": "A"
+                },
+                "subject": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                  "name": "Science",
+                  "code": "SCI"
+                },
+                "teacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "email": null,
+                  "phone": null
+                }
+              }
+            ]
+          },
+          {
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000042",
+            "sectionName": "B",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "label": "Grade 5 - Section B",
+            "classSchedule": {
+              "Monday": [],
+              "Tuesday": [],
+              "Wednesday": [],
+              "Thursday": [],
+              "Friday": [],
+              "Saturday": []
+            },
+            "classPeriods": []
+          }
+        ],
+        "subjectSchedule": {
+          "Monday": [
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000071",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            },
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000072",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+              "subjectName": "Science",
+              "subjectCode": "SCI",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 2,
+              "startTime": "09:45",
+              "endTime": "10:30",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                "name": "Science",
+                "code": "SCI"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            }
+          ],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "classSchedule": {
+          "Monday": [
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000071",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            },
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000072",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+              "subjectName": "Science",
+              "subjectCode": "SCI",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 2,
+              "startTime": "09:45",
+              "endTime": "10:30",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                "name": "Science",
+                "code": "SCI"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            }
+          ],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "classUnits": [
+          {
+            "key": "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000041",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "label": "Grade 5 - A",
+            "isPrimary": true
+          },
+          {
+            "key": "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000042",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000042",
+            "sectionName": "B",
+            "label": "Grade 5 - B",
+            "isPrimary": false
+          }
+        ],
+        "classSchedulesByUnit": {
+          "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000041": {
+            "Monday": [
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000071",
+                "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+                "subjectName": "Mathematics",
+                "subjectCode": "MATH",
+                "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                "teacherName": "GM Teacher One",
+                "teacherEmail": null,
+                "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+                "dayOfWeek": 1,
+                "day": "Monday",
+                "periodNumber": 1,
+                "startTime": "09:00",
+                "endTime": "09:45",
+                "roomNumber": null,
+                "class": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "name": "Grade 5"
+                },
+                "section": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "name": "A"
+                },
+                "subject": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                  "name": "Mathematics",
+                  "code": "MATH"
+                },
+                "teacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "email": null,
+                  "phone": null
+                }
+              },
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000072",
+                "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+                "subjectName": "Science",
+                "subjectCode": "SCI",
+                "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+                "teacherName": "GM Teacher One",
+                "teacherEmail": null,
+                "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+                "dayOfWeek": 1,
+                "day": "Monday",
+                "periodNumber": 2,
+                "startTime": "09:45",
+                "endTime": "10:30",
+                "roomNumber": null,
+                "class": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                  "name": "Grade 5"
+                },
+                "section": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                  "name": "A"
+                },
+                "subject": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                  "name": "Science",
+                  "code": "SCI"
+                },
+                "teacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "email": null,
+                  "phone": null
+                }
+              }
+            ],
+            "Tuesday": [],
+            "Wednesday": [],
+            "Thursday": [],
+            "Friday": [],
+            "Saturday": []
+          },
+          "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000042": {
+            "Monday": [],
+            "Tuesday": [],
+            "Wednesday": [],
+            "Thursday": [],
+            "Friday": [],
+            "Saturday": []
+          }
+        },
+        "classPeriodsByUnit": {
+          "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000041": [
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000071",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            },
+            {
+              "id": "aaaaaaaa-1111-4111-8111-000000000072",
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+              "subjectName": "Science",
+              "subjectCode": "SCI",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+              "teacherName": "GM Teacher One",
+              "teacherEmail": null,
+              "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 2,
+              "startTime": "09:45",
+              "endTime": "10:30",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000052",
+                "name": "Science",
+                "code": "SCI"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                "name": "GM Teacher One",
+                "email": null,
+                "phone": null
+              }
+            }
+          ],
+          "aaaaaaaa-1111-4111-8111-000000000031:aaaaaaaa-1111-4111-8111-000000000042": []
+        },
+        "subjectPeriods": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000071",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+            "subjectName": "Mathematics",
+            "subjectCode": "MATH",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 1,
+            "startTime": "09:00",
+            "endTime": "09:45",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000051",
+              "name": "Mathematics",
+              "code": "MATH"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000072",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+            "subjectName": "Science",
+            "subjectCode": "SCI",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 2,
+            "startTime": "09:45",
+            "endTime": "10:30",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000052",
+              "name": "Science",
+              "code": "SCI"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          }
+        ],
+        "classPeriods": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000071",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+            "subjectName": "Mathematics",
+            "subjectCode": "MATH",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000062",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 1,
+            "startTime": "09:00",
+            "endTime": "09:45",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000051",
+              "name": "Mathematics",
+              "code": "MATH"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000072",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+            "subjectName": "Science",
+            "subjectCode": "SCI",
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "teacherName": "GM Teacher One",
+            "teacherEmail": null,
+            "templateSlotId": "aaaaaaaa-1111-4111-8111-000000000063",
+            "dayOfWeek": 1,
+            "day": "Monday",
+            "periodNumber": 2,
+            "startTime": "09:45",
+            "endTime": "10:30",
+            "roomNumber": null,
+            "class": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000031",
+              "name": "Grade 5"
+            },
+            "section": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000041",
+              "name": "A"
+            },
+            "subject": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000052",
+              "name": "Science",
+              "code": "SCI"
+            },
+            "teacher": {
+              "id": "aaaaaaaa-1111-4111-8111-000000000021",
+              "name": "GM Teacher One",
+              "email": null,
+              "phone": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "timetables.mySchedule.t2.date": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": {
+        "teacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+        "teacherName": "GM Teacher Two",
+        "isClassTeacher": false,
+        "assignedClassId": null,
+        "assignedClassName": null,
+        "headedSections": [],
+        "subjectSchedule": {
+          "Monday": [],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "classSchedule": {
+          "Monday": [],
+          "Tuesday": [],
+          "Wednesday": [],
+          "Thursday": [],
+          "Friday": [],
+          "Saturday": []
+        },
+        "classUnits": [],
+        "classSchedulesByUnit": {},
+        "classPeriodsByUnit": {},
+        "subjectPeriods": [],
+        "classPeriods": [],
+        "dateView": {
+          "date": "2026-12-21",
+          "dayOfWeek": 1,
+          "day": "Monday",
+          "overlayApplied": true,
+          "periods": [
+            {
+              "id": "sub-aaaaaaaa-1111-4111-8111-000000000091",
+              "substitutionId": "aaaaaaaa-1111-4111-8111-000000000091",
+              "seenAt": null,
+              "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+              "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+              "className": "Grade 5",
+              "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+              "sectionName": "A",
+              "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+              "subjectName": "Mathematics",
+              "subjectCode": "MATH",
+              "teacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+              "teacherName": "GM Teacher Two",
+              "dayOfWeek": 1,
+              "day": "Monday",
+              "periodNumber": 1,
+              "startTime": "09:00",
+              "endTime": "09:45",
+              "roomNumber": null,
+              "class": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000031",
+                "name": "Grade 5"
+              },
+              "section": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000041",
+                "name": "A"
+              },
+              "subject": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000051",
+                "name": "Mathematics",
+                "code": "MATH"
+              },
+              "teacher": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000022",
+                "name": "GM Teacher Two"
+              },
+              "isSubstitution": true,
+              "substitution": {
+                "id": "aaaaaaaa-1111-4111-8111-000000000091",
+                "role": "SUBSTITUTE",
+                "status": "PUBLISHED",
+                "date": "2026-12-21",
+                "originalTeacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000021",
+                  "name": "GM Teacher One",
+                  "onLeave": true
+                },
+                "substituteTeacher": {
+                  "id": "aaaaaaaa-1111-4111-8111-000000000022",
+                  "name": "GM Teacher Two"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "timetables.template.get": {
+    "status": 200,
+    "body": {
+      "status": "success",
+      "data": {
+        "id": "aaaaaaaa-1111-4111-8111-000000000061",
+        "name": "Default Schedule",
+        "slots": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000062",
+            "slotOrder": 1,
+            "slotType": "PERIOD",
+            "label": "Period 1",
+            "startTime": "09:00",
+            "endTime": "09:45"
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000063",
+            "slotOrder": 2,
+            "slotType": "PERIOD",
+            "label": "Period 2",
+            "startTime": "09:45",
+            "endTime": "10:30"
+          }
+        ]
+      }
+    }
+  },
+  "substitution.summary": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Substitution summary retrieved successfully",
+      "data": {
+        "dateFrom": null,
+        "dateTo": null,
+        "approvedTeacherAbsences": 1,
+        "totalRows": 2,
+        "pending": 1,
+        "assigned": 0,
+        "published": 1,
+        "cancelled": 0,
+        "absencesWithUnassignedPeriods": 1
+      }
+    }
+  },
+  "substitution.absences.list": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Approved teacher absences retrieved successfully",
+      "data": [
+        {
+          "leaveId": "aaaaaaaa-1111-4111-8111-000000000081",
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "employeeId": "EMP-GM-1",
+          "leaveType": "Casual",
+          "startDate": "2026-12-21",
+          "endDate": "2026-12-21",
+          "leaveDays": 1,
+          "workingDays": 1,
+          "leaveStatus": "Approved",
+          "substitutionStatus": "PARTIALLY_ASSIGNED",
+          "counts": {
+            "total": 2,
+            "pending": 1,
+            "assigned": 0,
+            "published": 1,
+            "cancelled": 0
+          }
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "limit": 20,
+        "total": 1,
+        "totalPages": 1,
+        "hasNextPage": false,
+        "hasPrevPage": false
+      }
+    }
+  },
+  "substitution.absences.detail": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Absence substitution details retrieved successfully",
+      "data": {
+        "generated": true,
+        "substitutionStatus": "PARTIALLY_ASSIGNED",
+        "counts": {
+          "total": 2,
+          "pending": 1,
+          "assigned": 0,
+          "published": 1,
+          "cancelled": 0
+        },
+        "leave": {
+          "leaveId": "aaaaaaaa-1111-4111-8111-000000000081",
+          "leaveType": "Casual",
+          "startDate": "2026-12-21",
+          "endDate": "2026-12-21",
+          "leaveDays": 1,
+          "workingDays": 1,
+          "reason": null,
+          "status": "Approved"
+        },
+        "teacher": {
+          "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "teacherName": "GM Teacher One",
+          "employeeId": "EMP-GM-1",
+          "designation": "Math Teacher",
+          "department": null
+        },
+        "skippedDates": [],
+        "today": "2026-12-21",
+        "leaveDates": [
+          {
+            "date": "2026-12-21",
+            "periodCount": 2,
+            "generated": true,
+            "counts": {
+              "total": 2,
+              "pending": 1,
+              "assigned": 0,
+              "published": 1,
+              "cancelled": 0
+            },
+            "status": "PARTIALLY_ASSIGNED",
+            "assignable": true,
+            "isPast": false,
+            "opensOn": null
+          }
+        ],
+        "days": [
+          {
+            "date": "2026-12-21",
+            "dayOfWeek": 1,
+            "periods": [
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000091",
+                "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000071",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+                "subjectName": "Mathematics",
+                "subjectCode": "MATH",
+                "periodNumber": 1,
+                "startTime": "09:00",
+                "endTime": "09:45",
+                "status": "PUBLISHED",
+                "assignmentType": "MANUAL",
+                "substituteTeacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+                "substituteTeacherName": "GM Teacher Two",
+                "warnings": []
+              },
+              {
+                "id": "aaaaaaaa-1111-4111-8111-000000000092",
+                "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000072",
+                "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+                "className": "Grade 5",
+                "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+                "sectionName": "A",
+                "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+                "subjectName": "Science",
+                "subjectCode": "SCI",
+                "periodNumber": 2,
+                "startTime": "09:45",
+                "endTime": "10:30",
+                "status": "PENDING",
+                "assignmentType": null,
+                "substituteTeacherId": null,
+                "substituteTeacherName": null,
+                "warnings": []
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "substitution.availableTeachers": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Available substitute teachers retrieved successfully",
+      "data": {
+        "slot": {
+          "substitutionId": null,
+          "leaveId": null,
+          "date": "2026-12-21",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30"
+        },
+        "maxPeriodsPerDay": 7,
+        "eligible": [
+          {
+            "rank": 1,
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+            "name": "GM Teacher Two",
+            "employeeId": "EMP-GM-2",
+            "designation": "Science Teacher",
+            "warnings": [],
+            "metrics": {
+              "regularPeriodsThatDay": 0,
+              "substitutionsThatDay": 1,
+              "substitutionsThisWeek": 1,
+              "subjectMatch": true,
+              "teachesSameClass": false,
+              "teachesSameClassInTimetable": false,
+              "assignedToSameClass": false
+            }
+          }
+        ],
+        "ineligible": [
+          {
+            "teacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "name": "GM Teacher One",
+            "employeeId": "EMP-GM-1",
+            "designation": "Math Teacher",
+            "warnings": [
+              {
+                "code": "SUBJECT_MISMATCH",
+                "message": "GM Teacher One does not teach this subject"
+              }
+            ],
+            "metrics": {
+              "regularPeriodsThatDay": 2,
+              "substitutionsThatDay": 0,
+              "substitutionsThisWeek": 0,
+              "subjectMatch": false,
+              "teachesSameClass": true,
+              "teachesSameClassInTimetable": true,
+              "assignedToSameClass": true
+            },
+            "hardBlocks": [
+              {
+                "code": "ON_APPROVED_LEAVE",
+                "message": "GM Teacher One is on approved leave on 2026-12-21"
+              },
+              {
+                "code": "REGULAR_CLASS_CONFLICT",
+                "message": "GM Teacher One already has a regular class on period 2 (09:45-10:30)"
+              }
+            ]
+          }
+        ],
+        "warnings": []
+      }
+    }
+  },
+  "substitution.daily": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Daily substitutions retrieved successfully",
+      "data": {
+        "date": "2026-12-21",
+        "counts": {
+          "total": 2,
+          "pending": 1,
+          "assigned": 0,
+          "published": 1,
+          "cancelled": 0
+        },
+        "items": [
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000091",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "leaveApplicationId": "aaaaaaaa-1111-4111-8111-000000000081",
+            "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000071",
+            "date": "2026-12-21",
+            "absentTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "substituteTeacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+            "substituteTeacherName": "GM Teacher Two",
+            "substituteEmployeeId": "EMP-GM-2",
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+            "subjectName": "Mathematics",
+            "subjectCode": "MATH",
+            "periodNumber": 1,
+            "startTime": "09:00",
+            "endTime": "09:45",
+            "status": "PUBLISHED",
+            "assignmentType": "MANUAL",
+            "assignedBy": null,
+            "absentTeacherName": "GM Teacher One",
+            "absentEmployeeId": "EMP-GM-1",
+            "leaveType": "Casual",
+            "leaveStatus": "Approved",
+            "publishedBy": null,
+            "cancelledAt": null,
+            "cancelReason": null,
+            "warnings": []
+          },
+          {
+            "id": "aaaaaaaa-1111-4111-8111-000000000092",
+            "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+            "leaveApplicationId": "aaaaaaaa-1111-4111-8111-000000000081",
+            "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000072",
+            "date": "2026-12-21",
+            "absentTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+            "substituteTeacherId": null,
+            "substituteTeacherName": null,
+            "substituteEmployeeId": null,
+            "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+            "className": "Grade 5",
+            "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+            "sectionName": "A",
+            "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+            "subjectName": "Science",
+            "subjectCode": "SCI",
+            "periodNumber": 2,
+            "startTime": "09:45",
+            "endTime": "10:30",
+            "status": "PENDING",
+            "assignmentType": null,
+            "assignedBy": null,
+            "absentTeacherName": "GM Teacher One",
+            "absentEmployeeId": "EMP-GM-1",
+            "leaveType": "Casual",
+            "leaveStatus": "Approved",
+            "publishedBy": null,
+            "cancelledAt": null,
+            "cancelReason": null,
+            "warnings": []
+          }
+        ],
+        "warnings": []
+      }
+    }
+  },
+  "substitution.history": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Substitution history retrieved successfully",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000092",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "leaveApplicationId": "aaaaaaaa-1111-4111-8111-000000000081",
+          "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000072",
+          "date": "2026-12-21",
+          "absentTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "substituteTeacherId": null,
+          "substituteTeacherName": null,
+          "substituteEmployeeId": null,
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000052",
+          "subjectName": "Science",
+          "subjectCode": "SCI",
+          "periodNumber": 2,
+          "startTime": "09:45",
+          "endTime": "10:30",
+          "status": "PENDING",
+          "assignmentType": null,
+          "assignedBy": null,
+          "absentTeacherName": "GM Teacher One",
+          "absentEmployeeId": "EMP-GM-1",
+          "leaveType": "Casual",
+          "leaveStatus": "Approved",
+          "publishedBy": null,
+          "cancelledAt": null,
+          "cancelReason": null,
+          "assignedByName": null,
+          "publishedByName": null,
+          "warnings": []
+        },
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000091",
+          "schoolId": "aaaaaaaa-1111-4111-8111-000000000001",
+          "leaveApplicationId": "aaaaaaaa-1111-4111-8111-000000000081",
+          "timetablePeriodId": "aaaaaaaa-1111-4111-8111-000000000071",
+          "date": "2026-12-21",
+          "absentTeacherId": "aaaaaaaa-1111-4111-8111-000000000021",
+          "substituteTeacherId": "aaaaaaaa-1111-4111-8111-000000000022",
+          "substituteTeacherName": "GM Teacher Two",
+          "substituteEmployeeId": "EMP-GM-2",
+          "classId": "aaaaaaaa-1111-4111-8111-000000000031",
+          "className": "Grade 5",
+          "sectionId": "aaaaaaaa-1111-4111-8111-000000000041",
+          "sectionName": "A",
+          "subjectId": "aaaaaaaa-1111-4111-8111-000000000051",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "status": "PUBLISHED",
+          "assignmentType": "MANUAL",
+          "assignedBy": null,
+          "absentTeacherName": "GM Teacher One",
+          "absentEmployeeId": "EMP-GM-1",
+          "leaveType": "Casual",
+          "leaveStatus": "Approved",
+          "publishedBy": null,
+          "cancelledAt": null,
+          "cancelReason": null,
+          "assignedByName": null,
+          "publishedByName": null,
+          "warnings": []
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "limit": 20,
+        "total": 2,
+        "totalPages": 1,
+        "hasNextPage": false,
+        "hasPrevPage": false
+      }
+    }
+  },
+  "substitution.myClasses": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "My substitution classes retrieved successfully",
+      "data": [
+        {
+          "id": "aaaaaaaa-1111-4111-8111-000000000091",
+          "date": "2026-12-21",
+          "periodNumber": 1,
+          "startTime": "09:00",
+          "endTime": "09:45",
+          "className": "Grade 5",
+          "sectionName": "A",
+          "subjectName": "Mathematics",
+          "subjectCode": "MATH",
+          "originalTeacherName": "GM Teacher One",
+          "status": "PUBLISHED",
+          "seenAt": null
+        }
+      ],
+      "pagination": {
+        "page": 1,
+        "limit": 20,
+        "total": 1,
+        "totalPages": 1,
+        "hasNextPage": false,
+        "hasPrevPage": false
+      }
+    }
+  },
+  "substitution.myClasses.unseenCount": {
+    "status": 200,
+    "body": {
+      "success": true,
+      "message": "Unseen substitution count retrieved successfully",
+      "data": {
+        "unseenCount": 1
+      }
+    }
+  }
+}

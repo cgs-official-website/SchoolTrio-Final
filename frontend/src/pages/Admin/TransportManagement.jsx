@@ -1015,23 +1015,22 @@ export default function TransportManagement() {
         <div className={`${cardCls} p-4 mb-5 flex flex-wrap items-center justify-between gap-3`}>
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-bold text-slate-900 dark:text-white text-sm">{selectedYear?.label}</span>
-            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-              yearStatus === 'ACTIVATED'
+            <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${yearStatus === 'ACTIVATED'
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                 : yearStatus === 'APPROVED'
                   ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                   : yearStatus === 'DRAFT'
                     ? 'bg-amber-50 text-amber-700 border-amber-200'
                     : 'bg-slate-100 text-slate-600 border-slate-200'
-            }`}>
+              }`}>
               {isYearReadOnly && <Lock size={12} />}
               {yearStatus}
             </span>
             {yearOverview?.counts && (
               <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                 <span>Routes: <b>{yearOverview.counts.routes ?? routes.length}</b></span>
-                <span>Stops: <b>{yearOverview.counts.stopLinks ?? 0}</b></span>
-                <span>Fees ready: <b>{yearOverview.counts.feesConfirmed ?? 0}/{(yearOverview.counts.feesConfirmed ?? 0) + (yearOverview.counts.feesDraft ?? 0)}</b></span>
+                <span>Stops: <b>{yearOverview.counts.stopsTotal ?? 0}</b></span>
+                <span>Fees ready: <b>{yearOverview.counts.feeDraftsReady ?? 0}/{yearOverview.counts.feeDraftsTotal ?? 0}</b></span>
                 <span>Students approved: <b>{yearOverview.counts.assignmentsApproved ?? 0}/{(yearOverview.counts.assignmentsApproved ?? 0) + (yearOverview.counts.assignmentsProposed ?? 0)}</b></span>
               </div>
             )}

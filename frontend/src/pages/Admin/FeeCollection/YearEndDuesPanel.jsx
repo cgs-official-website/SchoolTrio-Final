@@ -7,6 +7,7 @@ import {
   getYearCarryForwardReconciliation,
   reverseFeeWriteOff
 } from '../../../api/invoices';
+import DuesExportButtons from './DuesExportButtons';
 import { notifyDataChanged } from '../../../utils/liveData';
 import { yearStatusLabel, computeYearEndDefaultPair } from './yearLabelUtils';
 import CarryForwardBatchDetailModal, { BatchDetailContent } from './CarryForwardBatchDetail';
@@ -24,6 +25,15 @@ import toast from 'react-hot-toast';
 
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const todayStr = () => new Date().toISOString().slice(0, 10);
+
+const pendingExportColumns = [
+  { key: 'sno', label: 'S.No', value: (_, i) => i + 1 },
+  { key: 'adm', label: 'Adm. No', value: (st) => st.admissionNumber || '' },
+  { key: 'name', label: 'Student', value: (st) => st.studentName },
+  { key: 'cls', label: 'Class & Sec', value: (st) => [st.className, st.sectionName].filter(Boolean).join(' - ') },
+  { key: 'fees', label: 'Pending Fees', value: (st) => st.invoices.map((inv) => `${inv.feeName}: ${inv.netBalance} (due ${inv.dueDate})`).join('; ') },
+  { key: 'net', label: 'Net Balance', value: (st) => Number(st.netTotal || 0), money: true }
+];
 
 export default function YearEndDuesPanel({
   years = [],
@@ -381,11 +391,10 @@ export default function YearEndDuesPanel({
 
       {/* Reconciliation Summary Card */}
       {reconciliation && (
-        <div className={`rounded-3xl border p-5 shadow-sm ${
-          reconciliation.balanced
+        <div className={`rounded-3xl border p-5 shadow-sm ${reconciliation.balanced
             ? 'bg-emerald-50/50 dark:bg-emerald-900/10 border-emerald-200 dark:border-emerald-800/60'
             : 'bg-red-50 dark:bg-red-900/20 border-red-300 dark:border-red-800'
-        }`}>
+          }`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <ShieldCheck size={18} className={reconciliation.balanced ? 'text-emerald-600' : 'text-red-600'} />
@@ -393,11 +402,10 @@ export default function YearEndDuesPanel({
                 Financial Reconciliation — {reconciliation.academicYear?.label}
               </h3>
             </div>
-            <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
-              reconciliation.balanced
+            <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${reconciliation.balanced
                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
                 : 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
-            }`}>
+              }`}>
               {reconciliation.balanced ? 'Balanced (0 difference)' : `Unbalanced (${money(reconciliation.difference)})`}
             </span>
           </div>
@@ -456,7 +464,14 @@ export default function YearEndDuesPanel({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <DuesExportButtons
+                  title={`Year-end pending dues - ${preview.fromYear?.label || ''}`}
+                  fileName={`Year_End_Pending_${preview.fromYear?.label || ''}`}
+                  schoolName={schoolName}
+                  columns={pendingExportColumns}
+                  rows={preview.students || []}
+                />
                 <button type="button" onClick={() => selectAllStudents(true)} className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">Select all</button>
                 <button type="button" onClick={() => selectAllStudents(false)} className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">Clear</button>
                 <button
@@ -568,9 +583,8 @@ export default function YearEndDuesPanel({
                                 onChange={(e) => setStudentDecision(st.studentId, { reason: e.target.value })}
                                 placeholder="Mandatory write-off reason…"
                                 maxLength={300}
-                                className={`w-56 px-2.5 py-1.5 rounded-xl border text-xs bg-white dark:bg-slate-900 ${
-                                  !(d.reason || '').trim() ? 'border-red-400' : 'border-slate-200 dark:border-slate-700'
-                                }`}
+                                className={`w-56 px-2.5 py-1.5 rounded-xl border text-xs bg-white dark:bg-slate-900 ${!(d.reason || '').trim() ? 'border-red-400' : 'border-slate-200 dark:border-slate-700'
+                                  }`}
                               />
                             ) : (
                               <span className="text-xs text-slate-400">—</span>
@@ -627,11 +641,10 @@ export default function YearEndDuesPanel({
                     </td>
                     <td className="px-4 py-2.5">{b.writtenOffCount} ({money(b.writtenOffTotal)})</td>
                     <td className="px-4 py-2.5">
-                      <span className={`px-2 py-0.5 rounded-full font-bold ${
-                        b.status === 'APPLIED'
+                      <span className={`px-2 py-0.5 rounded-full font-bold ${b.status === 'APPLIED'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300'
                           : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
-                      }`}>{b.status}</span>
+                        }`}>{b.status}</span>
                     </td>
                     <td className="px-4 py-2.5 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
                       <button

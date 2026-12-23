@@ -18,8 +18,8 @@ import {
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { computeColumns, resolveColumns, resolveTotalConfig } from './column-roles.js';
-import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
 import { assertExamWritable, reportCardYearWhere } from '../academic-years/academic-year.service.js';
+import { notifyUsers, parentUserIdsForStudents } from '../notifications/notifications.helpers.js';
 
 /**
  * Report Card Service

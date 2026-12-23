@@ -15,13 +15,13 @@ import {
   buildScopeFilter
 } from '../../utils/teacher-scope.js';
 import { getMyAssessmentScope } from '../assessments/assessment.service.js';
+import { assertDateWritable } from '../academic-years/academic-year.service.js';
 import {
   notifyUsers,
   parentUserIdsForStudent,
   parentUserIdsForStudents,
   homeworkTeacherUserIds
 } from '../notifications/notifications.helpers.js';
-import { assertDateWritable } from '../academic-years/academic-year.service.js';
 
 /**
  * Normalizes input attachments, remarks, and maxMarks into standard JSON storage object.

@@ -509,9 +509,10 @@ export async function deleteYearFeeDraft(yearId, id) {
   });
 }
 
-export async function confirmAllYearFeeDrafts(yearId) {
+export async function confirmAllYearFeeDrafts(yearId, dueDate) {
   return apiClient(`/api/v1/transport/year/${encodeURIComponent(yearId)}/fee-drafts/confirm-all`, {
-    method: 'POST'
+    method: 'POST',
+    ...(dueDate ? { body: JSON.stringify({ dueDate }) } : {})
   });
 }
 

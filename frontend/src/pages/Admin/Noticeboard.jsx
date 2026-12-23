@@ -608,10 +608,16 @@ export default function Noticeboard() {
               <p>
                 {selectedYear
                   ? `No ${activeTab === 'global' ? 'global' : 'class'} notices have been posted for ${String(selectedYear.label).replace('-', '–')} (${fmtYmd(selectedYear.startDate)} to ${fmtYmd(selectedYear.endDate)}).`
-                  : (activeTab === 'global' ? 'No global notices have been posted yet.' : 'No class notices have been posted by teachers yet.')}
+                  : (activeTab === 'global'
+                    ? "Click 'Create Global Notice' to broadcast an announcement."
+                    : "No class notices yet. Click 'Create Class Notice' to send a notice to any class.")}
               </p>
-              {activeTab === 'global' && selectedYear?.isCurrent && (
-                <p className="mt-1 text-sm">Click 'Create Global Notice' to broadcast an announcement.</p>
+              {selectedYear && selectedYear?.isCurrent !== false && (
+                <p className="mt-1 text-sm">
+                  {activeTab === 'global'
+                    ? "Click 'Create Global Notice' to broadcast an announcement."
+                    : "Click 'Create Class Notice' to send a notice to any class."}
+                </p>
               )}
             </div>
           ) : (

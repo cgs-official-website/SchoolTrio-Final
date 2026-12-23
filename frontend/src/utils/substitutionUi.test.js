@@ -7,7 +7,12 @@ import {
   formatTime12hr,
   getSubstitutionStatusMeta,
   normalizeSubstitutionError,
-  buildAssignPayloadFromDraft
+  buildAssignPayloadFromDraft,
+  getAcademicYearDateWindow,
+  getDefaultDailyDateForYear,
+  isDateWithinYearWindow,
+  shouldApplyYearScopedResponse,
+  getDailySubstitutionEmptyState
 } from './substitutionUi.js';
 import * as substitutionApi from '../api/substitution.js';
 import * as timetablesApi from '../api/timetables.js';
@@ -198,6 +203,87 @@ describe('Phase 6 Substitution Frontend Utilities, API & Contracts', () => {
       expect(teacherSubSrc).toContain('refreshSubstitutionBadge');
       expect(teacherSubSrc).toContain('Unseen substitution');
       expect(teacherSubSrc).toContain('setLoading(false)');
+    });
+  });
+
+  describe('Academic-Year Date Window, Reset & Stale Response Guards', () => {
+    const currentYear = { id: 'yr-2627', label: '2026-2027', status: 'ACTIVE', isCurrent: true, startDate: '2026-06-01', endDate: '2027-04-30' };
+    const upcomingYear = { id: 'yr-2728', label: '2027-2028', status: 'UPCOMING', isCurrent: false, startDate: '2027-06-01', endDate: '2028-04-30' };
+
+    it('sets upcoming default date to year startDate (never today) and derives min/max window bounds', () => {
+      expect(getAcademicYearDateWindow(upcomingYear)).toEqual({ startDate: '2027-06-01', endDate: '2028-04-30' });
+      expect(getDefaultDailyDateForYear(upcomingYear, '2026-12-22')).toBe('2027-06-01');
+      expect(getDefaultDailyDateForYear(currentYear, '2026-12-22')).toBe('2026-12-22');
+
+      expect(isDateWithinYearWindow('2026-12-22', upcomingYear)).toBe(false);
+      expect(isDateWithinYearWindow('2027-06-01', upcomingYear)).toBe(true);
+      expect(isDateWithinYearWindow('2025-12-01', currentYear)).toBe(false);
+    });
+
+    it('ignores late in-flight responses from the previous academic year or stale date', () => {
+      // Request fired on 2026-2027 resolves after switching to 2027-2028 -> rejected
+      expect(
+        shouldApplyYearScopedResponse({
+          reqSeq: 1,
+          currentSeq: 2,
+          reqYearId: 'yr-2627',
+          activeYearId: 'yr-2728',
+          reqDate: '2026-12-22',
+          activeDate: '2027-06-01'
+        })
+      ).toBe(false);
+
+      // Even if seq happened to match, mismatched activeYearId or activeDate is ignored
+      expect(
+        shouldApplyYearScopedResponse({
+          reqSeq: 2,
+          currentSeq: 2,
+          reqYearId: 'yr-2627',
+          activeYearId: 'yr-2728',
+          reqDate: '2026-12-22',
+          activeDate: '2026-12-22'
+        })
+      ).toBe(false);
+
+      // Matching current seq + activeYearId + activeDate is applied
+      expect(
+        shouldApplyYearScopedResponse({
+          reqSeq: 2,
+          currentSeq: 2,
+          reqYearId: 'yr-2728',
+          activeYearId: 'yr-2728',
+          reqDate: '2027-06-01',
+          activeDate: '2027-06-01'
+        })
+      ).toBe(true);
+    });
+
+    it('produces exact empty-state messages for upcoming year and out-of-window dates and wires min/max + year reset in SubstitutionTimetable.jsx', () => {
+      const outMsg = getDailySubstitutionEmptyState({
+        selectedYear: upcomingYear,
+        dailyDate: '2026-12-22',
+        dailyData: { reason: 'DATE_OUTSIDE_SELECTED_YEAR', items: [] }
+      });
+      expect(outMsg.isEmpty).toBe(true);
+      expect(outMsg.outsideWindow).toBe(true);
+      expect(outMsg.title).toBe('No substitution data for 2027-2028. Substitution starts once the year begins.');
+
+      const upcomingMsg = getDailySubstitutionEmptyState({
+        selectedYear: upcomingYear,
+        dailyDate: '2027-06-01',
+        dailyData: { items: [] }
+      });
+      expect(upcomingMsg.isEmpty).toBe(true);
+      expect(upcomingMsg.outsideWindow).toBe(false);
+      expect(upcomingMsg.title).toBe('Substitutions can be assigned only after 2027-2028 starts and its timetable is published');
+
+      const adminSubSrc = fs.readFileSync(path.resolve(__dirname, '../pages/Admin/SubstitutionTimetable.jsx'), 'utf8');
+      expect(adminSubSrc).toContain('min={yearWindow?.startDate || undefined}');
+      expect(adminSubSrc).toContain('max={yearWindow?.endDate || undefined}');
+      expect(adminSubSrc).toContain('getDefaultDailyDateForYear(selectedYear)');
+      expect(adminSubSrc).toContain('shouldApplyYearScopedResponse');
+      expect(adminSubSrc).toContain('getDailySubstitutionEmptyState');
+      expect(adminSubSrc).toContain('getUpcomingYearSubstitutionMessage(selectedYear?.label)');
     });
   });
 });

@@ -4,7 +4,9 @@ import { useAuth } from '../../context/AuthContext';
 import { listClasses } from '../../api/classes';
 import { listStaff } from '../../api/staff';
 import { listSubjects } from '../../api/subjects';
-import { listTimetables, getClassTimetable, replaceClassTimetable, getTimetableTemplate, saveTimetableTemplate } from '../../api/timetables';
+import { listTimetables, getClassTimetable, replaceClassTimetable, getTimetableTemplate, saveTimetableTemplate, timetableYearSetupApi } from '../../api/timetables';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import TimetableYearSetupPanel from './TimetableYearSetup/TimetableYearSetupPanel';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { notifyDataChanged } from '../../utils/liveData';
 import { LuCalendar as Calendar, LuPlus as Plus, LuX as X, LuClock as Clock, LuBookOpen as BookOpen, LuUser as User, LuTrash2 as Trash2, LuPencil as Edit2, LuCircleAlert as AlertCircle, LuSettings as Settings, LuCoffee as Coffee, LuUtensils as Utensils } from 'react-icons/lu';
@@ -244,11 +246,18 @@ export function getEligibleTeachersForSubject(subNameOrId, currentClassId, teach
 
 export default function TimetableManagement() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
+  const isReadOnlyYear = selectedYear?.status === 'CLOSED';
   const schoolId = userProfile?.schoolId;
   const { canCreate, canEdit, canDelete } = usePermissions();
-  const hasCreatePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('timetables');
-  const hasEditPermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('timetables');
-  const hasDeletePermission = userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('timetables');
+  const hasCreatePermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canCreate('timetables'));
+  const hasEditPermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canEdit('timetables'));
+  const hasDeletePermission = !isReadOnlyYear && (userProfile?.role?.toLowerCase() === 'admin' || userProfile?.role?.toLowerCase() === 'superadmin' || canDelete('timetables'));
+
+  const [yearOverview, setYearOverview] = useState(null);
+  const [loadingYearOverview, setLoadingYearOverview] = useState(false);
+  const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
+  const yearLoadSeq = useRef(0);
 
   const [classes, setClasses] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -319,8 +328,13 @@ export default function TimetableManagement() {
   };
 
   const fetchAllTimetables = useCallback(async (targetDate = overlayDate) => {
+    const reqYearId = selectedYear?.id || null;
     try {
-      const res = await listTimetables(targetDate ? { date: targetDate } : {});
+      const res = await listTimetables({
+        ...(targetDate ? { date: targetDate } : {}),
+        includeYearMeta: 1
+      });
+      if ((selectedYear?.id || null) !== reqYearId) return;
       const periods = res.data || [];
       const timetablesMap = {};
       periods.forEach(p => {
@@ -349,6 +363,8 @@ export default function TimetableManagement() {
             teacherId: p.teacherId || (typeof p.teacher === 'object' && p.teacher !== null ? p.teacher.id : null),
             sectionId: p.sectionId,
             roomNumber: p.roomNumber,
+            needsReview: Boolean(p.needsReview),
+            reviewReason: p.reviewReason || null,
             substitution: p.substitution || null
           });
         }
@@ -357,19 +373,44 @@ export default function TimetableManagement() {
     } catch (err) {
       console.error("Error fetching all timetables:", err);
     }
-  }, [overlayDate]);
+  }, [overlayDate, selectedYear?.id]);
 
   const fetchTemplate = useCallback(async () => {
+    const reqYearId = selectedYear?.id || null;
     try {
       const res = await getTimetableTemplate();
+      if ((selectedYear?.id || null) !== reqYearId) return;
       setTemplate(res.data || null);
     } catch (err) {
       console.error('Error fetching timetable template:', err);
     }
-  }, []);
+  }, [selectedYear?.id]);
+
+  const loadYearOverview = useCallback(async () => {
+    if (!schoolId) return;
+    const reqYearId = selectedYear?.id || null;
+    setLoadingYearOverview(true);
+    try {
+      const res = await timetableYearSetupApi.getOverview();
+      if ((selectedYear?.id || null) !== reqYearId) return;
+      setYearOverview(res?.data || null);
+    } catch {
+      if ((selectedYear?.id || null) === reqYearId) setYearOverview(null);
+    } finally {
+      if ((selectedYear?.id || null) === reqYearId) setLoadingYearOverview(false);
+    }
+  }, [schoolId, selectedYear?.id]);
 
   useEffect(() => {
     if (!schoolId) return;
+    const seq = ++yearLoadSeq.current;
+    // Clear stale previous-year state immediately on academic-year switch
+    setSelectedUnitId('');
+    setSchedule({ Monday: [], Tuesday: [], Wednesday: [], Thursday: [], Friday: [], Saturday: [] });
+    setAllTimetables({});
+    setTemplate(null);
+    setOverlayDate('');
+    setNeedsReviewOnly(false);
     setLoading(true);
     let isMounted = true;
 
@@ -380,31 +421,32 @@ export default function TimetableManagement() {
           listStaff({ limit: 100 }),
           listSubjects({ limit: 100 })
         ]);
-        if (!isMounted) return;
+        if (!isMounted || seq !== yearLoadSeq.current) return;
 
         const classesData = Array.isArray(classesRes?.data) ? classesRes.data : (Array.isArray(classesRes) ? classesRes : []);
         setClasses(sortClassesAscending(classesData));
 
         const staffData = Array.isArray(staffRes?.data) ? staffRes.data : (Array.isArray(staffRes) ? staffRes : []);
-        setTeachers(staffData);
+        setTeachers(staffData.filter((t) => t?.rosterStatus !== 'NOT_CONTINUING'));
 
         const subjectsData = Array.isArray(subjectsRes?.data) ? subjectsRes.data : (Array.isArray(subjectsRes) ? subjectsRes : []);
         setSubjects(subjectsData);
       } catch (err) {
         console.error("Error loading timetable reference data:", err);
       } finally {
-        if (isMounted) setLoading(false);
+        if (isMounted && seq === yearLoadSeq.current) setLoading(false);
       }
     };
 
     fetchInitialData();
     fetchAllTimetables();
     fetchTemplate();
+    loadYearOverview();
 
     return () => {
       isMounted = false;
     };
-  }, [schoolId, fetchAllTimetables, fetchTemplate]);
+  }, [schoolId, selectedYear?.id, fetchAllTimetables, fetchTemplate, loadYearOverview]);
 
   const fetchSeq = useRef(0);
 
@@ -468,7 +510,8 @@ export default function TimetableManagement() {
     }
     getClassTimetable(targetClassId, {
       sectionId: targetSectionId,
-      ...(targetDate ? { date: targetDate } : {})
+      ...(targetDate ? { date: targetDate } : {}),
+      includeYearMeta: 1
     })
       .then((res) => {
         if (seq !== fetchSeq.current) return; // a newer request has started; ignore this one
@@ -528,10 +571,11 @@ export default function TimetableManagement() {
   const handleLiveRefresh = useCallback(() => {
     fetchAllTimetables(overlayDate);
     fetchTemplate();
+    loadYearOverview();
     if (selectedClassId && !isDirtyRef.current) {
       fetchClassSchedule(selectedClassId, selectedSectionId, false, overlayDate);
     }
-  }, [fetchAllTimetables, fetchTemplate, fetchClassSchedule, selectedClassId, selectedSectionId, overlayDate]);
+  }, [fetchAllTimetables, fetchTemplate, loadYearOverview, fetchClassSchedule, selectedClassId, selectedSectionId, overlayDate]);
 
   useLiveDataRefresh(handleLiveRefresh, [handleLiveRefresh], ['timetables', 'timetable', 'subjects']);
 
@@ -625,6 +669,7 @@ export default function TimetableManagement() {
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
       fetchAllTimetables();
+      loadYearOverview();
       if (selectedClassId) fetchClassSchedule(selectedClassId, selectedSectionId, false);
     } catch (error) {
       toast.error(error.message || 'Failed to save template.');
@@ -979,6 +1024,7 @@ export default function TimetableManagement() {
       notifyDataChanged('timetables');
       notifyDataChanged('timetable');
       fetchAllTimetables();
+      loadYearOverview();
       return true;
     } catch (error) {
       console.error("Error saving timetable:", error);
@@ -1071,6 +1117,26 @@ export default function TimetableManagement() {
         </div>
       </div>
 
+      <TimetableYearSetupPanel
+        selectedYear={selectedYear}
+        overview={yearOverview}
+        loadingOverview={loadingYearOverview}
+        onReloadAll={async () => {
+          await Promise.all([fetchAllTimetables(), fetchTemplate(), loadYearOverview()]);
+          if (selectedClassId) fetchClassSchedule(selectedClassId, selectedSectionId, false);
+        }}
+        onOpenTemplateModal={openTemplateModal}
+        onJumpToUnit={(targetClassId, targetSectionId) => {
+          const match = units.find(
+            (u) => u.classId === targetClassId && (u.sectionId || null) === (targetSectionId || null)
+          );
+          if (match) openUnit(match.id);
+        }}
+        needsReviewOnly={needsReviewOnly}
+        onToggleNeedsReviewOnly={setNeedsReviewOnly}
+        canEdit={hasEditPermission || hasCreatePermission}
+      />
+
       {isOverlayActive && (
         <div className="mb-4 px-4 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
@@ -1141,8 +1207,16 @@ export default function TimetableManagement() {
                 <p className="font-bold">No classes available.</p>
               </div>
             ) : (
-              units.map(cls => {
-                const classSchedule = getUnitTimetable(cls)?.[masterDay] || [];
+              units
+                .filter((cls) => {
+                  if (!needsReviewOnly) return true;
+                  const grid = getUnitTimetable(cls) || {};
+                  return daysOfWeek.some((d) => (grid[d] || []).some((s) => s.needsReview));
+                })
+                .map(cls => {
+                const classSchedule = (getUnitTimetable(cls)?.[masterDay] || []).filter((s) =>
+                  !needsReviewOnly || s.needsReview
+                );
                 return (
                   <div key={cls.id} className="border border-slate-200 dark:border-slate-700 rounded-2xl overflow-hidden shadow-sm bg-white dark:bg-slate-900 hover:border-primary-200 dark:hover:border-slate-700 transition-colors">
                     <div className="bg-slate-50/80 px-5 py-3 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center">
@@ -1360,6 +1434,16 @@ export default function TimetableManagement() {
                                     >
                                       <AlertCircle size={13} className="text-rose-500 shrink-0" />
                                       <span className="truncate">{conflictInfo.message}</span>
+                                    </div>
+                                  )}
+
+                                  {slot.needsReview && (
+                                    <div
+                                      className="text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-lg px-2 py-1 flex items-center gap-1.5 mt-2"
+                                      title={slot.reviewReason || 'Needs teacher or subject assignment'}
+                                    >
+                                      <AlertCircle size={13} className="text-amber-500 shrink-0" />
+                                      <span className="truncate">Review: {slot.reviewReason || 'Assign teacher/subject'}</span>
                                     </div>
                                   )}
 

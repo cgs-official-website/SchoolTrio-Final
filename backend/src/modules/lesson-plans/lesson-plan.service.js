@@ -3,6 +3,7 @@ import * as lessonPlanRepository from './lesson-plan.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { calculateWeekNumber } from './lesson-plan.schemas.js';
 import { getMyTeacherClasses } from '../classes/class.service.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import {
   ValidationError,
@@ -91,8 +92,9 @@ async function collectTeacherSubjectIds(schoolId, profile) {
     ...(Array.isArray(custom.assignedSubjectIds) ? custom.assignedSubjectIds : [])
   ].forEach(id => id && typeof id === 'string' && ids.add(id));
 
+  const liveTtWhere = await liveTimetableWhere(schoolId);
   const periods = await prisma.timetablePeriod.findMany({
-    where: { schoolId, teacherId: profile.id, subjectId: { not: null } },
+    where: { ...liveTtWhere, teacherId: profile.id, subjectId: { not: null } },
     select: { subjectId: true },
     distinct: ['subjectId']
   });

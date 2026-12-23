@@ -3,6 +3,7 @@ import { prisma, runWithTenantContext } from '../../database/prisma.client.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { resolveAcademicYear } from '../attendance/attendance.service.js';
 import { findYearByLabel, normalizeYearLabel, assertYearWritable } from '../academic-years/academic-year.service.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 import {
   NotFoundError,
   ConflictError,
@@ -60,13 +61,14 @@ export async function notifyExamPublished(schoolId, exam, actorUserId = null) {
     const classIds = [...new Set(targets.map((t) => t.classId))];
     const sectionIds = [...new Set(targets.map((t) => t.sectionId).filter(Boolean))];
 
+    const liveTtWhere = await liveTimetableWhere(schoolId);
     const [staffList, periods, classRows, sectionRows] = await Promise.all([
       prisma.staffProfile.findMany({
         where: { schoolId, status: { not: 'Inactive' } },
         select: { id: true, userId: true, assignedClassId: true, customData: true }
       }),
       prisma.timetablePeriod.findMany({
-        where: { schoolId, classId: { in: classIds }, teacherId: { not: null } },
+        where: { ...liveTtWhere, classId: { in: classIds }, teacherId: { not: null } },
         select: { classId: true, sectionId: true, subjectId: true, teacherId: true }
       }),
       prisma.class.findMany({

@@ -264,6 +264,10 @@ export async function syncTransportInvoices(schoolId, studentIds, txOrOptions = 
         return allYears.filter((y) => y.startDate <= d && d <= y.endDate);
     };
 
+    // Earlier academic years are frozen: their unpaid bills are never cancelled or re-priced here.
+    const currentYear = targetYear ? null : await tx.academicYear?.findFirst({ where: { schoolId, isCurrent: true }, select: { startDate: true } });
+    const frozenBefore = currentYear?.startDate || null;
+
     const scopedAllFees = targetYear
         ? allFees.filter((f) => {
             const d = String(f.dueDate || '').slice(0, 10);
@@ -273,7 +277,7 @@ export async function syncTransportInvoices(schoolId, studentIds, txOrOptions = 
                 ? matches.length === 1 && matches[0].id === targetYear.id
                 : (targetYear.startDate <= d && d <= targetYear.endDate);
         })
-        : allFees;
+        : allFees.filter((f) => !frozenBefore || f.dueDate >= frozenBefore);
 
     const scopedYearOf = targetYear ? () => targetYear.label : yearOf;
     let categoryId = null;
@@ -395,6 +399,7 @@ export async function syncTransportInvoices(schoolId, studentIds, txOrOptions = 
                         const matches = matchingYearsFor(i.dueDate);
                         return matches.length === 1 && matches[0].id === targetYear.id;
                     }
+                    if (frozenBefore && i.dueDate < frozenBefore) return false;
                     return !isLocked(i.dueDate);
                 })
                 .map((i) => i.id);

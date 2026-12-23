@@ -18,6 +18,7 @@ import useClassSectionOptions from '../../FeeManagement/FeeConcession/useClassSe
 import { SummaryCards } from '../shared/ReportParts';
 import { formatMoney, todayKey } from '../shared/reportUtils';
 import { useAcademicYear } from '../../../../context/AcademicYearContext';
+import { useHasPreviousYear } from '../../../../hooks/useHasPreviousYear';
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS = { classId: '', sectionId: '', student: null, feeCategoryId: '', paymentMode: '', feeYearFilter: '' };
@@ -44,6 +45,7 @@ const money = (value) => <span className="font-mono whitespace-nowrap">{formatMo
 
 export default function DailyCollectionReport() {
     const { selected } = useAcademicYear();
+    const hasPreviousYear = useHasPreviousYear();
     const { classOptions, sectionOptions } = useClassSectionOptions();
 
     const today = todayKey();
@@ -144,6 +146,11 @@ export default function DailyCollectionReport() {
             cancelled = true;
         };
     }, [date, filterParams, debouncedSearch, selected?.id]);
+
+    // Switching to the first academic year drops a previous-year filter that can no longer be seen
+    useEffect(() => {
+        if (!hasPreviousYear) setFilters((f) => (f.feeYearFilter ? { ...f, feeYearFilter: '' } : f));
+    }, [hasPreviousYear]);
 
     const updateFilter = (patch) => {
         setFilters((prev) => ({ ...prev, ...patch }));
@@ -304,17 +311,19 @@ export default function DailyCollectionReport() {
                             </select>
                         </FormField>
 
-                        <FormField label="Fee Year">
-                            <select
-                                value={filters.feeYearFilter}
-                                onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
-                                className={inputClass}
-                            >
-                                <option value="">All (Cash-book)</option>
-                                <option value="THIS_YEAR">This Year Only</option>
-                                <option value="PREVIOUS_YEARS">Arrears / Opening Balance Only</option>
-                            </select>
-                        </FormField>
+                        {hasPreviousYear && (
+                            <FormField label="Fee Year">
+                                <select
+                                    value={filters.feeYearFilter}
+                                    onChange={(e) => updateFilter({ feeYearFilter: e.target.value })}
+                                    className={inputClass}
+                                >
+                                    <option value="">All (Cash-book)</option>
+                                    <option value="THIS_YEAR">This Year Only</option>
+                                    <option value="PREVIOUS_YEARS">Arrears / Opening Balance Only</option>
+                                </select>
+                            </FormField>
+                        )}
                     </div>
 
                     {hasActiveFilter && (

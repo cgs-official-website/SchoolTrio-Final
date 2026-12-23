@@ -482,52 +482,106 @@ export async function bulkUpdateStaffRoster(schoolId, payload = {}, actor = null
   const actorId = actor?.id || actor?.userId || null;
   const now = new Date();
 
+  for (const item of items) {
+    if (item.rosterStatus && !ROSTER_STATUSES.includes(item.rosterStatus)) {
+      throw new ValidationError(`Invalid roster status: ${item.rosterStatus}`);
+    }
+  }
+
+  // Fast path: every item gets the same status and no per-item extras (the normal
+  // "select staff -> Continue / Not Continuing" bulk action). Uses 3 queries instead of
+  // 2 queries per staff member, which previously caused "Transaction timed out or failed".
+  const bulkStatus = items[0]?.rosterStatus;
+  const isUniformBulk = Boolean(bulkStatus) && items.every((i) =>
+    i.rosterStatus === bulkStatus &&
+    i.designation === undefined && i.roleName === undefined && i.notes === undefined
+  );
+
   const updatedRows = await prisma.$transaction(async (tx) => {
-    const results = [];
-    for (const item of items) {
-      const profile = profileMap.get(item.staffId);
-      const nextStatus = item.rosterStatus;
-      if (nextStatus && !ROSTER_STATUSES.includes(nextStatus)) {
-        throw new ValidationError(`Invalid roster status: ${nextStatus}`);
-      }
+    let results = [];
 
-      const existing = await tx.staffAcademicYear.findFirst({
-        where: { schoolId, academicYearId: targetYear.id, staffProfileId: item.staffId }
+    if (isUniformBulk) {
+      const confirmedAt = bulkStatus !== 'PENDING' ? now : null;
+      const existingRows = await tx.staffAcademicYear.findMany({
+        where: { schoolId, academicYearId: targetYear.id, staffProfileId: { in: targetIds } },
+        select: { staffProfileId: true }
       });
+      const existingIds = new Set(existingRows.map((r) => r.staffProfileId));
+      const missingIds = targetIds.filter((id) => !existingIds.has(id));
 
-      const resolvedStatus = nextStatus || existing?.rosterStatus || mapStaffStatusToRosterStatus(profile.status);
-      const row = await tx.staffAcademicYear.upsert({
-        where: {
-          schoolId_academicYearId_staffProfileId: {
+      if (existingIds.size > 0) {
+        await tx.staffAcademicYear.updateMany({
+          where: { schoolId, academicYearId: targetYear.id, staffProfileId: { in: Array.from(existingIds) } },
+          data: { rosterStatus: bulkStatus, decidedById: actorId, decidedAt: now, confirmedAt }
+        });
+      }
+      if (missingIds.length > 0) {
+        await tx.staffAcademicYear.createMany({
+          data: missingIds.map((id) => {
+            const profile = profileMap.get(id);
+            return {
+              schoolId,
+              academicYearId: targetYear.id,
+              staffProfileId: id,
+              rosterStatus: bulkStatus,
+              designation: profile.designation,
+              roleName: profile.user?.roleAssignments?.[0]?.schoolRole?.name || null,
+              staffType: profile.staffType || 'teaching',
+              notes: null,
+              decidedById: actorId,
+              decidedAt: now,
+              confirmedAt
+            };
+          }),
+          skipDuplicates: true
+        });
+      }
+      results = await tx.staffAcademicYear.findMany({
+        where: { schoolId, academicYearId: targetYear.id, staffProfileId: { in: targetIds } }
+      });
+    } else {
+      for (const item of items) {
+        const profile = profileMap.get(item.staffId);
+        const nextStatus = item.rosterStatus;
+
+        const existing = await tx.staffAcademicYear.findFirst({
+          where: { schoolId, academicYearId: targetYear.id, staffProfileId: item.staffId }
+        });
+
+        const resolvedStatus = nextStatus || existing?.rosterStatus || mapStaffStatusToRosterStatus(profile.status);
+        const row = await tx.staffAcademicYear.upsert({
+          where: {
+            schoolId_academicYearId_staffProfileId: {
+              schoolId,
+              academicYearId: targetYear.id,
+              staffProfileId: item.staffId
+            }
+          },
+          create: {
             schoolId,
             academicYearId: targetYear.id,
-            staffProfileId: item.staffId
+            staffProfileId: item.staffId,
+            rosterStatus: resolvedStatus,
+            designation: item.designation !== undefined ? item.designation : profile.designation,
+            roleName: item.roleName !== undefined ? item.roleName : (profile.user?.roleAssignments?.[0]?.schoolRole?.name || null),
+            staffType: profile.staffType || 'teaching',
+            notes: item.notes !== undefined ? item.notes : null,
+            decidedById: actorId,
+            decidedAt: now,
+            confirmedAt: resolvedStatus !== 'PENDING' ? now : null
+          },
+          update: {
+            ...(nextStatus !== undefined ? { rosterStatus: nextStatus } : {}),
+            ...(item.designation !== undefined ? { designation: item.designation } : {}),
+            ...(item.roleName !== undefined ? { roleName: item.roleName } : {}),
+            ...(item.notes !== undefined ? { notes: item.notes } : {}),
+            decidedById: actorId,
+            decidedAt: now,
+            ...(nextStatus !== undefined ? { confirmedAt: nextStatus !== 'PENDING' ? now : null } : {})
           }
-        },
-        create: {
-          schoolId,
-          academicYearId: targetYear.id,
-          staffProfileId: item.staffId,
-          rosterStatus: resolvedStatus,
-          designation: item.designation !== undefined ? item.designation : profile.designation,
-          roleName: item.roleName !== undefined ? item.roleName : (profile.user?.roleAssignments?.[0]?.schoolRole?.name || null),
-          staffType: profile.staffType || 'teaching',
-          notes: item.notes !== undefined ? item.notes : null,
-          decidedById: actorId,
-          decidedAt: now,
-          confirmedAt: resolvedStatus !== 'PENDING' ? now : null
-        },
-        update: {
-          ...(nextStatus !== undefined ? { rosterStatus: nextStatus } : {}),
-          ...(item.designation !== undefined ? { designation: item.designation } : {}),
-          ...(item.roleName !== undefined ? { roleName: item.roleName } : {}),
-          ...(item.notes !== undefined ? { notes: item.notes } : {}),
-          decidedById: actorId,
-          decidedAt: now,
-          ...(nextStatus !== undefined ? { confirmedAt: nextStatus !== 'PENDING' ? now : null } : {})
-        }
-      });
-      results.push(row);
+        });
+        results.push(row);
+      }
     }
 
     await syncStaffModuleSetupState(schoolId, targetYear.id, tx, { preserveCompleted: false });

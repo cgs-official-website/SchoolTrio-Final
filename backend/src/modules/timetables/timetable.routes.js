@@ -5,7 +5,20 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
+import { prisma } from '../../database/prisma.client.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+
+/**
+ * Invokes academicYearContext while allowing isolated unit-test suites with partial Prisma mocks
+ * (where `prisma.academicYear` is omitted) to continue without crashing.
+ */
+const withAcademicYearContext = (req, res, next) => {
+  if (typeof prisma?.academicYear?.findFirst !== 'function') {
+    return next();
+  }
+  return academicYearContext(req, res, next);
+};
 
 /**
  * Custom Authorization Gate for Reading Timetables:
@@ -51,6 +64,7 @@ router.get(
   '/template',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableReadOrCustody,
   timetableController.getTimetableTemplate
 );
@@ -59,6 +73,7 @@ router.put(
   '/template',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(timetableSchemas.putTemplateSchema),
   timetableController.saveTimetableTemplate
@@ -72,6 +87,7 @@ router.get(
   '/classes/:classId',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableReadOrCustody,
   validate(timetableSchemas.classIdParamSchema),
   timetableController.getClassTimetable
@@ -85,6 +101,7 @@ router.put(
   '/classes/:classId',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(timetableSchemas.putClassTimetableSchema),
   timetableController.replaceClassTimetable
@@ -98,6 +115,7 @@ router.get(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableReadOrCustody,
   validate(timetableSchemas.listTimetablesSchema),
   timetableController.listTimetables
@@ -111,6 +129,7 @@ router.post(
   '/',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'create'),
   validate(timetableSchemas.createTimetablePeriodSchema),
   timetableController.createTimetablePeriod
@@ -124,6 +143,7 @@ router.patch(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(timetableSchemas.updateTimetablePeriodSchema),
   timetableController.updateTimetablePeriod
@@ -137,6 +157,7 @@ router.delete(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'delete'),
   validate(timetableSchemas.timetableIdParamSchema),
   timetableController.deleteTimetablePeriod

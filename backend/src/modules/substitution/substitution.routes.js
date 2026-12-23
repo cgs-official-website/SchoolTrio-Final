@@ -5,7 +5,16 @@ import { authenticate } from '../../middleware/auth.middleware.js';
 import { tenantContext } from '../../middleware/tenant.middleware.js';
 import { requirePermission } from '../../middleware/rbac.middleware.js';
 import { validate } from '../../middleware/validate.middleware.js';
+import { academicYearContext } from '../../middleware/academic-year.middleware.js';
+import { prisma } from '../../database/prisma.client.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
+
+const withAcademicYearContext = (req, res, next) => {
+  if (typeof prisma?.academicYear?.findFirst !== 'function') {
+    return next();
+  }
+  return academicYearContext(req, res, next);
+};
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { ForbiddenError } from '../../utils/app-error.js';
 
@@ -80,6 +89,7 @@ router.get(
   '/absences',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.listAbsencesSchema),
@@ -94,6 +104,7 @@ router.get(
   '/absences/:leaveId',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.leaveIdParamSchema),
@@ -108,6 +119,7 @@ router.post(
   '/absences/:leaveId/generate',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableWritePermission,
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.generateSubstitutionsSchema),
@@ -122,6 +134,7 @@ router.get(
   '/available-teachers',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.availableTeachersSchema),
@@ -136,6 +149,7 @@ router.post(
   '/suggest',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.suggestSubstitutionsSchema),
@@ -150,6 +164,7 @@ router.post(
   '/assign',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableWritePermission,
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.assignSubstitutionsSchema),
@@ -165,6 +180,7 @@ router.get(
   '/my-classes',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   validate(substitutionSchemas.myClassesSchema),
   substitutionController.getMyClasses
 );
@@ -177,6 +193,7 @@ router.get(
   '/my-classes/unseen-count',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   substitutionController.getMyUnseenCount
 );
 
@@ -188,6 +205,7 @@ router.patch(
   '/my-classes/mark-seen',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   validate(substitutionSchemas.markSubstitutionsSeenSchema),
   substitutionController.markMySubstitutionsSeen
 );
@@ -200,6 +218,7 @@ router.get(
   '/daily',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.dailySubstitutionsSchema),
@@ -214,6 +233,7 @@ router.get(
   '/history',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.historySubstitutionsSchema),
@@ -228,6 +248,7 @@ router.get(
   '/summary',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requirePermission('timetables', 'read'),
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.summarySubstitutionsSchema),
@@ -242,6 +263,7 @@ router.post(
   '/publish',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableWritePermission,
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.publishSubstitutionsSchema),
@@ -256,6 +278,7 @@ router.post(
   '/:id/cancel',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableWritePermission,
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.cancelSubstitutionSchema),
@@ -270,6 +293,7 @@ router.put(
   '/:id',
   authenticate,
   tenantContext({ requireTenant: true }),
+  withAcademicYearContext,
   requireTimetableWritePermission,
   requireSubstitutionAdminScope,
   validate(substitutionSchemas.updateSubstitutionSchema),

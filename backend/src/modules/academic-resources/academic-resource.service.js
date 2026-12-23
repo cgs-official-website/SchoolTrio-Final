@@ -13,6 +13,7 @@ import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { getTeacherAssignments } from '../classes/class.service.js';
 import { notifyResourceRecipients, RESOURCE_NOTIFICATION_TYPE, resourceMessagePrefix } from './academic-resource.notify.js';
 import { ensureCurrentYear, findYearByIdOrLabel } from '../academic-years/academic-year.service.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 const ADMIN_ROLE_SET = new Set([
   'SUPER_ADMIN',
@@ -105,9 +106,10 @@ export async function getResourceAccess(schoolId, actor) {
     map.get(key).add(subjectId);
   };
 
-  // Subject teacher from timetable (authoritative "teaches X in section Y")
+  // Subject teacher from timetable (authoritative "teaches X in section Y", live published current year only)
+  const liveTtWhere = await liveTimetableWhere(schoolId);
   const periods = await prisma.timetablePeriod.findMany({
-    where: { schoolId, teacherId: staffProfile.id, subjectId: { not: null } },
+    where: { ...liveTtWhere, teacherId: staffProfile.id, subjectId: { not: null } },
     select: { classId: true, sectionId: true, subjectId: true }
   });
   for (const p of periods) {

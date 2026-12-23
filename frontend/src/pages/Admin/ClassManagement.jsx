@@ -912,7 +912,12 @@ export default function ClassManagement() {
             </p>
             {flattenedClasses.length === 0 && effectiveCanCreate && (
               <button
-                onClick={() => setShowForm(true)}
+                onClick={() => {
+                  setEditingItem(null);
+                  setFormData({ ...EMPTY_FORM_DATA, suggestedTeachers: [], suggestedTeacherIds: [] });
+                  setShowForm(true);
+                  scrollToForm();
+                }}
                 className="px-6 py-2.5 bg-primary-600 text-white rounded-xl font-medium hover:bg-primary-700 transition-colors"
               >
                 Create Your First Class

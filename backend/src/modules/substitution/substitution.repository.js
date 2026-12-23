@@ -1,5 +1,13 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma.client.js';
+import { getYearWindow, assertLeaveDateWritable } from '../leaves/leave-year.js';
+import {
+  timetableYearForDate,
+  resolveTimetableYearByIdOrLabel,
+  getCurrentAcademicYear,
+  hasAnyAcademicYear,
+  hasTimetableYearSchema
+} from '../timetables/timetable-year.helper.js';
 
 const HAS_PRISMA_SEEN_AT = Boolean(Prisma?.SubstitutionAssignmentScalarFieldEnum?.seenAt);
 let seenAtColumnExistsCache = false;
@@ -165,17 +173,30 @@ export async function findTeachingStaffById(schoolId, staffProfileId, tx = prism
 /**
  * Aggregates SubstitutionAssignment counts per (leaveApplicationId, status) in a single groupBy query.
  */
-export async function aggregateCountsByLeaveIds(schoolId, leaveIds, tx = prisma) {
+export async function aggregateCountsByLeaveIds(
+  schoolId,
+  leaveIds,
+  tx = prisma,
+  { dateFrom = null, dateTo = null } = {}
+) {
   if (!Array.isArray(leaveIds) || leaveIds.length === 0) {
     return [];
   }
 
+  const where = {
+    schoolId,
+    leaveApplicationId: { in: leaveIds }
+  };
+  if (dateFrom || dateTo) {
+    where.date = {
+      ...(dateFrom ? { gte: dateFrom } : {}),
+      ...(dateTo ? { lte: dateTo } : {})
+    };
+  }
+
   return tx.substitutionAssignment.groupBy({
     by: ['leaveApplicationId', 'status'],
-    where: {
-      schoolId,
-      leaveApplicationId: { in: leaveIds }
-    },
+    where,
     _count: {
       _all: true
     }
@@ -217,18 +238,30 @@ export async function findAssignmentsByLeaveId(schoolId, leaveId, tx = prisma) {
 /**
  * Batch fetches weekly recurring TimetablePeriod rows for one or more teachers (StaffProfile.id).
  */
-export async function findTeacherTimetablePeriods(schoolId, teacherIds, tx = prisma) {
+export async function findTeacherTimetablePeriods(schoolId, teacherIds, tx = prisma, filterOpts = {}) {
   if (Array.isArray(teacherIds) && teacherIds.length === 0) {
     return [];
   }
 
+  const schemaReady = await hasTimetableYearSchema(tx);
+  const where = {
+    schoolId,
+    teacherId: Array.isArray(teacherIds) ? { in: teacherIds } : teacherIds
+  };
+  if (schemaReady) {
+    if (filterOpts?.academicYearId) {
+      where.academicYearId = filterOpts.academicYearId;
+      where.needsReview = false;
+    } else if (filterOpts?.academicYearWhere) {
+      Object.assign(where, filterOpts.academicYearWhere);
+    }
+  }
+
   return tx.timetablePeriod.findMany({
-    where: {
-      schoolId,
-      teacherId: Array.isArray(teacherIds) ? { in: teacherIds } : teacherIds
-    },
+    where,
     select: {
       id: true,
+      ...(schemaReady ? { academicYearId: true } : {}),
       classId: true,
       sectionId: true,
       subjectId: true,
@@ -408,7 +441,7 @@ export async function findSubstitutionsByIds(schoolId, ids, tx = prisma) {
  */
 export async function findSchoolTimetablePeriods(
   schoolId,
-  { teacherIds = null, dayOfWeek = null } = {},
+  { teacherIds = null, dayOfWeek = null, academicYearId = null, academicYearIds = null, academicYearWhere = null } = {},
   tx = prisma
 ) {
   const where = {
@@ -421,11 +454,24 @@ export async function findSchoolTimetablePeriods(
   if (dayOfWeek !== null && dayOfWeek !== undefined) {
     where.dayOfWeek = Array.isArray(dayOfWeek) ? { in: dayOfWeek } : dayOfWeek;
   }
+  const schemaReady = await hasTimetableYearSchema(tx);
+  if (schemaReady) {
+    if (academicYearId) {
+      where.academicYearId = academicYearId;
+      where.needsReview = false;
+    } else if (Array.isArray(academicYearIds) && academicYearIds.length > 0) {
+      where.academicYearId = { in: academicYearIds };
+      where.needsReview = false;
+    } else if (academicYearWhere) {
+      Object.assign(where, academicYearWhere);
+    }
+  }
 
   return tx.timetablePeriod.findMany({
     where,
     select: {
       id: true,
+      ...(schemaReady ? { academicYearId: true } : {}),
       classId: true,
       sectionId: true,
       subjectId: true,
@@ -511,18 +557,62 @@ export async function findApprovedLeavesOverlappingRange(
 /**
  * Fallback lookup for TimetableTemplateSlot timing by periodNumber when a slot query omits startTime/endTime.
  */
-export async function findTemplatePeriodTiming(schoolId, periodNumber, tx = prisma) {
+export async function findTemplatePeriodTiming(schoolId, periodNumber, tx = prisma, academicYearId = undefined) {
+  const schemaReady = academicYearId !== undefined ? await hasTimetableYearSchema(tx) : false;
   const template = await tx.timetableTemplate?.findFirst({
-    where: { schoolId },
+    where: {
+      schoolId,
+      ...(schemaReady && academicYearId !== undefined ? { academicYearId } : {})
+    },
     select: {
       slots: {
-        where: { slotType: 'PERIOD', periodNumber },
-        select: { startTime: true, endTime: true },
-        take: 1
+        where: { slotType: 'PERIOD' },
+        orderBy: { slotOrder: 'asc' },
+        select: { startTime: true, endTime: true }
       }
     }
   });
-  return template?.slots?.[0] || null;
+  const idx = Math.max(0, (Number(periodNumber) || 1) - 1);
+  return template?.slots?.[idx] || null;
+}
+
+export async function resolveDateYearInfo(schoolId, dateStr, tx = prisma) {
+  return timetableYearForDate(schoolId, dateStr, tx);
+}
+
+export async function resolveSubstitutionYearScope(schoolId, yearOptions = {}, tx = prisma) {
+  const hasYears = await hasAnyAcademicYear(schoolId, tx);
+  if (hasYears === null || hasYears === false) {
+    return { year: null, window: null, includeYearContext: false, legacyNoYears: true };
+  }
+  let targetYear = yearOptions.academicYear || null;
+  if (!targetYear && yearOptions.requestedYearHeader) {
+    targetYear = await resolveTimetableYearByIdOrLabel(schoolId, yearOptions.requestedYearHeader, tx);
+  }
+  if (!targetYear) {
+    targetYear = await getCurrentAcademicYear(schoolId, tx);
+  }
+  if (!targetYear) {
+    return { year: null, window: null, includeYearContext: false, legacyNoYears: false };
+  }
+  const window = await getYearWindow(schoolId, targetYear, tx);
+  const includeYearContext = Boolean(
+    !targetYear.isCurrent || yearOptions.yearScopingEnabled || yearOptions.requestedYearHeader
+  );
+  return { year: targetYear, window, includeYearContext, legacyNoYears: false };
+}
+
+export async function assertSubstitutionDateWritable(schoolId, dateStr, tx = prisma) {
+  return assertLeaveDateWritable(schoolId, dateStr, tx);
+}
+
+export async function findStaffRosterStatusesForYears(schoolId, academicYearIds = [], tx = prisma) {
+  const ids = [...new Set((academicYearIds || []).filter(Boolean))];
+  if (ids.length === 0 || typeof tx?.staffAcademicYear?.findMany !== 'function') return [];
+  return tx.staffAcademicYear.findMany({
+    where: { schoolId, academicYearId: { in: ids } },
+    select: { academicYearId: true, staffProfileId: true, rosterStatus: true }
+  });
 }
 
 /**

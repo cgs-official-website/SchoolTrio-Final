@@ -14,12 +14,12 @@ import {
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { isTeacherActor, getTeacherScope, getAssessmentAccess } from '../../utils/teacher-scope.js';
+import { assertAssessmentWritable } from '../academic-years/academic-year.service.js';
 import {
   notifyUsers,
   parentUserIdsForStudent,
   parentUserIdsForStudents
 } from '../notifications/notifications.helpers.js';
-import { assertAssessmentWritable } from '../academic-years/academic-year.service.js';
 
 /**
  * Assessment Grade Service

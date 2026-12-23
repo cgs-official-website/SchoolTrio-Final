@@ -1,5 +1,6 @@
 import { prisma } from '../../database/prisma.client.js';
 import { getTeacherAssignments } from './class.service.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 
 /**
  * Teacher scope helper (single source of truth for "what does this teacher handle?").
@@ -62,8 +63,9 @@ export async function getTeacherScope(schoolId, userId) {
     ];
     for (const id of fromProfile) if (id) empty.subjectIds.add(id);
 
+    const liveTtWhere = await liveTimetableWhere(schoolId);
     const periods = await prisma.timetablePeriod.findMany({
-        where: { schoolId, teacherId: staffProfile.id, subjectId: { not: null } },
+        where: { ...liveTtWhere, teacherId: staffProfile.id, subjectId: { not: null } },
         select: { subjectId: true },
         distinct: ['subjectId']
     });

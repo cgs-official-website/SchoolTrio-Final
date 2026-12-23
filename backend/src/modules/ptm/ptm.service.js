@@ -13,13 +13,13 @@ import {
 import { PTM_STATUS, PTM_TYPES } from './ptm.schema.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { resolveClassTeacherForStudent } from '../classes/teacher-scope.js';
+import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
 import { logger } from '../../utils/logger.js';
 import {
   notifyUsers,
   teacherUserIdForStaffProfile,
   classTeacherUserIdsForSection
 } from '../notifications/notifications.helpers.js';
-import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
 
 function getTeacherHeadedScope(teacherProfile) {
   const sectionIds = new Set();
@@ -371,6 +371,7 @@ export async function createPtm(schoolId, inputData, actor) {
 
   try {
     await assertPtmDateOpen(schoolId, inputData.date);
+
     // 1. Verify student & authorize actor BEFORE opening an interactive transaction
     //    so read-only queries do not hold transaction locks/connections across remote DB round-trips.
     let student = null;

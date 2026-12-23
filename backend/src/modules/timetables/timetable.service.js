@@ -1,6 +1,7 @@
 import * as timetableRepository from './timetable.repository.js';
 import { getTeacherAssignments } from '../classes/class.service.js';
 import { createAuditLog } from '../audit/audit.repository.js';
+import { assertAcademicYearWritable, isStaffExitedForYear } from '../academic-years/year-setup.helper.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import {
@@ -29,13 +30,13 @@ import {
  * @param {Object} period - Raw database record with joined relations
  * @returns {Object|null}
  */
-export function formatPeriod(period) {
+export function formatPeriod(period, options = {}) {
   if (!period) return null;
 
   const dayOfWeek = period.dayOfWeek;
   const day = DAY_OF_WEEK_TO_NAME[dayOfWeek] || 'Monday';
 
-  return {
+  const dto = {
     id: period.id,
     schoolId: period.schoolId,
     classId: period.classId,
@@ -85,6 +86,15 @@ export function formatPeriod(period) {
       }
       : null
   };
+
+  if (options?.includeYearMeta) {
+    dto.academicYearId = period.academicYearId ?? null;
+    dto.carriedFromPeriodId = period.carriedFromPeriodId ?? null;
+    dto.needsReview = Boolean(period.needsReview);
+    dto.reviewReason = period.reviewReason ?? null;
+  }
+
+  return dto;
 }
 
 /**
@@ -118,13 +128,13 @@ export function buildScheduleGridFromFormatted(formattedPeriods = []) {
   return grid;
 }
 
-export function formatScheduleGrid(periods = []) {
-  return buildScheduleGridFromFormatted(periods.map(formatPeriod));
+export function formatScheduleGrid(periods = [], options = {}) {
+  return buildScheduleGridFromFormatted(periods.map((p) => formatPeriod(p, options)));
 }
 
-export function formatTemplate(template) {
+export function formatTemplate(template, options = {}) {
   if (!template) return null;
-  return {
+  const dto = {
     id: template.id,
     name: template.name,
     slots: (template.slots || []).map((s) => ({
@@ -136,6 +146,10 @@ export function formatTemplate(template) {
       endTime: s.endTime
     }))
   };
+  if (options?.includeYearMeta) {
+    dto.academicYearId = template.academicYearId ?? null;
+  }
+  return dto;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -180,19 +194,92 @@ export function pickSectionPeriods(periods = [], sectionIds = []) {
  * @param {Array<Object>} periods
  * @returns {Promise<Array<Object>>}
  */
-export async function filterValidSectionedPeriods(schoolId, periods = []) {
+export async function filterValidSectionedPeriods(schoolId, periods = [], yearScope = null) {
   if (!Array.isArray(periods) || periods.length === 0) return [];
   const sectionlessClassIds = Array.from(
     new Set(periods.filter((p) => p && !p.sectionId && p.classId).map((p) => p.classId))
   );
   if (sectionlessClassIds.length === 0) return periods;
 
+  const isNonCurrent = Boolean(yearScope?.academicYearId && !yearScope.isCurrent);
   const splitClassIds = new Set(
-    (await timetableRepository.findClassIdsWithSections?.(schoolId, sectionlessClassIds)) || []
+    (isNonCurrent
+      ? await timetableRepository.findYearClassIdsWithSections?.(schoolId, yearScope.academicYearId, sectionlessClassIds)
+      : await timetableRepository.findClassIdsWithSections?.(schoolId, sectionlessClassIds)) || []
   );
   if (splitClassIds.size === 0) return periods;
 
   return periods.filter((p) => Boolean(p?.sectionId) || !splitClassIds.has(p?.classId));
+}
+
+async function resolveScopeSafe(schoolId, options = {}, mode = 'adminRead') {
+  const resolved = await timetableRepository.resolveTimetableYearScope?.(schoolId, options, { mode });
+  if (resolved) return resolved;
+  return {
+    where: { schoolId },
+    academicYear: null,
+    academicYearId: null,
+    isCurrent: true,
+    empty: false,
+    legacyNoYears: true
+  };
+}
+
+async function validateEntitiesForYear(schoolId, yearScope, { classId, sectionId, subjectId, teacherId }) {
+  const isNonCurrent = Boolean(yearScope?.academicYearId && !yearScope.isCurrent);
+  const yearId = yearScope?.academicYearId;
+
+  const targetClass = isNonCurrent
+    ? await timetableRepository.findYearClassInTenant(schoolId, yearId, classId)
+    : await timetableRepository.findClassInTenant(schoolId, classId);
+  if (!targetClass) {
+    throw new NotFoundError(isNonCurrent ? 'Class not configured for this academic year' : 'Class not found for active school');
+  }
+
+  const classSectionIds = isNonCurrent
+    ? (await timetableRepository.findYearSectionIdsByClass(schoolId, yearId, classId)) || []
+    : (await timetableRepository.findSectionIdsByClass?.(schoolId, classId)) || [];
+
+  let targetSection = null;
+  if (sectionId) {
+    targetSection = isNonCurrent
+      ? await timetableRepository.findYearSectionInTenant(schoolId, yearId, sectionId, classId)
+      : await timetableRepository.findSectionInTenant(schoolId, sectionId, classId);
+    if (!targetSection) {
+      throw new NotFoundError(isNonCurrent ? 'Section not configured for this class in this academic year' : 'Section not found for this class');
+    }
+  } else if (classSectionIds.length > 0) {
+    throw new ValidationError('Section is required because this class has sections');
+  }
+
+  if (subjectId) {
+    const targetSubject = isNonCurrent
+      ? await timetableRepository.findYearSubjectInTenant(schoolId, yearId, subjectId)
+      : await timetableRepository.findSubjectInTenant(schoolId, subjectId);
+    if (!targetSubject) {
+      throw new NotFoundError(isNonCurrent ? 'Subject not configured for this academic year' : 'Subject not found for active school');
+    }
+  }
+
+  if (teacherId) {
+    const targetTeacher = isNonCurrent
+      ? await timetableRepository.findYearStaffInTenant(schoolId, yearId, teacherId)
+      : await timetableRepository.findTeacherInTenant(schoolId, teacherId);
+    if (!targetTeacher) {
+      throw new NotFoundError(isNonCurrent ? 'Teacher is not in the staff roster for this academic year' : 'Teacher not found for active school');
+    }
+    if (isNonCurrent && targetTeacher.rosterStatus === 'NOT_CONTINUING') {
+      throw new ValidationError(`${targetTeacher.name} is marked Not Continuing for ${yearScope.academicYear?.label || 'this year'}`);
+    }
+    if (yearScope?.academicYear) {
+      const exitCheck = isStaffExitedForYear(targetTeacher, yearScope.academicYear);
+      if (exitCheck.exited) {
+        throw new ValidationError(`${targetTeacher.name}: ${exitCheck.reason || 'Staff member has exited before this academic year'}`);
+      }
+    }
+  }
+
+  return { targetClass, targetSection, classSectionIds };
 }
 
 /**
@@ -290,17 +377,28 @@ export async function resolveTeacherProfile(schoolId, actor, tx) {
  * @param {Object} [actor={}] - Authenticated actor
  * @returns {Promise<Array<Object>>}
  */
-export async function listTimetables(schoolId, query = {}, actor = {}) {
+export async function listTimetables(schoolId, query = {}, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to list timetables');
   }
+
+  const readMode = isAdminOverlayViewer(actor) ? 'adminRead' : 'liveRead';
+  const scope = await resolveScopeSafe(schoolId, options, readMode);
+  if (scope.empty) {
+    return [];
+  }
+  const includeYearMeta = Boolean(options.includeYearMeta);
 
   const filterOptions = {
     classId: query.classId,
     teacherId: query.teacherId,
     subjectId: query.subjectId,
     sectionId: query.sectionId,
-    dayOfWeek: query.dayOfWeek
+    dayOfWeek: query.dayOfWeek,
+    ...(query.needsReview !== undefined ? { needsReview: query.needsReview === 'true' || query.needsReview === true } : {}),
+    academicYearWhere: scope.where,
+    academicYearId: scope.academicYearId,
+    isNonCurrentYear: Boolean(scope.academicYearId && !scope.isCurrent)
   };
 
   let scopedSectionIds = null;
@@ -349,15 +447,15 @@ export async function listTimetables(schoolId, query = {}, actor = {}) {
   }
 
   let periods = await timetableRepository.findTimetablePeriods(schoolId, filterOptions);
-  periods = await filterValidSectionedPeriods(schoolId, periods);
+  periods = await filterValidSectionedPeriods(schoolId, periods, scope);
 
   // Students / parents: only their own section's timetable (not every section of the class)
   if (scopedSectionIds && !filterOptions.sectionId) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
 
-  const formattedPeriods = periods.map(formatPeriod);
-  if (query.date && isAdminOverlayViewer(actor)) {
+  const formattedPeriods = periods.map((p) => formatPeriod(p, { includeYearMeta }));
+  if (query.date && isAdminOverlayViewer(actor) && scope.isCurrent) {
     const overlay = await getPublishedOverlayForDate({
       schoolId,
       date: query.date,
@@ -389,7 +487,14 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
     throw new TenantAccessError('Tenant context required to get class timetable');
   }
 
-  const targetClass = await timetableRepository.findClassInTenant(schoolId, classId);
+  const readMode = isAdminOverlayViewer(actor) ? 'adminRead' : 'liveRead';
+  const scope = await resolveScopeSafe(schoolId, options, readMode);
+  const isNonCurrent = Boolean(scope.academicYearId && !scope.isCurrent);
+  const includeYearMeta = Boolean(options.includeYearMeta);
+
+  const targetClass = isNonCurrent
+    ? await timetableRepository.findYearClassInTenant(schoolId, scope.academicYearId, classId)
+    : await timetableRepository.findClassInTenant(schoolId, classId);
   if (!targetClass) {
     throw new NotFoundError('Class not found for active school');
   }
@@ -411,7 +516,9 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
     if (!UUID_RE.test(options.sectionId)) {
       throw new ValidationError('sectionId must be a valid UUID');
     }
-    targetSection = await timetableRepository.findSectionInTenant(schoolId, options.sectionId, classId);
+    targetSection = isNonCurrent
+      ? await timetableRepository.findYearSectionInTenant(schoolId, scope.academicYearId, options.sectionId, classId)
+      : await timetableRepository.findSectionInTenant(schoolId, options.sectionId, classId);
     if (!targetSection) {
       throw new NotFoundError('Section not found for this class');
     }
@@ -437,15 +544,22 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
       : childSectionIds;
   }
 
-  let periods = await timetableRepository.findTimetablePeriods(schoolId, { classId });
-  periods = await filterValidSectionedPeriods(schoolId, periods);
+  let periods = scope.empty
+    ? []
+    : await timetableRepository.findTimetablePeriods(schoolId, {
+        classId,
+        academicYearWhere: scope.where,
+        academicYearId: scope.academicYearId,
+        isNonCurrentYear: isNonCurrent
+      });
+  periods = await filterValidSectionedPeriods(schoolId, periods, scope);
   if (scopedSectionIds) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
   }
-  let formattedPeriods = periods.map(formatPeriod);
+  let formattedPeriods = periods.map((p) => formatPeriod(p, { includeYearMeta }));
   let overlayMeta = null;
 
-  if (options.date && isAdminOverlayViewer(actor)) {
+  if (options.date && isAdminOverlayViewer(actor) && scope.isCurrent && !scope.empty) {
     const overlay = await getPublishedOverlayForDate({
       schoolId,
       date: options.date,
@@ -473,7 +587,9 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
 
   // Class teachers of the requested section (falls back to the class-level teacher)
   const sectionTeachers = targetSection
-    ? await timetableRepository.findSectionClassTeachers(schoolId, targetSection.id)
+    ? await (isNonCurrent
+        ? timetableRepository.findYearSectionClassTeachers(schoolId, scope.academicYearId, targetSection.id)
+        : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
     : [];
   const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
   const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
@@ -502,7 +618,7 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
  * @param {Object} [actor={}] - Authenticated actor
  * @returns {Promise<Object>}
  */
-export async function createTimetablePeriod(schoolId, data, actor = {}) {
+export async function createTimetablePeriod(schoolId, data, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create timetable period');
   }
@@ -512,48 +628,29 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     throw new ValidationError('dayOfWeek (1-6 or valid day name) is required and must be valid');
   }
 
-  // 1. Verify class in tenant
-  const targetClass = await timetableRepository.findClassInTenant(schoolId, data.classId);
-  if (!targetClass) {
-    throw new NotFoundError('Class not found for active school');
-  }
+  const writeScope = await resolveScopeSafe(schoolId, options, 'write');
+  const includeYearMeta = Boolean(options.includeYearMeta);
+  const yearId = writeScope.academicYearId;
 
-  // 2. Require a section whenever the class has sections, and verify section if provided
-  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, data.classId)) || [];
-  if (classSectionIds.length > 0 && !data.sectionId) {
-    throw new ValidationError('Section is required because this class has sections');
-  }
-  if (data.sectionId) {
-    const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, data.classId);
-    if (!targetSection) {
-      throw new NotFoundError('Section not found for active school and class');
-    }
-  }
-
-  // 3. Verify subject if provided
-  if (data.subjectId) {
-    const targetSubject = await timetableRepository.findSubjectInTenant(schoolId, data.subjectId);
-    if (!targetSubject) {
-      throw new NotFoundError('Subject not found for active school');
-    }
-  }
-
-  // 4. Verify teacher if provided
+  // 4. Require teacher before entity lookups
   if (!data.teacherId) {
     throw new ValidationError('A teacher must be assigned to the period');
   }
-  if (data.teacherId) {
-    const targetTeacher = await timetableRepository.findTeacherInTenant(schoolId, data.teacherId);
-    if (!targetTeacher) {
-      throw new NotFoundError('Teacher not found for active school');
-    }
-  }
 
-  // 5. Conflict Detection: Class/section period overlap or duplicate slot
+  await validateEntitiesForYear(schoolId, writeScope, {
+    classId: data.classId,
+    sectionId: data.sectionId || null,
+    subjectId: data.subjectId || null,
+    teacherId: data.teacherId
+  });
+
+  // 5. Conflict Detection: Class/section period overlap or duplicate slot (within same year)
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: data.classId,
     ...(data.sectionId ? { sectionId: data.sectionId } : {}),
-    dayOfWeek: normalizedDay
+    dayOfWeek: normalizedDay,
+    ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {}),
+    isNonCurrentYear: Boolean(yearId && !writeScope.isCurrent)
   });
   for (const existing of existingClassPeriods) {
     if ((existing.sectionId || null) !== (data.sectionId || null)) continue;
@@ -567,11 +664,13 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
-  // 6. Conflict Detection: Teacher schedule overlap or duplicate period across all classes
+  // 6. Conflict Detection: Teacher schedule overlap or duplicate period across all classes in same year
   if (data.teacherId) {
     const existingTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
       teacherId: data.teacherId,
-      dayOfWeek: normalizedDay
+      dayOfWeek: normalizedDay,
+      ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {}),
+      isNonCurrentYear: Boolean(yearId && !writeScope.isCurrent)
     });
     for (const existing of existingTeacherPeriods) {
       const isOverlap = areTimeIntervalsOverlapping(data.startTime, data.endTime, existing.startTime, existing.endTime);
@@ -589,12 +688,25 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }
 
+  const actorUserId = actor?.id || actor?.userId || null;
   let created;
   try {
-    created = await timetableRepository.createTimetablePeriod(schoolId, {
+    const payload = {
       ...data,
-      dayOfWeek: normalizedDay
-    });
+      dayOfWeek: normalizedDay,
+      ...(yearId ? { academicYearId: yearId } : {}),
+      needsReview: false,
+      reviewReason: null
+    };
+    if (writeScope.academicYear && timetableRepository.syncTimetableSetupInTx) {
+      created = await timetableRepository.runTransaction(async (tx) => {
+        const row = await timetableRepository.createTimetablePeriod(schoolId, payload, tx);
+        await timetableRepository.syncTimetableSetupInTx(schoolId, writeScope.academicYear, actorUserId, tx);
+        return row;
+      });
+    } else {
+      created = await timetableRepository.createTimetablePeriod(schoolId, payload);
+    }
   } catch (err) {
     if (err?.code === 'P2002') {
       throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
@@ -610,6 +722,7 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     userName: actor?.name || actor?.email || 'Administrator',
     userRole: actor?.role || actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: yearId || null,
       classId: created.classId,
       subjectId: created.subjectId,
       teacherId: created.teacherId,
@@ -619,7 +732,7 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
     }
   }).catch(() => { });
 
-  return formatPeriod(created);
+  return formatPeriod(created, { includeYearMeta });
 }
 
 /**
@@ -631,7 +744,7 @@ export async function createTimetablePeriod(schoolId, data, actor = {}) {
  * @param {Object} [actor={}] - Authenticated actor
  * @returns {Promise<Object>}
  */
-export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
+export async function updateTimetablePeriod(schoolId, id, data, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update timetable period');
   }
@@ -641,47 +754,35 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     throw new NotFoundError('Timetable period not found for active school');
   }
 
+  const periodYearObj = existing.academicYearId
+    ? await timetableRepository.findAcademicYearById?.(schoolId, existing.academicYearId)
+    : null;
+  const writeScope = periodYearObj
+    ? (assertAcademicYearWritable(periodYearObj), { academicYear: periodYearObj, academicYearId: periodYearObj.id, isCurrent: Boolean(periodYearObj.isCurrent) })
+    : await resolveScopeSafe(schoolId, options, 'write');
+
+  if (options.requestedYearHeader && writeScope.academicYearId && existing.academicYearId && existing.academicYearId !== writeScope.academicYearId) {
+    throw new NotFoundError('Timetable period not found for selected academic year');
+  }
+
+  const includeYearMeta = Boolean(options.includeYearMeta);
+  const yearId = existing.academicYearId ?? writeScope.academicYearId;
   const effectiveClassId = data.classId || existing.classId;
   const effectiveSectionId = data.sectionId !== undefined ? (data.sectionId || null) : (existing.sectionId || null);
 
-  // 1. Verify class if changed
-  if (data.classId && data.classId !== existing.classId) {
-    const targetClass = await timetableRepository.findClassInTenant(schoolId, data.classId);
-    if (!targetClass) {
-      throw new NotFoundError('Class not found for active school');
-    }
-  }
-
-  // 2. Require a section whenever the class has sections, and verify section if provided
-  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, effectiveClassId)) || [];
-  if (classSectionIds.length > 0 && !effectiveSectionId) {
-    throw new ValidationError('Section is required because this class has sections');
-  }
-  if (data.sectionId) {
-    const targetSection = await timetableRepository.findSectionInTenant(schoolId, data.sectionId, effectiveClassId);
-    if (!targetSection) {
-      throw new NotFoundError('Section not found for active school and class');
-    }
-  }
-
-  // 3. Verify subject if provided
-  if (data.subjectId) {
-    const targetSubject = await timetableRepository.findSubjectInTenant(schoolId, data.subjectId);
-    if (!targetSubject) {
-      throw new NotFoundError('Subject not found for active school');
-    }
-  }
-
-  // 4. Verify teacher if provided
   if (data.teacherId !== undefined && !data.teacherId) {
     throw new ValidationError('A teacher must be assigned to the period');
   }
-  if (data.teacherId) {
-    const targetTeacher = await timetableRepository.findTeacherInTenant(schoolId, data.teacherId);
-    if (!targetTeacher) {
-      throw new NotFoundError('Teacher not found for active school');
-    }
-  }
+
+  const effectiveTeacherId = data.teacherId !== undefined ? data.teacherId : existing.teacherId;
+  const effectiveSubjectId = data.subjectId !== undefined ? data.subjectId : existing.subjectId;
+
+  await validateEntitiesForYear(schoolId, writeScope, {
+    classId: effectiveClassId,
+    sectionId: effectiveSectionId,
+    subjectId: data.subjectId !== undefined ? data.subjectId : null,
+    teacherId: data.teacherId !== undefined ? data.teacherId : null
+  });
 
   // 5. Cross-field time validation if one time is updated
   const effectiveStart = data.startTime || existing.startTime;
@@ -692,13 +793,14 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
 
   const effectiveDay = data.dayOfWeek !== undefined ? (normalizeDayOfWeek(data.dayOfWeek) || existing.dayOfWeek) : existing.dayOfWeek;
   const effectivePeriodNumber = data.periodNumber !== undefined ? Number(data.periodNumber) : existing.periodNumber;
-  const effectiveTeacherId = data.teacherId !== undefined ? data.teacherId : existing.teacherId;
 
-  // 6. Conflict Detection: Class/section period overlap (excluding current period)
+  // 6. Conflict Detection: Class/section period overlap (excluding current period) within same year
   const existingClassPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
     classId: effectiveClassId,
     ...(effectiveSectionId ? { sectionId: effectiveSectionId } : {}),
-    dayOfWeek: effectiveDay
+    dayOfWeek: effectiveDay,
+    ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {}),
+    isNonCurrentYear: Boolean(yearId && !writeScope.isCurrent)
   });
   for (const item of existingClassPeriods) {
     if (item.id === id || (item.sectionId || null) !== effectiveSectionId) continue;
@@ -712,11 +814,13 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
-  // 7. Conflict Detection: Teacher schedule overlap across all classes (excluding current period)
+  // 7. Conflict Detection: Teacher schedule overlap across all classes in same year (excluding current period)
   if (effectiveTeacherId) {
     const existingTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
       teacherId: effectiveTeacherId,
-      dayOfWeek: effectiveDay
+      dayOfWeek: effectiveDay,
+      ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {}),
+      isNonCurrentYear: Boolean(yearId && !writeScope.isCurrent)
     });
     for (const item of existingTeacherPeriods) {
       if (item.id === id) continue;
@@ -735,9 +839,24 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     }
   }
 
+  const updatePayload = { ...data };
+  if (existing.needsReview && effectiveTeacherId && effectiveSubjectId) {
+    updatePayload.needsReview = false;
+    updatePayload.reviewReason = null;
+  }
+
+  const actorUserId = actor?.id || actor?.userId || null;
   let updated;
   try {
-    updated = await timetableRepository.updateTimetablePeriod(schoolId, id, data);
+    if (writeScope.academicYear && timetableRepository.syncTimetableSetupInTx) {
+      updated = await timetableRepository.runTransaction(async (tx) => {
+        const row = await timetableRepository.updateTimetablePeriod(schoolId, id, updatePayload, tx);
+        await timetableRepository.syncTimetableSetupInTx(schoolId, writeScope.academicYear, actorUserId, tx);
+        return row;
+      });
+    } else {
+      updated = await timetableRepository.updateTimetablePeriod(schoolId, id, updatePayload);
+    }
   } catch (err) {
     if (err?.code === 'P2002') {
       throw new ConflictError('A timetable period already exists for this teacher or class section in that slot.');
@@ -752,10 +871,10 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
     actionPerformed: 'UPDATE_TIMETABLE_PERIOD',
     userName: actor?.name || actor?.email || 'Administrator',
     userRole: actor?.role || actor?.systemRole || null,
-    modifiedFields: data
+    modifiedFields: updatePayload
   }).catch(() => { });
 
-  return formatPeriod(updated);
+  return formatPeriod(updated, { includeYearMeta });
 }
 
 /**
@@ -766,7 +885,7 @@ export async function updateTimetablePeriod(schoolId, id, data, actor = {}) {
  * @param {Object} [actor={}] - Authenticated actor
  * @returns {Promise<{ message: string, id: string }>}
  */
-export async function deleteTimetablePeriod(schoolId, id, actor = {}) {
+export async function deleteTimetablePeriod(schoolId, id, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to delete timetable period');
   }
@@ -776,7 +895,25 @@ export async function deleteTimetablePeriod(schoolId, id, actor = {}) {
     throw new NotFoundError('Timetable period not found for active school');
   }
 
-  await timetableRepository.deleteTimetablePeriod(schoolId, id);
+  const periodYearObj = existing.academicYearId
+    ? await timetableRepository.findAcademicYearById?.(schoolId, existing.academicYearId)
+    : null;
+  if (periodYearObj) {
+    assertAcademicYearWritable(periodYearObj);
+  }
+  const writeScope = periodYearObj
+    ? { academicYear: periodYearObj, academicYearId: periodYearObj.id, isCurrent: Boolean(periodYearObj.isCurrent) }
+    : await resolveScopeSafe(schoolId, options, 'write');
+
+  const actorUserId = actor?.id || actor?.userId || null;
+  if (writeScope.academicYear && timetableRepository.syncTimetableSetupInTx) {
+    await timetableRepository.runTransaction(async (tx) => {
+      await timetableRepository.deleteTimetablePeriod(schoolId, id, tx);
+      await timetableRepository.syncTimetableSetupInTx(schoolId, writeScope.academicYear, actorUserId, tx);
+    });
+  } else {
+    await timetableRepository.deleteTimetablePeriod(schoolId, id);
+  }
 
   createAuditLog({
     schoolId,
@@ -812,31 +949,21 @@ export async function deleteTimetablePeriod(schoolId, id, actor = {}) {
  * @param {Object} [actor={}] - Authenticated actor
  * @returns {Promise<Object>} Formatted weekly schedule
  */
-export async function replaceClassTimetable(schoolId, classId, payload = {}, actor = {}) {
+export async function replaceClassTimetable(schoolId, classId, payload = {}, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to replace class timetable');
   }
 
-  // 1. Verify target class exists in tenant
-  const targetClass = await timetableRepository.findClassInTenant(schoolId, classId);
-  if (!targetClass) {
-    throw new NotFoundError('Class not found for active school');
-  }
+  const writeScope = await resolveScopeSafe(schoolId, options, 'write');
+  const yearId = writeScope.academicYearId;
+  const isNonCurrent = Boolean(yearId && !writeScope.isCurrent);
+  const includeYearMeta = Boolean(options.includeYearMeta);
 
-  // 1b. Section-scoped save: require sectionId whenever the class has sections
-  const classSectionIds = (await timetableRepository.findSectionIdsByClass?.(schoolId, classId)) || [];
-  let targetSection = null;
-  if (payload.sectionId) {
-    if (!UUID_RE.test(payload.sectionId)) {
-      throw new ValidationError('sectionId must be a valid UUID');
-    }
-    targetSection = await timetableRepository.findSectionInTenant(schoolId, payload.sectionId, classId);
-    if (!targetSection) {
-      throw new NotFoundError(`Section '${payload.sectionId}' not found for class in active school`);
-    }
-  } else if (classSectionIds.length > 0) {
-    throw new ValidationError('Section is required because this class has sections');
-  }
+  // 1. Verify target class and section in scope
+  const { targetClass, targetSection } = await validateEntitiesForYear(schoolId, writeScope, {
+    classId,
+    sectionId: payload.sectionId || null
+  });
 
   // 2. Flatten and normalize incoming slots from schedule map or periods array
   const rawSlots = [];
@@ -872,14 +999,22 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
   // 3. Pre-transaction validation of all referenced entities and times
   const validatedPeriods = [];
 
-  // Template slots: the source of truth for times of linked periods
-  const templateRecord = await timetableRepository.findTemplate(schoolId);
+  // Template slots: the source of truth for times of linked periods (for this academic year)
+  const templateRecord = await timetableRepository.findTemplate(
+    schoolId,
+    undefined,
+    yearId !== null && yearId !== undefined ? yearId : undefined
+  );
   const templateSlotMap = new Map();
   let periodNo = 0;
   for (const ts of templateRecord?.slots || []) {
     if (ts.slotType === 'PERIOD') periodNo += 1;
     templateSlotMap.set(ts.id, { ...ts, periodNumber: periodNo });
   }
+
+  const verifiedSectionSet = new Set(targetSection ? [targetSection.id] : []);
+  const verifiedSubjectSet = new Set();
+  const verifiedTeacherSet = new Set();
 
   for (let i = 0; i < rawSlots.length; i++) {
     const slot = { ...rawSlots[i] };
@@ -905,33 +1040,25 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
       throw new ValidationError(`Period at index ${i} has endTime earlier than or equal to startTime (${slot.startTime} - ${slot.endTime})`);
     }
 
-    // Verify section if provided (a section-scoped save forces every slot onto that section)
-    if (!targetSection && slot.sectionId) {
-      const section = await timetableRepository.findSectionInTenant(schoolId, slot.sectionId, classId);
-      if (!section) {
-        throw new NotFoundError(`Section '${slot.sectionId}' not found for class in active school`);
-      }
-    }
-
-    // Verify subject if provided
-    if (slot.subjectId) {
-      const subject = await timetableRepository.findSubjectInTenant(schoolId, slot.subjectId);
-      if (!subject) {
-        throw new NotFoundError(`Subject '${slot.subjectId}' not found in active school`);
-      }
-    }
-
     // A teacher must be assigned to every period
     if (!slot.teacherId) {
       throw new ValidationError(`Period at index ${i} requires a teacher to be assigned`);
     }
 
-    // Verify teacher
-    if (slot.teacherId) {
-      const teacher = await timetableRepository.findTeacherInTenant(schoolId, slot.teacherId);
-      if (!teacher) {
-        throw new NotFoundError(`Teacher '${slot.teacherId}' not found in active school`);
-      }
+    const needSectionCheck = !targetSection && slot.sectionId && !verifiedSectionSet.has(slot.sectionId);
+    const needSubjectCheck = slot.subjectId && !verifiedSubjectSet.has(slot.subjectId);
+    const needTeacherCheck = slot.teacherId && !verifiedTeacherSet.has(slot.teacherId);
+
+    if (needSectionCheck || needSubjectCheck || needTeacherCheck) {
+      await validateEntitiesForYear(schoolId, writeScope, {
+        classId,
+        sectionId: targetSection ? targetSection.id : (slot.sectionId || null),
+        subjectId: needSubjectCheck ? slot.subjectId : null,
+        teacherId: needTeacherCheck ? slot.teacherId : null
+      });
+      if (needSectionCheck) verifiedSectionSet.add(slot.sectionId);
+      if (needSubjectCheck) verifiedSubjectSet.add(slot.subjectId);
+      if (needTeacherCheck) verifiedTeacherSet.add(slot.teacherId);
     }
 
     validatedPeriods.push({
@@ -944,7 +1071,9 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
       periodNumber: slot.periodNumber || 1,
       startTime: slot.startTime,
       endTime: slot.endTime,
-      roomNumber: slot.roomNumber || null
+      roomNumber: slot.roomNumber || null,
+      needsReview: false,
+      reviewReason: null
     });
   }
 
@@ -980,11 +1109,13 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     }
   }
 
-  // 3c. Conflict Detection: Teacher already assigned to another class in overlapping time slot
+  // 3c. Conflict Detection: Teacher already assigned to another class in overlapping time slot (within same year)
   const teacherIds = Array.from(new Set(validatedPeriods.map(p => p.teacherId).filter(Boolean)));
   if (teacherIds.length > 0) {
     const allTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
-      teacherId: teacherIds
+      teacherId: teacherIds,
+      ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {}),
+      isNonCurrentYear: isNonCurrent
     });
     const existingTeacherPeriods = allTeacherPeriods.filter((e) => {
       if (e.classId !== classId) return true;
@@ -1012,12 +1143,18 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
   }
 
   // 4. Execute atomic replacement inside transaction
+  const actorUserId = actor?.id || actor?.userId || null;
   let savedPeriods;
   try {
     savedPeriods = await timetableRepository.runTransaction(async (tx) => {
-      return timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
-        sectionId: targetSection?.id || null
+      const rows = await timetableRepository.replaceClassTimetable(schoolId, classId, validatedPeriods, tx, {
+        sectionId: targetSection?.id || null,
+        ...(yearId !== null && yearId !== undefined ? { academicYearId: yearId } : {})
       });
+      if (writeScope.academicYear && timetableRepository.syncTimetableSetupInTx) {
+        await timetableRepository.syncTimetableSetupInTx(schoolId, writeScope.academicYear, actorUserId, tx);
+      }
+      return rows;
     });
   } catch (err) {
     if (err?.code === 'P2002') {
@@ -1037,16 +1174,19 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     userName: actor?.name || actor?.email || 'Administrator',
     userRole: actor?.role || actor?.systemRole || null,
     modifiedFields: {
+      academicYearId: yearId || null,
       classId,
       sectionId: targetSection?.id || null,
       periodCount: validatedPeriods.length
     }
   }).catch(() => { });
 
-  const schedule = formatScheduleGrid(visiblePeriods);
+  const schedule = formatScheduleGrid(visiblePeriods, { includeYearMeta });
 
   const sectionTeachers = targetSection
-    ? await timetableRepository.findSectionClassTeachers(schoolId, targetSection.id)
+    ? await (isNonCurrent
+        ? timetableRepository.findYearSectionClassTeachers(schoolId, yearId, targetSection.id)
+        : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
     : [];
   const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
   const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
@@ -1062,7 +1202,7 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
       ? classTeachers.map((t) => t.name).filter(Boolean).join(', ')
       : (targetClass.classTeacher?.name || null),
     schedule,
-    periods: visiblePeriods.map(formatPeriod)
+    periods: visiblePeriods.map((p) => formatPeriod(p, { includeYearMeta }))
   };
 }
 
@@ -1078,13 +1218,20 @@ export async function getMySchedule(schoolId, actor, options = {}) {
     throw new TenantAccessError('Tenant context required to get teacher schedule');
   }
 
+  const readScope = await resolveScopeSafe(schoolId, options, 'liveRead');
+  const includeYearMeta = Boolean(options.includeYearMeta);
   const teacherProfile = await resolveTeacherProfile(schoolId, actor);
 
-  // 1. Fetch Subject Teacher Periods (where teacherId matches authenticated teacher)
-  const rawSubjectPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
-    teacherId: teacherProfile.id
-  });
-  const validSubjectPeriods = await filterValidSectionedPeriods(schoolId, rawSubjectPeriods);
+  // 1. Fetch Subject Teacher Periods (strictly from live/published year per Section 12.1)
+  const rawSubjectPeriods = readScope.empty
+    ? []
+    : await timetableRepository.findTimetablePeriods(schoolId, {
+        teacherId: teacherProfile.id,
+        academicYearWhere: readScope.where,
+        academicYearId: readScope.academicYearId,
+        isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
+      });
+  const validSubjectPeriods = await filterValidSectionedPeriods(schoolId, rawSubjectPeriods, readScope);
   const subjectPeriods = dedupeTeacherSubjectPeriods(validSubjectPeriods);
 
   // 2. Fetch Class Teacher Periods. A teacher can be class teacher of SEVERAL sections
@@ -1143,7 +1290,17 @@ export async function getMySchedule(schoolId, actor, options = {}) {
   // Load each class's periods once, then narrow to each unit's own section
   const periodsByClass = new Map();
   for (const classId of new Set(classUnits.map((u) => u.classId))) {
-    periodsByClass.set(classId, await timetableRepository.findTimetablePeriods(schoolId, { classId }));
+    periodsByClass.set(
+      classId,
+      readScope.empty
+        ? []
+        : await timetableRepository.findTimetablePeriods(schoolId, {
+            classId,
+            academicYearWhere: readScope.where,
+            academicYearId: readScope.academicYearId,
+            isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
+          })
+    );
   }
 
   const classSchedulesByUnit = {};
@@ -1151,8 +1308,8 @@ export async function getMySchedule(schoolId, actor, options = {}) {
   for (const unit of classUnits) {
     const all = periodsByClass.get(unit.classId) || [];
     const unitPeriods = unit.sectionId ? pickSectionPeriods(all, [unit.sectionId]) : all;
-    classSchedulesByUnit[unit.key] = formatScheduleGrid(unitPeriods);
-    classPeriodsByUnit[unit.key] = unitPeriods.map(formatPeriod);
+    classSchedulesByUnit[unit.key] = formatScheduleGrid(unitPeriods, { includeYearMeta });
+    classPeriodsByUnit[unit.key] = unitPeriods.map((p) => formatPeriod(p, { includeYearMeta }));
   }
 
   // Primary unit = the section recorded as the teacher's main class (falls back to the first)
@@ -1164,9 +1321,9 @@ export async function getMySchedule(schoolId, actor, options = {}) {
       : (periodsByClass.get(primaryUnit.classId) || []))
     : [];
 
-  const formattedSubjectPeriods = subjectPeriods.map(formatPeriod);
-  let finalClassSchedule = formatScheduleGrid(primaryPeriods);
-  let finalClassPeriods = primaryPeriods.map(formatPeriod);
+  const formattedSubjectPeriods = subjectPeriods.map((p) => formatPeriod(p, { includeYearMeta }));
+  let finalClassSchedule = formatScheduleGrid(primaryPeriods, { includeYearMeta });
+  let finalClassPeriods = primaryPeriods.map((p) => formatPeriod(p, { includeYearMeta }));
   let dateView = null;
 
   if (options?.date) {
@@ -1300,24 +1457,30 @@ export async function getMySchedule(schoolId, actor, options = {}) {
 }
 
 /**
- * Returns the school-wide period template (or null when not set up yet).
+ * Returns the period template for the requested academic year (or null when not set up yet).
  */
-export async function getTimetableTemplate(schoolId) {
+export async function getTimetableTemplate(schoolId, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to get timetable template');
   }
-  return formatTemplate(await timetableRepository.findTemplate(schoolId));
+  const scope = await resolveScopeSafe(schoolId, options, 'adminRead');
+  const includeYearMeta = Boolean(options.includeYearMeta);
+  const yearId = scope.academicYearId !== null && scope.academicYearId !== undefined ? scope.academicYearId : undefined;
+  return formatTemplate(await timetableRepository.findTemplate(schoolId, undefined, yearId), { includeYearMeta });
 }
 
 /**
- * Creates / updates the school-wide period template.
+ * Creates / updates the academic-year period template.
  * Linked periods follow the new times automatically; slots that are in use cannot be removed.
  */
-export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) {
+export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}, options = {}) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to save timetable template');
   }
 
+  const writeScope = await resolveScopeSafe(schoolId, options, 'write');
+  const yearId = writeScope.academicYearId;
+  const includeYearMeta = Boolean(options.includeYearMeta);
   const slots = payload.slots || [];
 
   // Order + overlap validation (slots must run top to bottom without overlapping)
@@ -1334,7 +1497,8 @@ export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) 
     throw new ValidationError('Add at least one teachable period');
   }
 
-  const existing = await timetableRepository.findTemplate(schoolId);
+  const templateYearArg = yearId !== null && yearId !== undefined ? yearId : undefined;
+  const existing = await timetableRepository.findTemplate(schoolId, undefined, templateYearArg);
   const existingSlots = existing?.slots || [];
   const existingById = new Map(existingSlots.map((s) => [s.id, s]));
 
@@ -1344,7 +1508,7 @@ export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) 
     }
   }
 
-  // Slots that are removed, or turned from a period into a break/lunch, must not be in use
+  // Slots that are removed, or turned from a period into a break/lunch, must not be in use in this year
   const keepIds = new Set(slots.filter((s) => s.id).map((s) => s.id));
   const risky = existingSlots.filter((old) => {
     if (!keepIds.has(old.id)) return true;
@@ -1352,7 +1516,12 @@ export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) 
     return old.slotType === 'PERIOD' && next.slotType !== 'PERIOD';
   });
   if (risky.length > 0) {
-    const usage = await timetableRepository.countPeriodsBySlot(schoolId, risky.map((s) => s.id));
+    const usage = await timetableRepository.countPeriodsBySlot(
+      schoolId,
+      risky.map((s) => s.id),
+      undefined,
+      templateYearArg
+    );
     const inUse = risky.filter((s) => usage[s.id] > 0);
     if (inUse.length > 0) {
       const list = inUse.map((s) => `${s.label} (${usage[s.id]} assigned)`).join(', ');
@@ -1362,9 +1531,18 @@ export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) 
     }
   }
 
-  const saved = await timetableRepository.runTransaction((tx) =>
-    timetableRepository.saveTemplate(schoolId, { name: payload.name, slots }, tx)
-  );
+  const actorUserId = actor?.id || actor?.userId || null;
+  const saved = await timetableRepository.runTransaction(async (tx) => {
+    const row = await timetableRepository.saveTemplate(
+      schoolId,
+      { name: payload.name, slots, academicYearId: templateYearArg },
+      tx
+    );
+    if (writeScope.academicYear && timetableRepository.syncTimetableSetupInTx) {
+      await timetableRepository.syncTimetableSetupInTx(schoolId, writeScope.academicYear, actorUserId, tx);
+    }
+    return row;
+  });
 
   createAuditLog({
     schoolId,
@@ -1373,8 +1551,8 @@ export async function saveTimetableTemplate(schoolId, payload = {}, actor = {}) 
     actionPerformed: 'SAVE_TIMETABLE_TEMPLATE',
     userName: actor?.name || actor?.email || 'Administrator',
     userRole: actor?.role || actor?.systemRole || null,
-    modifiedFields: { slotCount: slots.length }
+    modifiedFields: { academicYearId: yearId || null, slotCount: slots.length }
   }).catch(() => { });
 
-  return formatTemplate(saved);
+  return formatTemplate(saved, { includeYearMeta });
 }

@@ -87,7 +87,7 @@ export const deleteFeeDraft = handler(
   { message: 'Fee draft deleted' }
 );
 export const confirmAllFeeDrafts = handler(
-  ({ schoolId, req, actor }) => svc.confirmAllYearFeeDrafts(schoolId, req.params.yearId, actor),
+  ({ schoolId, req, actor }) => svc.confirmAllYearFeeDrafts(schoolId, req.params.yearId, actor, req.body?.dueDate),
   { message: 'All carried fee drafts confirmed' }
 );
 

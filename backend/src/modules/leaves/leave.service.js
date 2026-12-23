@@ -1055,6 +1055,8 @@ export async function deleteLeave(schoolId, leaveId, actor) {
     }
     await assertLeaveDateWritable(schoolId, leave.startDate, tx);
 
+    await assertLeaveDateWritable(schoolId, leave.startDate, tx);
+
     if (leave.status === 'Approved' && hasSubTable) {
       const activeCount = await leaveRepository.countActiveSubstitutionsForLeave(schoolId, leaveId, tx);
       if (activeCount > 0) {

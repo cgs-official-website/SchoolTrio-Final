@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../context/AuthContext';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import usePermissions from '../../hooks/usePermissions';
 import { listStaff } from '../../api/staff';
 import {
@@ -48,14 +49,21 @@ import {
   formatTime12hr,
   getSubstitutionStatusMeta,
   formatCandidateReason,
-  buildAssignPayloadFromDraft
+  buildAssignPayloadFromDraft,
+  getAcademicYearDateWindow,
+  getDefaultDailyDateForYear,
+  getUpcomingYearSubstitutionMessage,
+  shouldApplyYearScopedResponse,
+  getDailySubstitutionEmptyState
 } from '../../utils/substitutionUi';
 import { notifyDataChanged } from '../../utils/liveData';
 
 const SKIP_REASON_LABELS = {
   SUNDAY: 'Sunday (Non-working)',
   HOLIDAY: 'School Holiday',
-  NO_PERIODS: 'No Scheduled Periods'
+  NO_PERIODS: 'No Scheduled Periods',
+  OUTSIDE_ACADEMIC_YEAR: 'Outside Any Academic Year',
+  TIMETABLE_NOT_PUBLISHED: 'Timetable Not Published'
 };
 
 const HIDDEN_SUBJECT_WARNING_CODES = new Set(['SUBJECT_MISMATCH', 'SUBJECT_UNKNOWN']);
@@ -397,11 +405,21 @@ function SubstituteSelector({
 
 export default function SubstitutionTimetable() {
   const { userProfile } = useAuth();
+  const { selected: selectedYear } = useAcademicYear();
+  const isClosedYear = selectedYear?.status === 'CLOSED';
+  const isUpcomingYear = selectedYear?.status === 'UPCOMING';
+  const isCurrentYear = !selectedYear || Boolean(selectedYear.isCurrent);
+  const yearWindow = useMemo(() => getAcademicYearDateWindow(selectedYear), [selectedYear]);
   const { canEdit, canCreate } = usePermissions();
   const isAdmin =
     userProfile?.role?.toLowerCase() === 'admin' ||
     userProfile?.role?.toLowerCase() === 'superadmin';
-  const hasWritePermission = isAdmin || canEdit('timetables') || canCreate('timetables');
+  const hasWritePermission = !isClosedYear && !isUpcomingYear && (isAdmin || canEdit('timetables') || canCreate('timetables'));
+
+  const activeYearIdRef = useRef(selectedYear?.id || null);
+  useEffect(() => {
+    activeYearIdRef.current = selectedYear?.id || null;
+  }, [selectedYear?.id]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab') || 'leaves';
@@ -427,21 +445,18 @@ export default function SubstitutionTimetable() {
 
   const loadSummary = useCallback(async () => {
     const seq = ++summarySeq.current;
+    const reqYearId = selectedYear?.id || null;
     setSummaryLoading(true);
     try {
       const res = await getSubstitutionSummary();
-      if (seq !== summarySeq.current) return;
+      if (seq !== summarySeq.current || activeYearIdRef.current !== reqYearId) return;
       setSummary(res?.data || null);
     } catch {
-      if (seq === summarySeq.current) setSummary(null);
+      if (seq === summarySeq.current && activeYearIdRef.current === reqYearId) setSummary(null);
     } finally {
-      if (seq === summarySeq.current) setSummaryLoading(false);
+      if (seq === summarySeq.current && activeYearIdRef.current === reqYearId) setSummaryLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    loadSummary();
-  }, [loadSummary]);
+  }, [selectedYear?.id]);
 
   // --- Tab 1: Approved Leaves ---
   const [absences, setAbsences] = useState([]);
@@ -455,6 +470,7 @@ export default function SubstitutionTimetable() {
 
   const loadAbsences = useCallback(async () => {
     const seq = ++absenceSeq.current;
+    const reqYearId = selectedYear?.id || null;
     setAbsencesLoading(true);
     setAbsencesError(null);
     try {
@@ -463,25 +479,19 @@ export default function SubstitutionTimetable() {
         limit: 15,
         status: absenceStatus !== 'ALL' ? absenceStatus : undefined,
         search: absenceSearch.trim() || undefined,
-        dateFrom: getLocalTodayIso() // hide leaves that ended before today
+        ...(isCurrentYear ? { dateFrom: getLocalTodayIso() } : {})
       });
-      if (seq !== absenceSeq.current) return;
+      if (seq !== absenceSeq.current || activeYearIdRef.current !== reqYearId) return;
       setAbsences(Array.isArray(res?.data) ? res.data : []);
       setAbsencesPagination(res?.pagination || { page: 1, totalPages: 1, total: 0 });
     } catch (err) {
-      if (seq !== absenceSeq.current) return;
+      if (seq !== absenceSeq.current || activeYearIdRef.current !== reqYearId) return;
       setAbsencesError(err.message || 'Failed to load approved teacher absences');
       setAbsences([]);
     } finally {
-      if (seq === absenceSeq.current) setAbsencesLoading(false);
+      if (seq === absenceSeq.current && activeYearIdRef.current === reqYearId) setAbsencesLoading(false);
     }
-  }, [absencePage, absenceStatus, absenceSearch]);
-
-  useEffect(() => {
-    if (activeTab === 'leaves') {
-      loadAbsences();
-    }
-  }, [activeTab, loadAbsences]);
+  }, [absencePage, absenceStatus, absenceSearch, isCurrentYear, selectedYear?.id]);
 
   // --- Tab 2: Assign Substitutes ---
   const [detail, setDetail] = useState(null);
@@ -513,11 +523,12 @@ export default function SubstitutionTimetable() {
       return;
     }
     const seq = ++detailSeq.current;
+    const reqYearId = selectedYear?.id || null;
     setDetailLoading(true);
     setDetailError(null);
     try {
       const res = await getAbsenceDetail(targetLeaveId);
-      if (seq !== detailSeq.current) return;
+      if (seq !== detailSeq.current || activeYearIdRef.current !== reqYearId) return;
       const data = res?.data || null;
       setDetail(data);
 
@@ -547,23 +558,17 @@ export default function SubstitutionTimetable() {
       setAvailableCache({});
       setChangingPublishedRowId(null);
     } catch (err) {
-      if (seq !== detailSeq.current) return;
+      if (seq !== detailSeq.current || activeYearIdRef.current !== reqYearId) return;
       setDetailError(err.message || 'Failed to load substitution details');
       setDetail(null);
     } finally {
-      if (seq === detailSeq.current) setDetailLoading(false);
+      if (seq === detailSeq.current && activeYearIdRef.current === reqYearId) setDetailLoading(false);
     }
-  }, []);
+  }, [selectedYear?.id]);
 
   useEffect(() => {
     setSelectedDate('');
   }, [urlLeaveId]);
-
-  useEffect(() => {
-    if (activeTab === 'assign' && urlLeaveId) {
-      loadAbsenceDetail(urlLeaveId);
-    }
-  }, [activeTab, urlLeaveId, loadAbsenceDetail]);
 
   // Esc key closes modals
   useEffect(() => {
@@ -829,7 +834,15 @@ export default function SubstitutionTimetable() {
   };
 
   // --- Tab 3: Daily Substitution ---
-  const [dailyDate, setDailyDate] = useState(() => getLocalTodayIso());
+  const [dailyDateState, setDailyDateState] = useState(() => ({
+    yearId: selectedYear?.id || null,
+    date: getDefaultDailyDateForYear(selectedYear)
+  }));
+  const dailyDate = dailyDateState.date;
+  const activeDailyDateRef = useRef(dailyDate);
+  useEffect(() => {
+    activeDailyDateRef.current = dailyDate;
+  }, [dailyDate]);
   const [dailyStatus, setDailyStatus] = useState('ALL');
   const [dailySearch, setDailySearch] = useState('');
   const [debouncedDailySearch, setDebouncedDailySearch] = useState('');
@@ -874,32 +887,66 @@ export default function SubstitutionTimetable() {
     );
   }, [dailyData, debouncedDailySearch, filteredDailyItems]);
 
+  const dailyEmptyState = useMemo(
+    () => getDailySubstitutionEmptyState({ selectedYear, dailyDate, dailyData }),
+    [selectedYear, dailyDate, dailyData]
+  );
+
   const loadDaily = useCallback(async () => {
-    if (!dailyDate) return;
+    const reqYearId = selectedYear?.id || null;
+    if (!dailyDate || dailyDateState.yearId !== reqYearId) return;
     const seq = ++dailySeq.current;
+    const reqDate = dailyDate;
     setDailyLoading(true);
     setDailyError(null);
     try {
       const res = await getDailySubstitutions({
-        date: dailyDate,
+        date: reqDate,
         status: dailyStatus !== 'ALL' ? dailyStatus : undefined
       });
-      if (seq !== dailySeq.current) return;
+      if (
+        !shouldApplyYearScopedResponse({
+          reqSeq: seq,
+          currentSeq: dailySeq.current,
+          reqYearId,
+          activeYearId: activeYearIdRef.current,
+          reqDate,
+          activeDate: activeDailyDateRef.current
+        })
+      ) {
+        return;
+      }
       setDailyData(res?.data || null);
     } catch (err) {
-      if (seq !== dailySeq.current) return;
+      if (
+        !shouldApplyYearScopedResponse({
+          reqSeq: seq,
+          currentSeq: dailySeq.current,
+          reqYearId,
+          activeYearId: activeYearIdRef.current,
+          reqDate,
+          activeDate: activeDailyDateRef.current
+        })
+      ) {
+        return;
+      }
       setDailyError(err.message || 'Failed to load daily substitutions');
       setDailyData(null);
     } finally {
-      if (seq === dailySeq.current) setDailyLoading(false);
+      if (
+        shouldApplyYearScopedResponse({
+          reqSeq: seq,
+          currentSeq: dailySeq.current,
+          reqYearId,
+          activeYearId: activeYearIdRef.current,
+          reqDate,
+          activeDate: activeDailyDateRef.current
+        })
+      ) {
+        setDailyLoading(false);
+      }
     }
-  }, [dailyDate, dailyStatus]);
-
-  useEffect(() => {
-    if (activeTab === 'daily') {
-      loadDaily();
-    }
-  }, [activeTab, loadDaily]);
+  }, [dailyDate, dailyDateState.yearId, dailyStatus, selectedYear?.id]);
 
   // --- Tab 4: History ---
   const [historyItems, setHistoryItems] = useState([]);
@@ -917,18 +964,91 @@ export default function SubstitutionTimetable() {
   const [teacherOptions, setTeacherOptions] = useState([]);
   const historySeq = useRef(0);
 
+  // Reset all tab states, filters, dates, caches, and invalidate in-flight requests when switching academic years
+  useEffect(() => {
+    const nextYearId = selectedYear?.id || null;
+    summarySeq.current += 1;
+    absenceSeq.current += 1;
+    detailSeq.current += 1;
+    dailySeq.current += 1;
+    historySeq.current += 1;
+
+    setSummary(null);
+    setAbsences([]);
+    setAbsencesPagination({ page: 1, totalPages: 1, total: 0 });
+    setAbsencesError(null);
+    setAbsenceSearch('');
+    setAbsenceStatus('ALL');
+    setAbsencePage(1);
+
+    setDetail(null);
+    setDetailError(null);
+    setDraftSelections({});
+    setDraftTeacherNames({});
+    setSuggestedMap({});
+    setRowErrors({});
+    setAvailableCache({});
+    setChangingPublishedRowId(null);
+    setSelectedDate('');
+    setPublishModalOpen(false);
+    setPublishResult(null);
+    setPublishError(null);
+    setCancelModal({ open: false, row: null, reason: '' });
+
+    setDailyData(null);
+    setDailyError(null);
+    setDailyStatus('ALL');
+    setDailySearch('');
+    setDebouncedDailySearch('');
+    setDailyDateState({
+      yearId: nextYearId,
+      date: getDefaultDailyDateForYear(selectedYear)
+    });
+
+    setTeacherOptions([]);
+    setHistoryItems([]);
+    setHistoryPagination({ page: 1, totalPages: 1, total: 0 });
+    setHistoryError(null);
+    setHistoryFilters({ dateFrom: '', dateTo: '', status: 'ALL', absentTeacherId: '', substituteTeacherId: '', page: 1 });
+  }, [selectedYear?.id, selectedYear?.isCurrent, selectedYear?.startDate, selectedYear?.endDate]);
+
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
+
+  useEffect(() => {
+    if (activeTab === 'leaves') {
+      loadAbsences();
+    }
+  }, [activeTab, loadAbsences]);
+
+  useEffect(() => {
+    if (activeTab === 'assign' && urlLeaveId) {
+      loadAbsenceDetail(urlLeaveId);
+    }
+  }, [activeTab, urlLeaveId, selectedYear?.id, loadAbsenceDetail]);
+
+  useEffect(() => {
+    if (activeTab === 'daily') {
+      loadDaily();
+    }
+  }, [activeTab, loadDaily]);
+
   useEffect(() => {
     if (activeTab !== 'history' || teacherOptions.length > 0) return;
+    const reqYearId = selectedYear?.id || null;
     listStaff({ staffType: 'teaching', limit: 100 })
       .then((res) => {
+        if (activeYearIdRef.current !== reqYearId) return;
         const list = Array.isArray(res?.data) ? res.data : [];
         setTeacherOptions(list);
       })
       .catch(() => { });
-  }, [activeTab, teacherOptions.length]);
+  }, [activeTab, teacherOptions.length, selectedYear?.id]);
 
   const loadHistory = useCallback(async () => {
     const seq = ++historySeq.current;
+    const reqYearId = selectedYear?.id || null;
     setHistoryLoading(true);
     setHistoryError(null);
     try {
@@ -941,17 +1061,17 @@ export default function SubstitutionTimetable() {
         absentTeacherId: historyFilters.absentTeacherId || undefined,
         substituteTeacherId: historyFilters.substituteTeacherId || undefined
       });
-      if (seq !== historySeq.current) return;
+      if (seq !== historySeq.current || activeYearIdRef.current !== reqYearId) return;
       setHistoryItems(Array.isArray(res?.data) ? res.data : []);
       setHistoryPagination(res?.pagination || { page: 1, totalPages: 1, total: 0 });
     } catch (err) {
-      if (seq !== historySeq.current) return;
+      if (seq !== historySeq.current || activeYearIdRef.current !== reqYearId) return;
       setHistoryError(err.message || 'Failed to load substitution history');
       setHistoryItems([]);
     } finally {
-      if (seq === historySeq.current) setHistoryLoading(false);
+      if (seq === historySeq.current && activeYearIdRef.current === reqYearId) setHistoryLoading(false);
     }
-  }, [historyFilters]);
+  }, [historyFilters, selectedYear?.id]);
 
   useEffect(() => {
     if (activeTab === 'history') {
@@ -1000,6 +1120,30 @@ export default function SubstitutionTimetable() {
         </div>
       )}
       <style>{`@keyframes subload { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }`}</style>
+
+      {selectedYear && !selectedYear.isCurrent && (
+        <div
+          className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+            isClosedYear
+              ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs sm:text-sm">
+            <AlertTriangle size={17} className="shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                Viewing Academic Year {selectedYear.label} ({isClosedYear ? 'Closed · Read-Only' : 'Upcoming'})
+              </p>
+              <p className="text-xs opacity-90 mt-0.5">
+                {isClosedYear
+                  ? 'Historical substitution records are locked against changes.'
+                  : 'Upcoming-year leaves are checked against that year’s published timetable for visibility only. Slot generation and substitute assignment unlock once the year becomes current.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4 Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1129,7 +1273,11 @@ export default function SubstitutionTimetable() {
             <div className="p-12 text-center text-slate-400 dark:text-slate-500">
               <Users size={36} className="mx-auto mb-3 opacity-50" />
               <p className="font-bold text-slate-600 dark:text-slate-300">No approved teacher absences found</p>
-              <p className="text-xs mt-1">Approved teaching staff leave applications will appear here automatically.</p>
+              <p className="text-xs mt-1">
+                {isUpcomingYear
+                  ? getUpcomingYearSubstitutionMessage(selectedYear?.label)
+                  : 'Approved teaching staff leave applications will appear here automatically.'}
+              </p>
             </div>
           ) : (
             <>
@@ -1165,6 +1313,18 @@ export default function SubstitutionTimetable() {
                               ? `Periods generated \u00b7 Pending ${item.counts.pending} \u00b7 Assigned ${item.counts.assigned} \u00b7 Published ${item.counts.published}`
                               : 'No periods generated yet'}
                           </p>
+                          {Array.isArray(item.yearBreakdown) && item.yearBreakdown.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {item.yearBreakdown.map((yb, yIdx) => (
+                                <span
+                                  key={`${yb.academicYearId || 'gap'}-${yIdx}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                                >
+                                  {yb.label} ({yb.dateCount}d){yb.academicYearId && !yb.timetablePublished ? ' · Draft' : ''}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-col sm:flex-row lg:flex-col xl:flex-row sm:items-center gap-2 shrink-0">
@@ -1232,7 +1392,9 @@ export default function SubstitutionTimetable() {
               <ClipboardList size={36} className="mx-auto text-slate-300" />
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">Select an Approved Leave</h2>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Choose a teacher absence from the Approved Leaves tab to generate and assign substitute periods.
+                {isUpcomingYear
+                  ? getUpcomingYearSubstitutionMessage(selectedYear?.label)
+                  : 'Choose a teacher absence from the Approved Leaves tab to generate and assign substitute periods.'}
               </p>
               <button
                 type="button"
@@ -1369,7 +1531,14 @@ export default function SubstitutionTimetable() {
                               : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                             } ${d.assignable ? '' : 'opacity-70'}`}
                         >
-                          <div className="text-sm font-bold text-slate-900 dark:text-white">{formatIsoDateDisplay(d.date)}</div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center justify-between gap-2">
+                            <span>{formatIsoDateDisplay(d.date)}</span>
+                            {d.academicYearLabel && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                {d.academicYearLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold">
                             <span className={d.assignable ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}>{hint}</span>
                             <span className="text-slate-300">•</span>
@@ -1383,9 +1552,11 @@ export default function SubstitutionTimetable() {
                 {selectedDay && !selectedDay.assignable && (
                   <div className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs font-semibold text-amber-800 dark:text-amber-200">
                     <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                    {selectedDay.isPast
-                      ? 'This date has passed, so it can no longer be changed.'
-                      : `This date opens for assignment on ${formatIsoDateDisplay(selectedDay.opensOn)} (the day before).`}
+                    {selectedDay.nonAssignableReason
+                      ? `${selectedDay.nonAssignableReason}${selectedDay.opensOn ? ` (opens ${formatIsoDateDisplay(selectedDay.opensOn)})` : ''}`
+                      : selectedDay.isPast
+                        ? 'This date has passed, so it can no longer be changed.'
+                        : `This date opens for assignment on ${formatIsoDateDisplay(selectedDay.opensOn)} (the day before).`}
                   </div>
                 )}
               </div>
@@ -1650,8 +1821,10 @@ export default function SubstitutionTimetable() {
                 <input
                   type="date"
                   value={dailyDate}
+                  min={yearWindow?.startDate || undefined}
+                  max={yearWindow?.endDate || undefined}
                   onChange={(e) => {
-                    setDailyDate(e.target.value);
+                    setDailyDateState({ yearId: selectedYear?.id || null, date: e.target.value });
                     setDailySearch('');
                     setDebouncedDailySearch('');
                   }}
@@ -1721,11 +1894,13 @@ export default function SubstitutionTimetable() {
                 <RotateCcw size={14} /> Retry
               </button>
             </div>
-          ) : !(dailyData?.items?.length) ? (
+          ) : dailyEmptyState.isEmpty ? (
             <div className="p-12 text-center text-slate-400 dark:text-slate-500">
               <Calendar size={36} className="mx-auto mb-3 opacity-50" />
-              <p className="font-bold text-slate-600 dark:text-slate-300">No substitutions for this date</p>
-              <p className="text-xs mt-1">{formatIsoDateDisplay(dailyDate)}</p>
+              <p className="font-bold text-slate-600 dark:text-slate-300">
+                {dailyEmptyState.title}
+              </p>
+              <p className="text-xs mt-1">{dailyEmptyState.subtitle}</p>
             </div>
           ) : filteredDailyItems.length === 0 ? (
             <div className="p-12 text-center text-slate-400 dark:text-slate-500 space-y-2">
@@ -1801,6 +1976,8 @@ export default function SubstitutionTimetable() {
               <input
                 type="date"
                 value={historyFilters.dateFrom}
+                min={yearWindow?.startDate || undefined}
+                max={yearWindow?.endDate || undefined}
                 onChange={(e) => setHistoryFilters((prev) => ({ ...prev, dateFrom: e.target.value, page: 1 }))}
                 className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-900 dark:text-white"
               />
@@ -1810,6 +1987,8 @@ export default function SubstitutionTimetable() {
               <input
                 type="date"
                 value={historyFilters.dateTo}
+                min={yearWindow?.startDate || undefined}
+                max={yearWindow?.endDate || undefined}
                 onChange={(e) => setHistoryFilters((prev) => ({ ...prev, dateTo: e.target.value, page: 1 }))}
                 className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-900 dark:text-white"
               />
@@ -1892,7 +2071,11 @@ export default function SubstitutionTimetable() {
           ) : historyItems.length === 0 ? (
             <div className="p-12 text-center text-slate-400 dark:text-slate-500">
               <History size={36} className="mx-auto mb-3 opacity-50" />
-              <p className="font-bold text-slate-600 dark:text-slate-300">No substitution history matches these filters</p>
+              <p className="font-bold text-slate-600 dark:text-slate-300">
+                {isUpcomingYear
+                  ? getUpcomingYearSubstitutionMessage(selectedYear?.label)
+                  : 'No substitution history matches these filters'}
+              </p>
             </div>
           ) : (
             <>

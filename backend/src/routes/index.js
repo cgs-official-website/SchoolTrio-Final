@@ -35,6 +35,7 @@ import notificationRoutes from '../modules/notifications/notifications.routes.js
 import { canteenRoutes } from '../modules/canteen/canteen.routes.js';
 import { complaintRoutes } from '../modules/complaints/complaint.routes.js';
 import timetableRoutes from '../modules/timetables/timetable.routes.js';
+import timetableYearSetupRoutes from '../modules/timetable-year-setup/timetable-year-setup.routes.js';
 import substitutionRoutes from '../modules/substitution/substitution.routes.js';
 import transportRoutes from '../modules/transport/transport.routes.js';
 import calendarRoutes from '../modules/calendar/calendar.routes.js';
@@ -254,6 +255,11 @@ router.use('/complaints', complaintRoutes);
  * Timetable & Scheduling Endpoints mounted under /api/v1/timetables
  */
 router.use('/timetables', timetableRoutes);
+
+/**
+ * Academic-Year Timetable Setup Endpoints mounted under /api/v1/timetable-year-setup
+ */
+router.use('/timetable-year-setup', timetableYearSetupRoutes);
 
 /**
  * Substitution Timetable Endpoints mounted under /api/v1/substitution

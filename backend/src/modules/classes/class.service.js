@@ -2,6 +2,7 @@ import * as classRepository from './class.repository.js';
 import { findCategories as findCategoriesRepo, createCategory as createCategoryRepo } from '../class-categories/category.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { prisma } from '../../database/prisma.client.js';
+import { liveTimetableWhere } from '../timetables/timetable-year.helper.js';
 import {
   setSectionClassTeachers,
   setSectionClassTeacher,
@@ -198,9 +199,10 @@ export async function getTeacherAssignments(schoolId, userId) {
     }
   }
 
-  // 4. Timetable periods for this staff profile
+  // 4. Timetable periods for this staff profile (live published current year only)
+  const liveTtWhere = await liveTimetableWhere(schoolId);
   const timetablePeriods = await prisma.timetablePeriod.findMany({
-    where: { schoolId, teacherId: staffProfile.id },
+    where: { ...liveTtWhere, teacherId: staffProfile.id },
     select: { classId: true, sectionId: true }
   });
 

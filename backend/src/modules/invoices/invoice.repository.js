@@ -21,6 +21,12 @@ export const INVOICE_SELECT_CONFIG = {
   academicYearId: true,
   carriedFromInvoiceId: true,
   carryForwardBatchId: true,
+  carriedFromInvoice: {
+    select: {
+      dueDate: true,
+      collectionPeriod: { select: { id: true, name: true, dueDate: true, displayOrder: true } }
+    }
+  },
   feeName: true,
   amount: true,
   dueDate: true,
@@ -657,8 +663,11 @@ export async function aggregateStudentInvoiceStats(schoolId, studentId, options 
 
   const prevDueCase =
     earlierYearIds.length > 0
-      ? Prisma.sql`(COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))}) OR ${carryForwardSql})`
-      : carryForwardSql;
+      ? Prisma.sql`(CASE WHEN ${carryForwardSql}
+          THEN COALESCE((i."custom_data"->>'carriedFromYearId') IN (${Prisma.join(earlierYearIds)}), TRUE)
+          ELSE COALESCE(i."academic_year_id", fs."academic_year_id") IN (${Prisma.join(earlierYearIds.map((id) => Prisma.sql`${id}::uuid`))})
+        END)`
+      : Prisma.sql`(${carryForwardSql} AND (i."custom_data"->>'carriedFromYearId') IS DISTINCT FROM ${targetYearId || null}::text)`;
 
   const rows = await actualTx.$queryRaw`
     WITH given AS (
@@ -829,9 +838,14 @@ export async function findStudentsWithPreviousDues(schoolId, earlierYearIds = []
   const page = Math.max(1, Number(options.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(options.limit) || 50));
   const skip = (page - 1) * limit;
-  const dueBranches = [carryForwardInvoiceWhere()];
-  if (Array.isArray(earlierYearIds) && earlierYearIds.length > 0) {
-    dueBranches.unshift(earlierYearsWhere(earlierYearIds));
+  // Only fees that originate in an earlier year are "previous dues". A fee carried forward out of the
+  // reference year still belongs to that year.
+  const earlierIds = (Array.isArray(earlierYearIds) ? earlierYearIds : []).filter(Boolean);
+  const dueBranches = earlierIds.map((id) => ({
+    AND: [carryForwardInvoiceWhere(), { customData: { path: ['carriedFromYearId'], equals: id } }]
+  }));
+  if (earlierIds.length > 0 && !options.carriedOnly) {
+    dueBranches.unshift(earlierYearsWhere(earlierIds));
   }
   const dueFilter = {
     schoolId,

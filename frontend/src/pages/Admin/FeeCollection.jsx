@@ -8,7 +8,6 @@ import {
     payInvoice,
     getPreviousDuesStudents,
     listYearCarryForwardBatches,
-    getYearCarryForwardReconciliation
 } from '../../api/invoices';
 import { getRoute, getBusStop } from '../../api/transport';
 import { getSchoolSettings } from '../../api/settings';
@@ -34,8 +33,8 @@ import {
 } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import { buildLedgerStatement, buildLedgerHtml, exportLedgerPdf, exportLedgerExcel } from '../../utils/studentLedgerStatement';
+import PreviousDuesList from './FeeCollection/PreviousDuesList';
 import YearEndDuesPanel from './FeeCollection/YearEndDuesPanel';
-import { BatchDetailContent } from './FeeCollection/CarryForwardBatchDetail';
 import { classifyAcademicYear, yearStatusLabel } from './FeeCollection/yearLabelUtils';
 
 /**
@@ -188,7 +187,7 @@ export default function FeeCollection() {
     const { canEdit } = usePermissions();
     const role = userProfile?.role?.toLowerCase();
     const hasEditPermission = role === 'admin' || role === 'superadmin' || canEdit('fees');
-    const [screenMode, setScreenMode] = useState('collection'); // 'collection' | 'yearEndDues'
+    const [screenMode, setScreenMode] = useState('collection'); // 'collection' | 'previousDues' | 'yearEndDues'
 
     const yearClassification = classifyAcademicYear(selectedYear, currentYear);
     const isCurrentYear = yearClassification === 'CURRENT';
@@ -200,15 +199,37 @@ export default function FeeCollection() {
         [hasEditPermission, isReadOnlyYear]
     );
     const [targetBatches, setTargetBatches] = useState([]);
-    const [targetRecon, setTargetRecon] = useState(null);
-    const [batchRefreshKey, setBatchRefreshKey] = useState(0);
+
+    // The Previous Year Dues tab only makes sense when a year exists before the selected one
+    const hasPreviousYear = Boolean(selectedYear?.startDate) && years.some(
+        (y) => y.id !== selectedYear.id && y.startDate && String(y.startDate) < String(selectedYear.startDate)
+    );
+    useEffect(() => {
+        if (!hasPreviousYear && screenMode === 'previousDues') setScreenMode('collection');
+    }, [hasPreviousYear, screenMode]);
+
+    // Number of students with previous-year dues, shown on the tab (null until loaded)
+    const [previousDuesCount, setPreviousDuesCount] = useState(null);
+    const loadPreviousDuesCount = useCallback(async () => {
+        if (!hasPreviousYear) return;
+        try {
+            const res = await getPreviousDuesStudents({ academicYearId: selectedYear?.id, limit: 1 });
+            setPreviousDuesCount(res?.pagination?.total ?? 0);
+        } catch {
+            setPreviousDuesCount(null);
+        }
+    }, [selectedYear?.id, hasPreviousYear]);
+    useEffect(() => {
+        setPreviousDuesCount(null);
+        loadPreviousDuesCount();
+    }, [loadPreviousDuesCount]);
+    useLiveDataRefresh(loadPreviousDuesCount, [loadPreviousDuesCount], ['fees', 'invoices']);
 
     // ----- selectors -----
     const [classes, setClasses] = useState([]);
     const [classesLoading, setClassesLoading] = useState(true);
     const [classId, setClassId] = useState('');
     const [sectionId, setSectionId] = useState('');
-    const [previousDuesOnly, setPreviousDuesOnly] = useState(false);
     const [query, setQuery] = useState('');
     const [dropdownOpen, setDropdownOpen] = useState(false);
     const [roster, setRoster] = useState({ key: '', students: [] });
@@ -256,7 +277,6 @@ export default function FeeCollection() {
             prevYearIdRef.current = nextId;
             setClassId('');
             setSectionId('');
-            setPreviousDuesOnly(false);
             setQuery('');
             setDropdownOpen(false);
             setRoster({ key: '', students: [] });
@@ -303,23 +323,18 @@ export default function FeeCollection() {
     const loadTargetYearOpeningBalances = useCallback(async () => {
         if (!selectedYear?.id) {
             setTargetBatches([]);
-            setTargetRecon(null);
             return;
         }
         try {
-            const [bRes, rRes] = await Promise.all([
-                listYearCarryForwardBatches({ toYearId: selectedYear.id }).catch(() => ({ data: [] })),
-                getYearCarryForwardReconciliation(selectedYear.id).catch(() => ({ data: null }))
+            const [bRes] = await Promise.all([
+                listYearCarryForwardBatches({ toYearId: selectedYear.id }).catch(() => ({ data: [] }))
             ]);
             if (!mountedRef.current) return;
             const applied = (Array.isArray(bRes?.data) ? bRes.data : []).filter((b) => b.status === 'APPLIED');
             setTargetBatches(applied);
-            setTargetRecon(rRes?.data || null);
-            setBatchRefreshKey((k) => k + 1);
         } catch {
             if (mountedRef.current) {
                 setTargetBatches([]);
-                setTargetRecon(null);
             }
         }
     }, [selectedYear?.id]);
@@ -366,12 +381,12 @@ export default function FeeCollection() {
     // No class chosen -> search the whole school; class chosen -> search inside that class/section
     const globalMode = !classId;
     const hasOpeningBalances = targetBatches.length > 0;
-    const canSearchStudents = (!isUpcomingYear || hasOpeningBalances || previousDuesOnly) && (globalMode || classReady);
+    const canSearchStudents = (!isUpcomingYear || hasOpeningBalances) && (globalMode || classReady);
 
     // ============================================================
     // Student roster: loaded once per class + section, searched locally while typing
     // ============================================================
-    const rosterKey = classReady && !previousDuesOnly && !isUpcomingYear ? `${selectedYear?.id || 'curr'}|${classId}|${sectionId}` : '';
+    const rosterKey = classReady && !isUpcomingYear ? `${selectedYear?.id || 'curr'}|${classId}|${sectionId}` : '';
 
     const fetchRoster = useCallback(async (key, silent = false) => {
         if (!key) return;
@@ -421,9 +436,9 @@ export default function FeeCollection() {
     const [globalState, setGlobalState] = useState({ q: '', modeKey: '', students: [], loading: false });
     const globalReqRef = useRef(0);
     const globalQuery = globalMode ? query.trim() : '';
-    const globalModeKey = `${selectedYear?.id || 'curr'}|${previousDuesOnly ? 'prev' : 'all'}`;
+    const globalModeKey = selectedYear?.id || 'curr';
     useEffect(() => {
-        if (!globalMode || (isUpcomingYear && !hasOpeningBalances && !previousDuesOnly)) {
+        if (!globalMode || (isUpcomingYear && !hasOpeningBalances)) {
             globalReqRef.current += 1;
             setGlobalState({ q: '', modeKey: globalModeKey, students: [], loading: false });
             return undefined;
@@ -433,8 +448,8 @@ export default function FeeCollection() {
         const t = setTimeout(async () => {
             try {
                 let merged = [];
-                if (previousDuesOnly || isUpcomingYear) {
-                    const prevRes = await getPreviousDuesStudents({ search: globalQuery || undefined, limit: 50 });
+                if (isUpcomingYear) {
+                    const prevRes = await getPreviousDuesStudents({ academicYearId: selectedYear?.id, search: globalQuery || undefined, limit: 50 });
                     merged = Array.isArray(prevRes?.data) ? prevRes.data : [];
                 } else {
                     const [activeRes, prevRes] = await Promise.all([
@@ -446,7 +461,7 @@ export default function FeeCollection() {
                             order: 'asc'
                         }),
                         isCurrentYear
-                            ? getPreviousDuesStudents({ search: globalQuery || undefined, limit: 25 }).catch(() => ({ data: [] }))
+                            ? getPreviousDuesStudents({ academicYearId: selectedYear?.id, search: globalQuery || undefined, limit: 25 }).catch(() => ({ data: [] }))
                             : Promise.resolve({ data: [] })
                     ]);
                     const activeList = (Array.isArray(activeRes?.data) ? activeRes.data : []).filter((s) => s?.isDraft !== true);
@@ -489,7 +504,7 @@ export default function FeeCollection() {
             }
         }, 300);
         return () => clearTimeout(t);
-    }, [globalMode, globalQuery, previousDuesOnly, isCurrentYear, isUpcomingYear, hasOpeningBalances, globalModeKey]);
+    }, [globalMode, globalQuery, isCurrentYear, isUpcomingYear, hasOpeningBalances, globalModeKey, selectedYear?.id]);
 
     const results = useMemo(() => {
         if (globalMode) {
@@ -596,12 +611,14 @@ export default function FeeCollection() {
     const ledger = useMemo(() => {
         const active = invoices.filter((i) => i.status !== 'Cancelled');
         const previousDues = active
-            .filter((i) => (i.isPreviousDue || i.isCarryForward) && i.status === 'Pending')
+            .filter((i) => i.isPreviousDue && i.status === 'Pending')
             .sort((a, b) => String(a.dueDate || '').localeCompare(String(b.dueDate || '')) || String(a.feeName || '').localeCompare(String(b.feeName || '')));
+        // A carried-forward fee replaces its closed original, so the original is not listed twice
+        const replaced = new Set(active.map((i) => i.carriedFromInvoiceId).filter(Boolean));
         const currentActive = active.filter(
             (i) =>
-                !((i.isPreviousDue || i.isCarryForward) && i.status === 'Pending') &&
-                !(i.isCarryForward && isCurrentYear && i.carriedFromYearId === selectedYear?.id && i.status === 'Paid')
+                !(i.isPreviousDue && i.status === 'Pending') &&
+                !(i.status === 'CarriedForward' && replaced.has(i.id))
         );
         const billableCurrent = currentActive.filter((i) => i.status !== 'CarriedForward' && i.status !== 'WrittenOff');
 
@@ -690,7 +707,7 @@ export default function FeeCollection() {
             balance,
             nextDue
         };
-    }, [invoices, isCurrentYear, selectedYear?.id]);
+    }, [invoices]);
 
     const todayStr = todayString();
     // The Concession column shows only when this student has a concession on any fee
@@ -845,24 +862,20 @@ export default function FeeCollection() {
         }
     };
 
-    const togglePreviousDues = () => {
-        setPreviousDuesOnly((prev) => {
-            const next = !prev;
-            if (next) {
-                setClassId('');
-                setSectionId('');
-                setStudent(null);
-                setDropdownOpen(true);
-            }
-            setQuery('');
-            return next;
-        });
+    const switchScreen = (next) => {
+        setScreenMode(next);
+        // Year-end Dues keeps the open student; the two fee screens each start clean
+        if (next === 'yearEndDues') return;
+        setClassId('');
+        setSectionId('');
+        setStudent(null);
+        setQuery('');
+        setDropdownOpen(false);
     };
 
     const handleClassChange = (value) => {
         setClassId(value);
         setSectionId('');
-        if (value) setPreviousDuesOnly(false);
         setQuery('');
         setStudent(null);
     };
@@ -1102,14 +1115,14 @@ export default function FeeCollection() {
                         <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">
                             <button
                                 type="button"
-                                onClick={() => setScreenMode('collection')}
-                                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${screenMode === 'collection' ? 'bg-primary-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                                onClick={() => switchScreen('collection')}
+                                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${screenMode !== 'yearEndDues' ? 'bg-primary-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                             >
                                 Collection
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setScreenMode('yearEndDues')}
+                                onClick={() => switchScreen('yearEndDues')}
                                 className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${screenMode === 'yearEndDues' ? 'bg-primary-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                             >
                                 Year-end Dues
@@ -1117,13 +1130,12 @@ export default function FeeCollection() {
                         </div>
                     )}
                     {selectedYear?.label && (
-                        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                            isUpcomingYear
+                        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${isUpcomingYear
                                 ? 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-900/20 dark:border-amber-800 dark:text-amber-300'
                                 : isPastYear
                                     ? 'bg-slate-100 border-slate-300 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'
                                     : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-900/20 dark:border-emerald-800 dark:text-emerald-300'
-                        }`}>
+                            }`}>
                             <CalendarClock size={13} />
                             {selectedYear.label} ({yearStatusLabel(selectedYear, currentYear)})
                         </span>
@@ -1140,7 +1152,7 @@ export default function FeeCollection() {
                     hasEditPermission={hasEditPermission}
                     onOpenInCollection={handleOpenInCollection}
                 />
-            ) : isUpcomingYear && !hasOpeningBalances && !student ? (
+            ) : isUpcomingYear && !hasOpeningBalances && !student && screenMode !== 'previousDues' ? (
                 <div className="bg-amber-50 dark:bg-amber-900/20 rounded-3xl border border-amber-200 dark:border-amber-800/60 p-8 flex flex-col items-center text-center gap-3">
                     <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex items-center justify-center">
                         <InfoIcon size={28} />
@@ -1202,574 +1214,556 @@ export default function FeeCollection() {
                         </div>
                     )}
 
-            {/* Selector bar */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 sm:p-5">
-                <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_2fr_auto] gap-4 items-end">
-                    <div>
-                        <label htmlFor="fc-class" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Class</label>
-                        <select id="fc-class" value={classId} onChange={(e) => handleClassChange(e.target.value)} disabled={classesLoading || previousDuesOnly} className={selectClass}>
-                            <option value="">{classesLoading ? 'Loading classes…' : classes.length ? 'Select Class' : 'No classes found'}</option>
-                            {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                        </select>
-                    </div>
-
-                    <div>
-                        <label htmlFor="fc-section" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Section</label>
-                        <select id="fc-section" value={sectionId} onChange={(e) => handleSectionChange(e.target.value)} disabled={!classId || !classHasSections || previousDuesOnly} className={selectClass}>
-                            <option value="">
-                                {!classId ? 'Select Section' : classHasSections ? 'All Sections' : 'No sections'}
-                            </option>
-                            {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                        </select>
-                    </div>
-
-                    <div ref={comboRef} className="relative">
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                            <label htmlFor="fc-student" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Student</label>
-                            {(isCurrentYear || hasOpeningBalances) && (
-                                <button
-                                    type="button"
-                                    onClick={togglePreviousDues}
-                                    aria-pressed={previousDuesOnly}
-                                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border transition-colors ${
-                                        previousDuesOnly
-                                            ? 'bg-amber-600 border-amber-600 text-white'
-                                            : 'border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300 dark:bg-amber-900/20'
-                                    }`}
-                                >
-                                    {previousDuesOnly ? 'Showing: Previous year dues' : 'Students with previous dues'}
+                    {/* Selector card */}
+                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                        {hasPreviousYear && (
+                            <div className="flex border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 rounded-t-3xl px-4 sm:px-6 pt-4 overflow-x-auto">
+                                <button type="button" onClick={() => switchScreen('collection')} className={cardTabClass(screenMode === 'collection')}>
+                                    <UserIcon size={18} /> Collect by Student
                                 </button>
-                            )}
-                        </div>
-                        <div className="relative">
-                            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                            <input
-                                id="fc-student"
-                                ref={inputRef}
-                                type="text"
-                                role="combobox"
-                                aria-expanded={dropdownOpen}
-                                aria-controls="fc-student-list"
-                                autoComplete="off"
-                                value={studentInputValue}
-                                readOnly={Boolean(student)}
-                                disabled={!canSearchStudents}
-                                placeholder={
-                                    previousDuesOnly
-                                        ? 'Search students with previous dues (incl. inactive / left)…'
-                                        : !canSearchStudents
-                                            ? 'Select a class first'
-                                            : globalMode
-                                                ? 'Search any student by name / admission no.'
-                                                : 'Select student or type a name / admission no.'
-                                }
-                                onFocus={() => { if (!student) setDropdownOpen(true); }}
-                                onChange={(e) => { setQuery(e.target.value); setDropdownOpen(true); }}
-                                onKeyDown={onComboKeyDown}
-                                className={`${selectClass} pl-9`}
-                            />
-                        </div>
-
-                        {dropdownOpen && canSearchStudents && !student && (
-                            <div id="fc-student-list" role="listbox" className="absolute z-30 left-0 right-0 mt-2 max-h-96 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl">
-                                {resultsLoading && results.length === 0 ? (
-                                    <div className="flex items-center gap-2 p-4 text-sm text-slate-500"><Loader size={16} className="animate-spin" /> Loading students…</div>
-                                ) : results.length === 0 ? (
-                                    <div className="p-4 text-sm text-slate-500 dark:text-slate-400">
-                                        {previousDuesOnly
-                                            ? 'No students found with pending previous-year dues.'
-                                            : globalMode
-                                                ? (query.trim() ? 'No matching student found.' : 'No students found.')
-                                                : query.trim()
-                                                    ? 'No student matches that search in this class.'
-                                                    : sectionId || !classHasSections
-                                                        ? 'No enrolled students in this class and section.'
-                                                        : 'No enrolled students in this class.'}
-                                    </div>
-                                ) : (
-                                    results.map((s, idx) => (
-                                        <button
-                                            type="button"
-                                            key={s.id}
-                                            role="option"
-                                            aria-selected={idx === highlight}
-                                            onMouseEnter={() => setHighlight(idx)}
-                                            onClick={() => chooseStudent(s)}
-                                            className={`w-full text-left flex items-center gap-4 px-4 py-3 border-b last:border-b-0 border-slate-100 dark:border-slate-800 ${idx === highlight ? 'bg-primary-50 dark:bg-slate-800' : ''}`}
-                                        >
-                                            {s.photoUrl ? (
-                                                <img src={s.photoUrl} alt="" className="w-12 h-12 rounded-full object-cover shrink-0" />
-                                            ) : (
-                                                <span className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center shrink-0"><UserIcon size={22} /></span>
-                                            )}
-                                            <span className="min-w-0 flex-1">
-                                                <span className="flex flex-wrap items-center gap-2">
-                                                    <span className="text-sm font-bold uppercase text-primary-700 dark:text-primary-300 truncate">{studentFullName(s)}</span>
-                                                    {s.status && s.status !== 'Active' && (
-                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${studentStatusBadgeClass(s.status)}`}>{s.status}</span>
-                                                    )}
-                                                    {Number(s.previousDuesAmount) > 0 && (
-                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
-                                                            Prev. dues {formatMoney(s.previousDuesAmount)}{Array.isArray(s.previousDueYears) && s.previousDueYears.length ? ` (${s.previousDueYears.join(', ')})` : ''}
-                                                        </span>
-                                                    )}
-                                                </span>
-                                                <dl className="grid grid-cols-[6.5rem_1fr] gap-x-2 text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                                                    <dt className="text-slate-400">Adm No</dt><dd className="font-semibold truncate">{s.admissionNumber || '—'}</dd>
-                                                    <dt className="text-slate-400">Class &amp; Sec</dt>
-                                                    <dd className="font-semibold truncate">
-                                                        {classSectionLabel(s) || '—'}
-                                                        {s.lastEnrollment && (!classSectionLabel(s) || (s.status && s.status !== 'Active')) ? ` · ${formatLastEnrollment(s)}` : ''}
-                                                    </dd>
-                                                    <dt className="text-slate-400">Father Name</dt><dd className="font-semibold truncate">{studentFather(s) || '—'}</dd>
-                                                    <dt className="text-slate-400">Phone No</dt><dd className="font-semibold truncate">{studentPhone(s) || '—'}</dd>
-                                                </dl>
-                                            </span>
-                                        </button>
-                                    ))
-                                )}
+                                <button type="button" onClick={() => switchScreen('previousDues')} className={cardTabClass(screenMode === 'previousDues')}>
+                                    <CalendarClock size={18} /> Previous Year Dues{previousDuesCount === null ? '' : ` (${previousDuesCount})`}
+                                </button>
                             </div>
                         )}
-                    </div>
-
-                    <button type="button" onClick={clearStudent} className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors">
-                        Clear
-                    </button>
-                </div>
-            </div>
-
-            {!student ? (
-                targetBatches.length > 0 ? (
-                    <div className="space-y-4">
-                        {targetRecon && (
-                            <div className="rounded-3xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-900/10 p-4 text-xs text-indigo-950 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-3">
-                                <span>
-                                    <b>{selectedYear?.label}</b> Opening Balance Reconciliation (separate from {selectedYear?.label} fee income {formatMoney(targetRecon.expected)}):
-                                </span>
-                                <span className="font-bold space-x-3 tabular-nums">
-                                    <span>Opening Balance: {formatMoney(targetRecon.openingBalance?.expected)}</span>
-                                    <span className="text-emerald-700 dark:text-emerald-300">Collected: {formatMoney(targetRecon.openingBalance?.collected)}</span>
-                                    <span className="text-amber-700 dark:text-amber-300">Pending: {formatMoney(targetRecon.openingBalance?.pending)}</span>
-                                </span>
-                            </div>
-                        )}
-                        {targetBatches.map((tb) => (
-                            <div key={tb.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5">
-                                <BatchDetailContent
-                                    batchId={tb.id}
-                                    schoolName={schoolName}
-                                    mode="openingBalance"
-                                    hasEditPermission={hasEditPermission}
-                                    onOpenInCollection={handleOpenInCollection}
-                                    refreshKey={batchRefreshKey}
-                                />
-                            </div>
-                        ))}
-                    </div>
-                ) : (
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 py-20 px-6 flex flex-col items-center text-center gap-4">
-                        <div className="w-20 h-20 rounded-3xl bg-primary-50 dark:bg-slate-800 text-primary-600 flex items-center justify-center"><Pointer size={36} /></div>
-                        <h2 className="text-xl font-black text-slate-900 dark:text-white">Select the student</h2>
-                        <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md">
-                            Choose a class and section, then pick a student from the list. Their fee ledger, pending dues and payment options appear here.
-                        </p>
-                    </div>
-                )
-            ) : (
-                <>
-                    {/* Student summary */}
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5">
-                        <div className="grid grid-cols-2 lg:grid-cols-[2fr_repeat(4,1fr)_1.4fr] gap-4 items-center">
-                            <div className="col-span-2 lg:col-span-1 flex items-center gap-3 min-w-0">
-                                {student.photoUrl ? (
-                                    <img src={student.photoUrl} alt="" className="w-14 h-14 rounded-full object-cover shrink-0" />
-                                ) : (
-                                    <span className="w-14 h-14 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center shrink-0"><UserIcon size={26} /></span>
-                                )}
-                                <div className="min-w-0">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <p className="font-black text-slate-900 dark:text-white truncate">{studentFullName(student)}</p>
-                                        {student.status && student.status !== 'Active' && (
-                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${studentStatusBadgeClass(student.status)}`}>{student.status}</span>
-                                        )}
+                        <div className="p-4 sm:p-5">
+                            {screenMode === 'previousDues' && hasPreviousYear ? (
+                                student ? (
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Showing fee details of <b>{studentFullName(student)}</b></p>
+                                        <button type="button" onClick={() => setStudent(null)} className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold">Back to list</button>
                                     </div>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                        Adm {student.admissionNumber} · {classSectionLabel(student) || '—'}
-                                        {student.lastEnrollment && (!classSectionLabel(student) || (student.status && student.status !== 'Active')) ? ` · ${formatLastEnrollment(student)}` : ''}
-                                    </p>
-                                    {studentFather(student) && <p className="text-xs text-slate-500 dark:text-slate-400 truncate">Father: {studentFather(student)}</p>}
-                                </div>
-                            </div>
-                            <SummaryStat label="Balance" value={formatMoney(ledger.balance)} tone={ledger.balance > 0 ? 'red' : 'green'} />
-                            <SummaryStat
-                                label="Next due date"
-                                value={ledger.nextDue ? formatDate(ledger.nextDue) : '—'}
-                                tone={ledger.nextDue && ledger.nextDue < todayStr ? 'red' : 'amber'}
-                                hint={ledger.nextDue && ledger.nextDue < todayStr ? 'Overdue' : null}
-                            />
-                            <SummaryStat label="Paid" value={formatMoney(ledger.paid)} tone="green" />
-                            <SummaryStat label="Total fee" value={formatMoney(ledger.total)} tone="neutral" hint={ledger.concession > 0 ? `after ${formatMoney(ledger.concession)} concession` : null} hintTone="rose" />
-                            <div className="col-span-2 lg:col-span-1 flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800 px-3 py-2.5">
-                                <Bus size={18} className="text-slate-500 shrink-0" />
-                                <div className="min-w-0 text-xs">
-                                    <p className="font-bold uppercase tracking-wider text-slate-400">Bus stop</p>
-                                    <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                                        {!student.transportRouteId && !student.busStopId ? 'Not using transport' : transport?.stopName || transport?.routeName || 'Assigned'}
-                                    </p>
-                                    {transport?.routeName && transport?.stopName && <p className="text-slate-500 dark:text-slate-400 truncate">{transport.routeName}</p>}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                                ) : (
+                                    <PreviousDuesList
+                                        key={selectedYear?.id || 'curr'}
+                                        academicYearId={selectedYear?.id}
+                                        yearLabel={selectedYear?.label}
+                                        classes={classes}
+                                        schoolName={schoolName}
+                                        onSelect={chooseStudent}
+                                    />
+                                )
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_2fr_auto] gap-4 items-end">
+                                    <div>
+                                        <label htmlFor="fc-class" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Class</label>
+                                        <select id="fc-class" value={classId} onChange={(e) => handleClassChange(e.target.value)} disabled={classesLoading} className={selectClass}>
+                                            <option value="">{classesLoading ? 'Loading classes…' : classes.length ? 'Select Class' : 'No classes found'}</option>
+                                            {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                        </select>
+                                    </div>
 
-                    {/* Tabs */}
-                    <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-slate-200 dark:border-slate-700">
-                        <div className="flex gap-6">
-                            <TabButton active={tab === 'ledger'} onClick={() => setTab('ledger')} icon={<Receipt size={18} />}>Fee ledger</TabButton>
-                            <TabButton active={tab === 'history'} onClick={() => setTab('history')} icon={<History size={18} />}>Payment history ({history.length})</TabButton>
-                        </div>
-                        <div className="flex items-center gap-2 pb-2">
-                            <label htmlFor="fc-category" className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Student category</label>
-                            <select
-                                id="fc-category"
-                                value={category}
-                                onChange={(e) => handleCategoryChange(e.target.value)}
-                                disabled={categorySaving}
-                                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-60"
-                            >
-                                {STUDENT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                        </div>
-                    </div>
+                                    <div>
+                                        <label htmlFor="fc-section" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Section</label>
+                                        <select id="fc-section" value={sectionId} onChange={(e) => handleSectionChange(e.target.value)} disabled={!classId || !classHasSections} className={selectClass}>
+                                            <option value="">
+                                                {!classId ? 'Select Section' : classHasSections ? 'All Sections' : 'No sections'}
+                                            </option>
+                                            {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                        </select>
+                                    </div>
 
-                    {invoicesLoading ? (
-                        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 p-10 flex items-center justify-center gap-2 text-slate-500">
-                            <Loader size={18} className="animate-spin" /> Loading fee details…
-                        </div>
-                    ) : tab === 'ledger' ? (
-                        <>
-                            {ledger.previousDues.length > 0 && (
-                                <div className="bg-amber-50/70 dark:bg-amber-900/10 rounded-3xl border border-amber-200 dark:border-amber-800/50 shadow-sm overflow-hidden">
-                                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-amber-200/70 dark:border-amber-800/40 bg-amber-100/50 dark:bg-amber-900/20">
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-sm font-black text-amber-900 dark:text-amber-200">Previous year dues</span>
-                                            <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-200/80 text-amber-900 dark:bg-amber-800/60 dark:text-amber-100">
-                                                {ledger.previousDues.length} pending · {formatMoney(ledger.previousDuesTotal)}
-                                            </span>
+                                    <div ref={comboRef} className="relative">
+                                        <label htmlFor="fc-student" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Student</label>
+                                        <div className="relative">
+                                            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                                            <input
+                                                id="fc-student"
+                                                ref={inputRef}
+                                                type="text"
+                                                role="combobox"
+                                                aria-expanded={dropdownOpen}
+                                                aria-controls="fc-student-list"
+                                                autoComplete="off"
+                                                value={studentInputValue}
+                                                readOnly={Boolean(student)}
+                                                disabled={!canSearchStudents}
+                                                placeholder={
+                                                    !canSearchStudents
+                                                        ? 'Select a class first'
+                                                        : globalMode
+                                                            ? 'Search any student by name / admission no.'
+                                                            : 'Select student or type a name / admission no.'
+                                                }
+                                                onFocus={() => { if (!student) setDropdownOpen(true); }}
+                                                onChange={(e) => { setQuery(e.target.value); setDropdownOpen(true); }}
+                                                onKeyDown={onComboKeyDown}
+                                                className={`${selectClass} pl-9`}
+                                            />
                                         </div>
-                                        {ledger.previousDues.some(canCollectInvoice) && (
-                                            <button
-                                                type="button"
-                                                onClick={selectPreviousDues}
-                                                className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-700 hover:bg-amber-800 text-white transition-colors"
-                                            >
-                                                Select previous dues
-                                            </button>
-                                        )}
-                                    </div>
-                                    <div className="p-4 space-y-3">
-                                        {ledger.previousDuesByYear.map((grp) => (
-                                            <div key={grp.key} className="space-y-2">
-                                                <div className="flex items-center justify-between text-xs font-bold text-amber-900 dark:text-amber-200">
-                                                    <span className="inline-flex items-center gap-1.5">
-                                                        <span className="px-2 py-0.5 rounded-md bg-amber-200/80 dark:bg-amber-800/60 text-[11px] font-black">{grp.yearLabel}</span>
-                                                        <span>{grp.groupTitle}</span>
-                                                    </span>
-                                                    <span>Subtotal: {formatMoney(grp.totalNet)}</span>
-                                                </div>
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                                                    {grp.items.map((inv) => {
-                                                        const isSel = selectedIds.has(inv.id);
-                                                        const overdue = inv.dueDate < todayStr;
-                                                        const conc = concessionOf(inv);
-                                                        const payableThisInv = canCollectInvoice(inv);
-                                                        return (
-                                                            <button
-                                                                key={inv.id}
-                                                                type="button"
-                                                                disabled={!payableThisInv}
-                                                                onClick={() => toggleInvoice(inv)}
-                                                                aria-pressed={isSel}
-                                                                className={`text-left p-3 rounded-2xl border transition-all flex items-center justify-between gap-3 disabled:opacity-60 disabled:cursor-not-allowed ${
-                                                                    isSel
-                                                                        ? 'bg-primary-600 border-primary-600 text-white shadow-sm'
-                                                                        : overdue
-                                                                            ? 'bg-white dark:bg-slate-900 border-red-300 dark:border-red-800 hover:bg-red-50/70 dark:hover:bg-red-900/20'
-                                                                            : 'bg-white dark:bg-slate-900 border-amber-200 dark:border-amber-800/60 hover:bg-amber-50 dark:hover:bg-slate-800'
-                                                                }`}
-                                                            >
-                                                                <div className="min-w-0">
-                                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                                        <span className="text-sm font-bold truncate">{inv.feeName}</span>
-                                                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSel ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}`}>
-                                                                            {inv.isCarryForward ? `Opening balance from ${inv.carriedFromYearLabel || grp.yearLabel}` : (inv.academicYearName || grp.yearLabel)}
-                                                                        </span>
-                                                                    </div>
-                                                                    <p className={`text-[11px] mt-0.5 ${isSel ? 'text-white/85' : overdue ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
-                                                                        Due {formatDate(inv.dueDate)}{overdue ? ' · Overdue' : ''}
-                                                                    </p>
-                                                                    {conc > 0 && (
-                                                                        <p className={`text-[10px] font-semibold ${isSel ? 'text-white/90' : 'text-rose-600 dark:text-rose-300'}`}>
-                                                                            {formatMoney(inv.amount)} - {formatMoney(conc)} conc.
-                                                                        </p>
+
+                                        {dropdownOpen && canSearchStudents && !student && (
+                                            <div id="fc-student-list" role="listbox" className="absolute z-30 left-0 right-0 mt-2 max-h-96 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl">
+                                                {resultsLoading && results.length === 0 ? (
+                                                    <div className="flex items-center gap-2 p-4 text-sm text-slate-500"><Loader size={16} className="animate-spin" /> Loading students…</div>
+                                                ) : results.length === 0 ? (
+                                                    <div className="p-4 text-sm text-slate-500 dark:text-slate-400">
+                                                        {globalMode
+                                                            ? (query.trim() ? 'No matching student found.' : 'No students found.')
+                                                            : query.trim()
+                                                                ? 'No student matches that search in this class.'
+                                                                : sectionId || !classHasSections
+                                                                    ? 'No enrolled students in this class and section.'
+                                                                    : 'No enrolled students in this class.'}
+                                                    </div>
+                                                ) : (
+                                                    results.map((s, idx) => (
+                                                        <button
+                                                            type="button"
+                                                            key={s.id}
+                                                            role="option"
+                                                            aria-selected={idx === highlight}
+                                                            onMouseEnter={() => setHighlight(idx)}
+                                                            onClick={() => chooseStudent(s)}
+                                                            className={`w-full text-left flex items-center gap-4 px-4 py-3 border-b last:border-b-0 border-slate-100 dark:border-slate-800 ${idx === highlight ? 'bg-primary-50 dark:bg-slate-800' : ''}`}
+                                                        >
+                                                            {s.photoUrl ? (
+                                                                <img src={s.photoUrl} alt="" className="w-12 h-12 rounded-full object-cover shrink-0" />
+                                                            ) : (
+                                                                <span className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center shrink-0"><UserIcon size={22} /></span>
+                                                            )}
+                                                            <span className="min-w-0 flex-1">
+                                                                <span className="flex flex-wrap items-center gap-2">
+                                                                    <span className="text-sm font-bold uppercase text-primary-700 dark:text-primary-300 truncate">{studentFullName(s)}</span>
+                                                                    {s.status && s.status !== 'Active' && (
+                                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${studentStatusBadgeClass(s.status)}`}>{s.status}</span>
                                                                     )}
-                                                                </div>
-                                                                <span className="text-sm font-black tabular-nums shrink-0">{formatMoney(netOf(inv))}</span>
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
+                                                                    {Number(s.previousDuesAmount) > 0 && (
+                                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                                                                            Prev. dues {formatMoney(s.previousDuesAmount)}{Array.isArray(s.previousDueYears) && s.previousDueYears.length ? ` (${s.previousDueYears.join(', ')})` : ''}
+                                                                        </span>
+                                                                    )}
+                                                                </span>
+                                                                <dl className="grid grid-cols-[6.5rem_1fr] gap-x-2 text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                                                                    <dt className="text-slate-400">Adm No</dt><dd className="font-semibold truncate">{s.admissionNumber || '—'}</dd>
+                                                                    <dt className="text-slate-400">Class &amp; Sec</dt>
+                                                                    <dd className="font-semibold truncate">
+                                                                        {classSectionLabel(s) || '—'}
+                                                                        {s.lastEnrollment && (!classSectionLabel(s) || (s.status && s.status !== 'Active')) ? ` · ${formatLastEnrollment(s)}` : ''}
+                                                                    </dd>
+                                                                    <dt className="text-slate-400">Father Name</dt><dd className="font-semibold truncate">{studentFather(s) || '—'}</dd>
+                                                                    <dt className="text-slate-400">Phone No</dt><dd className="font-semibold truncate">{studentPhone(s) || '—'}</dd>
+                                                                </dl>
+                                                            </span>
+                                                        </button>
+                                                    ))
+                                                )}
                                             </div>
-                                        ))}
+                                        )}
                                     </div>
+
+                                    <button type="button" onClick={clearStudent} className="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors">
+                                        Clear
+                                    </button>
                                 </div>
                             )}
+                        </div>
+                    </div>
 
-                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                                {ledger.currentActive.length === 0 ? (
-                                    <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                                        {ledger.previousDues.length > 0
-                                            ? `No fees assigned for ${selectedYear?.label || 'the current academic year'}. Pending dues from earlier years are shown above.`
-                                            : 'No fees have been assigned to this student yet. Fees added in Fee Management appear here automatically.'}
-                                    </div>
-                                ) : (
-                                    <>
-                                        <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
-                                            <span className="text-xs text-slate-500 dark:text-slate-400 mr-auto">
-                                                {isCurrentYear && hasEditPermission
-                                                    ? 'Click a pending amount, or a month heading, to add it to this payment.'
-                                                    : 'Read-only view for the selected academic year.'}
-                                            </span>
-                                            <button type="button" onClick={selectOverdue} disabled={!ledger.pending.some((i) => i.dueDate < todayStr && canCollectInvoice(i))} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select overdue</button>
-                                            <button type="button" onClick={selectAllPending} disabled={!ledger.pending.some(canCollectInvoice)} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select all pending</button>
-                                            <button type="button" onClick={clearSelection} disabled={selectedIds.size === 0} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Clear selection</button>
+                    {!student ? (
+                        screenMode === 'previousDues' ? null : (
+                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 py-20 px-6 flex flex-col items-center text-center gap-4">
+                                <div className="w-20 h-20 rounded-3xl bg-primary-50 dark:bg-slate-800 text-primary-600 flex items-center justify-center"><Pointer size={36} /></div>
+                                <h2 className="text-xl font-black text-slate-900 dark:text-white">Select the student</h2>
+                                <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md">
+                                    Choose a class and section, then pick a student from the list. Their fee ledger, pending dues and payment options appear here.
+                                </p>
+                            </div>
+                        )
+                    ) : (
+                        <>
+                            {/* Student summary */}
+                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5">
+                                <div className="grid grid-cols-2 lg:grid-cols-[2fr_repeat(4,1fr)_1.4fr] gap-4 items-center">
+                                    <div className="col-span-2 lg:col-span-1 flex items-center gap-3 min-w-0">
+                                        {student.photoUrl ? (
+                                            <img src={student.photoUrl} alt="" className="w-14 h-14 rounded-full object-cover shrink-0" />
+                                        ) : (
+                                            <span className="w-14 h-14 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center shrink-0"><UserIcon size={26} /></span>
+                                        )}
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <p className="font-black text-slate-900 dark:text-white truncate">{studentFullName(student)}</p>
+                                                {student.status && student.status !== 'Active' && (
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${studentStatusBadgeClass(student.status)}`}>{student.status}</span>
+                                                )}
+                                            </div>
+                                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                                Adm {student.admissionNumber} · {classSectionLabel(student) || '—'}
+                                                {student.lastEnrollment && (!classSectionLabel(student) || (student.status && student.status !== 'Active')) ? ` · ${formatLastEnrollment(student)}` : ''}
+                                            </p>
+                                            {studentFather(student) && <p className="text-xs text-slate-500 dark:text-slate-400 truncate">Father: {studentFather(student)}</p>}
                                         </div>
+                                    </div>
+                                    <SummaryStat label="Balance" value={formatMoney(ledger.balance)} tone={ledger.balance > 0 ? 'red' : 'green'} />
+                                    <SummaryStat
+                                        label="Next due date"
+                                        value={ledger.nextDue ? formatDate(ledger.nextDue) : '—'}
+                                        tone={ledger.nextDue && ledger.nextDue < todayStr ? 'red' : 'amber'}
+                                        hint={ledger.nextDue && ledger.nextDue < todayStr ? 'Overdue' : null}
+                                    />
+                                    <SummaryStat label="Paid" value={formatMoney(ledger.paid)} tone="green" />
+                                    <SummaryStat label="Total fee" value={formatMoney(ledger.total)} tone="neutral" hint={ledger.concession > 0 ? `after ${formatMoney(ledger.concession)} concession` : null} hintTone="rose" />
+                                    <div className="col-span-2 lg:col-span-1 flex items-center gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800 px-3 py-2.5">
+                                        <Bus size={18} className="text-slate-500 shrink-0" />
+                                        <div className="min-w-0 text-xs">
+                                            <p className="font-bold uppercase tracking-wider text-slate-400">Bus stop</p>
+                                            <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                                {!student.transportRouteId && !student.busStopId ? 'Not using transport' : transport?.stopName || transport?.routeName || 'Assigned'}
+                                            </p>
+                                            {transport?.routeName && transport?.stopName && <p className="text-slate-500 dark:text-slate-400 truncate">{transport.routeName}</p>}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Tabs */}
+                            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-slate-200 dark:border-slate-700">
+                                <div className="flex gap-6">
+                                    <TabButton active={tab === 'ledger'} onClick={() => setTab('ledger')} icon={<Receipt size={18} />}>Fee ledger</TabButton>
+                                    <TabButton active={tab === 'history'} onClick={() => setTab('history')} icon={<History size={18} />}>Payment history ({history.length})</TabButton>
+                                </div>
+                                <div className="flex items-center gap-2 pb-2">
+                                    <label htmlFor="fc-category" className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Student category</label>
+                                    <select
+                                        id="fc-category"
+                                        value={category}
+                                        onChange={(e) => handleCategoryChange(e.target.value)}
+                                        disabled={categorySaving}
+                                        className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-60"
+                                    >
+                                        {STUDENT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+
+                            {invoicesLoading ? (
+                                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 p-10 flex items-center justify-center gap-2 text-slate-500">
+                                    <Loader size={18} className="animate-spin" /> Loading fee details…
+                                </div>
+                            ) : tab === 'ledger' ? (
+                                <>
+                                    {ledger.previousDues.length > 0 && (
+                                        <div className="bg-amber-50/70 dark:bg-amber-900/10 rounded-3xl border border-amber-200 dark:border-amber-800/50 shadow-sm overflow-hidden">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-amber-200/70 dark:border-amber-800/40 bg-amber-100/50 dark:bg-amber-900/20">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-sm font-black text-amber-900 dark:text-amber-200">Previous year dues</span>
+                                                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-200/80 text-amber-900 dark:bg-amber-800/60 dark:text-amber-100">
+                                                        {ledger.previousDues.length} pending · {formatMoney(ledger.previousDuesTotal)}
+                                                    </span>
+                                                </div>
+                                                {ledger.previousDues.some(canCollectInvoice) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={selectPreviousDues}
+                                                        className="px-3 py-1 rounded-lg text-xs font-bold bg-amber-700 hover:bg-amber-800 text-white transition-colors"
+                                                    >
+                                                        Select previous dues
+                                                    </button>
+                                                )}
+                                            </div>
+                                            <div className="p-4 space-y-3">
+                                                {ledger.previousDuesByYear.map((grp) => (
+                                                    <div key={grp.key} className="space-y-2">
+                                                        <div className="flex items-center justify-between text-xs font-bold text-amber-900 dark:text-amber-200">
+                                                            <span className="inline-flex items-center gap-1.5">
+                                                                <span className="px-2 py-0.5 rounded-md bg-amber-200/80 dark:bg-amber-800/60 text-[11px] font-black">{grp.yearLabel}</span>
+                                                                <span>{grp.groupTitle}</span>
+                                                            </span>
+                                                            <span>Subtotal: {formatMoney(grp.totalNet)}</span>
+                                                        </div>
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                                            {grp.items.map((inv) => {
+                                                                const isSel = selectedIds.has(inv.id);
+                                                                const overdue = inv.dueDate < todayStr;
+                                                                const conc = concessionOf(inv);
+                                                                const payableThisInv = canCollectInvoice(inv);
+                                                                return (
+                                                                    <button
+                                                                        key={inv.id}
+                                                                        type="button"
+                                                                        disabled={!payableThisInv}
+                                                                        onClick={() => toggleInvoice(inv)}
+                                                                        aria-pressed={isSel}
+                                                                        className={`text-left p-3 rounded-2xl border transition-all flex items-center justify-between gap-3 disabled:opacity-60 disabled:cursor-not-allowed ${isSel
+                                                                                ? 'bg-primary-600 border-primary-600 text-white shadow-sm'
+                                                                                : overdue
+                                                                                    ? 'bg-white dark:bg-slate-900 border-red-300 dark:border-red-800 hover:bg-red-50/70 dark:hover:bg-red-900/20'
+                                                                                    : 'bg-white dark:bg-slate-900 border-amber-200 dark:border-amber-800/60 hover:bg-amber-50 dark:hover:bg-slate-800'
+                                                                            }`}
+                                                                    >
+                                                                        <div className="min-w-0">
+                                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                <span className="text-sm font-bold truncate">{inv.feeName}</span>
+                                                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${isSel ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}`}>
+                                                                                    {inv.isCarryForward ? `Opening balance from ${inv.carriedFromYearLabel || grp.yearLabel}` : (inv.academicYearName || grp.yearLabel)}
+                                                                                </span>
+                                                                            </div>
+                                                                            <p className={`text-[11px] mt-0.5 ${isSel ? 'text-white/85' : overdue ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-500 dark:text-slate-400'}`}>
+                                                                                Due {formatDate(inv.dueDate)}{overdue ? ' · Overdue' : ''}
+                                                                            </p>
+                                                                            {conc > 0 && (
+                                                                                <p className={`text-[10px] font-semibold ${isSel ? 'text-white/90' : 'text-rose-600 dark:text-rose-300'}`}>
+                                                                                    {formatMoney(inv.amount)} - {formatMoney(conc)} conc.
+                                                                                </p>
+                                                                            )}
+                                                                        </div>
+                                                                        <span className="text-sm font-black tabular-nums shrink-0">{formatMoney(netOf(inv))}</span>
+                                                                    </button>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                                        {ledger.currentActive.length === 0 ? (
+                                            <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                                                {ledger.previousDues.length > 0
+                                                    ? `No fees assigned for ${selectedYear?.label || 'the current academic year'}. Pending dues from earlier years are shown above.`
+                                                    : 'No fees have been assigned to this student yet. Fees added in Fee Management appear here automatically.'}
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <div className="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+                                                    <span className="text-xs text-slate-500 dark:text-slate-400 mr-auto">
+                                                        {isCurrentYear && hasEditPermission
+                                                            ? 'Click a pending amount, or a month heading, to add it to this payment.'
+                                                            : 'Read-only view for the selected academic year.'}
+                                                    </span>
+                                                    <button type="button" onClick={selectOverdue} disabled={!ledger.pending.some((i) => i.dueDate < todayStr && canCollectInvoice(i))} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select overdue</button>
+                                                    <button type="button" onClick={selectAllPending} disabled={!ledger.pending.some(canCollectInvoice)} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Select all pending</button>
+                                                    <button type="button" onClick={clearSelection} disabled={selectedIds.size === 0} className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40">Clear selection</button>
+                                                </div>
+                                                <div className="overflow-x-auto">
+                                                    <table className="w-full border-collapse text-sm min-w-max">
+                                                        <thead>
+                                                            <tr className="bg-slate-50 dark:bg-slate-800/60">
+                                                                <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 text-left px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-500 border border-slate-200 dark:border-slate-700">Fee category</th>
+                                                                {ledger.perMonth.map((m) => (
+                                                                    <th key={m.key} className="border border-slate-200 dark:border-slate-700 p-0">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => toggleMonth(m.pending)}
+                                                                            disabled={!m.pending.some(canCollectInvoice)}
+                                                                            title={m.pending.some(canCollectInvoice) ? 'Select all pending fees in this month' : 'Read-only or nothing pending'}
+                                                                            className="w-full px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 enabled:hover:bg-primary-50 dark:enabled:hover:bg-slate-700 disabled:cursor-default"
+                                                                        >
+                                                                            {monthLabel(m.key)}
+                                                                        </button>
+                                                                    </th>
+                                                                ))}
+                                                                {showConcessionColumn && (
+                                                                    <th className="border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-rose-600 dark:text-rose-300 bg-rose-50/60 dark:bg-rose-900/10">Concession</th>
+                                                                )}
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {ledger.feeNames.map((fee) => (
+                                                                <tr key={fee}>
+                                                                    <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-4 py-2 font-semibold text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 whitespace-nowrap">{fee}</td>
+                                                                    {ledger.perMonth.map((m) => {
+                                                                        const list = ledger.cells.get(`${fee}|${m.key}`) || [];
+                                                                        return (
+                                                                            <td key={m.key} className="border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-center align-middle">
+                                                                                <div className="flex flex-col items-center gap-1">
+                                                                                    {list.map((inv) => <LedgerCell key={inv.id} inv={inv} todayStr={todayStr} selected={selectedIds.has(inv.id)} readOnly={!canCollectInvoice(inv)} onToggle={() => toggleInvoice(inv)} />)}
+                                                                                </div>
+                                                                            </td>
+                                                                        );
+                                                                    })}
+                                                                    {showConcessionColumn && (
+                                                                        <td className="border border-slate-200 dark:border-slate-700 px-4 py-2 text-center font-bold tabular-nums text-rose-600 dark:text-rose-300 bg-rose-50/60 dark:bg-rose-900/10">
+                                                                            {(ledger.feeConcession.get(fee) || 0) > 0 ? `- ${ledger.feeConcession.get(fee).toLocaleString('en-IN')}` : ''}
+                                                                        </td>
+                                                                    )}
+                                                                </tr>
+                                                            ))}
+                                                            <SummaryRow label="Total" values={ledger.perMonth.map((m) => m.total)} className="bg-teal-100 dark:bg-teal-900/40 text-teal-900 dark:text-teal-100" extra={showConcessionColumn ? `- ${ledger.concession.toLocaleString('en-IN')}` : null} />
+                                                            <SummaryRow label="Paid" values={ledger.perMonth.map((m) => m.paid)} className="bg-emerald-50 dark:bg-emerald-900/20 text-emerald-800 dark:text-emerald-200" extra={showConcessionColumn ? '' : null} />
+                                                            {ledger.perMonth.some((m) => m.previousDue > 0) && (
+                                                                <SummaryRow label="Previous Due (B/F)" values={ledger.perMonth.map((m) => m.previousDue)} className="bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200" hideZero extra={showConcessionColumn ? '' : null} />
+                                                            )}
+                                                            <SummaryRow label="Balance" values={ledger.perMonth.map((m) => m.balance)} className="bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200" hideZero extra={showConcessionColumn ? '' : null} />
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+
+                                    {/* Payment form */}
+                                    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5 space-y-5">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                            <div>
+                                                <label htmlFor="fc-amount" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Amount</label>
+                                                <div className="relative">
+                                                    <Rupee size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                                    <input
+                                                        id="fc-amount"
+                                                        inputMode="decimal"
+                                                        autoComplete="off"
+                                                        value={amountText !== null ? amountText : selectedInvoices.length ? payableTotal.toLocaleString('en-IN') : ''}
+                                                        onChange={(e) => handleAmountChange(e.target.value)}
+                                                        disabled={!ledger.pending.some(canCollectInvoice)}
+                                                        aria-invalid={amountText !== null && !amountCheck.ok}
+                                                        placeholder={ledger.pending.some(canCollectInvoice) ? 'Type amount or select fees' : 'Nothing collectable'}
+                                                        className={`${selectClass} pl-8 font-black ${amountText !== null && !amountCheck.ok ? 'border-red-400 focus:ring-red-400' : ''}`}
+                                                    />
+                                                </div>
+                                                <p className={`text-[11px] mt-1 ${amountText !== null && !amountCheck.ok ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400'}`}>
+                                                    {amountText !== null && !amountCheck.ok ? amountCheck.message : null}
+                                                    {!(amountText !== null && !amountCheck.ok) && <>{selectedInvoices.length} fee{selectedInvoices.length === 1 ? '' : 's'} selected{selectedConcession > 0 ? ` · after ${formatMoney(selectedConcession)} concession` : ''}{lateFeeValue > 0 ? ` · incl. late fee ${formatMoney(lateFeeValue)}` : ''}</>}
+                                                </p>
+                                            </div>
+                                            <div>
+                                                <label htmlFor="fc-date" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Select date</label>
+                                                <input id="fc-date" type="date" value={payDate} max={todayStr} onChange={(e) => setPayDate(e.target.value || todayStr)} className={selectClass} />
+                                            </div>
+                                            <div>
+                                                <label htmlFor="fc-late" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Late fee</label>
+                                                <div className="relative">
+                                                    <Rupee size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                                    <input
+                                                        id="fc-late"
+                                                        inputMode="decimal"
+                                                        autoComplete="off"
+                                                        value={hasOverdueSelected ? lateFeeText : ''}
+                                                        onChange={(e) => {
+                                                            setLateFeeText(e.target.value.replace(/[^0-9.]/g, ''));
+                                                            setAmountText(null);
+                                                        }}
+                                                        disabled={!hasEditPermission || !hasOverdueSelected || !(isCurrentYear || selectedInvoices.every(canCollectInvoice))}
+                                                        aria-invalid={lateFeeInvalid}
+                                                        placeholder={hasOverdueSelected ? 'Optional penalty' : 'No overdue fee selected'}
+                                                        className={`${selectClass} pl-8`}
+                                                    />
+                                                </div>
+                                                {hasOverdueSelected && <p className="text-[11px] mt-1 text-slate-400">Optional · added to the total</p>}
+                                            </div>
+                                            <div>
+                                                <label htmlFor="fc-remarks" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Remarks</label>
+                                                <input id="fc-remarks" disabled placeholder="Not available yet" className={selectClass} />
+                                            </div>
+                                        </div>
+
+                                        <fieldset>
+                                            <legend className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">Payment mode</legend>
+                                            <div className="flex flex-wrap gap-2" role="radiogroup">
+                                                {PAYMENT_MODES.map((m, idx) => (
+                                                    <label key={m} className={`cursor-pointer select-none flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-semibold transition-colors ${mode === m ? 'border-primary-600 bg-primary-50 dark:bg-slate-800 text-primary-700 dark:text-primary-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                                                        <input
+                                                            ref={idx === 0 ? modeRef : null}
+                                                            type="radio"
+                                                            name="fc-mode"
+                                                            value={m}
+                                                            checked={mode === m}
+                                                            onChange={() => setMode(m)}
+                                                            className="accent-primary-600"
+                                                        />
+                                                        {m}
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        </fieldset>
+
+                                        {mode !== 'Cash' && (
+                                            <div className="max-w-md">
+                                                <label htmlFor="fc-ref" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                                                    {mode === 'Cheque' ? 'Cheque number' : 'Transaction / reference number'}
+                                                </label>
+                                                <input id="fc-ref" value={reference} maxLength={100} onChange={(e) => setReference(e.target.value)} className={selectClass} />
+                                            </div>
+                                        )}
+
+                                        <div className="flex flex-wrap items-center justify-end gap-3">
+                                            {(!hasEditPermission || isReadOnlyYear) && (
+                                                <span className="mr-auto flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                                                    <AlertTriangle size={14} />
+                                                    {!hasEditPermission
+                                                        ? 'You can view fees but not collect payments.'
+                                                        : isUpcomingYear
+                                                            ? `Upcoming year view (${selectedYear?.label}): only carried-forward opening balances can be collected here.`
+                                                            : `Read-only in ${selectedYear?.label}. Switch to ${currentYear?.label || 'current academic year'} to collect payments.`}
+                                                </span>
+                                            )}
+                                            <button type="button" onClick={handlePay} disabled={paying || selectedInvoices.length === 0 || !amountCheck.ok || !selectedInvoices.every(canCollectInvoice)} className="px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2">
+                                                {paying && <Loader size={14} className="animate-spin" />} Pay
+                                            </button>
+                                            <button type="button" onClick={printLatest} disabled={!latestPayment} title={latestPayment ? `Print receipt ${latestPayment.receiptNumber || ''}`.trim() : 'No payment to print yet'} className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+                                                <Printer size={15} /> Print
+                                            </button>
+                                        </div>
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+                                    <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
+                                        <span className="text-xs text-slate-500 dark:text-slate-400 mr-auto">Overall ledger: all fees and all payments of this student.</span>
+                                        <button type="button" onClick={() => exportOverallLedger('pdf')} disabled={ledger.active.length === 0 || Boolean(exporting)} title="Download the overall ledger as PDF" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
+                                            {exporting === 'pdf' ? <Loader size={13} className="animate-spin" /> : <Download size={13} />} Export PDF
+                                        </button>
+                                        <button type="button" onClick={() => exportOverallLedger('excel')} disabled={ledger.active.length === 0 || Boolean(exporting)} title="Download the overall ledger as Excel" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
+                                            {exporting === 'excel' ? <Loader size={13} className="animate-spin" /> : <FileSpreadsheet size={13} />} Export Excel
+                                        </button>
+                                        <button type="button" onClick={printOverallLedger} disabled={ledger.active.length === 0} title="Print the overall ledger" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white disabled:opacity-40 disabled:cursor-not-allowed">
+                                            <Printer size={13} /> Print ledger
+                                        </button>
+                                    </div>
+                                    {history.length === 0 ? (
+                                        <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">No payments have been recorded for this student.</div>
+                                    ) : (
                                         <div className="overflow-x-auto">
-                                            <table className="w-full border-collapse text-sm min-w-max">
+                                            <table className="w-full text-sm text-left border-collapse min-w-max">
                                                 <thead>
-                                                    <tr className="bg-slate-50 dark:bg-slate-800/60">
-                                                        <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 text-left px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-500 border border-slate-200 dark:border-slate-700">Fee category</th>
-                                                        {ledger.perMonth.map((m) => (
-                                                            <th key={m.key} className="border border-slate-200 dark:border-slate-700 p-0">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => toggleMonth(m.pending)}
-                                                                    disabled={!m.pending.some(canCollectInvoice)}
-                                                                    title={m.pending.some(canCollectInvoice) ? 'Select all pending fees in this month' : 'Read-only or nothing pending'}
-                                                                    className="w-full px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 enabled:hover:bg-primary-50 dark:enabled:hover:bg-slate-700 disabled:cursor-default"
-                                                                >
-                                                                    {monthLabel(m.key)}
-                                                                </button>
-                                                            </th>
-                                                        ))}
-                                                        {showConcessionColumn && (
-                                                            <th className="border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-rose-600 dark:text-rose-300 bg-rose-50/60 dark:bg-rose-900/10">Concession</th>
-                                                        )}
+                                                    <tr className="bg-slate-50 dark:bg-slate-800/60 text-xs font-bold uppercase tracking-wider text-slate-500">
+                                                        <th className="px-4 py-3">Receipt no.</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Fees</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
                                                     </tr>
                                                 </thead>
                                                 <tbody>
-                                                    {ledger.feeNames.map((fee) => (
-                                                        <tr key={fee}>
-                                                            <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-4 py-2 font-semibold text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 whitespace-nowrap">{fee}</td>
-                                                            {ledger.perMonth.map((m) => {
-                                                                const list = ledger.cells.get(`${fee}|${m.key}`) || [];
-                                                                return (
-                                                                    <td key={m.key} className="border border-slate-200 dark:border-slate-700 px-2 py-1.5 text-center align-middle">
-                                                                        <div className="flex flex-col items-center gap-1">
-                                                                            {list.map((inv) => <LedgerCell key={inv.id} inv={inv} todayStr={todayStr} selected={selectedIds.has(inv.id)} readOnly={!canCollectInvoice(inv)} onToggle={() => toggleInvoice(inv)} />)}
-                                                                        </div>
-                                                                    </td>
-                                                                );
-                                                            })}
-                                                            {showConcessionColumn && (
-                                                                <td className="border border-slate-200 dark:border-slate-700 px-4 py-2 text-center font-bold tabular-nums text-rose-600 dark:text-rose-300 bg-rose-50/60 dark:bg-rose-900/10">
-                                                                    {(ledger.feeConcession.get(fee) || 0) > 0 ? `- ${ledger.feeConcession.get(fee).toLocaleString('en-IN')}` : ''}
+                                                    {history.map((g) => {
+                                                        const amount = g.items.reduce((s, i) => s + netOf(i) + invoiceLateFee(i), 0);
+                                                        const concession = g.items.reduce((s, i) => s + concessionOf(i), 0);
+                                                        return (
+                                                            <tr key={g.key} className="border-t border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-200">
+                                                                <td className="px-4 py-3 font-semibold">{g.receiptNumber || '—'}</td>
+                                                                <td className="px-4 py-3">{formatDate(g.paidAt)}</td>
+                                                                <td className="px-4 py-3">
+                                                                    {g.items.map((i, idx) => (
+                                                                        <span key={i.id || idx}>
+                                                                            {idx > 0 ? ', ' : ''}
+                                                                            {i.feeName}
+                                                                            {i.academicYearName && (g.items.some((x) => x.academicYearName && x.academicYearName !== i.academicYearName) || i.isPreviousDue || !i.academicYearIsCurrent)
+                                                                                ? ` (${i.academicYearName})`
+                                                                                : ''}
+                                                                        </span>
+                                                                    ))}
                                                                 </td>
-                                                            )}
-                                                        </tr>
-                                                    ))}
-                                                    <SummaryRow label="Total" values={ledger.perMonth.map((m) => m.total)} className="bg-teal-100 dark:bg-teal-900/40 text-teal-900 dark:text-teal-100" extra={showConcessionColumn ? `- ${ledger.concession.toLocaleString('en-IN')}` : null} />
-                                                    <SummaryRow label="Paid" values={ledger.perMonth.map((m) => m.paid)} className="bg-emerald-50 dark:bg-emerald-900/20 text-emerald-800 dark:text-emerald-200" extra={showConcessionColumn ? '' : null} />
-                                                    {ledger.perMonth.some((m) => m.previousDue > 0) && (
-                                                        <SummaryRow label="Previous Due (B/F)" values={ledger.perMonth.map((m) => m.previousDue)} className="bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200" hideZero extra={showConcessionColumn ? '' : null} />
-                                                    )}
-                                                    <SummaryRow label="Balance" values={ledger.perMonth.map((m) => m.balance)} className="bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-200" hideZero extra={showConcessionColumn ? '' : null} />
+                                                                <td className="px-4 py-3">{g.mode || '—'}</td>
+                                                                <td className="px-4 py-3">{g.reference || '—'}</td>
+                                                                <td className="px-4 py-3 text-right font-bold">
+                                                                    {formatMoney(amount)}
+                                                                    {concession > 0 && <span className="block text-[11px] font-semibold text-rose-600 dark:text-rose-400">incl. concession - {formatMoney(concession)}</span>}
+                                                                </td>
+                                                                <td className="px-4 py-3 text-right">
+                                                                    <button type="button" onClick={() => printReceipt(null, { student, receiptNumber: g.receiptNumber, paidAt: g.paidAt, mode: g.mode, reference: g.reference, items: g.items })} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800">
+                                                                        <Printer size={13} /> Print
+                                                                    </button>
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })}
                                                 </tbody>
                                             </table>
                                         </div>
-                                    </>
-                                )}
-                            </div>
-
-                            {/* Payment form */}
-                            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm p-5 space-y-5">
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                                    <div>
-                                        <label htmlFor="fc-amount" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Amount</label>
-                                        <div className="relative">
-                                            <Rupee size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                            <input
-                                                id="fc-amount"
-                                                inputMode="decimal"
-                                                autoComplete="off"
-                                                value={amountText !== null ? amountText : selectedInvoices.length ? payableTotal.toLocaleString('en-IN') : ''}
-                                                onChange={(e) => handleAmountChange(e.target.value)}
-                                                disabled={!ledger.pending.some(canCollectInvoice)}
-                                                aria-invalid={amountText !== null && !amountCheck.ok}
-                                                placeholder={ledger.pending.some(canCollectInvoice) ? 'Type amount or select fees' : 'Nothing collectable'}
-                                                className={`${selectClass} pl-8 font-black ${amountText !== null && !amountCheck.ok ? 'border-red-400 focus:ring-red-400' : ''}`}
-                                            />
-                                        </div>
-                                        <p className={`text-[11px] mt-1 ${amountText !== null && !amountCheck.ok ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400'}`}>
-                                            {amountText !== null && !amountCheck.ok ? amountCheck.message : null}
-                                            {!(amountText !== null && !amountCheck.ok) && <>{selectedInvoices.length} fee{selectedInvoices.length === 1 ? '' : 's'} selected{selectedConcession > 0 ? ` · after ${formatMoney(selectedConcession)} concession` : ''}{lateFeeValue > 0 ? ` · incl. late fee ${formatMoney(lateFeeValue)}` : ''}</>}
-                                        </p>
-                                    </div>
-                                    <div>
-                                        <label htmlFor="fc-date" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Select date</label>
-                                        <input id="fc-date" type="date" value={payDate} max={todayStr} onChange={(e) => setPayDate(e.target.value || todayStr)} className={selectClass} />
-                                    </div>
-                                    <div>
-                                        <label htmlFor="fc-late" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Late fee</label>
-                                        <div className="relative">
-                                            <Rupee size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                            <input
-                                                id="fc-late"
-                                                inputMode="decimal"
-                                                autoComplete="off"
-                                                value={hasOverdueSelected ? lateFeeText : ''}
-                                                onChange={(e) => {
-                                                    setLateFeeText(e.target.value.replace(/[^0-9.]/g, ''));
-                                                    setAmountText(null);
-                                                }}
-                                                disabled={!hasEditPermission || !hasOverdueSelected || !(isCurrentYear || selectedInvoices.every(canCollectInvoice))}
-                                                aria-invalid={lateFeeInvalid}
-                                                placeholder={hasOverdueSelected ? 'Optional penalty' : 'No overdue fee selected'}
-                                                className={`${selectClass} pl-8`}
-                                            />
-                                        </div>
-                                        {hasOverdueSelected && <p className="text-[11px] mt-1 text-slate-400">Optional · added to the total</p>}
-                                    </div>
-                                    <div>
-                                        <label htmlFor="fc-remarks" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Remarks</label>
-                                        <input id="fc-remarks" disabled placeholder="Not available yet" className={selectClass} />
-                                    </div>
-                                </div>
-
-                                <fieldset>
-                                    <legend className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">Payment mode</legend>
-                                    <div className="flex flex-wrap gap-2" role="radiogroup">
-                                        {PAYMENT_MODES.map((m, idx) => (
-                                            <label key={m} className={`cursor-pointer select-none flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-semibold transition-colors ${mode === m ? 'border-primary-600 bg-primary-50 dark:bg-slate-800 text-primary-700 dark:text-primary-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
-                                                <input
-                                                    ref={idx === 0 ? modeRef : null}
-                                                    type="radio"
-                                                    name="fc-mode"
-                                                    value={m}
-                                                    checked={mode === m}
-                                                    onChange={() => setMode(m)}
-                                                    className="accent-primary-600"
-                                                />
-                                                {m}
-                                            </label>
-                                        ))}
-                                    </div>
-                                </fieldset>
-
-                                {mode !== 'Cash' && (
-                                    <div className="max-w-md">
-                                        <label htmlFor="fc-ref" className="block text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                                            {mode === 'Cheque' ? 'Cheque number' : 'Transaction / reference number'}
-                                        </label>
-                                        <input id="fc-ref" value={reference} maxLength={100} onChange={(e) => setReference(e.target.value)} className={selectClass} />
-                                    </div>
-                                )}
-
-                                <div className="flex flex-wrap items-center justify-end gap-3">
-                                    {(!hasEditPermission || isReadOnlyYear) && (
-                                        <span className="mr-auto flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
-                                            <AlertTriangle size={14} />
-                                            {!hasEditPermission
-                                                ? 'You can view fees but not collect payments.'
-                                                : isUpcomingYear
-                                                    ? `Upcoming year view (${selectedYear?.label}): only carried-forward opening balances can be collected here.`
-                                                    : `Read-only in ${selectedYear?.label}. Switch to ${currentYear?.label || 'current academic year'} to collect payments.`}
-                                        </span>
                                     )}
-                                    <button type="button" onClick={handlePay} disabled={paying || selectedInvoices.length === 0 || !amountCheck.ok || !selectedInvoices.every(canCollectInvoice)} className="px-6 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2">
-                                        {paying && <Loader size={14} className="animate-spin" />} Pay
-                                    </button>
-                                    <button type="button" onClick={printLatest} disabled={!latestPayment} title={latestPayment ? `Print receipt ${latestPayment.receiptNumber || ''}`.trim() : 'No payment to print yet'} className="inline-flex items-center gap-1.5 px-6 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
-                                        <Printer size={15} /> Print
-                                    </button>
-                                </div>
-                            </div>
-                        </>
-                    ) : (
-                        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
-                            <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-3 border-b border-slate-100 dark:border-slate-800">
-                                <span className="text-xs text-slate-500 dark:text-slate-400 mr-auto">Overall ledger: all fees and all payments of this student.</span>
-                                <button type="button" onClick={() => exportOverallLedger('pdf')} disabled={ledger.active.length === 0 || Boolean(exporting)} title="Download the overall ledger as PDF" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
-                                    {exporting === 'pdf' ? <Loader size={13} className="animate-spin" /> : <Download size={13} />} Export PDF
-                                </button>
-                                <button type="button" onClick={() => exportOverallLedger('excel')} disabled={ledger.active.length === 0 || Boolean(exporting)} title="Download the overall ledger as Excel" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
-                                    {exporting === 'excel' ? <Loader size={13} className="animate-spin" /> : <FileSpreadsheet size={13} />} Export Excel
-                                </button>
-                                <button type="button" onClick={printOverallLedger} disabled={ledger.active.length === 0} title="Print the overall ledger" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-700 hover:bg-slate-800 text-white disabled:opacity-40 disabled:cursor-not-allowed">
-                                    <Printer size={13} /> Print ledger
-                                </button>
-                            </div>
-                            {history.length === 0 ? (
-                                <div className="p-10 text-center text-sm text-slate-500 dark:text-slate-400">No payments have been recorded for this student.</div>
-                            ) : (
-                                <div className="overflow-x-auto">
-                                    <table className="w-full text-sm text-left border-collapse min-w-max">
-                                        <thead>
-                                            <tr className="bg-slate-50 dark:bg-slate-800/60 text-xs font-bold uppercase tracking-wider text-slate-500">
-                                                <th className="px-4 py-3">Receipt no.</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Fees</th><th className="px-4 py-3">Mode</th><th className="px-4 py-3">Reference</th><th className="px-4 py-3 text-right">Amount</th><th className="px-4 py-3" />
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {history.map((g) => {
-                                                const amount = g.items.reduce((s, i) => s + netOf(i) + invoiceLateFee(i), 0);
-                                                const concession = g.items.reduce((s, i) => s + concessionOf(i), 0);
-                                                return (
-                                                    <tr key={g.key} className="border-t border-slate-100 dark:border-slate-800 text-slate-700 dark:text-slate-200">
-                                                        <td className="px-4 py-3 font-semibold">{g.receiptNumber || '—'}</td>
-                                                        <td className="px-4 py-3">{formatDate(g.paidAt)}</td>
-                                                        <td className="px-4 py-3">
-                                                            {g.items.map((i, idx) => (
-                                                                <span key={i.id || idx}>
-                                                                    {idx > 0 ? ', ' : ''}
-                                                                    {i.feeName}
-                                                                    {i.academicYearName && (g.items.some((x) => x.academicYearName && x.academicYearName !== i.academicYearName) || i.isPreviousDue || !i.academicYearIsCurrent)
-                                                                        ? ` (${i.academicYearName})`
-                                                                        : ''}
-                                                                </span>
-                                                            ))}
-                                                        </td>
-                                                        <td className="px-4 py-3">{g.mode || '—'}</td>
-                                                        <td className="px-4 py-3">{g.reference || '—'}</td>
-                                                        <td className="px-4 py-3 text-right font-bold">
-                                                            {formatMoney(amount)}
-                                                            {concession > 0 && <span className="block text-[11px] font-semibold text-rose-600 dark:text-rose-400">incl. concession - {formatMoney(concession)}</span>}
-                                                        </td>
-                                                        <td className="px-4 py-3 text-right">
-                                                            <button type="button" onClick={() => printReceipt(null, { student, receiptNumber: g.receiptNumber, paidAt: g.paidAt, mode: g.mode, reference: g.reference, items: g.items })} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800">
-                                                                <Printer size={13} /> Print
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                );
-                                            })}
-                                        </tbody>
-                                    </table>
                                 </div>
                             )}
-                        </div>
+                        </>
                     )}
-                </>
-            )}
                 </>
             )}
         </div>
@@ -1791,6 +1785,11 @@ function SummaryStat({ label, value, tone = 'neutral', hint, hintTone = 'red' })
         </div>
     );
 }
+
+const cardTabClass = (active) =>
+    `flex items-center gap-2 px-4 py-3 text-sm font-bold whitespace-nowrap rounded-t-xl border-b-2 transition-colors ${active
+        ? 'border-primary-600 text-primary-700 dark:text-primary-300 bg-white dark:bg-slate-900'
+        : 'border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400'}`;
 
 function TabButton({ active, onClick, icon, children }) {
     return (
@@ -1825,11 +1824,10 @@ function LedgerCell({ inv, todayStr, selected, readOnly = false, onToggle }) {
         return (
             <span className="flex flex-col items-center gap-0.5 leading-tight">
                 <span className="text-xs font-bold text-slate-400 line-through tabular-nums">{amount}</span>
-                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                    inv.status === 'CarriedForward'
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${inv.status === 'CarriedForward'
                         ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
                         : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
-                }`}>
+                    }`}>
                     {inv.status === 'CarriedForward' ? 'Carried Forward' : 'Written Off'}
                 </span>
             </span>

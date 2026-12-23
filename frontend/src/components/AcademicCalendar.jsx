@@ -134,6 +134,7 @@ export default function AcademicCalendar({ isAdmin }) {
           cursor.setDate(cursor.getDate() + 1);
         }
       });
+
       const restrictToYear = Boolean(selectedYear && currentYearRow && selectedYear.id !== currentYearRow.id);
       const inSelectedYear = (d) => {
         if (!restrictToYear) return true;
