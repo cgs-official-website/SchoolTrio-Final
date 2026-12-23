@@ -29,7 +29,7 @@ import { apiFetch, toArr } from './api';
 let IconComp: React.ComponentType<{ name: string; size?: number; color?: string; style?: any }>;
 try {
   IconComp = require('react-native-vector-icons/Ionicons').default;
-} catch (e) {
+} catch {
   IconComp = ({ size = 18, color = '#64748B' }: any) => (
     <Text style={{ fontSize: size * 0.75, color, fontWeight: '700' }}>•</Text>
   );
@@ -202,7 +202,7 @@ export const ComplaintsModule: React.FC<ModuleProps> = ({ showToast, isDarkMode 
     try {
       const c: any = await apiFetch('/api/v1/complaints/pending-count');
       setPendingCount(unwrap(c)?.count ?? 0);
-    } catch (e) {
+    } catch {
       setPendingCount(null);
     }
   }, [page, statusFilter]);
@@ -779,7 +779,7 @@ export const NotificationsModule: React.FC<ModuleProps> = ({ showToast, isDarkMo
       const c: any = await apiFetch('/api/v1/notifications/unread-count');
       const d = unwrap(c);
       setUnread(typeof d === 'number' ? d : d?.count ?? d?.unreadCount ?? 0);
-    } catch (e) { }
+    } catch { }
   }, [page, filter]);
 
   useEffect(() => {
@@ -1243,6 +1243,7 @@ interface TicketItem {
   status: string;
   createdAt?: string;
   messages?: TicketMessage[];
+  source?: 'zuna' | 'school';
 }
 
 const TICKET_STATUS_STYLE: Record<string, { bg: string; fg: string }> = {
@@ -1264,11 +1265,13 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const s = isDarkMode ? darkOpsStyles : lightOpsStyles;
+  const [deskMode, setDeskMode] = useState<'zuna' | 'school'>('zuna');
   const [items, setItems] = useState<TicketItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [zunaUnconfiguredNotice, setZunaUnconfiguredNotice] = useState(false);
 
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({ subject: '', description: '', category: 'general', priority: 'medium' });
@@ -1283,8 +1286,26 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     setLoading(true);
     try {
       const q = `?page=${page}&limit=10${statusFilter !== 'all' ? `&status=${statusFilter}` : ''}`;
+      if (deskMode === 'zuna') {
+        try {
+          const zRes: any = await apiFetch(`/api/v1/zuna-support/tickets?limit=50${statusFilter !== 'all' ? `&status=${encodeURIComponent(statusFilter.toUpperCase())}` : ''}`);
+          const zList = toArr(zRes).map((t: any) => ({ ...t, source: 'zuna', ticketNumber: t.ticketNumber || `#${String(t.id || '').slice(-6).toUpperCase()}` }));
+          setZunaUnconfiguredNotice(false);
+          setItems(zList);
+          setTotalPages(zRes?.meta?.totalPages || zRes?.pagination?.totalPages || 1);
+          return;
+        } catch (zErr: any) {
+          const msg = String(zErr?.message || '');
+          const isUnconfigured = zErr?.status === 503 || msg.toLowerCase().includes('not configured') || msg.toLowerCase().includes('zuna_api');
+          if (!isUnconfigured) {
+            throw zErr;
+          }
+          // Fall back to tenant support-tickets desk so existing tickets still load cleanly
+          setZunaUnconfiguredNotice(true);
+        }
+      }
       const res: any = await apiFetch(`/api/v1/support-tickets${q}`);
-      setItems(toArr(res));
+      setItems(toArr(res).map((t: any) => ({ ...t, source: 'school' })));
       setTotalPages(res?.pagination?.totalPages || 1);
     } catch (e: any) {
       showToastRef.current(errMsg(e, 'Failed to load tickets'));
@@ -1292,7 +1313,7 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     } finally {
       setLoading(false);
     }
-  }, [page, statusFilter]);
+  }, [page, statusFilter, deskMode]);
 
   useEffect(() => {
     load();
@@ -1308,12 +1329,17 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     }
   };
 
-  const openTicket = async (t: TicketItem) => {
+  const openTicket = async (t: any) => {
     setTicket(t);
     setLoadingTicket(true);
     try {
-      const res: any = await apiFetch(`/api/v1/support-tickets/${t.id}`);
-      setTicket(unwrap(res) || t);
+      const endpoint =
+        t?.source === 'zuna'
+          ? `/api/v1/zuna-support/tickets/${encodeURIComponent(t.id)}`
+          : `/api/v1/support-tickets/${encodeURIComponent(t.id)}`;
+      const res: any = await apiFetch(endpoint);
+      const data = unwrap(res) || t;
+      setTicket({ ...data, source: t?.source });
     } catch (e: any) {
       showToast(errMsg(e, 'Failed to load ticket'));
     } finally {
@@ -1328,16 +1354,45 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     }
     setSaving(true);
     try {
-      await apiFetch('/api/v1/support-tickets', {
-        method: 'POST',
-        body: JSON.stringify({
-          subject: form.subject.trim(),
-          description: form.description.trim(),
-          category: form.category,
-          priority: form.priority,
-        }),
-      });
-      showToast('Support ticket raised');
+      let submittedViaSchoolFallback = false;
+      if (deskMode === 'zuna') {
+        try {
+          await apiFetch('/api/v1/zuna-support/tickets', {
+            method: 'POST',
+            body: JSON.stringify({
+              subject: form.subject.trim(),
+              description: form.description.trim(),
+              priority: String(form.priority || 'medium').toUpperCase(),
+            }),
+          });
+        } catch (zErr: any) {
+          const msg = String(zErr?.message || '');
+          const isUnconfigured = zErr?.status === 503 || msg.toLowerCase().includes('not configured') || msg.toLowerCase().includes('zuna_api');
+          if (!isUnconfigured) throw zErr;
+          await apiFetch('/api/v1/support-tickets', {
+            method: 'POST',
+            body: JSON.stringify({
+              subject: form.subject.trim(),
+              description: form.description.trim(),
+              category: form.category,
+              priority: form.priority,
+            }),
+          });
+          submittedViaSchoolFallback = true;
+          setZunaUnconfiguredNotice(true);
+        }
+      } else {
+        await apiFetch('/api/v1/support-tickets', {
+          method: 'POST',
+          body: JSON.stringify({
+            subject: form.subject.trim(),
+            description: form.description.trim(),
+            category: form.category,
+            priority: form.priority,
+          }),
+        });
+      }
+      showToast(submittedViaSchoolFallback ? 'Ticket submitted to My Tickets!' : 'Support ticket raised!');
       setShowCreate(false);
       setForm({ subject: '', description: '', category: 'general', priority: 'medium' });
       setPage(1);
@@ -1353,13 +1408,18 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     if (!ticket || !reply.trim()) return;
     setSending(true);
     try {
-      await apiFetch(`/api/v1/support-tickets/${ticket.id}/messages`, {
+      const baseEndpoint =
+        ticket.source === 'zuna'
+          ? `/api/v1/zuna-support/tickets/${encodeURIComponent(ticket.id)}`
+          : `/api/v1/support-tickets/${encodeURIComponent(ticket.id)}`;
+      await apiFetch(`${baseEndpoint}/messages`, {
         method: 'POST',
         body: JSON.stringify({ message: reply.trim() }),
       });
       setReply('');
-      const res: any = await apiFetch(`/api/v1/support-tickets/${ticket.id}`);
-      setTicket(unwrap(res) || ticket);
+      const res: any = await apiFetch(baseEndpoint);
+      const data = unwrap(res) || ticket;
+      setTicket({ ...data, source: ticket.source });
     } catch (e: any) {
       Alert.alert('Could not send', errMsg(e, 'Failed to send message'));
     } finally {
@@ -1367,7 +1427,7 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
     }
   };
 
-  const labelOf = (v: string) => v.replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const labelOf = (v: string) => String(v || '').replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
   return (
     <OpsDarkContext.Provider value={isDarkMode}>
@@ -1375,14 +1435,39 @@ export const SupportTicketsModule: React.FC<ModuleProps> = ({ showToast, isDarkM
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }} showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#B07FA8']} tintColor="#B07FA8" progressBackgroundColor={isDarkMode ? '#1E293B' : '#FFFFFF'} />}>
         <View style={s.headerCard}>
           <View style={{ flex: 1 }}>
-            <Text style={s.headerTitle}>Support Tickets</Text>
-            <Text style={s.headerSub}>Raise and track requests with the platform team.</Text>
+            <Text style={s.headerTitle}>Zuna Central Support</Text>
+            <Text style={s.headerSub}>Raise a ticket and track My Tickets with Zuna Support.</Text>
           </View>
           <TouchableOpacity style={s.primaryBtn} onPress={() => setShowCreate(true)}>
             <IconComp name="add-outline" size={15} color="#FFFFFF" />
-            <Text style={s.primaryBtnText}>New</Text>
+            <Text style={s.primaryBtnText}>Raise Ticket</Text>
           </TouchableOpacity>
         </View>
+
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+          {([
+            { key: 'zuna', label: 'Central Support' },
+            { key: 'school', label: 'Platform Desk' },
+          ] as const).map(tab => (
+            <TouchableOpacity
+              key={tab.key}
+              style={[s.chip, deskMode === tab.key && s.chipActive]}
+              onPress={() => {
+                setDeskMode(tab.key);
+                setPage(1);
+              }}>
+              <Text style={[s.chipText, deskMode === tab.key && s.chipTextActive]}>{tab.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {zunaUnconfiguredNotice && deskMode === 'zuna' && (
+          <View style={[s.noteBox, { marginBottom: 10, borderColor: '#FDE68A', backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.14)' : '#FFFBEB' }]}>
+            <Text style={{ fontSize: 11, color: isDarkMode ? '#FCD34D' : '#92400E', fontWeight: '600', lineHeight: 16 }}>
+              External Zuna Central Desk server key is pending; tickets automatically route through the school support desk so submission and tracking work seamlessly.
+            </Text>
+          </View>
+        )}
 
         <FilterChips
           value={statusFilter}

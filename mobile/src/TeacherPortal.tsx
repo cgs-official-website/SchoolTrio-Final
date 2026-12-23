@@ -1195,6 +1195,7 @@ export default function TeacherPortal({
   const [_c, Gc] = useState('all');
   const [Jc, Yc] = useState('');
   const [Xc, eh] = useState(false);
+  const [editingResource, setEditingResource] = useState<any>(null);
   const [oh, ah] = useState(false);
   const [nh, sh] = useState(null);
   const [resAllowedTargets, setResAllowedTargets] = useState<any[] | null>(null);
@@ -1267,6 +1268,17 @@ export default function TeacherPortal({
   const attViewOnly =
     myUnitsAll.length > 0 &&
     (!attUnit || unitMarkFlag(attUnit) === false || (!unitIsIncharge(attUnit) && unitMarkFlag(attUnit) !== true));
+  const isFutureAttendanceDate = F(Ye) > A();
+  const handleAttendanceDateChange = (nextDate: string) => {
+    const normalized = F(nextDate);
+    const todayStr = A();
+    if (normalized > todayStr) {
+      Alert.alert('Future Date Restricted', 'Attendance cannot be marked or saved for future dates.');
+      Qe(todayStr);
+      return;
+    }
+    Qe(normalized);
+  };
   const attPrevRef = useRef<any>(null);
   const attSelectUnit = (u: any) => {
     if (!attPrevRef.current) attPrevRef.current = { classId: de, sectionId: xe, label: ie };
@@ -1655,6 +1667,7 @@ export default function TeacherPortal({
   const [Tm, wm] = useState(new Date().getMonth());
   const [Cm, Sm] = useState(new Date().getDate());
   const [showCalYearGrid, setShowCalYearGrid] = useState(false);
+  const [calMaxDate, setCalMaxDate] = useState<string | null>(null);
   const [scheduleNoticeEnabled, setScheduleNoticeEnabled] = useState(false);
   const [noticeScheduleDate, setNoticeScheduleDate] = useState('');
   const [noticeScheduleTime, setNoticeScheduleTime] = useState('09:00');
@@ -1670,9 +1683,12 @@ export default function TeacherPortal({
   const [teacherEventDesc, setTeacherEventDesc] = useState('');
   const [isSavingTeacherEvent, setIsSavingTeacherEvent] = useState(false);
   var Bm = useRef(null);
-  var vm = (e, t, r) => {
+  var vm = (e, t, r, opts?: { maxDate?: string }) => {
+    const maxIso = opts?.maxDate ? F(opts.maxDate) : null;
+    setCalMaxDate(maxIso);
     if ((xm(t || 'Select Date'), (Bm.current = r), e && e.trim().length > 0)) {
-      var o = F(e).split('-');
+      var clamped = maxIso && F(e) > maxIso ? maxIso : F(e);
+      var o = clamped.split('-');
       3 === o.length &&
         (ym(parseInt(o[0], 10) || new Date().getFullYear()),
           wm(Math.max(0, Math.min(11, (parseInt(o[1], 10) || 1) - 1))),
@@ -3713,6 +3729,10 @@ export default function TeacherPortal({
     }, [Zt, at, Nm]);
   var rg = (e, t) => {
     if (attViewOnly) return;
+    if (F(Ye) > A()) {
+      Alert.alert('Future Date Restricted', 'Attendance cannot be marked for future dates.');
+      return;
+    }
     xt((r) => ({
       ...r,
       [e]: t,
@@ -3721,6 +3741,10 @@ export default function TeacherPortal({
   },
     og = (e) => {
       if (attViewOnly) return;
+      if (F(Ye) > A()) {
+        Alert.alert('Future Date Restricted', 'Attendance cannot be marked for future dates.');
+        return;
+      }
       var t = e || [];
       if (t.length > 0 && t.every((e) => Ut.includes(e.id))) {
         var r = new Set(t.map((e) => e.id));
@@ -3754,6 +3778,10 @@ export default function TeacherPortal({
     },
     ag = (e) => {
       if (attViewOnly) return;
+      if (F(Ye) > A()) {
+        Alert.alert('Future Date Restricted', 'Attendance cannot be marked for future dates.');
+        return;
+      }
       0 !== Ut.length &&
         (xt((t) => {
           var r = {
@@ -3772,6 +3800,10 @@ export default function TeacherPortal({
       var e = async () => {
         if (attViewOnly) {
           Alert.alert('View only', 'You are a subject teacher for this class. Only the class teacher can mark attendance.');
+          return;
+        }
+        if (F(Ye) > A()) {
+          Alert.alert('Future Date Restricted', 'Attendance cannot be saved for future dates. Please select today or an earlier date.');
           return;
         }
         if (!gt)
@@ -5995,7 +6027,7 @@ export default function TeacherPortal({
             ah(true);
             try {
               let finalFileUrl = hh.url.trim();
-              if (!finalFileUrl && nh?.uri && resType !== 'link') {
+              if (nh?.uri && resType !== 'link') {
                 if (String(nh.uri).startsWith('http')) {
                   finalFileUrl = nh.uri;
                 } else {
@@ -6015,50 +6047,86 @@ export default function TeacherPortal({
                 ah(false);
                 return;
               }
+              const editingId = editingResource?.id ? String(editingResource.id) : '';
               var o: any = {
                 title: hh.title.trim(),
                 classId: resolvedClassId,
-                ...(resolvedSectionId ? { sectionId: resolvedSectionId } : {}),
+                ...(editingId ? { sectionId: resolvedSectionId || null } : resolvedSectionId ? { sectionId: resolvedSectionId } : {}),
                 subjectId: r?.subjectId || r?.id || null,
                 type: (hh.type || 'document').toLowerCase(),
-                audience: 'teachers_students',
+                audience: editingResource?.audience || 'teachers_students',
                 fileUrl: finalFileUrl,
                 description: hh.description.trim() || null,
-              },
-                a = await apiFetch('/api/v1/academic-resources', {
+              };
+              if (editingId) {
+                const updRes = await apiFetch(`/api/v1/academic-resources/${encodeURIComponent(editingId)}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify(o),
+                });
+                const updData = updRes?.data ?? updRes ?? {};
+                const mergedItem = {
+                  ...editingResource,
+                  ...updData,
+                  ...o,
+                  id: updData?.id || editingId,
+                  className: e?.className || e?.displayName || e?.name || hh.class || editingResource.className,
+                  sectionName: resolvedSectionId ? (e?.sectionName || updData?.sectionName || editingResource.sectionName || null) : null,
+                  subjectName: r?.name || (o.subjectId ? editingResource.subjectName : 'General'),
+                };
+                Lc((prev) => prev.map((item: any) => (item.id === editingId ? mergedItem : item))),
+                  setEditingResource(null),
+                  eh(false),
+                  sh(null),
+                  uh({
+                    title: '',
+                    type: 'document',
+                    class: '',
+                    classId: '',
+                    sectionId: '',
+                    subject: '',
+                    subjectId: '',
+                    audience: 'teachers_students',
+                    url: '',
+                    description: '',
+                  }),
+                  showToast('Resource updated successfully!');
+              } else {
+                var a = await apiFetch('/api/v1/academic-resources', {
                   method: 'POST',
                   body: JSON.stringify(o),
                 }),
-                createdList = Array.isArray(a?.data) ? a.data : [a?.data ?? a],
-                firstCreated = createdList[0] || {},
-                newId = firstCreated?.id || a?.id || a?.resource?.id,
-                i = {
-                  ...firstCreated,
-                  ...o,
-                  uploaderId: firstCreated?.uploaderId || te?.userId || userId || currentUser?.id || null,
-                  canDelete: true,
-                  ...(newId ? { id: newId } : {}),
-                  className: e?.className || e?.displayName || e?.name || hh.class,
-                  sectionName: e?.sectionName || firstCreated?.sectionName || null,
-                  subjectName: r?.name || 'General',
-                  createdAt: firstCreated?.createdAt || new Date().toISOString(),
-                };
-              Lc((prev) => [i, ...prev]),
-                eh(false),
-                sh(null),
-                uh({
-                  title: '',
-                  type: 'document',
-                  class: '',
-                  classId: '',
-                  sectionId: '',
-                  subject: '',
-                  subjectId: '',
-                  audience: 'teachers_students',
-                  url: '',
-                  description: '',
-                }),
-                showToast('Resource uploaded successfully!');
+                  createdList = Array.isArray(a?.data) ? a.data : [a?.data ?? a],
+                  firstCreated = createdList[0] || {},
+                  newId = firstCreated?.id || a?.id || a?.resource?.id,
+                  i = {
+                    ...firstCreated,
+                    ...o,
+                    uploaderId: firstCreated?.uploaderId || te?.userId || userId || currentUser?.id || null,
+                    canDelete: true,
+                    ...(newId ? { id: newId } : {}),
+                    className: e?.className || e?.displayName || e?.name || hh.class,
+                    sectionName: e?.sectionName || firstCreated?.sectionName || null,
+                    subjectName: r?.name || 'General',
+                    createdAt: firstCreated?.createdAt || new Date().toISOString(),
+                  };
+                Lc((prev) => [i, ...prev]),
+                  setEditingResource(null),
+                  eh(false),
+                  sh(null),
+                  uh({
+                    title: '',
+                    type: 'document',
+                    class: '',
+                    classId: '',
+                    sectionId: '',
+                    subject: '',
+                    subjectId: '',
+                    audience: 'teachers_students',
+                    url: '',
+                    description: '',
+                  }),
+                  showToast('Resource uploaded successfully!');
+              }
             } catch (e) {
               Alert.alert('Upload Failed', e?.message || 'Could not save resource.');
             } finally {
@@ -8730,11 +8798,7 @@ export default function TeacherPortal({
                         </View>
                         <Text style={Tl.kpiValue}>{$m}</Text>
                       </View>
-                      <TouchableOpacity
-                        style={Tl.kpiCard}
-                        onPress={() => U('Attendance')}
-                        activeOpacity={0.8}
-                      >
+                      <View style={Tl.kpiCard}>
                         <View
                           style={[
                             Tl.kpiHeaderRow,
@@ -8829,7 +8893,7 @@ export default function TeacherPortal({
                             {Um.absentCount}
                           </Text>
                         </View>
-                      </TouchableOpacity>
+                      </View>
                     </View>
                   </View>
                   <View style={Tl.cardContainer}>
@@ -9774,7 +9838,7 @@ export default function TeacherPortal({
                     <View style={Tl.attDailyControlsRow}>
                       <TouchableOpacity
                         style={Tl.attDatePickerBtn}
-                        onPress={() => vm(Ye, 'Select Attendance Date', Qe)}
+                        onPress={() => vm(Ye, 'Select Attendance Date', handleAttendanceDateChange, { maxDate: A() })}
                       >
                         <O name="calendar-outline" size={15} color="#64748B" />
                         <Text style={Tl.attDatePickerText}>{I(Ye)}</Text>
@@ -9845,7 +9909,31 @@ export default function TeacherPortal({
                     )}
                   </View>
                 </View>
-                {'daily' === at && cr && !Wt && (
+                {'daily' === at && isFutureAttendanceDate && (
+                  <View style={Tl.attCutoffWarningBanner}>
+                    <O
+                      name="lock-closed"
+                      size={20}
+                      color="#DC2626"
+                      style={{
+                        marginTop: 2,
+                      }}
+                    />
+                    <View
+                      style={{
+                        flex: 1,
+                      }}
+                    >
+                      <Text style={[Tl.attCutoffWarningTitle, { color: '#DC2626' }]}>
+                        Future dates are restricted
+                      </Text>
+                      <Text style={Tl.attCutoffWarningSub}>
+                        Attendance can only be marked and saved for today ({A()}) or previous dates.
+                      </Text>
+                    </View>
+                  </View>
+                )}
+                {'daily' === at && !isFutureAttendanceDate && cr && !Wt && (
                   <View style={Tl.attCutoffWarningBanner}>
                     <O
                       name="alert-circle"
@@ -10389,22 +10477,24 @@ export default function TeacherPortal({
                       {' Marked)'}
                     </Text>
                     <Text style={Tl.attFloatingRosterSub} numberOfLines={1}>
-                      {attViewOnly
-                        ? 'View only - only the class teacher can mark attendance'
-                        : Wt
-                          ? 'Editing existing attendance session'
-                          : 'Creating new attendance session'}
+                      {isFutureAttendanceDate
+                        ? 'Future dates cannot be marked or saved'
+                        : attViewOnly
+                          ? 'View only - only the class teacher can mark attendance'
+                          : Wt
+                            ? 'Editing existing attendance session'
+                            : 'Creating new attendance session'}
                     </Text>
                     {!!fr && <Text style={Tl.attFloatingSuccessMsg}>{fr}</Text>}
                   </View>
                   <TouchableOpacity
                     style={[
                       Tl.attFloatingSaveBtn,
-                      gt && {
-                        opacity: 0.7,
+                      (gt || isFutureAttendanceDate) && {
+                        opacity: 0.6,
                       },
                     ]}
-                    disabled={gt || attViewOnly || 0 === Nm.length}
+                    disabled={gt || attViewOnly || isFutureAttendanceDate || 0 === Nm.length}
                     onPress={ig}
                   >
                     {gt ? (
@@ -14388,18 +14478,19 @@ export default function TeacherPortal({
                               var e = resClassOptions.length === 1 ? resClassOptions[0] : (resClassOptions.find((u: any) => u.classId === de && (!u.sectionId || u.sectionId === xe)) || resClassOptions[0]);
                               var allowedSubs = e ? unitSubjectsFor(e) : [];
                               var t = !e?.isClassTeacher && allowedSubs.length === 1 ? allowedSubs[0] : null;
-                              uh({
-                                title: '',
-                                type: 'document',
-                                class: e?.displayName || '',
-                                classId: e?.classId || e?.id || '',
-                                sectionId: e?.sectionId || '',
-                                subject: t?.name || '',
-                                subjectId: t?.id || '',
-                                audience: 'teachers_students',
-                                url: '',
-                                description: '',
-                              }),
+                              setEditingResource(null),
+                                uh({
+                                  title: '',
+                                  type: 'document',
+                                  class: e?.displayName || '',
+                                  classId: e?.classId || e?.id || '',
+                                  sectionId: e?.sectionId || '',
+                                  subject: t?.name || '',
+                                  subjectId: t?.id || '',
+                                  audience: 'teachers_students',
+                                  url: '',
+                                  description: '',
+                                }),
                                 sh(null),
                                 eh(true);
                             }}
@@ -14575,6 +14666,79 @@ export default function TeacherPortal({
                                           gap: 10,
                                         }}
                                       >
+                                        {(isTeacherAdminRole ||
+                                          e.canEdit === true ||
+                                          e.canDelete === true ||
+                                          !e.uploaderId ||
+                                          [userId, currentUser?.id, currentUser?.userId, te?.userId]
+                                            .filter(Boolean)
+                                            .map(String)
+                                            .includes(String(e.uploaderId))) && (
+                                            <TouchableOpacity
+                                              style={[
+                                                Tl.resCardActionBtn,
+                                                {
+                                                  flexDirection: 'row',
+                                                  alignItems: 'center',
+                                                  gap: 4,
+                                                  paddingHorizontal: 10,
+                                                  paddingVertical: 6,
+                                                  borderRadius: 8,
+                                                  borderWidth: 1,
+                                                  borderColor: fl ? 'rgba(176,127,168,0.45)' : '#E5C9E0',
+                                                  backgroundColor: fl ? 'rgba(176,127,168,0.18)' : '#FAEDF7',
+                                                },
+                                              ]}
+                                              onPress={() => {
+                                                const resCid = e.classId || e.class?.id || '';
+                                                const resSid = e.sectionId || e.section?.id || '';
+                                                const matchedUnit =
+                                                  resClassOptions.find(
+                                                    (u: any) =>
+                                                      (u.classId || u.id) === resCid &&
+                                                      (u.sectionId || '') === (resSid || '')
+                                                  ) ||
+                                                  resClassOptions.find((u: any) => (u.classId || u.id) === resCid) ||
+                                                  null;
+                                                const cn = matchedUnit?.displayName || e.className || e.class?.displayName || e.class?.name || e.class || '';
+                                                const sn = e.sectionName || e.section?.name || '';
+                                                const fallbackLabel =
+                                                  sn && cn && !String(cn).toLowerCase().includes(String(sn).toLowerCase())
+                                                    ? `${cn} - Section ${sn}`
+                                                    : cn;
+                                                const resSubId = e.subjectId || e.subject?.id || '';
+                                                const matchedSub = Me.find(
+                                                  (sb: any) => sb.id === resSubId || sb.subjectId === resSubId
+                                                );
+                                                setEditingResource(e);
+                                                uh({
+                                                  title: e.title || '',
+                                                  type: (e.type || e.fileType || 'document').toLowerCase(),
+                                                  class: matchedUnit?.displayName || fallbackLabel,
+                                                  classId: matchedUnit?.classId || matchedUnit?.id || resCid,
+                                                  sectionId: matchedUnit ? (matchedUnit.sectionId || '') : (resSid || ''),
+                                                  subject: matchedSub?.name || e.subjectName || e.subject?.name || '',
+                                                  subjectId: matchedSub?.id || resSubId || '',
+                                                  audience: e.audience || 'teachers_students',
+                                                  url: e.fileUrl || e.url || '',
+                                                  description: e.description || '',
+                                                });
+                                                sh(null);
+                                                eh(true);
+                                              }}
+                                              hitSlop={{
+                                                top: 8,
+                                                bottom: 8,
+                                                left: 8,
+                                                right: 8,
+                                              }}
+                                            >
+                                              <O name="pencil-outline" size={14} color={fl ? '#D8B4D2' : '#8C5E85'} />
+                                              <Text style={{ fontSize: 11, fontWeight: '700', color: fl ? '#D8B4D2' : '#8C5E85' }}>
+                                                Edit
+                                              </Text>
+                                            </TouchableOpacity>
+                                          )}
                                         {(isTeacherAdminRole ||
                                           e.canDelete === true ||
                                           !e.uploaderId ||
@@ -18441,7 +18605,7 @@ export default function TeacherPortal({
         </KeyboardSafeView>
       </Modal>
       <Modal visible={sm} transparent animationType="fade">
-        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => { setShowCalYearGrid(false); dm(false); }}>
+        <TouchableOpacity style={Tl.modalOverlayDark} activeOpacity={1} onPress={() => { setShowCalYearGrid(false); setCalMaxDate(null); dm(false); }}>
           <View style={Tl.datePickerModalContainer} onStartShouldSetResponder={() => true}>
             <Text style={Tl.datePickerModalTitle}>{um}</Text>
             <View
@@ -18493,14 +18657,28 @@ export default function TeacherPortal({
               </View>
               <TouchableOpacity
                 onPress={() => {
+                  const maxYear = calMaxDate ? parseInt(calMaxDate.slice(0, 4), 10) : new Date().getFullYear() + 5;
+                  const maxMonthIdx = calMaxDate ? parseInt(calMaxDate.slice(5, 7), 10) - 1 : 11;
+                  if (calMaxDate && (gm > maxYear || (gm === maxYear && Tm >= maxMonthIdx))) {
+                    return;
+                  }
                   if (Tm === 11) {
-                    ym((y) => Math.min(new Date().getFullYear() + 5, y + 1));
+                    ym((y) => Math.min(maxYear, y + 1));
                     wm(0);
                   } else {
                     wm((m) => m + 1);
                   }
                 }}
-                style={{ padding: 6 }}
+                style={{
+                  padding: 6,
+                  opacity:
+                    calMaxDate &&
+                    (gm > parseInt(calMaxDate.slice(0, 4), 10) ||
+                      (gm === parseInt(calMaxDate.slice(0, 4), 10) &&
+                        Tm >= parseInt(calMaxDate.slice(5, 7), 10) - 1))
+                      ? 0.3
+                      : 1,
+                }}
               >
                 <O name="chevron-forward" size={18} color={fl ? '#F8FAFC' : '#0F172A'} />
               </TouchableOpacity>
@@ -18508,11 +18686,21 @@ export default function TeacherPortal({
             {showCalYearGrid ? (
               <ScrollView style={{ maxHeight: 220, marginBottom: 8 }} showsVerticalScrollIndicator>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, justifyContent: 'center' }}>
-                  {Array.from({ length: new Date().getFullYear() + 5 - 1950 + 1 }, (_, i) => new Date().getFullYear() + 5 - i).map((yr) => (
+                  {(() => {
+                    const topYr = calMaxDate ? parseInt(calMaxDate.slice(0, 4), 10) : new Date().getFullYear() + 5;
+                    return Array.from({ length: Math.max(1, topYr - 1950 + 1) }, (_, i) => topYr - i);
+                  })().map((yr) => (
                     <TouchableOpacity
                       key={yr}
                       onPress={() => {
                         ym(yr);
+                        if (calMaxDate) {
+                          const mY = parseInt(calMaxDate.slice(0, 4), 10);
+                          const mM = parseInt(calMaxDate.slice(5, 7), 10) - 1;
+                          const mD = parseInt(calMaxDate.slice(8, 10), 10);
+                          if (yr === mY && Tm > mM) wm(mM);
+                          if (yr === mY && Math.min(Tm, mM) === mM && Cm > mD) Sm(mD);
+                        }
                         setShowCalYearGrid(false);
                       }}
                       style={{
@@ -18561,14 +18749,31 @@ export default function TeacherPortal({
                     },
                     (e, t) => t + 1
                   ).map((e) => {
-                    var t = Cm === e;
+                    var cellIso = `${gm}-${String(Tm + 1).padStart(2, '0')}-${String(e).padStart(2, '0')}`;
+                    var isDisabledFuture = Boolean(calMaxDate && cellIso > calMaxDate);
+                    var t = !isDisabledFuture && Cm === e;
                     return (
                       <TouchableOpacity
                         key={e}
-                        style={[Tl.dateCell, t && Tl.dateCellSelected]}
-                        onPress={() => Sm(e)}
+                        disabled={isDisabledFuture}
+                        style={[
+                          Tl.dateCell,
+                          t && Tl.dateCellSelected,
+                          isDisabledFuture && { opacity: 0.3 },
+                        ]}
+                        onPress={() => {
+                          if (!isDisabledFuture) Sm(e);
+                        }}
                       >
-                        <Text style={[Tl.dateCellText, t && Tl.dateCellTextSelected]}>{e}</Text>
+                        <Text
+                          style={[
+                            Tl.dateCellText,
+                            t && Tl.dateCellTextSelected,
+                            isDisabledFuture && { color: fl ? '#475569' : '#CBD5E1' },
+                          ]}
+                        >
+                          {e}
+                        </Text>
                       </TouchableOpacity>
                     );
                   })}
@@ -18584,7 +18789,12 @@ export default function TeacherPortal({
               ]}
               onPress={() => {
                 var e = `${gm}-${String(Tm + 1).padStart(2, '0')}-${String(Cm).padStart(2, '0')}`;
+                if (calMaxDate && e > calMaxDate) {
+                  Alert.alert('Future Date Restricted', 'Attendance cannot be marked or saved for future dates.');
+                  return;
+                }
                 setShowCalYearGrid(false);
+                setCalMaxDate(null);
                 Bm.current && Bm.current(e), dm(false);
               }}
             >
@@ -21767,13 +21977,24 @@ export default function TeacherPortal({
       {/* ==================================================================
           MODALS - RESOURCE SHARING (UPLOAD & PICKERS)
           ================================================================== */}
-      <Modal visible={Xc} transparent animationType="fade" onRequestClose={() => eh(false)}>
+      <Modal
+        visible={Xc}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setEditingResource(null);
+          eh(false);
+        }}
+      >
         <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
           <View style={Tl.resModalBox}>
             <View style={Tl.resModalHeader}>
-              <Text style={Tl.resModalTitle}>Add New Resource</Text>
+              <Text style={Tl.resModalTitle}>{editingResource ? 'Edit Resource' : 'Add New Resource'}</Text>
               <TouchableOpacity
-                onPress={() => eh(false)}
+                onPress={() => {
+                  setEditingResource(null);
+                  eh(false);
+                }}
                 style={Tl.exportModalCloseBtn}
                 hitSlop={{
                   top: 10,
@@ -21861,7 +22082,7 @@ export default function TeacherPortal({
                     <O name="cloud-upload-outline" size={38} color="#B07FA8" />
                     <Text style={Tl.resUploadPromptText}>{nh ? 'Change file' : 'Select a file'}</Text>
                     <Text style={Tl.resUploadSubText}>Any file up to {resUploadLimitMb}MB</Text>
-                    {nh && (
+                    {nh ? (
                       <View style={Tl.resFileAttachedPill}>
                         <O
                           name="document-attach-outline"
@@ -21873,7 +22094,18 @@ export default function TeacherPortal({
                         </Text>
                         {!!nh.size && <Text style={Tl.resFileAttachedSize}>({nh.size})</Text>}
                       </View>
-                    )}
+                    ) : editingResource && !!hh.url ? (
+                      <View style={Tl.resFileAttachedPill}>
+                        <O
+                          name="checkmark-circle-outline"
+                          size={14}
+                          color="#10B981"
+                        />
+                        <Text style={Tl.resFileAttachedName} numberOfLines={1}>
+                          Current file kept (tap above to replace)
+                        </Text>
+                      </View>
+                    ) : null}
                   </TouchableOpacity>
                 </View>
               )}
@@ -21899,9 +22131,31 @@ export default function TeacherPortal({
                   />
                 </View>
               )}
+              <View>
+                <Text style={Tl.resFormLabel}>Description (Optional)</Text>
+                <TextInput
+                  style={[Tl.resFormInput, { minHeight: 70, textAlignVertical: 'top' }]}
+                  placeholder="Short instructions or topic summary..."
+                  placeholderTextColor="#94A3B8"
+                  multiline
+                  value={hh.description}
+                  onChangeText={(e) =>
+                    uh((t) => ({
+                      ...t,
+                      description: e,
+                    }))
+                  }
+                />
+              </View>
             </KeyboardAwareFormScrollView>
             <View style={Tl.resModalFooter}>
-              <TouchableOpacity style={Tl.resCancelBtn} onPress={() => eh(false)}>
+              <TouchableOpacity
+                style={Tl.resCancelBtn}
+                onPress={() => {
+                  setEditingResource(null);
+                  eh(false);
+                }}
+              >
                 <Text style={Tl.resCancelBtnText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -21914,7 +22168,15 @@ export default function TeacherPortal({
                 disabled={oh}
                 onPress={Rg}
               >
-                <Text style={Tl.resSaveBtnText}>{oh ? 'Sending...' : 'Send to Student'}</Text>
+                <Text style={Tl.resSaveBtnText}>
+                  {oh
+                    ? editingResource
+                      ? 'Saving...'
+                      : 'Sending...'
+                    : editingResource
+                      ? 'Save Changes'
+                      : 'Send to Student'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
