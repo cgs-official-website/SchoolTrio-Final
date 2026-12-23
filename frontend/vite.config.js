@@ -15,6 +15,7 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:5000',
         changeOrigin: true,
+        xfwd: true,
         secure: false,
         ws: true,
         configure: (proxy) => {
@@ -29,6 +30,12 @@ export default defineConfig({
             console.error('[vite proxy error]', err.message);
           });
         }
+      },
+      '/uploads': {
+        target: 'http://127.0.0.1:5000',
+        changeOrigin: true,
+        xfwd: true,
+        secure: false
       }
     }
   },

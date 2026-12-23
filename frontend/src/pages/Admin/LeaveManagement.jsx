@@ -14,6 +14,7 @@ import { notifyDataChanged } from '../../utils/liveData';
 import { getLeaveStatusMeta, applyCancelledLeaveUpdate } from '../../utils/leaveStatus';
 import { formatDate } from '../../utils/dateUtils';
 import { formatDecisionAttribution, validateLeaveReason } from '../../utils/leaveReason';
+import { downloadAttachment } from '../../utils/fileDownload';
 
 export default function LeaveManagement() {
   const { userProfile } = useAuth();
@@ -522,21 +523,20 @@ export default function LeaveManagement() {
                       <p className="text-[10px] text-slate-400 dark:text-slate-300 mt-0.5 font-bold">{selectedLeave.supportingDoc.size}</p>
                     </div>
                   </div>
-                  <a
-                    href={selectedLeave.supportingDoc.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => {
-                      if (!selectedLeave.supportingDoc.url || selectedLeave.supportingDoc.url === '#') {
-                        e.preventDefault();
-                        toast.error("Document URL is invalid or not available.");
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await downloadAttachment(selectedLeave.supportingDoc);
+                      } catch (err) {
+                        toast.error(err?.message || 'Document URL is invalid or not available.');
                       }
                     }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors"
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                   >
                     <LuDownload size={14} />
                     Download Doc
-                  </a>
+                  </button>
                 </div>
               )}
             </div>

@@ -15,6 +15,7 @@ import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
 import { currentYearBillingWhere, resolveCurrentYear } from '../fees/fee-year.helper.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import { notifyUsers, parentUserIdsForStudent } from '../notifications/notifications.helpers.js';
 import {
   assertAcademicYearWritable,
   mapStudentStatusToEnrollmentStatus,
@@ -23,7 +24,6 @@ import {
   syncStudentModuleSetupState
 } from '../academic-years/year-setup.helper.js';
 import * as studentYearService from './student-year.service.js';
-import { notifyUsers, parentUserIdsForStudent } from '../notifications/notifications.helpers.js';
 
 /**
  * Student Business Logic Service Layer
@@ -550,18 +550,23 @@ export async function updateStudent(schoolId, studentId, data, actor = null, exp
           }
         });
         await syncStudentModuleSetupState(schoolId, targetYear.id, tx);
-      } else if (isCurrentYearTarget) {
+      } else {
+        const now = new Date();
+        const actorId = actor?.id || actor?.userId || null;
         await tx.studentAcademicYearEnrollment.create({
           data: {
             schoolId,
             academicYearId: targetYear.id,
             studentId,
-            classId: savedMaster.classId || null,
-            sectionId: savedMaster.sectionId || null,
-            rollNumber: savedMaster.rollNumber || null,
-            status: mapStudentStatusToEnrollmentStatus(savedMaster.status || 'Active'),
+            classId: yearEnrollmentPatch.classId !== undefined ? yearEnrollmentPatch.classId : (isCurrentYearTarget ? (savedMaster.classId || null) : null),
+            sectionId: yearEnrollmentPatch.sectionId !== undefined ? yearEnrollmentPatch.sectionId : (isCurrentYearTarget ? (savedMaster.sectionId || null) : null),
+            rollNumber: yearEnrollmentPatch.rollNumber !== undefined ? yearEnrollmentPatch.rollNumber : (isCurrentYearTarget ? (savedMaster.rollNumber || null) : null),
+            status: yearEnrollmentPatch.status || mapStudentStatusToEnrollmentStatus(savedMaster.status || 'Active'),
             isDraft: false,
-            confirmedAt: new Date()
+            decidedById: actorId,
+            decidedAt: now,
+            confirmedById: actorId,
+            confirmedAt: now
           }
         });
         await syncStudentModuleSetupState(schoolId, targetYear.id, tx);

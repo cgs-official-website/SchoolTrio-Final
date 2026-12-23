@@ -604,7 +604,7 @@ export default function Noticeboard() {
           {displayedNotices.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 p-12 text-center text-slate-500 dark:text-slate-400">
               <Bell size={48} className="mx-auto mb-4 text-slate-300" />
-              <p className="text-lg font-medium text-slate-900 dark:text-white">No active notices</p>
+              <p className="text-lg font-medium text-slate-900 dark:text-white">No notices found</p>
               <p>
                 {selectedYear
                   ? `No ${activeTab === 'global' ? 'global' : 'class'} notices have been posted for ${String(selectedYear.label).replace('-', '–')} (${fmtYmd(selectedYear.startDate)} to ${fmtYmd(selectedYear.endDate)}).`

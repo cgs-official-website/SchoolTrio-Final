@@ -1053,6 +1053,7 @@ export async function deleteLeave(schoolId, leaveId, actor) {
     if (!leave) {
       throw new NotFoundError('Leave application');
     }
+    await assertLeaveDateWritable(schoolId, leave.startDate, tx);
 
     await assertLeaveDateWritable(schoolId, leave.startDate, tx);
 

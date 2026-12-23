@@ -868,6 +868,32 @@ describe('Transport Current-Year Baseline Characterisation (Untouched Code)', ()
     expect(delRoute.id).toBe(tempRoute.id);
   });
 
+  it('Bus Route & Vehicle deletion guard: blocks deletion when students are assigned and allows after reassignment', async () => {
+    await v2Service.createMappings(SCHOOL_A, {
+      routeId: ROUTE_1,
+      busStopId: STOP_1,
+      travelMode: 'Pickup',
+      effectFrom: '2026-06-01',
+      studentIds: [STU_1]
+    });
+    await expect(v1Service.deleteRoute(SCHOOL_A, ROUTE_1)).rejects.toThrow(/reassign them to another bus/i);
+    await expect(v1Service.deleteVehicle(SCHOOL_A, VEH_1)).rejects.toThrow(/reassign them to another bus/i);
+    expect(state.routes.some((r) => r.id === ROUTE_1)).toBe(true);
+    expect(state.vehicles.some((v) => v.id === VEH_1)).toBe(true);
+
+    // Reassign STU_1 to ROUTE_2 -> ROUTE_1 and VEH_1 can now be deleted
+    await v2Service.updateMapping(SCHOOL_A, STU_1, {
+      routeId: ROUTE_2,
+      busStopId: STOP_2,
+      travelMode: 'Pickup',
+      effectFrom: '2026-06-01'
+    });
+    const delRoute = await v1Service.deleteRoute(SCHOOL_A, ROUTE_1);
+    expect(delRoute.id).toBe(ROUTE_1);
+    const delVeh = await v1Service.deleteVehicle(SCHOOL_A, VEH_1);
+    expect(delVeh.id).toBe(VEH_1);
+  });
+
   it('BusStop & BusStopRoute validations: missing route in tenant rejected, renaming without students works', async () => {
     await expect(
       v2Service.createBusStop(SCHOOL_A, { stopName: 'Orphan Stop', distanceKm: 5, routeIds: ['99999999-9999-4999-8999-000000000888'] })

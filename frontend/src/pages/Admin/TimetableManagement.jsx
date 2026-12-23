@@ -1317,7 +1317,7 @@ export default function TimetableManagement() {
                           Delete old-timing periods below (and click Save Changes) before assigning the new period template timings.
                         </p>
                       </div>
-                      {hasDeletePermission && (
+                      {hasDeletePermission && !isOverlayActive && (
                         <button
                           type="button"
                           onClick={handleClearOldPeriodsClick}
@@ -1333,7 +1333,7 @@ export default function TimetableManagement() {
                           <span>
                             {day} · {formatTime12hr(slot.startTime)} - {formatTime12hr(slot.endTime)} · {formatDisplayValue(slot.subject, 'Subject')} · {formatTeacherDisplay(slot.teacher, 'Not Assigned')}
                           </span>
-                          {hasDeletePermission && (
+                          {hasDeletePermission && !isOverlayActive && (
                             <button
                               type="button"
                               onClick={() => handleDeleteClick(day, slot.id)}

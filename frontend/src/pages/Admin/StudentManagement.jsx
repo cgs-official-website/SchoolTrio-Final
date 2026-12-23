@@ -52,6 +52,39 @@ export const formatFeeDisplay = (val, cdVal) => {
   return v ? `₹${v}` : '—';
 };
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const resolveAssignOptionKey = (student, selectableClassOptions = []) => {
+  if (!student?.classId) return '';
+  if (student.sectionId) {
+    const exactMatch = selectableClassOptions.find(
+      (opt) => opt.classId === student.classId && opt.sectionId === student.sectionId
+    );
+    if (exactMatch) return exactMatch.key;
+    return `${student.classId}:${student.sectionId}`;
+  }
+  const classOnlyMatch = selectableClassOptions.find(
+    (opt) => opt.classId === student.classId && !opt.sectionId
+  ) || selectableClassOptions.find((opt) => opt.classId === student.classId);
+  return classOnlyMatch ? classOnlyMatch.key : student.classId;
+};
+
+export const resolveAssignPayload = (selectedKey, selectableClassOptions = []) => {
+  if (!selectedKey) return { classId: null, sectionId: null };
+  const matched = selectableClassOptions.find((opt) => opt.key === selectedKey);
+  if (matched) {
+    return {
+      classId: matched.classId || null,
+      sectionId: matched.sectionId || null
+    };
+  }
+  const [rawClassId, rawSectionId] = String(selectedKey).split(':');
+  return {
+    classId: rawClassId || null,
+    sectionId: rawSectionId && UUID_PATTERN.test(rawSectionId) ? rawSectionId : null
+  };
+};
+
 export default function StudentManagement() {
   const { userProfile } = useAuth();
   const { selected: selectedYear } = useAcademicYear();
@@ -1190,7 +1223,7 @@ export default function StudentManagement() {
 
   const openAssignModal = (student) => {
     setSelectedStudentForAssign(student);
-    setSelectedClassIdForAssign(student.classId || '');
+    setSelectedClassIdForAssign(resolveAssignOptionKey(student, selectableClassOptions));
     setAssignModalOpen(true);
   };
 
@@ -1198,12 +1231,25 @@ export default function StudentManagement() {
     if (!selectedStudentForAssign) return;
     setAssigning(true);
     try {
-      const [targetClassId, targetSectionId] = (selectedClassIdForAssign || '').split(':');
-      await updateStudent(selectedStudentForAssign.id, {
-        classId: targetClassId || null,
-        sectionId: targetSectionId || null
+      const { classId: targetClassId, sectionId: targetSectionId } = resolveAssignPayload(
+        selectedClassIdForAssign,
+        selectableClassOptions
+      );
+      const updatedRes = await updateStudent(selectedStudentForAssign.id, {
+        classId: targetClassId,
+        sectionId: targetSectionId
       });
-      setStudents(prev => prev.map(s => s.id === selectedStudentForAssign.id ? { ...s, classId: targetClassId || null, sectionId: targetSectionId || null } : s));
+      const updatedStudent = updatedRes?.data || updatedRes;
+      setStudents(prev => prev.map(s => (
+        s.id === selectedStudentForAssign.id
+          ? {
+              ...s,
+              ...(updatedStudent && typeof updatedStudent === 'object' ? updatedStudent : {}),
+              classId: updatedStudent?.classId ?? targetClassId,
+              sectionId: updatedStudent?.sectionId ?? targetSectionId
+            }
+          : s
+      )));
       toast.success("Class assigned successfully");
       setAssignModalOpen(false);
       notifyDataChanged('students');
@@ -1211,7 +1257,7 @@ export default function StudentManagement() {
       fetchData({ silent: true });
     } catch (error) {
       console.error(error);
-      toast.error(error.response?.data?.message || "Failed to assign class");
+      toast.error(error?.response?.data?.message || error?.message || "Failed to assign class");
     } finally {
       setAssigning(false);
     }

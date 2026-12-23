@@ -10,6 +10,7 @@ import { errorMiddleware, notFoundHandler } from './middleware/error.middleware.
 import healthRoutes from './modules/health/health.routes.js';
 import apiV1Router from './routes/index.js';
 import { UPLOADS_ROOT } from './modules/academic-resources/academic-resource.upload.js';
+import { downloadUploadedFile } from './modules/uploads/upload.controller.js';
 
 /**
  * Creates and configures the Express application.
@@ -51,6 +52,8 @@ export const createApp = () => {
     },
     express.static(UPLOADS_ROOT, { index: false, dotfiles: 'ignore' })
   );
+  // Fallback to PostgreSQL-persisted upload bytes when static disk file is missing
+  app.get('/uploads/files/:schoolId/:filename', downloadUploadedFile);
 
   // 4. Mount Root Health Endpoints (for load balancers and orchestrators)
   app.use('/health', healthRoutes);
