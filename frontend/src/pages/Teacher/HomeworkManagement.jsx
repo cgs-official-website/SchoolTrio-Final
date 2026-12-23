@@ -646,41 +646,6 @@ export default function HomeworkManagement() {
   const formatRollNumber = (val) =>
     val !== null && val !== undefined && String(val).trim() !== '' ? String(val).trim() : 'N/A';
 
-  const handleDownloadEvaluationTemplate = () => {
-    const headers = ['Homework Title', 'Student Name', 'Admission Number', 'Roll Number', 'Status (Read Only)', 'Grade', 'Feedback'];
-    let rows = [];
-
-    const roster = selectedHomework?.roster || [];
-    if (roster.length > 0) {
-      rows = roster.map(s => [
-        selectedHomework?.title || '',
-        s.studentName || '',
-        s.admissionNumber || '',
-        formatRollNumber(s.rollNumber),
-        s.status || 'Completed',
-        s.grade || '',
-        s.feedback || ''
-      ]);
-    } else {
-      // Default sample fictional data
-      rows = [
-        ['Mathematics Chapter 5 Assignment', 'Rahul Sharma', 'ADM1001', '1', 'Completed', 'A', 'Great effort and accurate calculations.'],
-        ['Mathematics Chapter 5 Assignment', 'Priya Patel', 'ADM1002', '2', 'Completed', 'B+', 'Good work, review question 4.']
-      ];
-    }
-
-    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    ws['!cols'] = headers.map((header, idx) => ({
-      wch: Math.max(header.length, ...rows.map((r) => String(r[idx] || '').length)) + 2
-    }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Evaluations');
-    const fileName = selectedHomework?.title
-      ? `${selectedHomework.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_Evaluation_Template.xlsx`
-      : 'Homework_Evaluation_Template.xlsx';
-    XLSX.writeFile(wb, fileName);
-  };
-
   // ============================================================
   // EXPORT TO EXCEL
   // ============================================================
@@ -1340,13 +1305,6 @@ export default function HomeworkManagement() {
                   <div className="text-xs text-slate-600 dark:text-slate-400">
                     <strong>Supported Columns:</strong> Admission Number (required), Grade, Feedback, Homework Title (Status is read-only)
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadEvaluationTemplate}
-                    className="self-start text-xs font-semibold px-3.5 py-2 bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors flex items-center gap-2 shadow-sm"
-                  >
-                    <FileDown size={15} /> Download Evaluation Template
-                  </button>
                 </div>
 
                 <div className="border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-xl p-8 text-center bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors relative">
@@ -1412,14 +1370,6 @@ export default function HomeworkManagement() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <button
-                  onClick={handleDownloadEvaluationTemplate}
-                  className="w-full sm:w-auto justify-center inline-flex items-center gap-2 px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-all active:scale-[0.98]"
-                  title="Download evaluation spreadsheet pre-filled with this class roster"
-                >
-                  <FileDown size={16} />
-                  Download Evaluation Template
-                </button>
                 <button
                   onClick={() => {
                     const defaultName = selectedHomework ? selectedHomework.title.replace(/\s+/g, '_') : 'Homework';
