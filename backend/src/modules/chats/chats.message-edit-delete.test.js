@@ -370,7 +370,7 @@ describe('Chat Message Edit & Delete (Backend Service & Schema)', () => {
       expect(chatsRepository.findMessagesByRoom).toHaveBeenCalledWith(
         schoolId,
         roomId,
-        expect.objectContaining({ hiddenForUserId: parentUserId })
+        expect.objectContaining({ hiddenForUserId: parentUserId, order: 'desc' })
       );
       expect(chatsRepository.countMessagesByRoom).toHaveBeenCalledWith(
         schoolId,
@@ -378,14 +378,14 @@ describe('Chat Message Edit & Delete (Backend Service & Schema)', () => {
         expect.objectContaining({ hiddenForUserId: parentUserId })
       );
 
-      expect(res.data[0]).toMatchObject({
+      expect(res.data[1]).toMatchObject({
         id: 'm-edited',
         text: 'Edited body',
         editedAt: now,
         deleted: false
       });
 
-      expect(res.data[1]).toEqual({
+      expect(res.data[0]).toEqual({
         id: 'm-deleted',
         chatRoomId: roomId,
         senderId: parentUserId,
@@ -395,9 +395,9 @@ describe('Chat Message Edit & Delete (Backend Service & Schema)', () => {
         deletedAt: now,
         createdAt: now
       });
-      expect(res.data[1]).not.toHaveProperty('text');
-      expect(res.data[1]).not.toHaveProperty('mediaUrl');
-      expect(res.data[1]).not.toHaveProperty('mediaType');
+      expect(res.data[0]).not.toHaveProperty('text');
+      expect(res.data[0]).not.toHaveProperty('mediaUrl');
+      expect(res.data[0]).not.toHaveProperty('mediaType');
     });
 
     it('adjusts room preview and unread counts to ignore hidden messages and show deleted placeholder', async () => {
