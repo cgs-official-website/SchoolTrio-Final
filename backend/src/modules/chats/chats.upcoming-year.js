@@ -1,27 +1,40 @@
 /**
- * Chat Monitor roster for an UPCOMING academic year.
+ * Chat Monitor roster for a year other than the current one (upcoming or past).
  *
- * Students come from that year's confirmed enrollments and teachers from that year's class
- * incharge assignments. A conversation is shown only if it was active inside that year's
- * dates; otherwise the pair appears as "no chat started yet". Returns rows shaped like
+ * Students come from that year's enrollments and teachers from that year's class incharge
+ * assignments, so every student of the year is listed, with or without a chat. A past year
+ * also keeps whoever actually chatted in it. Returns rows shaped like
  * chats.repository findAdminMonitorRoster().
  */
 import { prisma } from '../../database/prisma.client.js';
-import { PLACED_ENROLLMENT_STATUSES, yearWindow } from '../dashboard/dashboard-year.service.js';
+import { PLACED_ENROLLMENT_STATUSES } from '../dashboard/dashboard-year.service.js';
+import { createdWithin, applyYearPreview } from './chats.year-scope.js';
 
 const nameOfStudent = (s) => `${s.firstName || ''} ${s.lastName || ''}`.trim();
 
-export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}, tx = prisma) {
+const NO_INCHARGE = 'No class incharge recorded';
+
+const STUDENT_SELECT = {
+    id: true,
+    firstName: true,
+    lastName: true,
+    admissionNumber: true,
+    parents: { include: { parent: { select: { id: true, userId: true, name: true, phone: true, email: true } } } }
+};
+
+export async function findYearMonitorRoster(schoolId, { year, phase, window }, options = {}, tx = prisma) {
     const { classId, sectionId, search, status, teacherId, studentId } = options;
+    const past = phase === 'past';
     const inYear = { schoolId, academicYearId: year.id };
 
-    const [enrollments, yearClasses, yearSections, leavingStaff, window] = await Promise.all([
+    const [enrollments, yearClasses, yearSections, leavingStaff, classes, sections] = await Promise.all([
         tx.studentAcademicYearEnrollment.findMany({
             where: {
                 ...inYear,
                 isDraft: false,
-                status: { in: PLACED_ENROLLMENT_STATUSES },
-                classId: classId || { not: null },
+                // A past year keeps everyone who studied in it (promoted, graduated, left ...).
+                ...(past ? {} : { status: { in: PLACED_ENROLLMENT_STATUSES }, classId: { not: null } }),
+                ...(classId ? { classId } : {}),
                 ...(sectionId ? { sectionId } : {}),
                 ...(studentId ? { studentId } : {})
             },
@@ -29,15 +42,7 @@ export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}
                 classId: true,
                 sectionId: true,
                 rollNumber: true,
-                student: {
-                    select: {
-                        id: true,
-                        firstName: true,
-                        lastName: true,
-                        admissionNumber: true,
-                        parents: { include: { parent: { select: { id: true, userId: true, name: true, phone: true, email: true } } } }
-                    }
-                }
+                student: { select: STUDENT_SELECT }
             }
         }),
         tx.academicYearClass.findMany({
@@ -64,7 +69,8 @@ export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}
             where: { ...inYear, rosterStatus: 'NOT_CONTINUING' },
             select: { staffProfileId: true }
         }),
-        yearWindow(schoolId, year, tx)
+        tx.class.findMany({ where: { schoolId }, select: { id: true, name: true } }),
+        tx.section.findMany({ where: { schoolId }, select: { id: true, name: true } })
     ]);
 
     const leaving = new Set(leavingStaff.map((s) => s.staffProfileId));
@@ -77,18 +83,47 @@ export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}
     const classById = new Map(yearClasses.map((c) => [c.classId, c]));
     const sectionById = new Map(yearSections.map((s) => [s.sectionId, s]));
 
-    // Section incharge first, else the class incharge (same precedence as the current year).
-    const placed = enrollments
-        .map((e) => {
-            const own = inchargeIds(sectionById.get(e.sectionId));
-            const ids = own.length > 0 ? own : inchargeIds(classById.get(e.classId));
-            return { ...e, teacherIds: teacherId ? ids.filter((id) => id === teacherId) : ids };
-        })
-        .filter((e) => e.teacherIds.length > 0);
-    if (placed.length === 0) return [];
+    const classNames = new Map(classes.map((c) => [c.id, c.name]));
+    const sectionNames = new Map(sections.map((x) => [x.id, x.name]));
 
-    const studentIds = placed.map((e) => e.student.id);
-    const teacherIds = [...new Set(placed.flatMap((e) => e.teacherIds))];
+    // Section incharge first, else the class incharge (same precedence as the current year).
+    const placed = enrollments.map((e) => {
+        const own = inchargeIds(sectionById.get(e.sectionId));
+        return { ...e, teacherIds: own.length > 0 ? own : inchargeIds(classById.get(e.classId)) };
+    });
+
+    // Past year: also keep conversations with students / teachers no longer on its records.
+    const chatted = past
+        ? await tx.chatRoom.findMany({
+            where: {
+                schoolId,
+                messages: { some: createdWithin(window) },
+                ...(studentId ? { studentId } : {}),
+                ...(status ? { status } : {})
+            },
+            select: { studentId: true, teacherId: true, student: { select: STUDENT_SELECT } }
+        })
+        : [];
+    const placedById = new Map(placed.map((e) => [e.student.id, e]));
+    for (const room of chatted) {
+        let entry = placedById.get(room.studentId);
+        if (!entry) {
+            if (classId || sectionId) continue;
+            entry = { classId: null, sectionId: null, rollNumber: null, student: room.student, teacherIds: [] };
+            placedById.set(room.studentId, entry);
+            placed.push(entry);
+        }
+        if (!entry.teacherIds.includes(room.teacherId)) entry.teacherIds = [...entry.teacherIds, room.teacherId];
+    }
+    if (teacherId) {
+        for (const e of placed) e.teacherIds = e.teacherIds.filter((id) => id === teacherId);
+    }
+    // Upcoming year lists a student only once a class incharge is assigned.
+    const listed = past && !teacherId ? placed : placed.filter((e) => e.teacherIds.length > 0);
+    if (listed.length === 0) return [];
+
+    const studentIds = listed.map((e) => e.student.id);
+    const teacherIds = [...new Set(listed.flatMap((e) => e.teacherIds))];
     const [teachers, rooms] = await Promise.all([
         tx.staffProfile.findMany({
             where: { schoolId, id: { in: teacherIds } },
@@ -99,17 +134,18 @@ export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}
                 schoolId,
                 studentId: { in: studentIds },
                 teacherId: { in: teacherIds },
-                lastMessageTime: { gte: window.from, lt: window.to },
+                messages: { some: createdWithin(window) },
                 ...(status ? { status } : {})
             }
         })
     ]);
     const teacherById = new Map(teachers.map((t) => [t.id, t]));
-    const roomByPair = new Map(rooms.map((r) => [`${r.studentId}|${r.teacherId}`, r]));
+    const yearRooms = await applyYearPreview(schoolId, rooms, window, tx);
+    const roomByPair = new Map(yearRooms.map((r) => [`${r.studentId}|${r.teacherId}`, r]));
     const time = (e) => (e.lastMessageTime ? new Date(e.lastMessageTime).getTime() : 0);
 
     let rows = [];
-    for (const e of placed) {
+    for (const e of listed) {
         const yearClass = classById.get(e.classId);
         const yearSection = sectionById.get(e.sectionId);
         const student = {
@@ -117,15 +153,19 @@ export async function findUpcomingYearMonitorRoster(schoolId, year, options = {}
             rollNumber: e.rollNumber,
             classId: e.classId,
             sectionId: e.sectionId,
-            class: { id: e.classId, name: yearClass?.name || yearClass?.class?.name || null },
+            class: e.classId
+                ? { id: e.classId, name: yearClass?.name || yearClass?.class?.name || classNames.get(e.classId) || null }
+                : null,
             section: e.sectionId
-                ? { id: e.sectionId, name: yearSection?.name || yearSection?.section?.name || null }
+                ? { id: e.sectionId, name: yearSection?.name || yearSection?.section?.name || sectionNames.get(e.sectionId) || null }
                 : null
         };
 
         const entries = [];
-        for (const tId of e.teacherIds) {
-            const teacher = teacherById.get(tId);
+        // A past-year student without any recorded incharge is still listed.
+        const ids = e.teacherIds.length > 0 ? e.teacherIds : [null];
+        for (const tId of ids) {
+            const teacher = tId ? teacherById.get(tId) : { id: null, name: NO_INCHARGE };
             if (!teacher) continue;
             const room = roomByPair.get(`${student.id}|${tId}`);
             if (room) {

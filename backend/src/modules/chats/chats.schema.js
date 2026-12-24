@@ -57,7 +57,8 @@ export const listMessagesSchema = {
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).optional(),
     sort: z.enum(['createdAt']).default('createdAt'),
-    order: z.enum(['asc', 'desc']).optional()
+    order: z.enum(['asc', 'desc']).optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional()
   })
 };
 

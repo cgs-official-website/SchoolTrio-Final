@@ -94,8 +94,8 @@ export default function AdminOverview() {
 
   // Upcoming academic year: all numbers come from that year's own records.
   // For the current (and past) years `upcomingYear` is null and nothing below changes.
-  const { selected: selectedYear } = useAcademicYear();
-  const upcomingYear = selectedYear && !selectedYear.isCurrent && selectedYear.status === 'UPCOMING' ? selectedYear : null;
+  const { selected: selectedYear, current: currentYear } = useAcademicYear();
+  const upcomingYear = selectedYear && currentYear && selectedYear.startDate > currentYear.startDate ? selectedYear : null;
   const upcomingYearId = upcomingYear?.id || null;
   const [yearSummary, setYearSummary] = useState({ yearId: null, data: null });
 

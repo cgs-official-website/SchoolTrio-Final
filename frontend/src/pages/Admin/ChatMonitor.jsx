@@ -100,35 +100,16 @@ export function formatSenderRoleLabel(senderRole) {
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
-// Upcoming-year view: hide messages that belong to earlier years. `since` is null otherwise.
-export function limitToYear(res, since) {
-  const data = Array.isArray(res?.data) ? res.data : [];
-  if (!since) return res;
-  const from = new Date(`${since}T00:00:00`).getTime();
-  const inYear = data.filter((m) => new Date(m.createdAt).getTime() >= from);
-  return {
-    ...res,
-    data: inYear,
-    pagination: {
-      ...res?.pagination,
-      hasNextPage: inYear.length === data.length && Boolean(res?.pagination?.hasNextPage)
-    }
-  };
-}
-
 export default function ChatMonitor() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
 
-  // Only an upcoming year changes what this page loads; current / past years are unaffected.
-  const { selected: selectedYear } = useAcademicYear();
-  const upcomingYear = selectedYear && !selectedYear.isCurrent && selectedYear.status === 'UPCOMING' ? selectedYear : null;
-  const upcomingYearId = upcomingYear?.id || null;
-  const upcomingSince = upcomingYear?.startDate || null;
-  const noUpcomingText = upcomingYear ? `No teacher or student conversation found for ${upcomingYear.label}.` : null;
-
-  const upcomingSinceRef = useRef(upcomingSince);
-  upcomingSinceRef.current = upcomingSince;
+  // Everything on this page belongs to the academic year selected in the top bar.
+  const { selected: selectedYear, ready: yearReady = true } = useAcademicYear();
+  const yearId = selectedYear?.id || null;
+  const noYearText = selectedYear ? `No teacher or student conversation found for ${selectedYear.label}.` : null;
+  const yearParamRef = useRef({});
+  yearParamRef.current = yearId ? { academicYearId: yearId } : {};
 
   const [threads, setThreads] = useState([]);
   const [activeThread, setActiveThread] = useState(null);
@@ -210,11 +191,12 @@ export default function ChatMonitor() {
 
   // Fetch all chat threads for administrative monitoring
   const fetchThreads = useCallback(async (search = '') => {
+    if (!yearReady) return; // wait for the year list, so other years' chats never flash
     const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const queryParams = { limit: 100 };
-      if (upcomingYearId) queryParams.academicYearId = upcomingYearId;
+      if (yearId) queryParams.academicYearId = yearId;
       if (search && search.trim()) {
         queryParams.search = search.trim();
       }
@@ -236,19 +218,19 @@ export default function ChatMonitor() {
         setLoading(false);
       }
     }
-  }, [classFilterId, sectionFilterId, upcomingYearId]);
+  }, [classFilterId, sectionFilterId, yearId, yearReady]);
 
-  // Moving into or out of an upcoming year starts from a clean view.
-  const previousUpcomingRef = useRef(upcomingYearId);
+  // Changing the academic year starts from a clean view.
+  const previousYearRef = useRef(yearId);
   useEffect(() => {
-    if (previousUpcomingRef.current === upcomingYearId) return;
-    previousUpcomingRef.current = upcomingYearId;
+    if (previousYearRef.current === yearId) return;
+    previousYearRef.current = yearId;
     setThreads([]);
     setActiveThread(null);
     setClassFilterId('');
     setSectionFilterId('');
     setLoading(true);
-  }, [upcomingYearId]);
+  }, [yearId]);
 
   // Load real classes (with sections) for the class / section filter
   useEffect(() => {
@@ -263,7 +245,7 @@ export default function ChatMonitor() {
         if (!cancelled) console.error('Error loading classes for chat filter:', err);
       });
     return () => { cancelled = true; };
-  }, [schoolId, upcomingYearId]);
+  }, [schoolId, yearId]);
 
   const selectedClass = classes.find(c => c.id === classFilterId) || null;
   const sectionOptions = Array.isArray(selectedClass?.sections) ? selectedClass.sections : [];
@@ -307,10 +289,11 @@ export default function ChatMonitor() {
     setMessagesError(null);
     shouldAutoScrollRef.current = true;
     try {
-      const res = limitToYear(await chatsApi.listChatMessages(roomId, {
+      const res = await chatsApi.listChatMessages(roomId, {
         page: 1,
-        limit: ADMIN_MESSAGES_PAGE_LIMIT
-      }), upcomingSinceRef.current);
+        limit: ADMIN_MESSAGES_PAGE_LIMIT,
+        ...yearParamRef.current
+      });
       if (!mountedRef.current || seq !== messagesRequestSeqRef.current) return;
       setMessages(Array.isArray(res?.data) ? res.data : []);
       setMessagesError(null);
@@ -344,10 +327,11 @@ export default function ChatMonitor() {
     setLoadingOlderMessages(true);
     shouldAutoScrollRef.current = false;
     try {
-      const res = limitToYear(await chatsApi.listChatMessages(roomId, {
+      const res = await chatsApi.listChatMessages(roomId, {
         page: nextPage,
-        limit: ADMIN_MESSAGES_PAGE_LIMIT
-      }), upcomingSince);
+        limit: ADMIN_MESSAGES_PAGE_LIMIT,
+        ...yearParamRef.current
+      });
       if (!mountedRef.current || activeThreadIdRef.current !== roomId) return;
       const olderBatch = Array.isArray(res?.data) ? res.data : [];
       if (container && olderBatch.length > 0) {
@@ -397,9 +381,8 @@ export default function ChatMonitor() {
     fetchThreads(searchQuery);
     const roomId = activeThread?.id;
     if (roomId && !String(roomId).startsWith('pending:') && activeThread.hasThread !== false) {
-      chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT })
-        .then(raw => {
-          const res = limitToYear(raw, upcomingSince);
+      chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT, ...yearParamRef.current })
+        .then(res => {
           if (!mountedRef.current || activeThreadIdRef.current !== roomId) return;
           const newMsgs = Array.isArray(res?.data) ? res.data : [];
           shouldAutoScrollRef.current = true;
@@ -411,7 +394,7 @@ export default function ChatMonitor() {
         })
         .catch(() => { });
     }
-  }, [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread, upcomingSince]), [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread, upcomingSince], ['chats', 'all']);
+  }, [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread, yearId]), [fetchThreads, searchQuery, activeThread?.id, activeThread?.hasThread, yearId], ['chats', 'all']);
 
   // Periodic message polling for active thread
   useEffect(() => {
@@ -422,7 +405,7 @@ export default function ChatMonitor() {
     const pollThreadMessages = async () => {
       if (document.visibilityState !== 'visible' || !mountedRef.current) return;
       try {
-        const res = limitToYear(await chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT }), upcomingSince);
+        const res = await chatsApi.listChatMessages(roomId, { page: 1, limit: ADMIN_MESSAGES_PAGE_LIMIT, ...yearParamRef.current });
         if (isCancelled || !mountedRef.current || activeThreadIdRef.current !== roomId) return;
         const newMsgs = Array.isArray(res?.data) ? res.data : [];
         setMessages(prev => {
@@ -446,7 +429,7 @@ export default function ChatMonitor() {
       isCancelled = true;
       clearInterval(interval);
     };
-  }, [activeThread?.id, activeThread?.hasThread, upcomingSince]);
+  }, [activeThread?.id, activeThread?.hasThread, yearId]);
 
   // Periodic polling for threads list
   useEffect(() => {
@@ -608,7 +591,7 @@ export default function ChatMonitor() {
               </div>
             ) : threads.length === 0 ? (
               <div className="p-6 text-center text-slate-500 dark:text-slate-400 text-sm">
-                {noUpcomingText || (classFilterId ? 'No students or class incharge found for the selected class/section.' : 'No chat threads found.')}
+                {noYearText || (classFilterId ? 'No students or class incharge found for the selected class/section.' : 'No chat threads found.')}
               </div>
             ) : (
               threads.map(thread => (
@@ -727,7 +710,7 @@ export default function ChatMonitor() {
                     return (
                       <div className="flex-1 flex flex-col items-center justify-center text-slate-400 dark:text-slate-300 text-center" data-testid="messages-empty-state">
                         <MessageSquare size={48} className="mb-4 text-slate-200" />
-                        <p>{noUpcomingText || 'No messages in this thread yet.'}</p>
+                        <p>{noYearText || 'No messages in this thread yet.'}</p>
                       </div>
                     );
                   }

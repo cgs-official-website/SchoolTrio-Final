@@ -13,11 +13,16 @@ import { addDaysIso } from '../../utils/date-range.js';
 export const PLACED_ENROLLMENT_STATUSES = ['ACTIVE', 'PROMOTED', 'RETAINED'];
 const CONFIRMED_ROSTER_STATUSES = ['CONTINUING', 'NEW'];
 
-/** Returns the year only when it is an upcoming one, otherwise null. */
+/**
+ * Returns the year only when it comes after the current year, otherwise null.
+ * Decided by dates, not by status: a future year can be 'ACTIVE' without being current.
+ */
 export async function findUpcomingYear(schoolId, academicYearId, tx = prisma) {
     const year = await tx.academicYear.findFirst({ where: { schoolId, id: academicYearId } });
     if (!year) throw new NotFoundError('AcademicYear');
-    return !year.isCurrent && year.status === 'UPCOMING' ? year : null;
+    if (year.isCurrent) return null;
+    const current = await tx.academicYear.findFirst({ where: { schoolId, isCurrent: true } });
+    return current && year.startDate > current.startDate ? year : null;
 }
 
 /** UTC instant at which the given YYYY-MM-DD begins in the school's timezone. */
