@@ -1153,6 +1153,7 @@ interface CalendarDatePickerModalProps {
   visible: boolean;
   title?: string;
   currentDateStr?: string; // YYYY-MM-DD
+  minDate?: string; // YYYY-MM-DD, earlier days are disabled
   onSelectDate: (dateStr: string) => void;
   onClose: () => void;
 }
@@ -1161,6 +1162,7 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
   visible,
   title = 'Select Date',
   currentDateStr,
+  minDate,
   onSelectDate,
   onClose,
 }) => {
@@ -1251,16 +1253,20 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
   }
 
   for (let day = 1; day <= daysInMonth; day++) {
-    const isSelected = selectedDay === day;
+    const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const isDisabled = Boolean(minDate && cellIso < minDate);
+    const isSelected = !isDisabled && selectedDay === day;
     cells.push(
       <TouchableOpacity
         key={`day-${day}`}
+        disabled={isDisabled}
         onPress={() => handleSelectDay(day)}
         style={{
           width: '14.28%',
           height: 40,
           justifyContent: 'center',
           alignItems: 'center',
+          opacity: isDisabled ? 0.3 : 1,
         }}>
         <View
           style={{
@@ -1868,6 +1874,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [leavesList, setLeavesList] = useState<any[]>([]);
   const [showApplyLeaveModal, setShowApplyLeaveModal] = useState<boolean>(false);
   const [editingLeave, setEditingLeave] = useState<any | null>(null);
+  // Leave cannot start in the past; an edit may keep its original start date
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const originalLeaveStart = String(editingLeave?.startDate || '').slice(0, 10);
+  const leaveMinDate = originalLeaveStart && originalLeaveStart < todayIso ? originalLeaveStart : todayIso;
   const [showLeaveTypeDropdown, setShowLeaveTypeDropdown] = useState<boolean>(false);
   const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string; url?: string; uri?: string } | null>(null);
   const [leaveForm, setLeaveForm] = useState({
@@ -4401,6 +4412,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const endIso = normIso(leaveForm.endDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
       Alert.alert('Invalid Date', 'Please select valid Start and End dates (YYYY-MM-DD).');
+      return;
+    }
+    if (startIso < leaveMinDate) {
+      Alert.alert('Invalid Date', 'Leave cannot be applied for a past date.');
       return;
     }
     if (startIso > endIso) {
@@ -13127,6 +13142,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <CalendarDatePickerModal
           visible={datePickerTarget === 'leaveStart'}
           title="Select Leave Start Date"
+          minDate={leaveMinDate}
           currentDateStr={leaveForm.startDate}
           onSelectDate={dStr => {
             setLeaveForm(prev => ({ ...prev, startDate: dStr }));
@@ -13139,6 +13155,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <CalendarDatePickerModal
           visible={datePickerTarget === 'leaveEnd'}
           title="Select Leave End Date"
+          minDate={leaveForm.startDate > leaveMinDate ? leaveForm.startDate : leaveMinDate}
           currentDateStr={leaveForm.endDate}
           onSelectDate={dStr => {
             setLeaveForm(prev => ({ ...prev, endDate: dStr }));
