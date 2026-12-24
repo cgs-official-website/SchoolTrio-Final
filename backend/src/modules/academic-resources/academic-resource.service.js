@@ -498,7 +498,7 @@ export async function countUnreadResources(schoolId, actor) {
       OR: buildVisibilityOr(access)
     };
   }
-  
+
   where.academicYearId = (await ensureCurrentYear(schoolId)).id;
   const rows = await prisma.academicResource.findMany({ where, select: { id: true, batchId: true } });
   return new Set(rows.map(r => r.batchId || r.id)).size;
@@ -891,18 +891,18 @@ export async function deleteAcademicResource(schoolId, actor, id) {
   };
 }
 
-/** Which year's resources this user is listing. Past years: admins see all, others only their own uploads. */
+/** Which year's resources this user is listing. Only admins may choose a year; everyone else gets the current one. */
 async function viewScope(schoolId, actor, yearId) {
   const current = await ensureCurrentYear(schoolId);
-  if (!yearId || yearId === current.id) return { academicYearId: current.id };
+  const canChooseYear = !actor || isAcademicResourceAdmin(actor);
+  if (!canChooseYear || !yearId || yearId === current.id) return { academicYearId: current.id };
   const year = await findYearByIdOrLabel(schoolId, yearId);
   if (!year) throw new NotFoundError('Academic year');
-  if (!actor || isAcademicResourceAdmin(actor)) return { academicYearId: year.id };
-  return { academicYearId: year.id, uploaderId: actor.id || actor.userId };
+  return { academicYearId: year.id };
 }
 
 async function assertCanViewYear(schoolId, actor, record) {
-  if (isAcademicResourceAdmin(actor) || record.uploaderId === (actor.id || actor.userId)) return;
+  if (isAcademicResourceAdmin(actor)) return;
   if (record.academicYearId !== (await ensureCurrentYear(schoolId)).id) {
     throw new NotFoundError('Academic resource not found');
   }
