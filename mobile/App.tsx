@@ -20,6 +20,7 @@ import {
   NativeModules,
   Animated,
   Easing,
+  useColorScheme,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -1394,6 +1395,8 @@ const adjustTime = (timeStr: string, deltaMinutes: number): string => {
 };
 
 function App() {
+  const systemColorScheme = useColorScheme();
+  const isDarkMode = systemColorScheme === 'dark';
   // --- App State ---
   const [isSplashVisible, setIsSplashVisible] = useState<boolean>(true);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(true);
@@ -3171,6 +3174,7 @@ function App() {
       homeworkRes,
       attSessionsRes,
       attAlertsRes,
+      allUnreadNotifsRes,
     ] = await Promise.allSettled([
       adminApi.getSchoolSettings(),
       adminApi.getAttendanceSettings(),
@@ -3204,6 +3208,7 @@ function App() {
       adminApi.listHomework(),
       adminApi.listAttendanceSessions({ limit: 100 }),
       adminApi.listNotifications({ type: 'attendance_pending', unread: true, limit: 50 }),
+      adminApi.listNotifications({ unread: true, limit: 100 }),
     ]);
 
     if (schoolRes.status === 'fulfilled') {
@@ -3649,6 +3654,17 @@ function App() {
         return dB - dA;
       });
       setPendingAttendanceAlerts(alertsList);
+    }
+
+    if (allUnreadNotifsRes.status === 'fulfilled') {
+      const lIds = toArr(allUnreadNotifsRes.value)
+        .filter((n: any) => {
+          const tp = String(n?.type || '').toLowerCase();
+          return tp === 'leave_submitted' || tp === 'leave' || tp === 'leave_request';
+        })
+        .map((n: any) => String(n.id))
+        .filter(Boolean);
+      setLeaveNotifIds(lIds);
     }
   }, [isLoggedIn, activeRole]);
 
@@ -4905,11 +4921,18 @@ function App() {
   const [isLoadingExamProgress, setIsLoadingExamProgress] = useState(false);
 
   const [reportSelectedExam, setReportSelectedExam] = useState('');
+  const [reportSelectedExamId, setReportSelectedExamId] = useState('');
   const [reportSelectedClass, setReportSelectedClass] = useState('');
+  const [reportSelectedClassId, setReportSelectedClassId] = useState('');
+  const [reportSelectedSectionId, setReportSelectedSectionId] = useState('');
   const [showExamDropdown, setShowExamDropdown] = useState(false);
   const [showClassDropdown, setShowClassDropdown] = useState(false);
   const [hasGeneratedReportView, setHasGeneratedReportView] = useState(false);
+  const [isGeneratingReportCards, setIsGeneratingReportCards] = useState(false);
   const [showTemplateBuilderModal, setShowTemplateBuilderModal] = useState(false);
+  const [expandedMonitorAssessmentId, setExpandedMonitorAssessmentId] = useState<string | null>(null);
+  const [monitorGradesMap, setMonitorGradesMap] = useState<Record<string, any[]>>({});
+  const [loadingMonitorGradesId, setLoadingMonitorGradesId] = useState<string | null>(null);
 
   // Template Builder State
   const [reportTemplate, setReportTemplate] = useState({
@@ -6142,6 +6165,7 @@ function App() {
     { id: 'library', name: 'Library', icon: 'library-outline', isCore: true },
     { id: 'inventory', name: 'Inventory & Assets', icon: 'cube-outline', isCore: true },
     { id: 'leaves', name: 'Leave Requests', icon: 'document-text-outline', isCore: true },
+    { id: 'ptm', name: 'PTM Scheduler', icon: 'people-outline', isCore: true },
     { id: 'reports', name: 'Reports & Analytics', icon: 'stats-chart-outline', isCore: true },
     { id: 'api', name: 'API Integrations', icon: 'code-working-outline', isCore: true },
     { id: 'links', name: 'Registration Links', icon: 'link-outline', isCore: true },
@@ -6173,6 +6197,7 @@ function App() {
   const CORE_FORM_MODULES = [
     { id: 'staff', name: 'Staff Directory' },
     { id: 'students', name: 'Student Directory' },
+    { id: 'canteen', name: 'Canteen' },
     { id: 'inventory', name: 'Inventory Management' },
     { id: 'hr-payroll', name: 'HR & Payroll' },
     { id: 'timetables', name: 'Timetables' },
@@ -6368,7 +6393,171 @@ function App() {
     { id: 'm28', name: 'Support Tickets', icon: 'help-buoy-outline', color: '#b07fa8' },
     { id: 'm29', name: 'Audit Logs', icon: 'shield-outline', color: '#475569' },
     { id: 'm30', name: 'Substitution', icon: 'swap-horizontal-outline', color: '#8C5E85' },
+    { id: 'm31', name: 'PTM Scheduler', icon: 'people-outline', color: '#059669' },
   ];
+
+  // --- Admin Leave Unread Badge, Cancel Approved Leave, PTM Scheduler & Report Cards State ---
+  const [seenLeaveIds, setSeenLeaveIds] = useState<string[]>([]);
+  const [leaveNotifIds, setLeaveNotifIds] = useState<string[]>([]);
+  const [adminCancelLeaveModal, setAdminCancelLeaveModal] = useState<{ leave: any; reason: string; submitting: boolean }>({
+    leave: null,
+    reason: '',
+    submitting: false,
+  });
+  const [adminPtmList, setAdminPtmList] = useState<any[]>([]);
+  const [adminPtmLoading, setAdminPtmLoading] = useState<boolean>(false);
+  const [adminPtmTab, setAdminPtmTab] = useState<'upcoming' | 'past'>('upcoming');
+  const [showAdminBookPtmModal, setShowAdminBookPtmModal] = useState<boolean>(false);
+  const [isBookingAdminPtm, setIsBookingAdminPtm] = useState<boolean>(false);
+  const [adminPtmForm, setAdminPtmForm] = useState<{ studentId: string; date: string; timeSlot: string; type: 'online' | 'in-person'; notes: string }>({
+    studentId: '',
+    date: new Date().toISOString().split('T')[0],
+    timeSlot: '10:00 AM',
+    type: 'online',
+    notes: '',
+  });
+  const [showAdminPtmStudentDropdown, setShowAdminPtmStudentDropdown] = useState<boolean>(false);
+
+  const unreadLeaveCount = useMemo(() => {
+    const pendingLeaves = (leaveRequestsList || []).filter((l: any) => l.status === 'Pending');
+    if (pendingLeaves.length === 0 && leaveNotifIds.length === 0) return 0;
+    const seenSet = new Set(seenLeaveIds);
+    const unseenPending = pendingLeaves.filter((l: any) => l?.id && !seenSet.has(String(l.id)));
+    return Math.max(unseenPending.length, leaveNotifIds.length);
+  }, [leaveRequestsList, seenLeaveIds, leaveNotifIds]);
+
+  useEffect(() => {
+    AsyncStorage.getItem('@zuna_admin_seen_leave_ids')
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) setSeenLeaveIds(parsed.map(String));
+        }
+      })
+      .catch(() => { });
+  }, []);
+
+  const markAdminLeavesAsViewed = useCallback(() => {
+    const allLeaveIds = (leaveRequestsList || [])
+      .map((l: any) => l?.id)
+      .filter(Boolean)
+      .map(String);
+    if (allLeaveIds.length > 0) {
+      setSeenLeaveIds((prev) => {
+        const merged = Array.from(new Set([...prev, ...allLeaveIds]));
+        AsyncStorage.setItem('@zuna_admin_seen_leave_ids', JSON.stringify(merged)).catch(() => { });
+        return merged;
+      });
+    }
+    if (leaveNotifIds.length > 0) {
+      const toMark = [...leaveNotifIds];
+      setLeaveNotifIds([]);
+      Promise.allSettled(toMark.map((nid) => adminApi.markNotificationRead(nid))).catch(() => { });
+    }
+  }, [leaveRequestsList, leaveNotifIds]);
+
+  const sortAdminPtmsAscending = useCallback((rows: any[]) => {
+    return [...(rows || [])].sort((a: any, b: any) => {
+      const aCreated = new Date(a?.createdAt || a?.submittedAt || 0).getTime();
+      const bCreated = new Date(b?.createdAt || b?.submittedAt || 0).getTime();
+      if (aCreated && bCreated && aCreated !== bCreated) {
+        return aCreated - bCreated;
+      }
+      const aDate = String(a?.date || '');
+      const bDate = String(b?.date || '');
+      if (aDate !== bDate) return aDate.localeCompare(bDate);
+      return String(a?.timeSlot || a?.time || '').localeCompare(String(b?.timeSlot || b?.time || ''));
+    });
+  }, []);
+
+  const fetchAdminPtms = useCallback(async () => {
+    setAdminPtmLoading(true);
+    try {
+      const res: any = await adminApi.listAdminPtms({ limit: 200 });
+      setAdminPtmList(sortAdminPtmsAscending(toArr(res)));
+    } catch (err) {
+      console.warn('Failed to load Admin PTM requests:', err);
+      setAdminPtmList([]);
+    } finally {
+      setAdminPtmLoading(false);
+    }
+  }, [sortAdminPtmsAscending]);
+
+  useEffect(() => {
+    if (activeModuleModal === 'Leave Requests' || activeModuleModal === 'Leave Management') {
+      markAdminLeavesAsViewed();
+    }
+  }, [activeModuleModal, markAdminLeavesAsViewed]);
+
+  useEffect(() => {
+    if (activeModuleModal === 'PTM Scheduler') {
+      fetchAdminPtms();
+    }
+  }, [activeModuleModal, fetchAdminPtms]);
+
+  const handleGenerateAdminReportCards = useCallback(async () => {
+    if (!reportSelectedExamId || !reportSelectedClassId) {
+      Alert.alert('Required', 'Please select both an exam and a class.');
+      return;
+    }
+    setIsGeneratingReportCards(true);
+    setHasGeneratedReportView(true);
+    try {
+      const res: any = await adminApi.previewReportCards({
+        examId: reportSelectedExamId,
+        classId: reportSelectedClassId,
+        ...(reportSelectedSectionId ? { sectionId: reportSelectedSectionId } : {}),
+      });
+      const previewData = res?.data || res || {};
+      if (previewData?.template) {
+        setReportTemplate((prev: any) => ({ ...prev, ...previewData.template }));
+      }
+      const rawStudents = Array.isArray(previewData?.students) ? previewData.students : [];
+      const mappedCards = rawStudents.map((item: any, idx: number) => {
+        const st = item?.student || {};
+        const fullName =
+          `${st.firstName || ''} ${st.lastName || ''}`.trim() ||
+          item.studentName ||
+          `Student ${idx + 1}`;
+        const marksObj = item?.marksBreakdown || item?.marks || {};
+        const subjectsArr = Object.entries(marksObj).map(([, m]: [string, any]) => {
+          const matchedSub = subjectList.find((s: any) => s.id === m?.subjectId);
+          return {
+            name: m?.subjectName || matchedSub?.name || m?.title || 'Subject',
+            maxMarks: Number(m?.max ?? m?.totalMarks ?? 100) || 100,
+            marksObt: m?.isAbsent ? 'AB' : m?.isExempt ? 'EX' : (m?.marksObtained ?? m?.obtained ?? 0),
+            grade: m?.grade || '-',
+          };
+        });
+        const att = item?.attendanceSummary;
+        const attStr =
+          att && typeof att === 'object'
+            ? (att.percentage !== undefined
+                ? `${att.percentage}%`
+                : `${att.presentDays ?? 0}/${att.totalDays ?? 0}`)
+            : (item?.attendance || 'N/A');
+        return {
+          id: st.id || item.id || `rc_${idx}`,
+          studentName: fullName,
+          rollNo: st.rollNumber || st.admissionNumber || 'N/A',
+          attendance: attStr,
+          subjects: subjectsArr,
+          marksObtained: Number(item?.totalObtained ?? 0),
+          maxMarks: Number(item?.totalMax ?? 0),
+          percentage: Number(item?.percentage ?? 0),
+          grade: item?.overallGrade || '-',
+          remarks: item?.remarks || 'Keep up the good effort.',
+        };
+      });
+      setGeneratedReportCards(mappedCards);
+    } catch (err: any) {
+      console.warn('Preview report cards error:', err);
+      setGeneratedReportCards([]);
+      showToast(err?.message || 'Failed to load report cards');
+    } finally {
+      setIsGeneratingReportCards(false);
+    }
+  }, [reportSelectedExamId, reportSelectedClassId, reportSelectedSectionId, subjectList]);
 
   // --- Reset Pagination when Filters Change ---
   useEffect(() => {
@@ -10082,33 +10271,67 @@ function App() {
 
   // --- Leave Management Handlers ---
   const handleApproveLeave = async (leaveId: string) => {
-    setLeaveRequestsList(prev =>
-      prev.map(l => (l.id === leaveId ? { ...l, status: 'Approved' } : l))
-    );
-    setLeavesList(prev =>
-      prev.map(l => (l.id === leaveId ? { ...l, status: 'Approved' } : l))
-    );
     try {
-      await adminApi.updateLeaveStatus(leaveId, 'Approved');
-    } catch (e) {
+      const res: any = await adminApi.updateLeaveStatus(leaveId, 'Approved');
+      const updated = res?.data || res;
+      setLeaveRequestsList(prev =>
+        prev.map(l => (l.id === leaveId ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Approved' } : l))
+      );
+      setLeavesList(prev =>
+        prev.map(l => (l.id === leaveId ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Approved' } : l))
+      );
+      markAdminLeavesAsViewed();
+      showToast('Leave request approved & locked!');
+    } catch (e: any) {
       console.warn('Update leave status error:', e);
+      Alert.alert('Approve Failed', e?.message || 'Could not approve leave request.');
+      adminApi.listLeaves().then(r => setLeaveRequestsList(toArr(r))).catch(() => { });
     }
-    showToast('Leave request approved successfully!');
   };
 
   const handleRejectLeave = async (leaveId: string) => {
-    setLeaveRequestsList(prev =>
-      prev.map(l => (l.id === leaveId ? { ...l, status: 'Rejected' } : l))
-    );
-    setLeavesList(prev =>
-      prev.map(l => (l.id === leaveId ? { ...l, status: 'Rejected' } : l))
-    );
     try {
-      await adminApi.updateLeaveStatus(leaveId, 'Rejected');
-    } catch (e) {
+      const res: any = await adminApi.updateLeaveStatus(leaveId, 'Rejected');
+      const updated = res?.data || res;
+      setLeaveRequestsList(prev =>
+        prev.map(l => (l.id === leaveId ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Rejected' } : l))
+      );
+      setLeavesList(prev =>
+        prev.map(l => (l.id === leaveId ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Rejected' } : l))
+      );
+      markAdminLeavesAsViewed();
+      showToast('Leave request rejected.');
+    } catch (e: any) {
       console.warn('Update leave status error:', e);
+      Alert.alert('Reject Failed', e?.message || 'Could not reject leave request.');
+      adminApi.listLeaves().then(r => setLeaveRequestsList(toArr(r))).catch(() => { });
     }
-    showToast('Leave request rejected.');
+  };
+
+  const handleConfirmAdminCancelLeave = async () => {
+    const target = adminCancelLeaveModal.leave;
+    const reason = adminCancelLeaveModal.reason.trim();
+    if (!target) return;
+    if (reason.length < 5) {
+      Alert.alert('Authorization Reason Required', 'Please provide a cancellation reason (minimum 5 characters).');
+      return;
+    }
+    setAdminCancelLeaveModal(prev => ({ ...prev, submitting: true }));
+    try {
+      const res: any = await adminApi.cancelLeave(target.id, reason);
+      const updated = res?.data || res;
+      setLeaveRequestsList(prev =>
+        prev.map(l => (l.id === target.id ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Cancelled', cancelReason: reason } : l))
+      );
+      setLeavesList(prev =>
+        prev.map(l => (l.id === target.id ? { ...l, ...(updated && typeof updated === 'object' ? updated : {}), status: 'Cancelled', cancelReason: reason } : l))
+      );
+      setAdminCancelLeaveModal({ leave: null, reason: '', submitting: false });
+      showToast('Approved leave cancelled with admin authorization.');
+    } catch (err: any) {
+      Alert.alert('Cancel Failed', err?.message || 'Could not cancel approved leave.');
+      setAdminCancelLeaveModal(prev => ({ ...prev, submitting: false }));
+    }
   };
 
   const handleCreateLeaveSubmit = () => {
@@ -21385,23 +21608,34 @@ function App() {
 
               {/* 22 Modules Responsive Grid (Paginated 12 per page) */}
               <View style={styles.modulesGridContainer}>
-                {paginatedModules.map(mod => (
-                  <TouchableOpacity
-                    key={mod.id}
-                    style={styles.moduleGridCard}
-                    onPress={() => {
-                      setActiveModuleModal(mod.name);
-                    }}
-                    activeOpacity={0.75}>
-                    <View style={styles.moduleCardTopRow}>
-                      <View style={[styles.moduleIconBoxCircle, { backgroundColor: `${mod.color}15` }]}>
-                        <IconComp name={mod.icon} size={20} color={mod.color} />
+                {paginatedModules.map(mod => {
+                  const showLeaveBadge = mod.name === 'Leave Requests' && unreadLeaveCount > 0;
+                  return (
+                    <TouchableOpacity
+                      key={mod.id}
+                      style={styles.moduleGridCard}
+                      onPress={() => {
+                        if (mod.name === 'Leave Requests') markAdminLeavesAsViewed();
+                        setActiveModuleModal(mod.name);
+                      }}
+                      activeOpacity={0.75}>
+                      <View style={styles.moduleCardTopRow}>
+                        <View style={[styles.moduleIconBoxCircle, { backgroundColor: `${mod.color}15` }]}>
+                          <IconComp name={mod.icon} size={20} color={mod.color} />
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          {showLeaveBadge && (
+                            <View style={{ backgroundColor: '#EA580C', minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>{unreadLeaveCount}</Text>
+                            </View>
+                          )}
+                          <IconComp name="chevron-forward-outline" size={14} color="#CBD5E1" />
+                        </View>
                       </View>
-                      <IconComp name="chevron-forward-outline" size={14} color="#CBD5E1" />
-                    </View>
-                    <Text style={styles.moduleGridTitleText} numberOfLines={2}>{mod.name}</Text>
-                  </TouchableOpacity>
-                ))}
+                      <Text style={styles.moduleGridTitleText} numberOfLines={2}>{mod.name}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
 
               {/* Pagination Controls for All Modules Grid */}
@@ -24166,7 +24400,7 @@ function App() {
                       {examsList.map((exam: any) => {
                         const statusUpper = String(exam.status || 'DRAFT').toUpperCase();
                         const isPublished = statusUpper === 'PUBLISHED';
-                        const isLocked = statusUpper === 'LOCKED';
+                        const isLocked = statusUpper === 'FINALIZED' || statusUpper === 'LOCKED';
                         const statusStyle = isPublished
                           ? { bg: '#DCFCE7', text: '#15803D' }
                           : isLocked
@@ -24289,10 +24523,23 @@ function App() {
                               onPress={async () => {
                                 setViewingExamProgress(exam);
                                 setExamProgressAssessments([]);
+                                setExpandedMonitorAssessmentId(null);
                                 setIsLoadingExamProgress(true);
                                 try {
-                                  const res = await adminApi.listAssessments({ examId: exam.id, limit: 100 });
-                                  setExamProgressAssessments(toArr(res));
+                                  let progressRows: any[] = [];
+                                  try {
+                                    const pRes: any = await adminApi.getExamProgress(exam.id);
+                                    const pData = pRes?.data || pRes;
+                                    progressRows = Array.isArray(pData?.progress) ? pData.progress : [];
+                                  } catch {
+                                    progressRows = [];
+                                  }
+                                  if (progressRows.length > 0) {
+                                    setExamProgressAssessments(progressRows);
+                                  } else {
+                                    const res = await adminApi.listAssessments({ examId: exam.id, limit: 100 });
+                                    setExamProgressAssessments(toArr(res));
+                                  }
                                 } catch (_) {
                                 } finally {
                                   setIsLoadingExamProgress(false);
@@ -24344,9 +24591,9 @@ function App() {
                                 <>
                                   <TouchableOpacity
                                     onPress={async () => {
-                                      setExamsList(prev => prev.map(e => e.id === exam.id ? { ...e, status: 'LOCKED' } : e));
+                                      setExamsList(prev => prev.map(e => e.id === exam.id ? { ...e, status: 'FINALIZED' } : e));
                                       try {
-                                        await adminApi.updateExamStatus(exam.id, 'LOCKED');
+                                        await adminApi.updateExamStatus(exam.id, 'FINALIZED');
                                         showToast('Exam Finalized & Locked!');
                                       } catch (err: any) {
                                         showToast(err?.message || 'Failed to lock exam');
@@ -24422,18 +24669,18 @@ function App() {
                   )
                 ) : (
                   <View style={{ gap: 16 }}>
-                    {/* Control Card (Matches Image 3) */}
-                    <View style={styles.studentCardContainer}>
+                    {/* Control Card (Matches Image 3, with high-contrast Dark Mode support) */}
+                    <View style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }]}>
                       {/* Select Exam Dropdown */}
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569', marginBottom: 6, textTransform: 'uppercase' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#475569', marginBottom: 6, textTransform: 'uppercase' }}>
                         Select Exam
                       </Text>
                       <TouchableOpacity
                         style={{
                           height: 44,
-                          backgroundColor: '#FFFFFF',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
                           borderWidth: 1.5,
-                          borderColor: showExamDropdown ? '#b07fa8' : '#E2E8F0',
+                          borderColor: showExamDropdown ? '#b07fa8' : (isDarkMode ? '#475569' : '#E2E8F0'),
                           borderRadius: 10,
                           paddingHorizontal: 14,
                           flexDirection: 'row',
@@ -24445,61 +24692,65 @@ function App() {
                           setShowExamDropdown(!showExamDropdown);
                           setShowClassDropdown(false);
                         }}>
-                        <Text style={{ fontSize: 13, color: reportSelectedExam ? '#0F172A' : '#94A3B8', fontWeight: reportSelectedExam ? '700' : '500' }}>
+                        <Text style={{ fontSize: 13, color: reportSelectedExam ? (isDarkMode ? '#F8FAFC' : '#0F172A') : (isDarkMode ? '#94A3B8' : '#64748B'), fontWeight: reportSelectedExam ? '700' : '500' }}>
                           {reportSelectedExam || '-- Choose Exam --'}
                         </Text>
-                        <IconComp name={showExamDropdown ? "chevron-up" : "chevron-down"} size={16} color="#64748B" />
+                        <IconComp name={showExamDropdown ? "chevron-up" : "chevron-down"} size={16} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
                       </TouchableOpacity>
                       {showExamDropdown && (
                         <View style={{
-                          backgroundColor: '#FFFFFF',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
                           borderWidth: 1,
-                          borderColor: '#CBD5E1',
+                          borderColor: isDarkMode ? '#475569' : '#CBD5E1',
                           borderRadius: 10,
                           marginBottom: 14,
                           overflow: 'hidden',
                           elevation: 4,
                           shadowColor: '#000',
-                          shadowOpacity: 0.1,
+                          shadowOpacity: 0.15,
                           shadowRadius: 4,
                         }}>
-                          {examsList.map(e => (
-                            <TouchableOpacity
-                              key={e.id}
-                              style={{
-                                paddingVertical: 11,
-                                paddingHorizontal: 14,
-                                backgroundColor: reportSelectedExam === e.name ? '#f6eef5' : '#FFFFFF',
-                                borderBottomWidth: 1,
-                                borderBottomColor: '#F1F5F9',
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                              }}
-                              onPress={() => {
-                                setReportSelectedExam(e.name);
-                                setShowExamDropdown(false);
-                                setHasGeneratedReportView(false);
-                              }}>
-                              <Text style={{ fontSize: 13, color: reportSelectedExam === e.name ? '#b07fa8' : '#0F172A', fontWeight: reportSelectedExam === e.name ? '700' : '500' }}>
-                                {e.name}
-                              </Text>
-                              {reportSelectedExam === e.name && <IconComp name="checkmark" size={16} color="#b07fa8" />}
-                            </TouchableOpacity>
-                          ))}
+                          {examsList.map(e => {
+                            const isSelected = reportSelectedExamId === e.id || reportSelectedExam === e.name;
+                            return (
+                              <TouchableOpacity
+                                key={e.id}
+                                style={{
+                                  paddingVertical: 11,
+                                  paddingHorizontal: 14,
+                                  backgroundColor: isSelected ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#f6eef5') : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                                onPress={() => {
+                                  setReportSelectedExam(e.name);
+                                  setReportSelectedExamId(e.id || '');
+                                  setShowExamDropdown(false);
+                                  setHasGeneratedReportView(false);
+                                }}>
+                                <Text style={{ fontSize: 13, color: isSelected ? (isDarkMode ? '#E9D5E6' : '#b07fa8') : (isDarkMode ? '#F8FAFC' : '#0F172A'), fontWeight: isSelected ? '700' : '500' }}>
+                                  {e.name}
+                                </Text>
+                                {isSelected && <IconComp name="checkmark" size={16} color={isDarkMode ? '#D8B4D2' : '#b07fa8'} />}
+                              </TouchableOpacity>
+                            );
+                          })}
                         </View>
                       )}
 
                       {/* Select Class Dropdown */}
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569', marginBottom: 6, textTransform: 'uppercase' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#475569', marginBottom: 6, textTransform: 'uppercase' }}>
                         Select Class
                       </Text>
                       <TouchableOpacity
                         style={{
                           height: 44,
-                          backgroundColor: '#FFFFFF',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
                           borderWidth: 1.5,
-                          borderColor: showClassDropdown ? '#b07fa8' : '#E2E8F0',
+                          borderColor: showClassDropdown ? '#b07fa8' : (isDarkMode ? '#475569' : '#E2E8F0'),
                           borderRadius: 10,
                           paddingHorizontal: 14,
                           flexDirection: 'row',
@@ -24511,51 +24762,59 @@ function App() {
                           setShowClassDropdown(!showClassDropdown);
                           setShowExamDropdown(false);
                         }}>
-                        <Text style={{ fontSize: 13, color: reportSelectedClass ? '#0F172A' : '#94A3B8', fontWeight: reportSelectedClass ? '700' : '500' }}>
+                        <Text style={{ fontSize: 13, color: reportSelectedClass ? (isDarkMode ? '#F8FAFC' : '#0F172A') : (isDarkMode ? '#94A3B8' : '#64748B'), fontWeight: reportSelectedClass ? '700' : '500' }}>
                           {reportSelectedClass || '-- Choose Class --'}
                         </Text>
-                        <IconComp name={showClassDropdown ? "chevron-up" : "chevron-down"} size={16} color="#64748B" />
+                        <IconComp name={showClassDropdown ? "chevron-up" : "chevron-down"} size={16} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
                       </TouchableOpacity>
                       {showClassDropdown && (
                         <View style={{
-                          backgroundColor: '#FFFFFF',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
                           borderWidth: 1,
-                          borderColor: '#CBD5E1',
+                          borderColor: isDarkMode ? '#475569' : '#CBD5E1',
                           borderRadius: 10,
                           marginBottom: 16,
                           overflow: 'hidden',
                           elevation: 4,
                           shadowColor: '#000',
-                          shadowOpacity: 0.1,
+                          shadowOpacity: 0.15,
                           shadowRadius: 4,
                         }}>
-                          {classList.map(c => {
-                            const cLabel = `${c.name} - ${c.section}`;
-                            return (
-                              <TouchableOpacity
-                                key={c.id}
-                                style={{
-                                  paddingVertical: 11,
-                                  paddingHorizontal: 14,
-                                  backgroundColor: reportSelectedClass === cLabel ? '#f6eef5' : '#FFFFFF',
-                                  borderBottomWidth: 1,
-                                  borderBottomColor: '#F1F5F9',
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                }}
-                                onPress={() => {
-                                  setReportSelectedClass(cLabel);
-                                  setShowClassDropdown(false);
-                                  setHasGeneratedReportView(false);
-                                }}>
-                                <Text style={{ fontSize: 13, color: reportSelectedClass === cLabel ? '#b07fa8' : '#0F172A', fontWeight: reportSelectedClass === cLabel ? '700' : '500' }}>
-                                  {cLabel}
-                                </Text>
-                                {reportSelectedClass === cLabel && <IconComp name="checkmark" size={16} color="#b07fa8" />}
-                              </TouchableOpacity>
-                            );
-                          })}
+                          <ScrollView style={{ maxHeight: 240 }} nestedScrollEnabled>
+                            {classList.map((c: any) => {
+                              const cLabel = c.section ? `${c.name} - Section ${c.section}` : c.name;
+                              const isSelected =
+                                (reportSelectedClassId === (c.classId || c.id) &&
+                                  reportSelectedSectionId === (c.sectionId || '')) ||
+                                reportSelectedClass === cLabel;
+                              return (
+                                <TouchableOpacity
+                                  key={c.id}
+                                  style={{
+                                    paddingVertical: 11,
+                                    paddingHorizontal: 14,
+                                    backgroundColor: isSelected ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#f6eef5') : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                    flexDirection: 'row',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                  }}
+                                  onPress={() => {
+                                    setReportSelectedClass(cLabel);
+                                    setReportSelectedClassId(c.classId || c.id || '');
+                                    setReportSelectedSectionId(c.sectionId || '');
+                                    setShowClassDropdown(false);
+                                    setHasGeneratedReportView(false);
+                                  }}>
+                                  <Text style={{ fontSize: 13, color: isSelected ? (isDarkMode ? '#E9D5E6' : '#b07fa8') : (isDarkMode ? '#F8FAFC' : '#0F172A'), fontWeight: isSelected ? '700' : '500' }}>
+                                    {cLabel}
+                                  </Text>
+                                  {isSelected && <IconComp name="checkmark" size={16} color={isDarkMode ? '#D8B4D2' : '#b07fa8'} />}
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </ScrollView>
                         </View>
                       )}
 
@@ -24566,17 +24825,21 @@ function App() {
                             flex: 1,
                             height: 42,
                             borderRadius: 10,
-                            backgroundColor: (reportSelectedExam && reportSelectedClass) ? '#b07fa8' : '#E2E8F0',
+                            backgroundColor: (reportSelectedExamId && reportSelectedClassId) ? '#b07fa8' : (isDarkMode ? '#334155' : '#E2E8F0'),
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: 6,
                           }}
-                          disabled={!reportSelectedExam || !reportSelectedClass}
-                          onPress={() => setHasGeneratedReportView(true)}>
-                          <IconComp name="document-text-outline" size={16} color={(reportSelectedExam && reportSelectedClass) ? '#FFFFFF' : '#94A3B8'} />
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: (reportSelectedExam && reportSelectedClass) ? '#FFFFFF' : '#94A3B8' }}>
-                            Generate View
+                          disabled={!reportSelectedExamId || !reportSelectedClassId || isGeneratingReportCards}
+                          onPress={handleGenerateAdminReportCards}>
+                          {isGeneratingReportCards ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <IconComp name="document-text-outline" size={16} color={(reportSelectedExamId && reportSelectedClassId) ? '#FFFFFF' : '#94A3B8'} />
+                          )}
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: (reportSelectedExamId && reportSelectedClassId) ? '#FFFFFF' : '#94A3B8' }}>
+                            {isGeneratingReportCards ? 'Loading...' : 'Generate View'}
                           </Text>
                         </TouchableOpacity>
 
@@ -24585,7 +24848,9 @@ function App() {
                             flex: 1,
                             height: 42,
                             borderRadius: 10,
-                            backgroundColor: '#0F172A',
+                            backgroundColor: isDarkMode ? '#1E293B' : '#0F172A',
+                            borderWidth: isDarkMode ? 1 : 0,
+                            borderColor: '#334155',
                             flexDirection: 'row',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -24602,19 +24867,26 @@ function App() {
 
                     {/* Results or Empty State (Matches Image 3) */}
                     {!hasGeneratedReportView ? (
-                      <View style={[styles.studentCardContainer, { alignItems: 'center', justifyContent: 'center', paddingVertical: 48 }]}>
-                        <IconComp name="document-text-outline" size={56} color="#CBD5E1" />
-                        <Text style={{ fontSize: 14, color: '#64748B', fontWeight: '500', marginTop: 12, textAlign: 'center' }}>
+                      <View style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }, { alignItems: 'center', justifyContent: 'center', paddingVertical: 48 }]}>
+                        <IconComp name="document-text-outline" size={56} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                        <Text style={{ fontSize: 14, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '500', marginTop: 12, textAlign: 'center' }}>
                           Select an exam and class to view report cards
+                        </Text>
+                      </View>
+                    ) : isGeneratingReportCards ? (
+                      <View style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }, { alignItems: 'center', justifyContent: 'center', paddingVertical: 48 }]}>
+                        <ActivityIndicator size="large" color="#b07fa8" />
+                        <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 10 }}>
+                          Fetching submitted teacher marks...
                         </Text>
                       </View>
                     ) : (
                       <View style={{ gap: 14 }}>
                         {/* Summary Header */}
-                        <View style={[styles.studentCardContainer, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+                        <View style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
                           <View style={{ flex: 1 }}>
-                            <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F172A' }}>{reportSelectedExam}</Text>
-                            <Text style={{ fontSize: 13, color: '#64748B', marginTop: 2 }}>Class: {reportSelectedClass}</Text>
+                            <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{reportSelectedExam}</Text>
+                            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>Class: {reportSelectedClass}</Text>
                           </View>
                           <TouchableOpacity
                             style={{
@@ -24628,20 +24900,13 @@ function App() {
                             }}
                             onPress={async () => {
                               try {
-                                const examObj: any = examsList.find((ex: any) => ex.name === reportSelectedExam || ex.id === reportSelectedExam);
-                                const classObj: any = classList.find((cl: any) =>
-                                  cl.id === reportSelectedClass ||
-                                  cl.name === reportSelectedClass ||
-                                  `${cl.name} - ${cl.section}` === reportSelectedClass ||
-                                  `${cl.name} - Section ${cl.section}` === reportSelectedClass
-                                );
-                                if (examObj?.id && classObj?.id && /^[0-9a-f]{8}-/i.test(examObj.id) && /^[0-9a-f]{8}-/i.test(classObj.id)) {
+                                if (reportSelectedExamId && reportSelectedClassId) {
                                   await apiFetch('/api/v1/report-cards/publish', {
                                     method: 'POST',
                                     body: JSON.stringify({
-                                      examId: examObj.id,
-                                      classId: classObj.id,
-                                      ...((classObj as any).sectionId && /^[0-9a-f]{8}-/i.test((classObj as any).sectionId) ? { sectionId: (classObj as any).sectionId } : {}),
+                                      examId: reportSelectedExamId,
+                                      classId: reportSelectedClassId,
+                                      ...(reportSelectedSectionId ? { sectionId: reportSelectedSectionId } : {}),
                                     }),
                                   });
                                 }
@@ -24656,41 +24921,51 @@ function App() {
                         </View>
 
                         {/* Individual Student Report Cards Preview Cards */}
-                        {generatedReportCards.map(rc => (
-                          <View key={rc.id} style={[styles.studentCardContainer, { borderLeftWidth: 4, borderLeftColor: reportTemplate.themeColor || '#b07fa8' }]}>
+                        {generatedReportCards.length === 0 ? (
+                          <View style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }, { alignItems: 'center', paddingVertical: 32 }]}>
+                            <IconComp name="clipboard-outline" size={40} color="#94A3B8" />
+                            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#334155', marginTop: 10 }}>
+                              No report card marks found yet
+                            </Text>
+                            <Text style={{ fontSize: 12, color: '#94A3B8', textAlign: 'center', marginTop: 4 }}>
+                              Teachers must enter and submit marks for this class & exam first.
+                            </Text>
+                          </View>
+                        ) : generatedReportCards.map(rc => (
+                          <View key={rc.id} style={[styles.studentCardContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' }, { borderLeftWidth: 4, borderLeftColor: reportTemplate.themeColor || '#b07fa8' }]}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-                              <View>
-                                <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F172A' }}>{rc.studentName}</Text>
-                                <Text style={{ fontSize: 12, color: '#64748B' }}>Roll / Adm No: {rc.rollNo} • Attendance: {rc.attendance}</Text>
+                              <View style={{ flex: 1 }}>
+                                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{rc.studentName}</Text>
+                                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Roll / Adm No: {rc.rollNo} • Attendance: {rc.attendance}</Text>
                               </View>
-                              <View style={[styles.priorityPill, { backgroundColor: '#faedf7' }]}>
-                                <Text style={[styles.priorityPillText, { color: '#b07fa8', fontWeight: '800' }]}>Grade {rc.grade}</Text>
+                              <View style={[styles.priorityPill, { backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7' }]}>
+                                <Text style={[styles.priorityPillText, { color: isDarkMode ? '#E9D5E6' : '#b07fa8', fontWeight: '800' }]}>Grade {rc.grade}</Text>
                               </View>
                             </View>
 
                             {/* Marks breakdown table */}
-                            <View style={{ backgroundColor: '#F8FAFC', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#E2E8F0', marginVertical: 8 }}>
-                              <View style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingBottom: 4, marginBottom: 4 }}>
-                                <Text style={{ flex: 2, fontSize: 11, fontWeight: '700', color: '#64748B' }}>SUBJECT</Text>
-                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#64748B', textAlign: 'center' }}>MAX</Text>
-                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#64748B', textAlign: 'center' }}>OBT</Text>
-                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: '#64748B', textAlign: 'right' }}>GRADE</Text>
+                            <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', marginVertical: 8 }}>
+                              <View style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0', paddingBottom: 4, marginBottom: 4 }}>
+                                <Text style={{ flex: 2, fontSize: 11, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>SUBJECT</Text>
+                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>MAX</Text>
+                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>OBT</Text>
+                                <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'right' }}>GRADE</Text>
                               </View>
                               {rc.subjects.map((s: any, sIdx: number) => (
                                 <View key={sIdx} style={{ flexDirection: 'row', paddingVertical: 3 }}>
-                                  <Text style={{ flex: 2, fontSize: 12, color: '#0F172A' }}>{s.name}</Text>
-                                  <Text style={{ flex: 1, fontSize: 12, color: '#64748B', textAlign: 'center' }}>{s.maxMarks}</Text>
-                                  <Text style={{ flex: 1, fontSize: 12, color: '#0F172A', fontWeight: '700', textAlign: 'center' }}>{s.marksObt}</Text>
-                                  <Text style={{ flex: 1, fontSize: 12, color: '#b07fa8', fontWeight: '700', textAlign: 'right' }}>{s.grade}</Text>
+                                  <Text style={{ flex: 2, fontSize: 12, color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{s.name}</Text>
+                                  <Text style={{ flex: 1, fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>{s.maxMarks}</Text>
+                                  <Text style={{ flex: 1, fontSize: 12, color: isDarkMode ? '#F8FAFC' : '#0F172A', fontWeight: '700', textAlign: 'center' }}>{s.marksObt}</Text>
+                                  <Text style={{ flex: 1, fontSize: 12, color: isDarkMode ? '#D8B4D2' : '#b07fa8', fontWeight: '700', textAlign: 'right' }}>{s.grade}</Text>
                                 </View>
                               ))}
-                              <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingTop: 6, marginTop: 4, justifyContent: 'space-between' }}>
-                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A' }}>TOTAL: {rc.marksObtained} / {rc.maxMarks}</Text>
-                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#15803D' }}>{rc.percentage}%</Text>
+                              <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: isDarkMode ? '#334155' : '#E2E8F0', paddingTop: 6, marginTop: 4, justifyContent: 'space-between' }}>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>TOTAL: {rc.marksObtained} / {rc.maxMarks}</Text>
+                                <Text style={{ fontSize: 12, fontWeight: '800', color: '#10B981' }}>{rc.percentage}%</Text>
                               </View>
                             </View>
 
-                            <Text style={{ fontSize: 11, fontStyle: 'italic', color: '#64748B' }}>
+                            <Text style={{ fontSize: 11, fontStyle: 'italic', color: isDarkMode ? '#94A3B8' : '#64748B' }}>
                               Remarks: "{rc.remarks}"
                             </Text>
                           </View>
@@ -24965,27 +25240,161 @@ function App() {
             )}
 
             {(activeModuleModal === 'Health Records' || activeModuleModal === 'Health & Medical Records') && (
-              <HealthRecordsModule showToast={showToast} />
+              <HealthRecordsModule showToast={showToast} isDarkMode={isDarkMode} />
             )}
 
             {activeModuleModal === 'Notifications' && (
-              <NotificationsModule showToast={showToast} />
+              <NotificationsModule showToast={showToast} isDarkMode={isDarkMode} />
             )}
 
             {activeModuleModal === 'Email Templates' && (
-              <EmailTemplatesModule showToast={showToast} />
+              <EmailTemplatesModule showToast={showToast} isDarkMode={isDarkMode} />
             )}
 
             {activeModuleModal === 'Support Tickets' && (
-              <SupportTicketsModule showToast={showToast} />
+              <SupportTicketsModule showToast={showToast} isDarkMode={isDarkMode} />
             )}
 
             {activeModuleModal === 'Audit Logs' && (
-              <AuditLogsModule showToast={showToast} />
+              <AuditLogsModule showToast={showToast} isDarkMode={isDarkMode} />
             )}
 
             {activeModuleModal === 'Substitution' && (
-              <AdminSubstitutionModule showToast={showToast} />
+              <AdminSubstitutionModule showToast={showToast} isDarkMode={isDarkMode} />
+            )}
+
+            {activeModuleModal === 'PTM Scheduler' && (
+              <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }} showsVerticalScrollIndicator={false}>
+                <ModuleHeaderCard
+                  icon="people-outline"
+                  title="PTM Scheduler"
+                  subtitle="View and manage Parent-Teacher Meeting requests sorted in ascending submission order."
+                  primaryButton={{
+                    label: "Book Meeting",
+                    icon: "add-outline",
+                    onPress: () => {
+                      setShowAdminPtmStudentDropdown(false);
+                      setAdminPtmForm({
+                        studentId: '',
+                        date: new Date().toISOString().split('T')[0],
+                        timeSlot: '10:00 AM',
+                        type: 'online',
+                        notes: '',
+                      });
+                      setShowAdminBookPtmModal(true);
+                    },
+                  }}
+                />
+
+                <View style={[styles.moduleTabRow, { marginTop: 12, marginBottom: 14 }]}>
+                  <TouchableOpacity
+                    style={[styles.moduleTabBtn, adminPtmTab === 'upcoming' && styles.moduleTabBtnActive]}
+                    onPress={() => setAdminPtmTab('upcoming')}>
+                    <Text style={[styles.moduleTabText, adminPtmTab === 'upcoming' && styles.moduleTabTextActive]}>
+                      Upcoming Meetings
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.moduleTabBtn, adminPtmTab === 'past' && styles.moduleTabBtnActive]}
+                    onPress={() => setAdminPtmTab('past')}>
+                    <Text style={[styles.moduleTabText, adminPtmTab === 'past' && styles.moduleTabTextActive]}>
+                      Past Meetings
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {adminPtmLoading ? (
+                  <ActivityIndicator size="large" color="#b07fa8" style={{ marginTop: 32 }} />
+                ) : (() => {
+                  const todayIso = new Date().toISOString().split('T')[0];
+                  const filtered = sortAdminPtmsAscending(adminPtmList).filter((ptm: any) => {
+                    const dStr = String(ptm?.date || '').split('T')[0];
+                    return adminPtmTab === 'upcoming' ? (!dStr || dStr >= todayIso) : (dStr && dStr < todayIso);
+                  });
+                  if (filtered.length === 0) {
+                    return (
+                      <View style={styles.emptyModuleCardContainer}>
+                        <IconComp name="calendar-outline" size={42} color="#94A3B8" />
+                        <Text style={styles.emptyModuleTitle}>No PTM requests found</Text>
+                        <Text style={styles.emptyModuleSub}>
+                          {adminPtmTab === 'upcoming' ? 'No upcoming PTM appointments scheduled.' : 'No past PTM appointments recorded.'}
+                        </Text>
+                      </View>
+                    );
+                  }
+                  return (
+                    <View style={{ gap: 12 }}>
+                      {filtered.map((ptm: any, idx: number) => {
+                        const stLower = String(ptm.status || 'Confirmed').toLowerCase();
+                        const stBadge =
+                          stLower === 'cancelled'
+                            ? { bg: '#FEE2E2', fg: '#DC2626', label: 'CANCELLED' }
+                            : stLower === 'pending'
+                              ? { bg: '#FEF3C7', fg: '#B45309', label: 'PENDING' }
+                              : stLower.includes('reschedule')
+                                ? { bg: '#DBEAFE', fg: '#1D4ED8', label: 'RESCHEDULE REQUESTED' }
+                                : { bg: '#DCFCE7', fg: '#15803D', label: String(ptm.status || 'CONFIRMED').toUpperCase() };
+                        return (
+                          <View key={ptm.id || idx} style={styles.leaveCardContainer}>
+                            <View style={styles.leaveCardHeaderRow}>
+                              <View style={{ flex: 1 }}>
+                                <Text style={styles.leaveApplicantName}>{ptm.studentName || 'Student'}</Text>
+                                <Text style={styles.leaveSubmittedDate}>
+                                  Parent: {ptm.parentName || 'Parent'} • Teacher: {ptm.teacherName || 'Staff'}
+                                </Text>
+                              </View>
+                              <View style={[styles.leaveRoleBadge, { backgroundColor: stBadge.bg }]}>
+                                <Text style={[styles.leaveRoleBadgeText, { color: stBadge.fg }]}>{stBadge.label}</Text>
+                              </View>
+                            </View>
+                            <View style={styles.leaveDateRangePill}>
+                              <IconComp name="calendar-outline" size={14} color="#64748B" />
+                              <Text style={styles.leaveDateRangeText}>
+                                {String(ptm.date || '').split('T')[0]} at {ptm.timeSlot || ptm.time || '10:00 AM'} ({ptm.type || 'In-person'})
+                              </Text>
+                            </View>
+                            {!!ptm.notes && (
+                              <Text style={styles.leaveReasonQuote}>"{ptm.notes}"</Text>
+                            )}
+                            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                              {stLower !== 'confirmed' && stLower !== 'cancelled' && (
+                                <TouchableOpacity
+                                  style={styles.leaveApproveBtn}
+                                  onPress={async () => {
+                                    try {
+                                      await adminApi.updatePtmStatus(ptm.id, { status: 'Confirmed' });
+                                      showToast('PTM confirmed');
+                                      fetchAdminPtms();
+                                    } catch (e: any) {
+                                      Alert.alert('Error', e?.message || 'Could not confirm PTM.');
+                                    }
+                                  }}>
+                                  <Text style={styles.leaveApproveBtnText}>Confirm</Text>
+                                </TouchableOpacity>
+                              )}
+                              {stLower !== 'cancelled' && (
+                                <TouchableOpacity
+                                  style={styles.leaveRejectBtn}
+                                  onPress={async () => {
+                                    try {
+                                      await adminApi.updatePtmStatus(ptm.id, { status: 'Cancelled' });
+                                      showToast('PTM cancelled');
+                                      fetchAdminPtms();
+                                    } catch (e: any) {
+                                      Alert.alert('Error', e?.message || 'Could not cancel PTM.');
+                                    }
+                                  }}>
+                                  <Text style={styles.leaveRejectBtnText}>Cancel</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  );
+                })()}
+              </ScrollView>
             )}
 
             {/* --- MODULE: LIBRARY MANAGEMENT --- */}
@@ -26384,21 +26793,64 @@ function App() {
                             <View style={styles.leaveStatusFooter}>
                               <View style={[
                                 styles.leaveStatusPill,
-                                { backgroundColor: leave.status === 'Approved' ? '#ECFDF5' : '#FEF2F2' }
+                                {
+                                  backgroundColor:
+                                    leave.status === 'Approved'
+                                      ? '#ECFDF5'
+                                      : leave.status === 'Cancelled'
+                                        ? '#F1F5F9'
+                                        : '#FEF2F2',
+                                }
                               ]}>
                                 <IconComp
-                                  name={leave.status === 'Approved' ? 'checkmark-circle-outline' : 'close-circle-outline'}
+                                  name={
+                                    leave.status === 'Approved'
+                                      ? 'lock-closed-outline'
+                                      : leave.status === 'Cancelled'
+                                        ? 'ban-outline'
+                                        : 'close-circle-outline'
+                                  }
                                   size={14}
-                                  color={leave.status === 'Approved' ? '#059669' : '#DC2626'}
+                                  color={
+                                    leave.status === 'Approved'
+                                      ? '#059669'
+                                      : leave.status === 'Cancelled'
+                                        ? '#475569'
+                                        : '#DC2626'
+                                  }
                                 />
                                 <Text style={[
                                   styles.leaveStatusPillText,
-                                  { color: leave.status === 'Approved' ? '#059669' : '#DC2626' }
+                                  {
+                                    color:
+                                      leave.status === 'Approved'
+                                        ? '#059669'
+                                        : leave.status === 'Cancelled'
+                                          ? '#475569'
+                                          : '#DC2626',
+                                  }
                                 ]}>
-                                  {leave.status}
+                                  {leave.status === 'Approved' ? 'Approved · Locked' : leave.status}
                                 </Text>
                               </View>
-                              <Text style={styles.leaveProcessedText}>Processed by Admin</Text>
+                              {leave.status === 'Approved' ? (
+                                <TouchableOpacity
+                                  style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 5,
+                                    borderRadius: 8,
+                                    borderWidth: 1,
+                                    borderColor: '#FECACA',
+                                    backgroundColor: '#FEF2F2',
+                                  }}
+                                  onPress={() => setAdminCancelLeaveModal({ leave, reason: '', submitting: false })}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                                    Admin Cancel
+                                  </Text>
+                                </TouchableOpacity>
+                              ) : (
+                                <Text style={styles.leaveProcessedText}>Processed by Admin</Text>
+                              )}
                             </View>
                           )}
                         </View>
@@ -28892,7 +29344,16 @@ function App() {
               activeModuleModal !== 'Custom Modules' &&
               activeModuleModal !== 'Module Customization' &&
               activeModuleModal !== 'Roles & Permissions' &&
-              activeModuleModal !== 'Environment Setup' && (
+              activeModuleModal !== 'Environment Setup' &&
+              activeModuleModal !== 'Complaints' &&
+              activeModuleModal !== 'Health Records' &&
+              activeModuleModal !== 'Health & Medical Records' &&
+              activeModuleModal !== 'Notifications' &&
+              activeModuleModal !== 'Email Templates' &&
+              activeModuleModal !== 'Support Tickets' &&
+              activeModuleModal !== 'Audit Logs' &&
+              activeModuleModal !== 'Substitution' &&
+              activeModuleModal !== 'PTM Scheduler' && (
 
                 <ScrollView contentContainerStyle={{ padding: 16 }} showsVerticalScrollIndicator={false}>
                   <ModuleHeaderCard
@@ -31784,10 +32245,10 @@ function App() {
         {/* --- MODAL: LIVE MARKS MONITORING --- */}
         <Modal visible={!!viewingExamProgress} transparent animationType="fade" onRequestClose={() => setViewingExamProgress(null)}>
           <View style={styles.modalOverlayDark}>
-            <View style={[styles.modalCardContainer, { maxHeight: '80%', width: '92%' }]}>
+            <View style={[styles.modalCardContainer, { maxHeight: '85%', width: '94%' }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }]}>
               <View style={styles.modalHeaderTitleRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.modalCardTitle}>Live Marks Monitoring</Text>
+                  <Text style={[styles.modalCardTitle, isDarkMode && { color: '#F8FAFC' }]}>Live Marks Monitoring</Text>
                   <Text style={{ fontSize: 11, color: '#64748B' }}>{viewingExamProgress?.name}</Text>
                 </View>
                 <TouchableOpacity onPress={() => setViewingExamProgress(null)}>
@@ -31803,23 +32264,282 @@ function App() {
                   </Text>
                 ) : (
                   <View style={{ gap: 10 }}>
-                    {examProgressAssessments.map((as: any, i: number) => (
-                      <View key={as.id || i} style={{ padding: 12, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0' }}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A', flex: 1 }}>{as.title || as.subjectName || 'Assessment'}</Text>
-                          <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: as.status === 'SUBMITTED' ? '#DCFCE7' : '#FEF3C7' }}>
-                            <Text style={{ fontSize: 10, fontWeight: '800', color: as.status === 'SUBMITTED' ? '#15803D' : '#B45309' }}>
-                              {as.status || 'DRAFT'}
+                    {examProgressAssessments.map((as: any, i: number) => {
+                      const asmId = as.assessmentId || as.id;
+                      const isExpanded = expandedMonitorAssessmentId === asmId;
+                      const gradesArr = monitorGradesMap[asmId] || [];
+                      const statusUpper = String(as.status || 'DRAFT').toUpperCase();
+                      const statusBg = statusUpper === 'SUBMITTED' ? '#DCFCE7' : statusUpper === 'IN_PROGRESS' ? '#DBEAFE' : '#FEF3C7';
+                      const statusFg = statusUpper === 'SUBMITTED' ? '#15803D' : statusUpper === 'IN_PROGRESS' ? '#1D4ED8' : '#B45309';
+                      return (
+                        <View key={asmId || i} style={{ padding: 12, borderRadius: 12, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                          <TouchableOpacity
+                            activeOpacity={0.8}
+                            onPress={async () => {
+                              if (isExpanded) {
+                                setExpandedMonitorAssessmentId(null);
+                                return;
+                              }
+                              setExpandedMonitorAssessmentId(asmId);
+                              if (asmId && !monitorGradesMap[asmId]) {
+                                setLoadingMonitorGradesId(asmId);
+                                try {
+                                  const gRes: any = await adminApi.listAssessmentGrades(asmId, { limit: 200 });
+                                  setMonitorGradesMap(prev => ({ ...prev, [asmId]: toArr(gRes) }));
+                                } catch {
+                                  setMonitorGradesMap(prev => ({ ...prev, [asmId]: [] }));
+                                } finally {
+                                  setLoadingMonitorGradesId(null);
+                                }
+                              }
+                            }}>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1 }}>
+                                {as.subjectName || as.title || 'Assessment'}
+                              </Text>
+                              <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: statusBg }}>
+                                <Text style={{ fontSize: 10, fontWeight: '800', color: statusFg }}>
+                                  {statusUpper}
+                                </Text>
+                              </View>
+                            </View>
+                            <Text style={{ fontSize: 11, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4 }}>
+                              {as.className ? `${as.className} • ` : ''}Max Marks: {as.totalMarks ?? as.maxMarks ?? 100}
+                              {as.gradesEntered !== undefined ? ` • Entered: ${as.gradesEntered}/${as.totalStudents ?? 0} (${as.completionPercentage ?? 0}%)` : ''}
                             </Text>
-                          </View>
+                            {Boolean(as.staffDisplay || as.assignedStaffName) && (
+                              <Text style={{ fontSize: 11, color: '#986794', fontWeight: '600', marginTop: 2 }}>
+                                Teacher: {as.staffDisplay || as.assignedStaffName}
+                              </Text>
+                            )}
+                            <Text style={{ fontSize: 11, color: '#b07fa8', fontWeight: '700', marginTop: 6 }}>
+                              {isExpanded ? 'Hide student marks ▲' : 'View submitted marks ▼'}
+                            </Text>
+                          </TouchableOpacity>
+
+                          {isExpanded && (
+                            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: isDarkMode ? '#334155' : '#E2E8F0', gap: 6 }}>
+                              {loadingMonitorGradesId === asmId ? (
+                                <ActivityIndicator size="small" color="#b07fa8" />
+                              ) : gradesArr.length === 0 ? (
+                                <Text style={{ fontSize: 11, color: '#94A3B8' }}>No student marks recorded yet.</Text>
+                              ) : (
+                                gradesArr.map((g: any, gIdx: number) => {
+                                  const sName =
+                                    g.studentName ||
+                                    `${g.student?.firstName || ''} ${g.student?.lastName || ''}`.trim() ||
+                                    'Student';
+                                  return (
+                                    <View key={g.id || gIdx} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                      <Text style={{ fontSize: 12, color: isDarkMode ? '#E2E8F0' : '#334155', flex: 1 }} numberOfLines={1}>
+                                        {sName}
+                                      </Text>
+                                      <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                                        {g.isAbsent ? 'Absent' : g.isExempt ? 'Exempt' : `${g.marksObtained ?? 0} / ${as.totalMarks ?? 100}`}
+                                      </Text>
+                                    </View>
+                                  );
+                                })
+                              )}
+                            </View>
+                          )}
                         </View>
-                        <Text style={{ fontSize: 11, color: '#64748B', marginTop: 4 }}>
-                          Subject: {as.subject?.name || as.subjectName || '-'} • Max Marks: {as.totalMarks ?? as.maxMarks ?? 100}
-                        </Text>
-                      </View>
-                    ))}
+                      );
+                    })}
                   </View>
                 )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+
+        {/* --- MODAL: ADMIN CANCEL APPROVED LEAVE (REQUIRES ADMIN AUTHORIZATION REASON) --- */}
+        <Modal
+          visible={!!adminCancelLeaveModal.leave}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            if (!adminCancelLeaveModal.submitting) {
+              setAdminCancelLeaveModal({ leave: null, reason: '', submitting: false });
+            }
+          }}>
+          <View style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { width: '92%', maxWidth: 420 }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }]}>
+              <Text style={[styles.modalCardTitle, isDarkMode && { color: '#F8FAFC' }]}>Admin Cancel Approved Leave</Text>
+              <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, marginBottom: 12 }}>
+                Approved leaves are frozen for employees. Provide an administrative authorization reason to cancel {adminCancelLeaveModal.leave?.applicantName || 'this'}'s leave.
+              </Text>
+              <RNTextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: isDarkMode ? '#334155' : '#CBD5E1',
+                  borderRadius: 10,
+                  padding: 12,
+                  minHeight: 84,
+                  textAlignVertical: 'top',
+                  color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                  backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                  marginBottom: 14,
+                }}
+                multiline
+                placeholder="Reason for cancelling approved leave (min 5 chars)..."
+                placeholderTextColor="#94A3B8"
+                value={adminCancelLeaveModal.reason}
+                onChangeText={(txt) => setAdminCancelLeaveModal(prev => ({ ...prev, reason: txt }))}
+              />
+              <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
+                <TouchableOpacity
+                  disabled={adminCancelLeaveModal.submitting}
+                  style={{ paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9' }}
+                  onPress={() => setAdminCancelLeaveModal({ leave: null, reason: '', submitting: false })}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>Close</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={adminCancelLeaveModal.submitting}
+                  style={{ paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: '#DC2626' }}
+                  onPress={handleConfirmAdminCancelLeave}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>
+                    {adminCancelLeaveModal.submitting ? 'Cancelling...' : 'Confirm Cancel'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* --- MODAL: ADMIN BOOK PTM MEETING --- */}
+        <Modal
+          visible={showAdminBookPtmModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            if (!isBookingAdminPtm) {
+              setShowAdminBookPtmModal(false);
+            }
+          }}>
+          <View style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { width: '92%', maxWidth: 440, maxHeight: '85%' }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 }]}>
+              <View style={styles.modalHeaderTitleRow}>
+                <Text style={[styles.modalCardTitle, isDarkMode && { color: '#F8FAFC' }]}>Book PTM Meeting</Text>
+                <TouchableOpacity onPress={() => setShowAdminBookPtmModal(false)}>
+                  <IconComp name="close" size={20} color="#64748B" />
+                </TouchableOpacity>
+              </View>
+              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10, paddingVertical: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155' }}>Student *</Text>
+                <TouchableOpacity
+                  style={{
+                    height: 44,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#CBD5E1',
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                  }}
+                  onPress={() => setShowAdminPtmStudentDropdown(v => !v)}>
+                  <Text style={{ fontSize: 13, color: adminPtmForm.studentId ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                    {(() => {
+                      const s = directoryStudents.find((st: any) => st.id === adminPtmForm.studentId);
+                      return s ? `${s.name || `${s.firstName || ''} ${s.lastName || ''}`.trim()}` : '-- Select Student --';
+                    })()}
+                  </Text>
+                  <IconComp name="chevron-down" size={16} color="#64748B" />
+                </TouchableOpacity>
+                {showAdminPtmStudentDropdown && (
+                  <ScrollView style={{ maxHeight: 160, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', borderRadius: 10 }}>
+                    {directoryStudents.slice(0, 60).map((st: any) => (
+                      <TouchableOpacity
+                        key={st.id}
+                        style={{ padding: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9' }}
+                        onPress={() => {
+                          setAdminPtmForm(p => ({ ...p, studentId: st.id }));
+                          setShowAdminPtmStudentDropdown(false);
+                        }}>
+                        <Text style={{ fontSize: 13, color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                          {st.name || `${st.firstName || ''} ${st.lastName || ''}`.trim()} {st.grade ? `(${st.grade})` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                )}
+
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155' }}>Date (YYYY-MM-DD) *</Text>
+                <RNTextInput
+                  style={{
+                    height: 44,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#CBD5E1',
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                  }}
+                  value={adminPtmForm.date}
+                  onChangeText={t => setAdminPtmForm(p => ({ ...p, date: t }))}
+                  placeholder="2026-12-25"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155' }}>Time Slot *</Text>
+                <RNTextInput
+                  style={{
+                    height: 44,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#CBD5E1',
+                    borderRadius: 10,
+                    paddingHorizontal: 12,
+                    color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                  }}
+                  value={adminPtmForm.timeSlot}
+                  onChangeText={t => setAdminPtmForm(p => ({ ...p, timeSlot: t }))}
+                  placeholder="10:00 AM"
+                  placeholderTextColor="#94A3B8"
+                />
+
+                <TouchableOpacity
+                  disabled={isBookingAdminPtm}
+                  style={{
+                    backgroundColor: '#b07fa8',
+                    borderRadius: 10,
+                    paddingVertical: 12,
+                    alignItems: 'center',
+                    marginTop: 8,
+                    opacity: isBookingAdminPtm ? 0.6 : 1,
+                  }}
+                  onPress={async () => {
+                    if (!adminPtmForm.studentId || !adminPtmForm.date.trim()) {
+                      Alert.alert('Required', 'Please select a student and date.');
+                      return;
+                    }
+                    const stu = directoryStudents.find((st: any) => st.id === adminPtmForm.studentId);
+                    setIsBookingAdminPtm(true);
+                    try {
+                      await adminApi.createPtmAppointment({
+                        studentId: adminPtmForm.studentId,
+                        ...(stu?.classId ? { classId: stu.classId } : {}),
+                        date: adminPtmForm.date.trim(),
+                        time: adminPtmForm.timeSlot.trim() || '10:00 AM',
+                        type: adminPtmForm.type,
+                        notes: adminPtmForm.notes.trim() || undefined,
+                        status: 'Confirmed',
+                      });
+                      setShowAdminBookPtmModal(false);
+                      showToast('PTM scheduled!');
+                      fetchAdminPtms();
+                    } catch (e: any) {
+                      Alert.alert('Error', e?.message || 'Failed to schedule PTM.');
+                    } finally {
+                      setIsBookingAdminPtm(false);
+                    }
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>
+                    {isBookingAdminPtm ? 'Booking...' : 'Book Meeting'}
+                  </Text>
+                </TouchableOpacity>
               </ScrollView>
             </View>
           </View>
