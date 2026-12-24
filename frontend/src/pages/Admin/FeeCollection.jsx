@@ -1111,6 +1111,9 @@ export default function FeeCollection() {
                         Select a class and section, find the student, then collect the pending fees.
                     </p>
                 </div>
+
+                {/* {hasEditPermission && <FeeCollectionImport />} */}
+
                 <div className="flex flex-wrap items-center gap-2">
                     {years.length > 1 && (
                         <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">

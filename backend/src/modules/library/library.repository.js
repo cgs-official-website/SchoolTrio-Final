@@ -115,6 +115,30 @@ export async function findBooks(schoolId, options = {}, tx = prisma) {
   return { total, data };
 }
 
+export async function lockBookForUpdate(schoolId, bookId, tx = prisma) {
+  const rows = await tx.$queryRaw`
+    SELECT id, total_quantity AS "totalQuantity"
+    FROM "library_books"
+    WHERE "school_id" = ${schoolId}::uuid AND "id" = ${bookId}::uuid
+    FOR UPDATE
+  `;
+  return rows[0] || null;
+}
+
+export async function setBookAvailableQuantity(schoolId, bookId, quantity, tx = prisma) {
+  return tx.libraryBook.updateMany({
+    where: { id: bookId, schoolId },
+    data: { availableQuantity: Math.max(quantity, 0) }
+  });
+}
+
+export async function findActiveIssueForStudent(schoolId, bookId, studentId, tx = prisma) {
+  return tx.libraryBookIssue.findFirst({
+    where: { schoolId, bookId, studentId, status: 'issued' },
+    select: { id: true }
+  });
+}
+
 export async function findBookById(schoolId, bookId, tx = prisma) {
   return tx.libraryBook.findFirst({
     where: {
