@@ -14648,7 +14648,7 @@ export default function TeacherPortal({
                                       </View>
                                       <View style={{ backgroundColor: e.audience === 'teachers' ? '#FEF3C7' : '#DCFCE7', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
                                         <Text style={{ fontSize: 10, fontWeight: '700', color: e.audience === 'teachers' ? '#92400E' : '#15803D' }}>
-                                          {e.audience === 'teachers' ? 'Teachers Only' : 'Parents & Students'}
+                                          {e.audience === 'teachers' ? 'Teachers Only' : 'Parent/Student'}
                                         </Text>
                                       </View>
                                     </View>
@@ -19782,57 +19782,9 @@ export default function TeacherPortal({
                   gap: 8,
                 }}
               >
-                <TouchableOpacity
-                  style={[
-                    Tl.hwRosterExportBtn,
-                    {
-                      backgroundColor: fl ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5',
-                      borderColor: fl ? '#065F46' : '#A7F3D0',
-                      borderWidth: 1,
-                    },
-                  ]}
-                  onPress={gg}
-                >
-                  <O name="document-text-outline" size={14} color={fl ? '#34D399' : '#047857'} />
-                  <Text
-                    style={[
-                      Tl.hwRosterExportBtnText,
-                      {
-                        color: fl ? '#34D399' : '#047857',
-                        fontWeight: '800',
-                      },
-                    ]}
-                  >
-                    Template
-                  </Text>
-                </TouchableOpacity>
                 <TouchableOpacity style={Tl.hwRosterExportBtn} onPress={wg}>
                   <O name="download-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
                   <Text style={Tl.hwRosterExportBtnText}>Export</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    Tl.hwRosterExportBtn,
-                    {
-                      backgroundColor: fl ? 'rgba(16, 185, 129, 0.16)' : '#ECFDF5',
-                      borderColor: fl ? '#065F46' : '#A7F3D0',
-                      borderWidth: 1,
-                    },
-                  ]}
-                  onPress={() => Io(true)}
-                >
-                  <O name="cloud-upload-outline" size={14} color={fl ? '#34D399' : '#047857'} />
-                  <Text
-                    style={[
-                      Tl.hwRosterExportBtnText,
-                      {
-                        color: fl ? '#34D399' : '#047857',
-                        fontWeight: '800',
-                      },
-                    ]}
-                  >
-                    Upload Excel
-                  </Text>
                 </TouchableOpacity>
               </View>
               <TouchableOpacity style={Tl.hwRosterCloseBtn} onPress={() => Po(false)}>
