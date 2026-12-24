@@ -9,12 +9,18 @@ import {
   TenantAccessError
 } from '../../utils/app-error.js';
 import { SENDER_ROLES } from './chats.schema.js';
+import {
+  resolveMonitorYear,
+  applyYearPreview,
+  createdWithin
+} from './chats.year-scope.js';
+import { findYearMonitorRoster } from './chats.upcoming-year.js';
 import { getTeacherScope, isStudentInScope, resolveClassTeacherForStudent, resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 
 export const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
 export const DELETED_MESSAGE_PREVIEW = 'This message was deleted';
 
-function formatMessagePreview(msg) {
+export function formatMessagePreview(msg) {
   if (!msg) return null;
   if (msg.deletedAt) return DELETED_MESSAGE_PREVIEW;
   if (msg.text) return msg.text;
@@ -582,17 +588,22 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
   const fetchOrder = useLatestWindowAsc ? 'desc' : (query.order || 'asc');
   const hiddenFilter = !isAdmin && actorId ? { hiddenForUserId: actorId } : {};
 
+  // Chat Monitor sends the selected academic year: keep to that year's messages.
+  const monitorYear = isAdmin ? await resolveMonitorYear(schoolId, query.academicYearId) : null;
+  const yearFilter = monitorYear ? { createdWithin: createdWithin(monitorYear.window) } : {};
+
   const options = {
     skip,
     limit,
     sort: query.sort || 'createdAt',
     order: fetchOrder,
-    ...hiddenFilter
+    ...hiddenFilter,
+    ...yearFilter
   };
 
   const [messages, total] = await Promise.all([
     chatsRepository.findMessagesByRoom(schoolId, roomId, options),
-    chatsRepository.countMessagesByRoom(schoolId, roomId, hiddenFilter)
+    chatsRepository.countMessagesByRoom(schoolId, roomId, { ...hiddenFilter, ...yearFilter })
   ]);
 
   const orderedMessages = useLatestWindowAsc ? [...messages].reverse() : messages;
@@ -953,10 +964,38 @@ export async function adminListThreads(schoolId, query = {}, actor) {
     order: query.order || 'desc'
   };
 
+  // Selected academic year: only conversations inside that year's start and end dates.
+  const monitorYear = await resolveMonitorYear(targetSchoolId, query.academicYearId);
+  // Upcoming or past year: every student of that year. Returned in one page, because the
+  // monitor screen does not page through threads.
+  if (monitorYear && monitorYear.phase !== 'current') {
+    const roster = await findYearMonitorRoster(targetSchoolId, monitorYear, options);
+    return {
+      data: roster.map(formatMonitorRosterRow),
+      pagination: {
+        page: 1,
+        limit: roster.length,
+        total: roster.length,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPrevPage: false
+      }
+    };
+  }
+
+  if (monitorYear) options.window = monitorYear.window;
+
   // Class / section filter: list every student of that class / section with the class
   // incharge (alphabetical), including students who have not started a chat yet.
   if (query.classId || query.sectionId) {
-    const roster = await chatsRepository.findAdminMonitorRoster(targetSchoolId, options);
+    let roster = await chatsRepository.findAdminMonitorRoster(targetSchoolId, options);
+    if (options.window) {
+      roster = await Promise.all(roster.map(async (row) => {
+        const entries = await applyYearPreview(targetSchoolId, row.entries, options.window);
+        const latest = [...entries].sort((x, y) => new Date(y.lastMessageTime || 0) - new Date(x.lastMessageTime || 0))[0];
+        return { ...row, ...latest, entries };
+      }));
+    }
     const rosterTotal = roster.length;
     const pageItems = roster.slice(skip, skip + limit);
     return {
@@ -979,8 +1018,12 @@ export async function adminListThreads(schoolId, query = {}, actor) {
 
   const totalPages = Math.ceil(total / limit) || 1;
 
+  const shownRooms = options.window
+    ? await applyYearPreview(targetSchoolId, rooms, options.window)
+    : rooms;
+
   return {
-    data: rooms.map((room) => ({ ...formatChatRoom(room), hasThread: true })),
+    data: shownRooms.map((room) => ({ ...formatChatRoom(room), hasThread: true })),
     pagination: {
       page,
       limit,
@@ -1266,10 +1309,10 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     const countsByPost =
       typeof chatsRepository.countReadsByPost === 'function'
         ? await chatsRepository.countReadsByPost(
-            schoolId,
-            orderedPosts.map((p) => p.id),
-            audienceUserIds
-          )
+          schoolId,
+          orderedPosts.map((p) => p.id),
+          audienceUserIds
+        )
         : new Map();
     data = orderedPosts.map((post) =>
       formatChannelPost(post, {

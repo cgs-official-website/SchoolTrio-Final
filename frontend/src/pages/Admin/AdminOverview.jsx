@@ -12,6 +12,8 @@ import { listClasses } from '../../api/classes';
 import { listNotices } from '../../api/notices';
 import { listPayroll } from '../../api/hr-payroll';
 import usePermissions from '../../hooks/usePermissions';
+import { useAcademicYear } from '../../context/AcademicYearContext';
+import { getUpcomingYearSummary } from '../../api/dashboard';
 
 import ConfirmModal from '../../components/ConfirmModal';
 import toast from 'react-hot-toast';
@@ -89,6 +91,13 @@ export default function AdminOverview() {
   const dropdownRef = useRef(null);
   const [isCleaningAudio, setIsCleaningAudio] = useState(false);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, onConfirm: null, message: '', title: '' });
+
+  // Upcoming academic year: all numbers come from that year's own records.
+  // For the current (and past) years `upcomingYear` is null and nothing below changes.
+  const { selected: selectedYear, current: currentYear } = useAcademicYear();
+  const upcomingYear = selectedYear && currentYear && selectedYear.startDate > currentYear.startDate ? selectedYear : null;
+  const upcomingYearId = upcomingYear?.id || null;
+  const [yearSummary, setYearSummary] = useState({ yearId: null, data: null });
 
   // Customization State
   const defaultConfig = {
@@ -338,13 +347,44 @@ export default function AdminOverview() {
   useLiveDataRefresh(fetchAttendanceAlerts, [fetchAttendanceAlerts], 'attendance');
   useLiveDataRefresh(fetchPayrollStats, [fetchPayrollStats], 'payroll');
 
-  if (loading) {
+  const fetchUpcomingSummary = useCallback(async () => {
+    if (!schoolId || !upcomingYearId) return;
+    try {
+      const res = await getUpcomingYearSummary(upcomingYearId);
+      setYearSummary({ yearId: upcomingYearId, data: res?.data || null });
+    } catch (err) {
+      console.error('[AdminOverview] Error fetching upcoming year summary:', err);
+      toast.error(err?.message || 'Failed to load upcoming year details');
+      setYearSummary({ yearId: upcomingYearId, data: null });
+    }
+  }, [schoolId, upcomingYearId]);
+
+  useEffect(() => {
+    fetchUpcomingSummary();
+  }, [fetchUpcomingSummary]);
+
+  useLiveDataRefresh(fetchUpcomingSummary, [fetchUpcomingSummary]);
+
+  if (loading || (upcomingYearId && yearSummary.yearId !== upcomingYearId)) {
     return (
       <div className="flex h-64 items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-amber-500 border-t-transparent"></div>
       </div>
     );
   }
+
+  const summary = upcomingYear ? yearSummary.data : null;
+  const viewStatus = upcomingYear
+    ? {
+      feeCollectedPct: Math.round(summary?.fees?.collectionPercentage || 0),
+      feesActive: (summary?.fees?.totalExpected || 0) > 0,
+      payrollProcessed: (summary?.payroll?.months?.length || 0) > 0,
+      payrollActive: (summary?.payroll?.months?.length || 0) > 0,
+      activeEvents: summary?.calendar?.total || 0
+    }
+    : systemStatus;
+  const viewNotices = upcomingYear ? summary?.notices?.recent || [] : recentNotices;
+  const viewAlerts = upcomingYear ? [] : pendingAttendanceAlerts;
 
   const allStatCards = [
     {
@@ -387,32 +427,56 @@ export default function AdminOverview() {
       id: 'fees',
       moduleKey: 'fees',
       title: "Fee Collection",
-      value: `${systemStatus.feeCollectedPct}%`,
+      value: `${viewStatus.feeCollectedPct}%`,
       icon: <Wallet className="h-6 w-6 text-emerald-600" />,
       bg: "bg-emerald-50",
-      trend: systemStatus.feesActive ? 'Active invoices' : 'No invoices'
+      trend: viewStatus.feesActive ? 'Active invoices' : 'No invoices'
     },
     {
       id: 'payroll',
       moduleKey: 'hr-payroll',
       title: "Payroll Status",
-      value: systemStatus.payrollProcessed ? 'Processed' : 'Pending',
+      value: viewStatus.payrollProcessed ? 'Processed' : 'Pending',
       icon: <Briefcase className="h-6 w-6 text-indigo-600" />,
       bg: "bg-indigo-50",
-      trend: systemStatus.payrollActive ? 'Payroll active' : 'No records'
+      trend: viewStatus.payrollActive ? 'Payroll active' : 'No records'
     },
     {
       id: 'calendar',
       moduleKey: 'calendar',
       title: "Upcoming Events",
-      value: systemStatus.activeEvents,
+      value: viewStatus.activeEvents,
       icon: <Calendar className="h-6 w-6 text-cyan-600" />,
       bg: "bg-cyan-50",
-      trend: `${systemStatus.activeEvents} scheduled event${systemStatus.activeEvents !== 1 ? 's' : ''}`
+      trend: `${viewStatus.activeEvents} scheduled event${viewStatus.activeEvents !== 1 ? 's' : ''}`
     }
   ];
 
-  const visibleStatCards = allStatCards.filter(card => {
+  // Same cards, filled with the upcoming year's real values.
+  const upcomingCardData = summary && {
+    students: summary.students && {
+      value: summary.students.total,
+      trend: summary.students.awaitingConfirmation > 0
+        ? `${summary.students.awaitingConfirmation} awaiting promotion confirmation`
+        : `Enrolled for ${upcomingYear.label}`
+    },
+    staff: summary.staff && {
+      value: summary.staff.total,
+      trend: summary.staff.awaitingDecision > 0
+        ? `${summary.staff.awaitingDecision} awaiting year decision`
+        : `Confirmed for ${upcomingYear.label}`
+    },
+    classes: summary.classes && { value: summary.classes.total, trend: 'Across all sections' },
+    notices: summary.notices && { value: summary.notices.total, trend: `Posted in ${upcomingYear.label}` }
+  };
+  const cardsForYear = upcomingYear
+    ? allStatCards.map(card => ({
+      ...card,
+      ...(summary ? upcomingCardData[card.id] : { value: '-', trend: 'Could not load' })
+    }))
+    : allStatCards;
+
+  const visibleStatCards = cardsForYear.filter(card => {
     if (!hasModule(card.moduleKey)) return false;
     return config.metrics[card.id] !== false;
   });
@@ -423,7 +487,7 @@ export default function AdminOverview() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-3xl font-bold text-slate-900 dark:text-white">Dashboard Overview</h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Welcome back, here's what's happening at your school today.</p>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{upcomingYear ? `Showing information for academic year ${upcomingYear.label}.` : "Welcome back, here's what's happening at your school today."}</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
 
@@ -500,18 +564,18 @@ export default function AdminOverview() {
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
           {/* Pending Attendance Alerts */}
-          {pendingAttendanceAlerts.length > 0 && hasModule('attendance') && (
+          {viewAlerts.length > 0 && hasModule('attendance') && (
             <div className="col-span-1 rounded-xl bg-white dark:bg-slate-900 shadow-sm border border-red-200 overflow-hidden">
               <div className="border-b border-red-100 px-6 py-4 bg-red-50/55 flex items-center justify-between">
                 <h2 className="text-base font-bold text-red-800 flex items-center gap-2">
                   <AlertCircle className="text-red-600" size={20} /> Pending Attendance
                 </h2>
                 <span className="bg-red-100 text-red-800 text-xs px-2.5 py-0.5 rounded-full font-black">
-                  {pendingAttendanceAlerts.length}
+                  {viewAlerts.length}
                 </span>
               </div>
               <div className="p-6 space-y-4 max-h-[380px] overflow-y-auto divide-y divide-slate-50">
-                {pendingAttendanceAlerts.map((alert) => (
+                {viewAlerts.map((alert) => (
                   <div key={alert.id} className="flex items-start justify-between gap-4 pt-3 first:pt-0">
                     <div>
                       <p className="font-bold text-slate-800 dark:text-slate-100 text-sm">{alert.message}</p>
@@ -538,9 +602,9 @@ export default function AdminOverview() {
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white">Recent Notices</h2>
               </div>
               <div className="p-6">
-                {recentNotices.length > 0 ? (
+                {viewNotices.length > 0 ? (
                   <div className="space-y-4">
-                    {recentNotices.map((notice) => (
+                    {viewNotices.map((notice) => (
                       <div key={notice.id} className="group relative flex gap-4 rounded-xl border border-slate-100 dark:border-slate-800 p-4 transition-all hover:bg-slate-50 dark:hover:bg-slate-800">
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600">
                           <Bell className="h-5 w-5" />
@@ -566,7 +630,7 @@ export default function AdminOverview() {
                     <div className="mb-3 rounded-full bg-slate-50 dark:bg-slate-800 p-3">
                       <Bell className="h-6 w-6 text-slate-400 dark:text-slate-300" />
                     </div>
-                    <h3 className="text-sm font-medium text-slate-900 dark:text-white">No notices yet</h3>
+                    <h3 className="text-sm font-medium text-slate-900 dark:text-white">{upcomingYear ? `No notices for ${upcomingYear.label} yet` : 'No notices yet'}</h3>
                     <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Create a notice to keep everyone informed.</p>
                   </div>
                 )}
@@ -588,14 +652,14 @@ export default function AdminOverview() {
                         <Wallet className="h-5 w-5 text-amber-400" />
                         <span className="font-medium">Fee Collection</span>
                       </div>
-                      <span className={`rounded-full px-2 py-1 text-xs font-medium ${systemStatus.feesActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'}`}>
-                        {systemStatus.feesActive ? 'Active' : 'No Invoices'}
+                      <span className={`rounded-full px-2 py-1 text-xs font-medium ${viewStatus.feesActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-500/20 text-slate-300'}`}>
+                        {viewStatus.feesActive ? 'Active' : 'No Invoices'}
                       </span>
                     </div>
                     <div className="mt-3 h-1.5 w-full rounded-full bg-white/10">
-                      <div className="h-1.5 rounded-full bg-amber-400 transition-all duration-1000" style={{ width: `${systemStatus.feeCollectedPct}%` }}></div>
+                      <div className="h-1.5 rounded-full bg-amber-400 transition-all duration-1000" style={{ width: `${viewStatus.feeCollectedPct}%` }}></div>
                     </div>
-                    <div className="mt-2 text-right text-xs text-slate-300">{systemStatus.feeCollectedPct}% Collected</div>
+                    <div className="mt-2 text-right text-xs text-slate-300">{viewStatus.feeCollectedPct}% Collected</div>
                   </div>
                 )}
 
@@ -609,9 +673,9 @@ export default function AdminOverview() {
                       <span className="text-xs font-medium text-slate-300">Events</span>
                     </div>
                     <div className="mt-3 h-1.5 w-full rounded-full bg-white/10">
-                      <div className="h-1.5 rounded-full bg-blue-400 transition-all duration-1000" style={{ width: `${Math.min(systemStatus.activeEvents * 10, 100)}%` }}></div>
+                      <div className="h-1.5 rounded-full bg-blue-400 transition-all duration-1000" style={{ width: `${Math.min(viewStatus.activeEvents * 10, 100)}%` }}></div>
                     </div>
-                    <div className="mt-2 text-right text-xs text-slate-300">{systemStatus.activeEvents} Upcoming Event{systemStatus.activeEvents !== 1 && 's'}</div>
+                    <div className="mt-2 text-right text-xs text-slate-300">{viewStatus.activeEvents} Upcoming Event{viewStatus.activeEvents !== 1 && 's'}</div>
                   </div>
                 )}
 
@@ -622,15 +686,15 @@ export default function AdminOverview() {
                         <Briefcase className="h-5 w-5 text-purple-400" />
                         <span className="font-medium">HR & Payroll</span>
                       </div>
-                      <span className={`rounded-full px-2 py-1 text-xs font-medium ${systemStatus.payrollProcessed ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
-                        {systemStatus.payrollProcessed ? 'Processed' : 'Pending'}
+                      <span className={`rounded-full px-2 py-1 text-xs font-medium ${viewStatus.payrollProcessed ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                        {viewStatus.payrollProcessed ? 'Processed' : 'Pending'}
                       </span>
                     </div>
                     <div className="mt-3 h-1.5 w-full rounded-full bg-white/10">
-                      <div className="h-1.5 rounded-full bg-purple-400 transition-all duration-1000" style={{ width: systemStatus.payrollProcessed ? '100%' : '25%' }}></div>
+                      <div className="h-1.5 rounded-full bg-purple-400 transition-all duration-1000" style={{ width: viewStatus.payrollProcessed ? '100%' : '25%' }}></div>
                     </div>
                     <div className="mt-2 text-right text-xs text-slate-300">
-                      {systemStatus.payrollProcessed ? 'Payroll Processed' : 'Payroll Pending'}
+                      {viewStatus.payrollProcessed ? 'Payroll Processed' : 'Payroll Pending'}
                     </div>
                   </div>
                 )}
@@ -735,41 +799,47 @@ export default function AdminOverview() {
                   <BarChart2 className="text-primary-500" size={20} /> Today's Attendance
                 </h2>
               </div>
-              <div className="p-6 flex flex-col justify-center flex-1">
-                <div className="text-center mb-6">
-                  <div className="text-4xl font-black text-slate-800 dark:text-slate-100">85%</div>
-                  <div className="text-sm font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider mt-1">School Average</div>
+              {upcomingYear ? (
+                <div className="p-6 flex flex-col items-center justify-center flex-1 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No attendance recorded for {upcomingYear.label} yet.
                 </div>
-                <div className="space-y-4 w-full max-w-sm mx-auto">
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold mb-1">
-                      <span className="text-slate-600 dark:text-slate-300">Students</span>
-                      <span className="text-emerald-600">82% Present</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                      <div className="h-full bg-emerald-500 rounded-full" style={{ width: '82%' }}></div>
-                    </div>
+              ) : (
+                <div className="p-6 flex flex-col justify-center flex-1">
+                  <div className="text-center mb-6">
+                    <div className="text-4xl font-black text-slate-800 dark:text-slate-100">85%</div>
+                    <div className="text-sm font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider mt-1">School Average</div>
                   </div>
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold mb-1">
-                      <span className="text-slate-600 dark:text-slate-300">Teaching Staff</span>
-                      <span className="text-emerald-600">96% Present</span>
+                  <div className="space-y-4 w-full max-w-sm mx-auto">
+                    <div>
+                      <div className="flex justify-between text-xs font-semibold mb-1">
+                        <span className="text-slate-600 dark:text-slate-300">Students</span>
+                        <span className="text-emerald-600">82% Present</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '82%' }}></div>
+                      </div>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                      <div className="h-full bg-emerald-500 rounded-full" style={{ width: '96%' }}></div>
+                    <div>
+                      <div className="flex justify-between text-xs font-semibold mb-1">
+                        <span className="text-slate-600 dark:text-slate-300">Teaching Staff</span>
+                        <span className="text-emerald-600">96% Present</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '96%' }}></div>
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <div className="flex justify-between text-xs font-semibold mb-1">
-                      <span className="text-slate-600 dark:text-slate-300">Non-Teaching Staff</span>
-                      <span className="text-emerald-600">90% Present</span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                      <div className="h-full bg-emerald-500 rounded-full" style={{ width: '90%' }}></div>
+                    <div>
+                      <div className="flex justify-between text-xs font-semibold mb-1">
+                        <span className="text-slate-600 dark:text-slate-300">Non-Teaching Staff</span>
+                        <span className="text-emerald-600">90% Present</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
+                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '90%' }}></div>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>

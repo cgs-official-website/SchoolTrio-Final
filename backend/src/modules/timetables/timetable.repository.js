@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../database/prisma.client.js';
 import { NotFoundError } from '../../utils/app-error.js';
 import { assertAcademicYearWritable } from '../academic-years/year-setup.helper.js';
@@ -89,9 +91,10 @@ const LEGACY_TEMPLATE_SELECT = Object.freeze({
  * @returns {Promise<any>}
  */
 export async function runTransaction(callback) {
-  return prisma.$transaction(async (tx) => {
-    return callback(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => callback(tx),
+    { maxWait: 15000, timeout: 30000 }
+  );
 }
 
 /**
@@ -503,6 +506,38 @@ export async function findAuthorizedClassIdsForParent(schoolId, userId, tx = pri
  */
 export async function createTimetablePeriod(schoolId, data, tx = prisma) {
   const schemaReady = await hasTimetableYearSchema(tx);
+  if (!schemaReady && typeof tx?.$executeRaw === 'function') {
+    // Legacy pre-migration DB lacks needs_review column which Prisma injects automatically via @default(false)
+    const id = randomUUID();
+    const now = new Date();
+    await tx.$executeRaw`
+      INSERT INTO "timetable_periods" (
+        "id", "school_id", "class_id", "section_id", "subject_id", "teacher_id",
+        "template_slot_id", "day_of_week", "period_number", "start_time", "end_time",
+        "room_number", "created_at", "updated_at"
+      )
+      VALUES (
+        ${id}::uuid,
+        ${schoolId}::uuid,
+        ${data.classId}::uuid,
+        ${data.sectionId || null}::uuid,
+        ${data.subjectId || null}::uuid,
+        ${data.teacherId || null}::uuid,
+        ${data.templateSlotId || null}::uuid,
+        ${data.dayOfWeek},
+        ${data.periodNumber || 1},
+        ${data.startTime},
+        ${data.endTime},
+        ${data.roomNumber || null},
+        ${now},
+        ${now}
+      )
+    `;
+    return tx.timetablePeriod.findFirst({
+      where: { id, schoolId },
+      select: LEGACY_PERIOD_SELECT
+    });
+  }
   return tx.timetablePeriod.create({
     data: {
       schoolId,
@@ -575,7 +610,8 @@ export async function deleteTimetablePeriod(schoolId, id, tx = prisma) {
         schoolId,
         id
       }
-    }
+    },
+    select: { id: true }
   });
 }
 
@@ -671,23 +707,52 @@ export async function replaceClassTimetable(schoolId, classId, periodsData, tx, 
 
   // 2. Insert validated periods
   if (periodsData.length > 0) {
-    await tx.timetablePeriod.createMany({
-      data: periodsData.map((p) => ({
-        schoolId,
-        ...(schemaReady && academicYearId !== undefined ? { academicYearId } : {}),
-        classId,
-        sectionId: sectionId || p.sectionId || null,
-        subjectId: p.subjectId || null,
-        teacherId: p.teacherId || null,
-        templateSlotId: p.templateSlotId || null,
-        dayOfWeek: p.dayOfWeek,
-        periodNumber: p.periodNumber || 1,
-        startTime: p.startTime,
-        endTime: p.endTime,
-        roomNumber: p.roomNumber || null,
-        ...(schemaReady ? { needsReview: Boolean(p.needsReview), reviewReason: p.reviewReason ?? null } : {})
-      }))
-    });
+    if (!schemaReady && typeof tx?.$executeRaw === 'function') {
+      // Legacy pre-migration DB lacks needs_review column which Prisma createMany sends automatically
+      const now = new Date();
+      const valueRows = periodsData.map((p) => Prisma.sql`(
+        ${randomUUID()}::uuid,
+        ${schoolId}::uuid,
+        ${classId}::uuid,
+        ${sectionId || p.sectionId || null}::uuid,
+        ${p.subjectId || null}::uuid,
+        ${p.teacherId || null}::uuid,
+        ${p.templateSlotId || null}::uuid,
+        ${p.dayOfWeek},
+        ${p.periodNumber || 1},
+        ${p.startTime},
+        ${p.endTime},
+        ${p.roomNumber || null},
+        ${now},
+        ${now}
+      )`);
+      await tx.$executeRaw`
+        INSERT INTO "timetable_periods" (
+          "id", "school_id", "class_id", "section_id", "subject_id", "teacher_id",
+          "template_slot_id", "day_of_week", "period_number", "start_time", "end_time",
+          "room_number", "created_at", "updated_at"
+        )
+        VALUES ${Prisma.join(valueRows)}
+      `;
+    } else {
+      await tx.timetablePeriod.createMany({
+        data: periodsData.map((p) => ({
+          schoolId,
+          ...(schemaReady && academicYearId !== undefined ? { academicYearId } : {}),
+          classId,
+          sectionId: sectionId || p.sectionId || null,
+          subjectId: p.subjectId || null,
+          teacherId: p.teacherId || null,
+          templateSlotId: p.templateSlotId || null,
+          dayOfWeek: p.dayOfWeek,
+          periodNumber: p.periodNumber || 1,
+          startTime: p.startTime,
+          endTime: p.endTime,
+          roomNumber: p.roomNumber || null,
+          ...(schemaReady ? { needsReview: Boolean(p.needsReview), reviewReason: p.reviewReason ?? null } : {})
+        }))
+      });
+    }
   }
 
   // 2b. Once a class is saved with a section, obsolete class-wide (section-less) periods
@@ -789,14 +854,16 @@ export async function saveTemplate(schoolId, { name, slots, academicYearId = und
   const template = existingTemplate
     ? await tx.timetableTemplate.update({
         where: { id: existingTemplate.id },
-        data: name ? { name } : {}
+        data: name ? { name } : {},
+        select: { id: true }
       })
     : await tx.timetableTemplate.create({
         data: {
           schoolId,
           ...(schemaReady ? { academicYearId: targetYearId ?? null } : {}),
           name: name || 'Default Schedule'
-        }
+        },
+        select: { id: true }
       });
 
   const existing = await tx.timetableTemplateSlot.findMany({

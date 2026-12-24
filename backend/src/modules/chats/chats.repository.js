@@ -478,6 +478,11 @@ async function buildAdminRoomsWhere(schoolId, options = {}, tx = prisma) {
     });
   }
 
+  // Academic year of the Chat Monitor: the room must have a message inside that year.
+  if (options.window) {
+    and.push({ messages: { some: { createdAt: { gte: options.window.from, lt: options.window.to } } } });
+  }
+
   if (classId) {
     const scopes = await resolveClassInchargeScopes(targetSchoolId, classId, sectionId, tx);
     const conditions = scopes
@@ -579,7 +584,10 @@ export async function findAdminMonitorRoster(schoolId, options = {}, tx = prisma
       ...schoolFilter,
       studentId: { in: students.map((st) => st.id) },
       teacherId: { in: teacherIds },
-      ...(status ? { status } : {})
+      ...(status ? { status } : {}),
+      ...(options.window
+        ? { messages: { some: { createdAt: { gte: options.window.from, lt: options.window.to } } } }
+        : {})
     }
   });
   const roomByPair = new Map(rawRooms.map((r) => [`${r.studentId}|${r.teacherId}`, r]));
@@ -718,12 +726,13 @@ export async function createChatMessage(messageData, tx = prisma) {
  * @returns {Promise<Array<Object>>}
  */
 export async function findMessagesByRoom(schoolId, chatRoomId, options = {}, tx = prisma) {
-  const { skip = 0, limit = 50, sort = 'createdAt', order = 'asc', hiddenForUserId = null } = options;
+  const { skip = 0, limit = 50, sort = 'createdAt', order = 'asc', hiddenForUserId = null, createdWithin = {} } = options;
 
   return tx.chatMessage.findMany({
     where: {
       schoolId,
       chatRoomId,
+      ...createdWithin,
       ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
     },
     orderBy: [
@@ -751,6 +760,7 @@ export async function countMessagesByRoom(schoolId, chatRoomId, options = {}, tx
     where: {
       schoolId,
       chatRoomId,
+      ...(options?.createdWithin || {}),
       ...(hiddenForUserId ? { hiddenBy: { none: { userId: hiddenForUserId } } } : {})
     }
   });
