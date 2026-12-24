@@ -17,6 +17,7 @@ import { ptmYearWhere, assertPtmDateOpen } from './ptm.year.js';
 import { logger } from '../../utils/logger.js';
 import {
   notifyUsers,
+  parentUserIdsForStudent,
   teacherUserIdForStaffProfile,
   classTeacherUserIdsForSection
 } from '../notifications/notifications.helpers.js';
