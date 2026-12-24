@@ -547,11 +547,11 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   let periods = scope.empty
     ? []
     : await timetableRepository.findTimetablePeriods(schoolId, {
-        classId,
-        academicYearWhere: scope.where,
-        academicYearId: scope.academicYearId,
-        isNonCurrentYear: isNonCurrent
-      });
+      classId,
+      academicYearWhere: scope.where,
+      academicYearId: scope.academicYearId,
+      isNonCurrentYear: isNonCurrent
+    });
   periods = await filterValidSectionedPeriods(schoolId, periods, scope);
   if (scopedSectionIds) {
     periods = pickSectionPeriods(periods, scopedSectionIds);
@@ -588,8 +588,8 @@ export async function getClassTimetable(schoolId, classId, actor = {}, options =
   // Class teachers of the requested section (falls back to the class-level teacher)
   const sectionTeachers = targetSection
     ? await (isNonCurrent
-        ? timetableRepository.findYearSectionClassTeachers(schoolId, scope.academicYearId, targetSection.id)
-        : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
+      ? timetableRepository.findYearSectionClassTeachers(schoolId, scope.academicYearId, targetSection.id)
+      : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
     : [];
   const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
   const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
@@ -1111,6 +1111,7 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
 
   // 3c. Conflict Detection: Teacher already assigned to another class in overlapping time slot (within same year)
   const teacherIds = Array.from(new Set(validatedPeriods.map(p => p.teacherId).filter(Boolean)));
+  let otherClassPeriods = [];
   if (teacherIds.length > 0) {
     const allTeacherPeriods = await timetableRepository.findTimetablePeriods(schoolId, {
       teacherId: teacherIds,
@@ -1122,6 +1123,7 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
       if (!targetSection) return false;
       return Boolean(e.sectionId) && e.sectionId !== targetSection.id;
     });
+    otherClassPeriods = existingTeacherPeriods;
 
     for (const p of validatedPeriods) {
       if (!p.teacherId) continue;
@@ -1158,6 +1160,18 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
     });
   } catch (err) {
     if (err?.code === 'P2002') {
+      // Name the entry that blocks the save: same teacher, day and period number (its times may differ)
+      for (const p of validatedPeriods) {
+        const clash = otherClassPeriods.find(
+          (e) => e.teacherId === p.teacherId && e.dayOfWeek === p.dayOfWeek && e.periodNumber === p.periodNumber
+        );
+        if (!clash) continue;
+        const className = clash.class?.name || 'another class';
+        const sectionName = clash.section?.name ? ` - Section ${clash.section.name}` : ' (no section)';
+        throw new ConflictError(
+          `${clash.teacher?.name || 'This teacher'} already has ${className}${sectionName} on ${DAY_OF_WEEK_TO_NAME[p.dayOfWeek] || 'that day'}, period ${p.periodNumber} (${clash.startTime}-${clash.endTime}).`
+        );
+      }
       throw new ConflictError('A timetable period conflicts with an existing teacher or class section period slot.');
     }
     throw err;
@@ -1185,8 +1199,8 @@ export async function replaceClassTimetable(schoolId, classId, payload = {}, act
 
   const sectionTeachers = targetSection
     ? await (isNonCurrent
-        ? timetableRepository.findYearSectionClassTeachers(schoolId, yearId, targetSection.id)
-        : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
+      ? timetableRepository.findYearSectionClassTeachers(schoolId, yearId, targetSection.id)
+      : timetableRepository.findSectionClassTeachers(schoolId, targetSection.id))
     : [];
   const fallbackTeachers = targetClass.classTeacher ? [targetClass.classTeacher] : [];
   const classTeachers = sectionTeachers.length > 0 ? sectionTeachers : fallbackTeachers;
@@ -1226,11 +1240,11 @@ export async function getMySchedule(schoolId, actor, options = {}) {
   const rawSubjectPeriods = readScope.empty
     ? []
     : await timetableRepository.findTimetablePeriods(schoolId, {
-        teacherId: teacherProfile.id,
-        academicYearWhere: readScope.where,
-        academicYearId: readScope.academicYearId,
-        isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
-      });
+      teacherId: teacherProfile.id,
+      academicYearWhere: readScope.where,
+      academicYearId: readScope.academicYearId,
+      isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
+    });
   const validSubjectPeriods = await filterValidSectionedPeriods(schoolId, rawSubjectPeriods, readScope);
   const subjectPeriods = dedupeTeacherSubjectPeriods(validSubjectPeriods);
 
@@ -1295,11 +1309,11 @@ export async function getMySchedule(schoolId, actor, options = {}) {
       readScope.empty
         ? []
         : await timetableRepository.findTimetablePeriods(schoolId, {
-            classId,
-            academicYearWhere: readScope.where,
-            academicYearId: readScope.academicYearId,
-            isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
-          })
+          classId,
+          academicYearWhere: readScope.where,
+          academicYearId: readScope.academicYearId,
+          isNonCurrentYear: Boolean(readScope.academicYearId && !readScope.isCurrent)
+        })
     );
   }
 
@@ -1354,32 +1368,32 @@ export async function getMySchedule(schoolId, actor, options = {}) {
 
     const extraSubstitutePeriods = overlay.dayOfWeek
       ? substituteRows.map((row) => ({
-          id: `sub-${row.id}`,
-          substitutionId: row.id,
-          seenAt: row.seenAt ? (row.seenAt instanceof Date ? row.seenAt.toISOString() : row.seenAt) : null,
-          schoolId,
-          classId: row.classId,
-          className: row.className,
-          sectionId: row.sectionId || null,
-          sectionName: row.sectionName || null,
-          subjectId: row.subjectId || null,
-          subjectName: row.subjectName || null,
-          subjectCode: row.subjectCode || null,
-          teacherId: teacherProfile.id,
-          teacherName: teacherProfile.name,
-          dayOfWeek: overlay.dayOfWeek,
-          day: DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Monday',
-          periodNumber: row.periodNumber,
-          startTime: row.startTime,
-          endTime: row.endTime,
-          roomNumber: null,
-          class: row.classId ? { id: row.classId, name: row.className } : null,
-          section: row.sectionId ? { id: row.sectionId, name: row.sectionName } : null,
-          subject: row.subjectId ? { id: row.subjectId, name: row.subjectName, code: row.subjectCode || null } : null,
-          teacher: { id: teacherProfile.id, name: teacherProfile.name },
-          isSubstitution: true,
-          substitution: buildSubstitutionOverlayPayload(row, 'SUBSTITUTE')
-        }))
+        id: `sub-${row.id}`,
+        substitutionId: row.id,
+        seenAt: row.seenAt ? (row.seenAt instanceof Date ? row.seenAt.toISOString() : row.seenAt) : null,
+        schoolId,
+        classId: row.classId,
+        className: row.className,
+        sectionId: row.sectionId || null,
+        sectionName: row.sectionName || null,
+        subjectId: row.subjectId || null,
+        subjectName: row.subjectName || null,
+        subjectCode: row.subjectCode || null,
+        teacherId: teacherProfile.id,
+        teacherName: teacherProfile.name,
+        dayOfWeek: overlay.dayOfWeek,
+        day: DAY_OF_WEEK_TO_NAME[overlay.dayOfWeek] || 'Monday',
+        periodNumber: row.periodNumber,
+        startTime: row.startTime,
+        endTime: row.endTime,
+        roomNumber: null,
+        class: row.classId ? { id: row.classId, name: row.className } : null,
+        section: row.sectionId ? { id: row.sectionId, name: row.sectionName } : null,
+        subject: row.subjectId ? { id: row.subjectId, name: row.subjectName, code: row.subjectCode || null } : null,
+        teacher: { id: teacherProfile.id, name: teacherProfile.name },
+        isSubstitution: true,
+        substitution: buildSubstitutionOverlayPayload(row, 'SUBSTITUTE')
+      }))
       : [];
 
     const combinedDatePeriods = [...coveredDayPeriods, ...extraSubstitutePeriods].sort(

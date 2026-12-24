@@ -158,14 +158,17 @@ export default function ResourceSharing() {
   const currentUserId = userProfile?.id || userProfile?.userId || currentUser?.id || currentUser?.uid;
   const { years, selected } = useAcademicYear();
   const [pickedYearId, setPickedYearId] = useState('');
-  const viewYear = years.find(y => y.id === pickedYearId) || selected;
-  const viewYearId = viewYear?.id;
   const normalizedRole = String(userProfile?.role || '').toLowerCase();
   const normalizedSystemRole = String(userProfile?.systemRole || '').toLowerCase();
   const isAdmin =
     ['admin', 'school_admin', 'tenant_admin', 'superadmin', 'super_admin'].includes(normalizedRole) ||
     ['admin', 'school_admin', 'tenant_admin', 'superadmin', 'super_admin'].includes(normalizedSystemRole);
   const isAdminPortal = isAdmin || String(userProfile?.loginPanel || '').toLowerCase() === 'admin';
+  // Only admins may browse other academic years; teachers are always on the current one
+  const viewYear = isAdminPortal
+    ? (years.find(y => y.id === pickedYearId) || selected)
+    : years.find(y => y.isCurrent);
+  const viewYearId = viewYear?.id;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState('all');
@@ -369,7 +372,7 @@ export default function ResourceSharing() {
     setSelectedFile(null);
     setShowModal(true);
   };
-  
+
   const handleShareAgain = (resource) => {
     setEditingResource(null);
     setFormData({
@@ -649,7 +652,7 @@ export default function ResourceSharing() {
         </div>
 
         <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex gap-4 shrink-0">
-          {years.length > 1 && (
+          {isAdminPortal && years.length > 1 && (
             <select
               value={viewYearId || ''}
               onChange={(e) => setPickedYearId(e.target.value)}
