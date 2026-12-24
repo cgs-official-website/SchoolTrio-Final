@@ -85,6 +85,10 @@ export function extractAttachmentDetails(attachmentsJson) {
   return { files: [], remarks: '', maxMarks: 0 };
 }
 
+const withManageAccess = (access) => ({
+  ...access,
+  canEdit: Boolean(access.canEdit || access.isClassTeacher)
+});
 
 /**
  * Teacher authorization on class + section + subject.
@@ -100,7 +104,7 @@ async function authorizeTeacherHomework(schoolId, { classId, sectionId = null, s
   }
 
   const access = getAssessmentAccess(scope, { classId, sectionId, subjectId });
-  const allowed = mode === 'view' ? access.canView : access.canEdit;
+  const allowed = mode === 'view' ? access.canView : (access.canEdit || access.isClassTeacher);
   if (!allowed) {
     throw new ForbiddenError(
       mode === 'view'
@@ -369,7 +373,7 @@ export async function listHomework(schoolId, query = {}, actor = null, yearScope
     homeworks: homeworks.map((hw) => ({
       ...formatHomeworkSummary(hw),
       access: scope
-        ? getAssessmentAccess(scope, { classId: hw.classId, sectionId: hw.sectionId, subjectId: hw.subjectId })
+        ? withManageAccess(getAssessmentAccess(scope, { classId: hw.classId, sectionId: hw.sectionId, subjectId: hw.subjectId }))
         : { isClassTeacher: false, canEdit: true, canView: true }
     })),
     pagination: {
@@ -407,11 +411,11 @@ export async function getHomeworkById(schoolId, homeworkId, actor = null) {
   if (actor && isTeacherActor(actor)) {
     const scope = await getTeacherScope(schoolId, actor.id || actor.userId);
     if (scope) {
-      access = getAssessmentAccess(scope, {
+        access = withManageAccess(getAssessmentAccess(scope, {
         classId: assignment.classId,
         sectionId: assignment.sectionId,
         subjectId: assignment.subjectId
-      });
+      }));
     }
   }
 
@@ -1170,19 +1174,25 @@ export async function getMyHomeworkScope(schoolId, actor = null) {
     where: { schoolId },
     select: { id: true }
   });
+  
+    const allSubjectIds = subjects.map((s) => s.id);
 
-  const units = (data.units || []).map((unit) => {
-    const teachingSubjectIds = subjects
-      .filter((s) =>
-        getAssessmentAccess(scope, {
-          classId: unit.classId,
-          sectionId: unit.sectionId || null,
-          subjectId: s.id
-        }).canEdit
-      )
-      .map((s) => s.id);
+    const units = (data.units || []).map((unit) => {
+    const ownSubjectIds = allSubjectIds.filter((subjectId) =>
+      getAssessmentAccess(scope, {
+        classId: unit.classId,
+        sectionId: unit.sectionId || null,
+        subjectId
+      }).canEdit
+    );
+    const teachingSubjectIds = unit.isClassTeacher ? allSubjectIds : ownSubjectIds;
 
-    return { ...unit, teachingSubjectIds, canEnterMarks: teachingSubjectIds.length > 0 };
+    return {
+      ...unit,
+      teachingSubjectIds,
+      isSubjectTeacher: ownSubjectIds.length > 0,
+      canEnterMarks: teachingSubjectIds.length > 0
+    };
   });
 
   return { ...data, units };
