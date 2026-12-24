@@ -48,6 +48,53 @@ import { hasAdminPanelScope } from '../../utils/access-scope.js';
  */
 
 /**
+ * Class-teacher assignments of the CURRENT academic year (the same tables the web Staff Directory shows).
+ * Returns null when the current year has no class teachers configured at all, so that the
+ * operational tables are still used for schools without year-wise data.
+ */
+async function getCurrentYearClassTeacherScope(schoolId, staffId) {
+  if (!prisma.academicYear?.findFirst || !prisma.academicYearSection?.findMany || !prisma.academicYearClass?.findMany) {
+    return null;
+  }
+  const year = await prisma.academicYear.findFirst({
+    where: { schoolId, isCurrent: true },
+    select: { id: true }
+  });
+  if (!year) return null;
+
+  const args = {
+    where: { schoolId, academicYearId: year.id },
+    select: { classId: true, classTeacherId: true, classTeachers: { select: { staffId: true } } }
+  };
+  const [yearSections, yearClasses] = await Promise.all([
+    prisma.academicYearSection.findMany({ ...args, select: { ...args.select, sectionId: true } }),
+    prisma.academicYearClass.findMany(args)
+  ]);
+
+  const teachersOf = (row) => [row.classTeacherId, ...(row.classTeachers || []).map((t) => t.staffId)].filter(Boolean);
+  if (![...(yearSections || []), ...(yearClasses || [])].some((row) => teachersOf(row).length > 0)) return null;
+
+  const sections = new Map(); // sectionId -> classId
+  const wholeClassIds = new Set();
+  for (const sec of yearSections || []) {
+    if (teachersOf(sec).includes(staffId)) sections.set(sec.sectionId, sec.classId);
+  }
+  for (const cls of yearClasses || []) {
+    if (!teachersOf(cls).includes(staffId)) continue;
+    const secs = (yearSections || []).filter((sec) => sec.classId === cls.classId);
+    if (secs.length === 0) {
+      wholeClassIds.add(cls.classId);
+    } else if (!secs.some((sec) => teachersOf(sec).includes(staffId))) {
+      // Class-level assignment: covers the sections that have no class teacher of their own
+      for (const sec of secs) {
+        if (teachersOf(sec).length === 0) sections.set(sec.sectionId, sec.classId);
+      }
+    }
+  }
+  return { sections, wholeClassIds };
+}
+
+/**
  * Resolves all class and section assignments for a given teacher/staff member.
  *
  * @param {string} schoolId - Tenant UUID
@@ -88,9 +135,13 @@ export async function getTeacherAssignments(schoolId, userId) {
   const sectionIds = new Set();
   const rawUnitIds = new Set();
 
+  // When the current year has class teachers configured, it alone decides who is class teacher.
+  // Older operational links (SectionClassTeacher, Section/Class.classTeacherId, assignedClassId) are ignored.
+  const yearScope = await getCurrentYearClassTeacherScope(schoolId, staffProfile.id);
+
   // Source of truth for "class teacher of section X": SectionClassTeacher join table
   // (falls back to legacy Section.classTeacherId if join table is absent/empty in mocks).
-  const joinLinks = prisma.sectionClassTeacher?.findMany
+  const joinLinks = !yearScope && prisma.sectionClassTeacher?.findMany
     ? await prisma.sectionClassTeacher.findMany({
       where: { schoolId, staffId: staffProfile.id },
       select: {
@@ -101,7 +152,7 @@ export async function getTeacherAssignments(schoolId, userId) {
       }
     })
     : [];
-  const legacySections = prisma.section?.findMany
+  const legacySections = !yearScope && prisma.section?.findMany
     ? await prisma.section.findMany({
       where: { schoolId, classTeacherId: staffProfile.id },
       select: { id: true, classId: true }
@@ -125,7 +176,7 @@ export async function getTeacherAssignments(schoolId, userId) {
   // 1. Headed classes (Class.classTeacherId) grant whole-class in-charge scope when the class
   //    has no sections or no section defines a per-section teacher yet; when sections define
   //    SectionClassTeacher / Section.classTeacherId, Class.classTeacherId must not leak siblings.
-  const headedClassIds = Array.isArray(staffProfile.headedClasses)
+  const headedClassIds = !yearScope && Array.isArray(staffProfile.headedClasses)
     ? staffProfile.headedClasses.map(hc => hc.id).filter(Boolean)
     : [];
   if (headedClassIds.length > 0) {
@@ -154,7 +205,7 @@ export async function getTeacherAssignments(schoolId, userId) {
   const legacyPrimary = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
   if (legacyPrimary && typeof legacyPrimary === 'string') legacyClassLevelIds.add(legacyPrimary);
   if (staffProfile.assignedClassId) legacyClassLevelIds.add(staffProfile.assignedClassId);
-  if (legacyClassLevelIds.size > 0) {
+  if (!yearScope && legacyClassLevelIds.size > 0) {
     const candidateClasses = await prisma.class.findMany({
       where: { schoolId, id: { in: Array.from(legacyClassLevelIds) } },
       select: { id: true, classTeacherId: true }
@@ -182,7 +233,9 @@ export async function getTeacherAssignments(schoolId, userId) {
   }
 
   // 2. assignedClassId in customData or direct column
-  const primaryAssignedUnitId = staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
+  const primaryAssignedUnitId = yearScope
+    ? null
+    : staffProfile.customData?.assignments?.assignedClassId || staffProfile.assignedClassId;
   if (primaryAssignedUnitId && typeof primaryAssignedUnitId === 'string') {
     rawUnitIds.add(primaryAssignedUnitId);
   }
@@ -288,6 +341,18 @@ export async function getTeacherAssignments(schoolId, userId) {
     }
   }
 
+  if (yearScope) {
+    for (const [sectionId, classId] of yearScope.sections) {
+      sectionIds.add(sectionId);
+      classTeacherSectionIds.add(sectionId);
+      classTeacherClassIds.add(classId);
+    }
+    for (const classId of yearScope.wholeClassIds) {
+      wholeClassIds.add(classId);
+      classTeacherWholeClassIds.add(classId);
+    }
+  }
+
   // Never let whole-class access override a section-level class-teacher scope
   for (const classId of classTeacherClassIds) {
     if (!subjectClassIdSet.has(classId)) wholeClassIds.delete(classId);
@@ -298,7 +363,8 @@ export async function getTeacherAssignments(schoolId, userId) {
     wholeClassIds,
     sectionIds,
     classTeacherSectionIds,
-    classTeacherWholeClassIds
+    classTeacherWholeClassIds,
+    fromYearTables: Boolean(yearScope)
   };
 }
 
@@ -722,8 +788,12 @@ export async function getMyTeacherClasses(schoolId, actor, query = {}, explicitY
           return {
             ...s,
             name: ys.name,
-            classTeachers: ys.classTeachers?.length ? ys.classTeachers : s.classTeachers,
-            classTeacher: ys.classTeacher || s.classTeacher
+            classTeachers: ys.classTeachers?.length
+              ? ys.classTeachers
+              : (assignments.fromYearTables ? (yc.classTeachers || []) : s.classTeachers),
+            classTeacher: assignments.fromYearTables
+              ? (ys.classTeacher || yc.classTeachers?.[0] || null)
+              : (ys.classTeacher || s.classTeacher)
           };
         });
       if (cls._count) cls._count.sections = cls.sections.length;

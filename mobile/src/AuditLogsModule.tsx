@@ -35,6 +35,44 @@ const ENTITY_TYPES = [
   'Notice',
 ];
 
+const MODULE_ENTITY_GROUPS: Record<string, string[]> = {
+  Student: ['Student'],
+  Staff: ['Staff', 'StaffProfile'],
+  Attendance: ['Attendance', 'AttendanceSession', 'AbsenteeFlag'],
+  Class: ['Class', 'Section', 'ClassCategory'],
+  Subject: ['Subject'],
+  Fee: [
+    'Fee',
+    'FeeCategory',
+    'FeeStructure',
+    'Invoice',
+    'Payment',
+    'FeeCollectionPeriod',
+    'FeeYearSetup',
+    'FeeYearCategoryConfig',
+    'FeeYearCollectionPeriodDraft',
+    'FeeYearStructureDraft',
+    'FeeYearConcessionPlan',
+    'FeeYearCarryForward',
+    'FeeWriteOff',
+  ],
+  Examination: ['Examination', 'Exam', 'Assessment', 'AssessmentGrade', 'ReportCard', 'ReportCardTemplate'],
+  Role: ['Role', 'SchoolRole', 'UserRoleAssignment'],
+  Settings: ['Settings', 'SchoolSetting', 'School', 'AcademicYear', 'TimetableTemplate', 'CustomModule', 'FormSchema'],
+  Transport: ['Transport', 'TransportVehicle', 'TransportRoute', 'RouteStop', 'StudentTransportAssignment'],
+  Library: ['Library', 'LibraryCategory', 'LibraryBook', 'LibraryBookIssue'],
+  Notice: ['Notice'],
+};
+
+const MODULE_MATCHERS: Record<string, (et: string) => boolean> = {
+  Attendance: (et) => et.includes('attendance') || et.includes('absentee'),
+  Fee: (et) => et.includes('fee') || et.includes('invoice') || et.includes('payment') || et.includes('concession'),
+  Examination: (et) => et.includes('exam') || et.includes('assessment') || et.includes('reportcard'),
+  Settings: (et) => et.includes('setting') || et === 'school' || et.includes('academicyear') || et.includes('timetabletemplate') || et.includes('custommodule') || et.includes('formschema'),
+  Transport: (et) => et.includes('transport') || et.includes('vehicle') || et.includes('route'),
+  Library: (et) => et.includes('library') || et.includes('book'),
+};
+
 const ACTION_TYPES = [
   'All',
   'CREATE',
@@ -102,26 +140,78 @@ export const AuditLogsModule: React.FC<AuditLogsModuleProps> = ({ showToast, isD
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
       try {
-        const params = new URLSearchParams();
-        params.set('page', String(targetPage));
-        params.set('limit', String(limit));
-        params.set('includeSummary', 'true');
-        if (search.trim()) params.set('search', search.trim());
-        if (entityType !== 'All') params.set('entityType', entityType);
-        if (action !== 'All') params.set('action', action);
-        if (actor.trim()) params.set('actor', actor.trim());
-        if (startDate.trim()) params.set('startDate', startDate.trim());
-        if (endDate.trim()) params.set('endDate', endDate.trim());
+        const buildBaseParams = (p: number, lim: number, exactEntity?: string) => {
+          const params = new URLSearchParams();
+          params.set('page', String(p));
+          params.set('limit', String(lim));
+          params.set('includeSummary', 'true');
+          if (search.trim()) params.set('search', search.trim());
+          if (exactEntity) params.set('entityType', exactEntity);
+          if (action !== 'All') params.set('action', action);
+          if (actor.trim()) params.set('actor', actor.trim());
+          if (startDate.trim()) params.set('startDate', startDate.trim());
+          if (endDate.trim()) params.set('endDate', endDate.trim());
+          return params;
+        };
 
-        const res = await apiFetch(`/api/v1/audit?${params.toString()}`);
-        const payload = res?.data && !Array.isArray(res.data) ? res.data : res;
-        const list = toArr(payload?.logs ?? payload?.data ?? res?.logs ?? res);
-        setLogs(list);
-        const pagTotal =
-          payload?.pagination?.total ?? res?.pagination?.total ?? list.length;
-        setTotal(Number(pagTotal) || list.length);
-        const sum = res?.summary ?? payload?.summary ?? null;
-        if (sum) setSummary(sum);
+        if (entityType === 'All') {
+          const res = await apiFetch(`/api/v1/audit?${buildBaseParams(targetPage, limit).toString()}`);
+          const payload = res?.data && !Array.isArray(res.data) ? res.data : res;
+          const list = toArr(payload?.logs ?? payload?.data ?? res?.logs ?? res);
+          setLogs(list);
+          const pagTotal = payload?.pagination?.total ?? res?.pagination?.total ?? list.length;
+          setTotal(Number(pagTotal) || list.length);
+          const sum = res?.summary ?? payload?.summary ?? null;
+          if (sum) setSummary(sum);
+        } else {
+          // Resolve all real backend entityType strings belonging to this module
+          const candidateSet = new Set<string>(MODULE_ENTITY_GROUPS[entityType] || [entityType]);
+          const matcher = MODULE_MATCHERS[entityType];
+          if (Array.isArray(summary?.topEntityTypes)) {
+            const topTypes = summary.topEntityTypes.map((g: any) => String(g?.entityType || '').trim()).filter(Boolean);
+            const activeInSummary = topTypes.filter((et: string) =>
+              candidateSet.has(et) || (matcher ? matcher(et.toLowerCase()) : et.toLowerCase() === entityType.toLowerCase())
+            );
+            activeInSummary.forEach((et: string) => candidateSet.add(et));
+          }
+          const targetTypes = Array.from(candidateSet);
+          if (targetTypes.length <= 1) {
+            const res = await apiFetch(`/api/v1/audit?${buildBaseParams(targetPage, limit, targetTypes[0] || entityType).toString()}`);
+            const payload = res?.data && !Array.isArray(res.data) ? res.data : res;
+            const list = toArr(payload?.logs ?? payload?.data ?? res?.logs ?? res);
+            setLogs(list);
+            const pagTotal = payload?.pagination?.total ?? res?.pagination?.total ?? list.length;
+            setTotal(Number(pagTotal) || list.length);
+          } else {
+            const settled = await Promise.allSettled(
+              targetTypes.map((et) =>
+                apiFetch(`/api/v1/audit?${buildBaseParams(1, 50, et).toString()}`)
+              )
+            );
+            const mergedMap = new Map<string, any>();
+            let sumTotal = 0;
+            settled.forEach((r) => {
+              if (r.status !== 'fulfilled') return;
+              const res = r.value;
+              const payload = res?.data && !Array.isArray(res.data) ? res.data : res;
+              const rows = toArr(payload?.logs ?? payload?.data ?? res?.logs ?? res);
+              const pagTotal = Number(payload?.pagination?.total ?? res?.pagination?.total ?? rows.length) || 0;
+              sumTotal += pagTotal;
+              rows.forEach((row: any, idx: number) => {
+                const key = String(row?.id || `${row?.entityType || ''}_${row?.timestamp || row?.createdAt || idx}`);
+                if (!mergedMap.has(key)) mergedMap.set(key, row);
+              });
+            });
+            const sortedAll = Array.from(mergedMap.values()).sort(
+              (a, b) =>
+                new Date(b.createdAt || b.timestamp || 0).getTime() -
+                new Date(a.createdAt || a.timestamp || 0).getTime()
+            );
+            const startIdx = (targetPage - 1) * limit;
+            setLogs(sortedAll.slice(startIdx, startIdx + limit));
+            setTotal(Math.max(sortedAll.length, sumTotal));
+          }
+        }
       } catch (e: any) {
         showToast(e?.message || 'Failed to load audit logs');
       } finally {
@@ -129,7 +219,7 @@ export const AuditLogsModule: React.FC<AuditLogsModuleProps> = ({ showToast, isD
         setRefreshing(false);
       }
     },
-    [page, search, entityType, action, actor, startDate, endDate, showToast]
+    [page, search, entityType, action, actor, startDate, endDate, showToast, summary?.topEntityTypes]
   );
 
   useEffect(() => {

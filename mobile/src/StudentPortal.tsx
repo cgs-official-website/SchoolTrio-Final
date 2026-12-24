@@ -1981,6 +1981,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
   // Interactive Calendar Module State
   const [calendarMonthOffset, setCalendarMonthOffset] = useState<number>(0);
+  const [showAllCalendarEventsModal, setShowAllCalendarEventsModal] = useState<boolean>(false);
+  const [allEventsFilterType, setAllEventsFilterType] = useState<'all' | 'event' | 'holiday' | 'exam'>('all');
   const [calendarSelectedDateStr, setCalendarSelectedDateStr] = useState<string>(() => {
     const d = new Date();
     const y = d.getFullYear();
@@ -2066,6 +2068,13 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       return calendarSelectedDateStr >= ev.startDate && calendarSelectedDateStr <= ev.endDate;
     });
   }, [calendarSelectedDateStr, normalizedCalendarEvents]);
+
+  const allScheduledEvents = useMemo(() => {
+    return normalizedCalendarEvents
+      .filter(ev => !ev.isVirtual)
+      .slice()
+      .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+  }, [normalizedCalendarEvents]);
 
   // Resources State (Sync with /api/v1/academic-resources/student/:studentId)
   const [studentResources, setStudentResources] = useState<any[]>([]);
@@ -10121,9 +10130,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         {/* Main Card Container matching Screenshot 4 */}
         <View style={[styles.calendarContainerCard, isDarkMode && styles.calendarContainerCardDark]}>
           {/* Calendar Title Header */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-            <IconComp name="calendar-outline" size={20} color="#B07FA8" />
-            <Text style={[styles.calMainHeaderTitle, isDarkMode && styles.textWhite]}>Academic Calendar</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <IconComp name="calendar-outline" size={20} color="#B07FA8" />
+              <Text style={[styles.calMainHeaderTitle, isDarkMode && styles.textWhite]}>Academic Calendar</Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                setAllEventsFilterType('all');
+                setShowAllCalendarEventsModal(true);
+              }}
+              activeOpacity={0.8}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                paddingHorizontal: 12,
+                paddingVertical: 7,
+                borderRadius: 10,
+                backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.22)' : '#FAEDF7',
+                borderWidth: 1,
+                borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.45)' : '#E5C9E0',
+              }}>
+              <IconComp name="list-outline" size={15} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                View All Events ({allScheduledEvents.length})
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* Subheader Toolbar matching Screenshot 4 */}
@@ -10284,10 +10317,28 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   Events for {formatCalendarDisplayDate(calendarSelectedDateStr)}
                 </Text>
               </View>
-              <View style={styles.calSelectedBadge}>
-                <Text style={styles.calSelectedBadgeText}>
-                  {selectedDayEvents.length} {selectedDayEvents.length === 1 ? 'Event' : 'Events'}
-                </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <View style={styles.calSelectedBadge}>
+                  <Text style={styles.calSelectedBadgeText}>
+                    {selectedDayEvents.length} {selectedDayEvents.length === 1 ? 'Event' : 'Events'}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    setAllEventsFilterType('all');
+                    setShowAllCalendarEventsModal(true);
+                  }}
+                  activeOpacity={0.8}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 10,
+                    backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7',
+                  }}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>
+                    All Events
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
 
@@ -11166,3005 +11217,1952 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                                 .filter(Boolean)
                                 .join(' · ')}
                             </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={styles.feeDownloadInvoiceBtn}
-                        onPress={() => handleDownloadInvoice(inv)}
-                        disabled={downloadingInvoiceId === inv.id}
-                        activeOpacity={0.8}>
-                        {downloadingInvoiceId === inv.id ? (
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                        ) : (
-                          <>
-                            <IconComp name="download-outline" size={14} color="#FFFFFF" />
-                            <Text style={styles.feeDownloadInvoiceBtnText}>Invoice</Text>
-                          </>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                    ) : (
-                    <View>
-                      {inv.dueDate && (() => {
-                        const d = daysBetween(inv.dueDate);
-                        return d < 0 ? (
-                          <Text style={styles.feeOverdueOfficeText}>
-                            Overdue by {Math.abs(d)} day{Math.abs(d) === 1 ? '' : 's'} · Pay at school office
-                          </Text>
-                        ) : (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                            <IconComp name="time-outline" size={13} color="#D97706" />
-                            <Text style={styles.feePendingOfficeText}>
-                              {d === 0 ? 'Due today' : `Due in ${d} day${d === 1 ? '' : 's'}`} · Pay at school office
-                            </Text>
                           </View>
-                        );
-                      })()}
-                    </View>
+                          <TouchableOpacity
+                            style={styles.feeDownloadInvoiceBtn}
+                            onPress={() => handleDownloadInvoice(inv)}
+                            disabled={downloadingInvoiceId === inv.id}
+                            activeOpacity={0.8}>
+                            {downloadingInvoiceId === inv.id ? (
+                              <ActivityIndicator size="small" color="#FFFFFF" />
+                            ) : (
+                              <>
+                                <IconComp name="download-outline" size={14} color="#FFFFFF" />
+                                <Text style={styles.feeDownloadInvoiceBtnText}>Invoice</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View>
+                          {inv.dueDate && (() => {
+                            const d = daysBetween(inv.dueDate);
+                            return d < 0 ? (
+                              <Text style={styles.feeOverdueOfficeText}>
+                                Overdue by {Math.abs(d)} day{Math.abs(d) === 1 ? '' : 's'} · Pay at school office
+                              </Text>
+                            ) : (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                                <IconComp name="time-outline" size={13} color="#D97706" />
+                                <Text style={styles.feePendingOfficeText}>
+                                  {d === 0 ? 'Due today' : `Due in ${d} day${d === 1 ? '' : 's'}`} · Pay at school office
+                                </Text>
+                              </View>
+                            );
+                          })()}
+                        </View>
                       )}
+                    </View>
                   </View>
-                  </View>
-          );
+                );
               })}
-        </View>
+            </View>
           )}
-      </View>
+        </View>
       </ScrollView >
     );
   };
 
-// =========================================================================
-// RENDER: MODULE 9 — LEAVE REQUESTS (Source: Screenshot 1)
-// =========================================================================
-const renderLeaveRequestsModule = () => {
-  const studentName = activeStudent
-    ? `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || 'Student'}`.trim()
-    : 'Student';
+  // =========================================================================
+  // RENDER: MODULE 9 — LEAVE REQUESTS (Source: Screenshot 1)
+  // =========================================================================
+  const renderLeaveRequestsModule = () => {
+    const studentName = activeStudent
+      ? `${activeStudent.firstName || ''} ${activeStudent.lastName || activeStudent.name || 'Student'}`.trim()
+      : 'Student';
 
-  return (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-      {/* Screen Title Header */}
-      <View style={{ marginBottom: 16, marginTop: 4 }}>
-        <Text style={{ fontSize: 20, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
-          Student Leave Requests
-        </Text>
-        <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 17 }}>
-          Submit leaves on behalf of {studentName} and track approval status.
-        </Text>
-        <TouchableOpacity
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: '#B07FA8',
-            paddingHorizontal: 16,
-            paddingVertical: 10,
-            borderRadius: 10,
-            gap: 8,
-            marginTop: 12,
-            alignSelf: 'flex-start',
-            shadowColor: '#B07FA8',
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.25,
-            shadowRadius: 4,
-            elevation: 3,
-          }}
-          onPress={() => {
-            setEditingLeave(null);
-            setLeaveSelectedFile(null);
-            setLeaveForm({
-              leaveType: 'Sick Leave',
-              customType: '',
-              startDate: '',
-              endDate: '',
-              reason: '',
-            });
-            setShowApplyLeaveModal(true);
-          }}
-          activeOpacity={0.85}>
-          <IconComp name="add" size={18} color="#FFFFFF" />
-          <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Submit Student Leave</Text>
-        </TouchableOpacity>
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Screen Title Header */}
+        <View style={{ marginBottom: 16, marginTop: 4 }}>
+          <Text style={{ fontSize: 20, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.4 }}>
+            Student Leave Requests
+          </Text>
+          <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 17 }}>
+            Submit leaves on behalf of {studentName} and track approval status.
+          </Text>
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: '#B07FA8',
+              paddingHorizontal: 16,
+              paddingVertical: 10,
+              borderRadius: 10,
+              gap: 8,
+              marginTop: 12,
+              alignSelf: 'flex-start',
+              shadowColor: '#B07FA8',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.25,
+              shadowRadius: 4,
+              elevation: 3,
+            }}
+            onPress={() => {
+              setEditingLeave(null);
+              setLeaveSelectedFile(null);
+              setLeaveForm({
+                leaveType: 'Sick Leave',
+                customType: '',
+                startDate: '',
+                endDate: '',
+                reason: '',
+              });
+              setShowApplyLeaveModal(true);
+            }}
+            activeOpacity={0.85}>
+            <IconComp name="add" size={18} color="#FFFFFF" />
+            <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Submit Student Leave</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Leave History Card matching Screenshot 1 */}
+        <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', overflow: 'hidden', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F8FAFC' }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Leave History</Text>
+            <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '500' }}>
+              {leavesList.length} Applications
+            </Text>
+          </View>
+
+          <View style={{ padding: 20 }}>
+            {leavesList.length === 0 ? (
+              <View style={{ paddingVertical: 44, alignItems: 'center' }}>
+                <IconComp name="calendar-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+                <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 12, fontWeight: '500' }}>
+                  No leave requests submitted yet.
+                </Text>
+              </View>
+            ) : (
+              leavesList.map(leave => (
+                <View key={leave.id} style={{ padding: 14, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                        {leave.leaveType || 'Student Leave'}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                        {leave.startDate} → {leave.endDate}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#334155', marginTop: 6 }}>
+                        Reason: {leave.reason}
+                      </Text>
+                      {leave.supportingDoc && (
+                        <TouchableOpacity
+                          style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 }}
+                          activeOpacity={0.75}
+                          onPress={() => {
+                            const url =
+                              typeof leave.supportingDoc === 'string'
+                                ? leave.supportingDoc
+                                : leave.supportingDoc.url || leave.supportingDoc.uri || '';
+                            const name =
+                              typeof leave.supportingDoc === 'object' && leave.supportingDoc
+                                ? leave.supportingDoc.name
+                                : undefined;
+                            if (!url || url === '#') {
+                              showToast('Document URL is not available.');
+                              return;
+                            }
+                            handleOpenDocument(url, name);
+                          }}>
+                          <IconComp name="document-attach-outline" size={14} color="#b07fa8" />
+                          <Text style={{ fontSize: 11, color: '#b07fa8', fontWeight: '600', textDecorationLine: 'underline' }}>
+                            {typeof leave.supportingDoc === 'string'
+                              ? 'Supporting Document'
+                              : `${leave.supportingDoc.name || 'Supporting Document'}${leave.supportingDoc.size ? ` (${leave.supportingDoc.size})` : ''}`}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    <View
+                      style={[
+                        styles.hwStatusPill,
+                        String(leave.status).toLowerCase() === 'approved'
+                          ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }
+                          : String(leave.status).toLowerCase() === 'rejected'
+                            ? { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2' }
+                            : { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7' },
+                      ]}>
+                      <Text
+                        style={[
+                          styles.hwStatusPillText,
+                          String(leave.status).toLowerCase() === 'approved'
+                            ? { color: isDarkMode ? '#4ADE80' : '#15803D' }
+                            : String(leave.status).toLowerCase() === 'rejected'
+                              ? { color: isDarkMode ? '#F87171' : '#DC2626' }
+                              : { color: isDarkMode ? '#FBBF24' : '#B45309' },
+                        ]}>
+                        {leave.status || 'Pending'}
+                      </Text>
+                    </View>
+                  </View>
+                  {String(leave.status || 'Pending').toLowerCase() === 'pending' && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'flex-end',
+                        marginTop: 10,
+                        paddingTop: 10,
+                        borderTopWidth: 1,
+                        borderTopColor: isDarkMode ? '#334155' : '#E2E8F0',
+                      }}>
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAF5FF',
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#E9D5FF',
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => handleOpenEditLeave(leave)}>
+                        <IconComp name="create-outline" size={14} color="#b07fa8" />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#b07fa8' }}>Edit</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              ))
+            )}
+          </View>
+        </View>
+      </ScrollView>
+    );
+  };
+
+  // =========================================================================
+  // RENDER: MODULE 10 — TIMETABLE (1:1 Web ParentTimetable.jsx Table-Wise Weekly Grid)
+  // =========================================================================
+  const renderTimetableModule = () => {
+    const days: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday')[] = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ];
+    const todayName = days[new Date().getDay() - 1] || null;
+
+    const formatTimeStr = (t: string) => {
+      if (!t) return '';
+      if (t.includes('AM') || t.includes('PM') || t.includes('am') || t.includes('pm')) return t;
+      const parts = t.split(':');
+      if (parts.length < 2) return t;
+      let h = parseInt(parts[0], 10);
+      const m = parts[1];
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      h = h % 12 || 12;
+      return `${h.toString().padStart(2, '0')}:${m} ${ampm}`;
+    };
+
+    const subjectOf = (p: any) =>
+      p?.subjectName || p?.subject?.name || (typeof p?.subject === 'string' ? p.subject : '') || 'Subject';
+    const teacherOf = (p: any) =>
+      p?.teacherName || p?.teacher?.name || (typeof p?.teacher === 'string' ? p.teacher : '') || '';
+
+    const classId = activeStudent?.classId || activeStudent?.class?.id || '';
+    const sectionId = activeStudent?.sectionId || activeStudent?.section?.id || '';
+    const ttKey = classId ? (sectionId ? `${classId}__${sectionId}` : String(classId)) : '';
+    const gradeClass = (activeStudent?.gradeClass || activeStudent?.className || '').trim().toLowerCase();
+
+    const rawSchedule: any =
+      (ttKey && dynamicTimetables[ttKey]) ||
+      (classId && dynamicTimetables[String(classId)]) ||
+      null;
+
+    const schedule: Record<string, any[]> = {};
+    days.forEach(d => {
+      schedule[d] = Array.isArray(rawSchedule?.[d]) ? rawSchedule[d] : [];
+    });
+
+    const hasAnyPeriod = days.some(d => schedule[d].length > 0);
+    const periodTemplate: any[] =
+      (ttKey && timetableTemplates[ttKey]) ||
+      timetableTemplates['__global'] ||
+      (classId && timetableTemplates[String(classId)]) ||
+      (gradeClass && timetableTemplates[gradeClass]) ||
+      [];
+
+    // Exact match to Web ParentTimetable.jsx slotIdOf(p) with leading-zero time tolerance
+    const normClock = (v: any) => String(v || '').trim().replace(/^0(?=\d:)/, '');
+    const slotIdOf = (p: any): string | null => {
+      if (p?.templateSlotId) {
+        const sid = String(p.templateSlotId);
+        if (periodTemplate.some((s: any) => String(s.id) === sid)) return sid;
+      }
+      const hit = periodTemplate.find(
+        (s: any) => !s.isBreak && normClock(s.start) === normClock(p?.startTime) && normClock(s.end) === normClock(p?.endTime)
+      );
+      return hit?.id ? String(hit.id) : null;
+    };
+
+    const studentDisplayName = activeStudent?.name || activeStudent?.firstName || 'Student';
+    const childClassLabel =
+      activeStudent?.gradeClass ||
+      [activeStudent?.class?.name || activeStudent?.className, activeStudent?.section?.name || activeStudent?.sectionName]
+        .filter(Boolean)
+        .join(' - ');
+
+    const PERIOD_COL_W = 130;
+    const DAY_COL_W = 136;
+    const TABLE_W = PERIOD_COL_W + days.length * DAY_COL_W;
+
+    const renderPeriodCard = (p: any) => (
+      <View
+        style={{
+          backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+          padding: 9,
+          flex: 1,
+          justifyContent: 'space-between',
+        }}>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
+          <IconComp name="book-outline" size={13} color="#B07FA8" style={{ marginTop: 2 }} />
+          <Text
+            style={{ fontSize: 12.5, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1 }}
+            numberOfLines={2}>
+            {subjectOf(p)}
+          </Text>
+        </View>
+        {Boolean(teacherOf(p)) && (
+          <View
+            style={{
+              marginTop: 6,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 4,
+              backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+              paddingHorizontal: 6,
+              paddingVertical: 3,
+              borderRadius: 7,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#F1F5F9',
+              alignSelf: 'flex-start',
+              maxWidth: '100%',
+            }}>
+            <IconComp name="person-outline" size={10} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+            <Text style={{ fontSize: 10.5, fontWeight: '600', color: isDarkMode ? '#CBD5E1' : '#475569' }} numberOfLines={1}>
+              {teacherOf(p)}
+            </Text>
+          </View>
+        )}
       </View>
+    );
 
-      {/* Leave History Card matching Screenshot 1 */}
-      <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#F1F5F9', overflow: 'hidden', elevation: 1, shadowColor: isDarkMode ? '#000' : '#64748B', shadowOpacity: 0.04, shadowRadius: 3 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#1E293B' : '#F8FAFC' }}>
-          <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Leave History</Text>
-          <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '500' }}>
-            {leavesList.length} Applications
+    const others = periodTemplate.length > 0
+      ? days.flatMap(day => schedule[day].filter((p: any) => !slotIdOf(p)).map((p: any) => ({ day, p })))
+      : [];
+
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        {/* Header Title (Matches Web ParentTimetable.jsx / Image 1) */}
+        <View style={styles.webPageHeaderBox}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <IconComp name="calendar-outline" size={26} color="#B07FA8" />
+            <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>Timetable</Text>
+          </View>
+          <Text style={[styles.webPageHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
+            Weekly schedule for {studentDisplayName}{childClassLabel ? ` (${childClassLabel})` : ''}
           </Text>
         </View>
 
-        <View style={{ padding: 20 }}>
-          {leavesList.length === 0 ? (
-            <View style={{ paddingVertical: 44, alignItems: 'center' }}>
-              <IconComp name="calendar-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
-              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 12, fontWeight: '500' }}>
-                No leave requests submitted yet.
+        {timetableLoading && !hasAnyPeriod ? (
+          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12, paddingVertical: 56, alignItems: 'center' }]}>
+            <ActivityIndicator size="large" color="#B07FA8" />
+            <Text style={{ fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 12 }}>Loading timetable...</Text>
+          </View>
+        ) : !hasAnyPeriod ? (
+          <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12 }]}>
+            <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 64, paddingHorizontal: 20 }}>
+              <IconComp name="calendar-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} style={{ marginBottom: 14, opacity: 0.8 }} />
+              <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>
+                No timetable has been published for this section yet.
               </Text>
             </View>
-          ) : (
-            leavesList.map(leave => (
-              <View key={leave.id} style={{ padding: 14, backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <View style={{ flex: 1, paddingRight: 8 }}>
-                    <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                      {leave.leaveType || 'Student Leave'}
+          </View>
+        ) : periodTemplate.length > 0 ? (
+          /* Web Image 1 Template-Wise Table Grid */
+          <View
+            style={{
+              marginTop: 8,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+              backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+              overflow: 'hidden',
+            }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={true}>
+              <View style={{ width: TABLE_W }}>
+                {/* Header Row */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                    borderBottomWidth: 1,
+                    borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0',
+                  }}>
+                  <View style={{ width: PERIOD_COL_W, padding: 12, justifyContent: 'center' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.6 }}>
+                      PERIOD
                     </Text>
-                    <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-                      {leave.startDate} → {leave.endDate}
-                    </Text>
-                    <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#334155', marginTop: 6 }}>
-                      Reason: {leave.reason}
-                    </Text>
-                    {leave.supportingDoc && (
-                      <TouchableOpacity
-                        style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 }}
-                        activeOpacity={0.75}
-                        onPress={() => {
-                          const url =
-                            typeof leave.supportingDoc === 'string'
-                              ? leave.supportingDoc
-                              : leave.supportingDoc.url || leave.supportingDoc.uri || '';
-                          const name =
-                            typeof leave.supportingDoc === 'object' && leave.supportingDoc
-                              ? leave.supportingDoc.name
-                              : undefined;
-                          if (!url || url === '#') {
-                            showToast('Document URL is not available.');
-                            return;
-                          }
-                          handleOpenDocument(url, name);
+                  </View>
+                  {days.map(day => {
+                    const isToday = day === todayName;
+                    return (
+                      <View
+                        key={day}
+                        style={{
+                          width: DAY_COL_W,
+                          padding: 12,
+                          borderLeftWidth: 1,
+                          borderLeftColor: isDarkMode ? '#334155' : '#E2E8F0',
+                          backgroundColor: isToday ? (isDarkMode ? 'rgba(176,127,168,0.2)' : '#FAEDF7') : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
                         }}>
-                        <IconComp name="document-attach-outline" size={14} color="#b07fa8" />
-                        <Text style={{ fontSize: 11, color: '#b07fa8', fontWeight: '600', textDecorationLine: 'underline' }}>
-                          {typeof leave.supportingDoc === 'string'
-                            ? 'Supporting Document'
-                            : `${leave.supportingDoc.name || 'Supporting Document'}${leave.supportingDoc.size ? ` (${leave.supportingDoc.size})` : ''}`}
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '800',
+                            textTransform: 'uppercase',
+                            letterSpacing: 0.5,
+                            color: isToday ? (isDarkMode ? '#D8B4D2' : '#8C5E85') : (isDarkMode ? '#E2E8F0' : '#334155'),
+                          }}>
+                          {day}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {/* Template Rows (Periods + Breaks) */}
+                {periodTemplate.map((tSlot: any, sIdx: number) => {
+                  const timeStr = [tSlot.start ? formatTimeStr(tSlot.start) : '', tSlot.end ? formatTimeStr(tSlot.end) : '']
+                    .filter(Boolean)
+                    .join(' - ');
+
+                  if (tSlot.isBreak || tSlot.slotType !== 'PERIOD') {
+                    return (
+                      <View
+                        key={tSlot.id || `brk_${sIdx}`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          paddingVertical: 9,
+                          paddingHorizontal: 12,
+                          backgroundColor: isDarkMode ? 'rgba(217, 119, 6, 0.16)' : '#FFFBEB',
+                          borderBottomWidth: 1,
+                          borderBottomColor: isDarkMode ? 'rgba(245, 158, 11, 0.3)' : '#FDE68A',
+                        }}>
+                        <IconComp
+                          name={tSlot.slotType === 'LUNCH' ? 'restaurant-outline' : 'cafe-outline'}
+                          size={13}
+                          color={isDarkMode ? '#FBBF24' : '#B45309'}
+                        />
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: isDarkMode ? '#FBBF24' : '#B45309' }}>
+                          {tSlot.name}{timeStr ? ` · ${timeStr}` : ''}
+                        </Text>
+                      </View>
+                    );
+                  }
+
+                  return (
+                    <View
+                      key={tSlot.id || `slot_${sIdx}`}
+                      style={{
+                        flexDirection: 'row',
+                        borderBottomWidth: sIdx === periodTemplate.length - 1 ? 0 : 1,
+                        borderBottomColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                        backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
+                      }}>
+                      {/* Period Column */}
+                      <View
+                        style={{
+                          width: PERIOD_COL_W,
+                          padding: 11,
+                          backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                          justifyContent: 'center',
+                        }}>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: isDarkMode ? '#F1F5F9' : '#1E293B' }}>
+                          {tSlot.name}
+                        </Text>
+                        {Boolean(timeStr) && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                            <IconComp name="time-outline" size={11} color="#B07FA8" />
+                            <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B07FA8', flexShrink: 1 }}>
+                              {timeStr}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Monday..Saturday Cells */}
+                      {days.map(day => {
+                        const p = schedule[day].find((x: any) => slotIdOf(x) === tSlot.id);
+                        return (
+                          <View
+                            key={day}
+                            style={{
+                              width: DAY_COL_W,
+                              padding: 7,
+                              borderLeftWidth: 1,
+                              borderLeftColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                              minHeight: 78,
+                              justifyContent: 'center',
+                            }}>
+                            {p ? (
+                              renderPeriodCard(p)
+                            ) : (
+                              <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: '700', color: isDarkMode ? '#475569' : '#CBD5E1' }}>
+                                —
+                              </Text>
+                            )}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+
+            {others.length > 0 && (
+              <View style={{ margin: 12, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#E2E8F0' : '#334155', marginBottom: 2 }}>
+                  Other periods
+                </Text>
+                {others.map(({ day, p }, oIdx) => (
+                  <View
+                    key={`${day}_${p.id || oIdx}`}
+                    style={{
+                      backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                      borderRadius: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                    }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '600', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
+                      {day} · {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)} · {subjectOf(p)}{teacherOf(p) ? ` · ${teacherOf(p)}` : ''}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        ) : (
+          /* No template yet: horizontally scrollable 6-day columns matching Web ParentTimetable.jsx */
+          <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginTop: 8 }} contentContainerStyle={{ gap: 12, paddingBottom: 8 }}>
+            {days.map(day => (
+              <View
+                key={day}
+                style={{
+                  width: 175,
+                  backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                  padding: 12,
+                }}>
+                <View style={{ paddingBottom: 10, marginBottom: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: day === todayName ? '#B07FA8' : (isDarkMode ? '#F8FAFC' : '#0F172A') }}>
+                    {day}
+                  </Text>
+                </View>
+                {schedule[day].length > 0 ? (
+                  <View style={{ gap: 10 }}>
+                    {schedule[day].map((p: any, idx: number) => (
+                      <View key={p.id || idx}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
+                          <IconComp name="time-outline" size={11} color="#B07FA8" />
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8' }}>
+                            {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)}
+                          </Text>
+                        </View>
+                        {renderPeriodCard(p)}
+                      </View>
+                    ))}
+                  </View>
+                ) : (
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
+                    No Classes
+                  </Text>
+                )}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </ScrollView>
+    );
+  };
+
+  // =========================================================================
+  // RENDER: MODULE 11 — RESOURCES (Real-time Sync with Teachers' Uploads)
+  // =========================================================================
+  const renderResourcesModule = () => {
+    const filteredResources = studentResources.filter((item: any) => {
+      const normalizedType = String(item.type || item.fileType || 'document').toLowerCase();
+      if (studentResourceType !== 'All' && normalizedType !== studentResourceType.toLowerCase()) {
+        return false;
+      }
+      const subjectLabel = item.subjectName || item.subject || 'General';
+      if (studentResourceSubject !== 'All' && subjectLabel !== studentResourceSubject) {
+        return false;
+      }
+      if (studentResourceSearch.trim()) {
+        const q = studentResourceSearch.trim().toLowerCase();
+        const hit = [
+          item.title,
+          item.subjectName,
+          item.subject,
+          item.description,
+          item.uploaderName,
+          item.teacherName,
+          normalizedType,
+        ].some(v => String(v || '').toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      return true;
+    });
+
+    const resourceTypes = [
+      { key: 'All', label: 'All Files' },
+      { key: 'Document', label: 'Documents' },
+      { key: 'Video', label: 'Videos' },
+      { key: 'Link', label: 'Links' },
+      { key: 'Image', label: 'Images' },
+    ];
+
+    const resolveResourceUrl = (raw: any): string => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:')) return s;
+      if (s.startsWith('/')) return `${BASE_URL}${s}`;
+      return `${BASE_URL}/uploads/${s}`;
+    };
+
+    const handleOpenResource = async (res: any) => {
+      const resolvedUrl = resolveResourceUrl(res.fileUrl || res.url);
+      if (!resolvedUrl) {
+        Alert.alert('Notice', 'No URL or attachment attached to this resource.');
+        return;
+      }
+      if (resolvedUrl.startsWith('data:')) {
+        try {
+          const commaIdx = resolvedUrl.indexOf(',');
+          const header = commaIdx > -1 ? resolvedUrl.slice(5, commaIdx) : '';
+          const mimeType = (header.split(';')[0] || 'application/octet-stream').trim();
+          const b64 = commaIdx > -1 ? resolvedUrl.slice(commaIdx + 1) : '';
+          const ext = mimeType.includes('pdf') ? 'pdf' : (mimeType.split('/')[1] || 'bin');
+          const safeTitle = String(res.title || 'resource').replace(/[^a-zA-Z0-9._-]/g, '_');
+          if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.downloadFile === 'function' && b64) {
+            const fname = `${safeTitle}.${ext}`;
+            await ZunaFilePicker.downloadFile(fname, mimeType, b64);
+            showToast(`Saved to Downloads: ${fname}`);
+            return;
+          }
+        } catch (err: any) {
+          Alert.alert('Download Error', err?.message || 'Could not save resource file.');
+          return;
+        }
+      }
+      Linking.openURL(resolvedUrl).catch(() => {
+        Alert.alert('Unable to open', 'Please verify the resource URL.');
+      });
+    };
+
+    const formatResourceClassLabel = (res: any): string => {
+      const cls = String(res.className || res.class || '').trim();
+      const sec = String(res.sectionName || res.section || '').trim();
+      if (!cls && !sec) return '';
+      if (!sec) return cls.toUpperCase();
+      const secText = sec.toLowerCase().startsWith('section') ? sec : `Section ${sec}`;
+      return `${cls} - ${secText}`.toUpperCase();
+    };
+
+    const formatResourceDate = (res: any): string => {
+      if (res.createdAt) {
+        const d = new Date(res.createdAt);
+        if (!Number.isNaN(d.getTime())) {
+          const dd = String(d.getDate()).padStart(2, '0');
+          const mm = String(d.getMonth() + 1).padStart(2, '0');
+          return `${dd}/${mm}/${d.getFullYear()}`;
+        }
+      }
+      return res.date || 'Recently';
+    };
+
+    return (
+      <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
+        <ModuleHeaderCard
+          icon="folder-open-outline"
+          title="Resources"
+          subtitle="Study materials, notes and links shared by your child's teachers."
+          badgeText={`${filteredResources.length} Files`}
+        />
+
+        {/* Search + Refresh Row */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <View style={{ flex: 1 }}>
+            <SearchInputBox
+              wrapperStyle={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+              }}
+              placeholder="Search resources..."
+              value={studentResourceSearch}
+              onChangeText={setStudentResourceSearch}
+              onClear={() => setStudentResourceSearch('')}
+            />
+          </View>
+          <TouchableOpacity
+            onPress={() => {
+              const targetSid = String(reportStudentId || activeStudent?.id || activeStudent?.studentId || '').trim();
+              if (targetSid) fetchStudentResourcesList(targetSid, true);
+            }}
+            disabled={!(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing}
+            activeOpacity={0.8}
+            style={{
+              height: 44,
+              paddingHorizontal: 12,
+              borderRadius: 14,
+              borderWidth: 1,
+              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+              backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              opacity: !(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing ? 0.65 : 1,
+            }}>
+            {studentResourcesRefreshing ? (
+              <ActivityIndicator size="small" color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            ) : (
+              <IconComp name="refresh-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+            )}
+            <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
+              {studentResourcesRefreshing ? 'Refreshing...' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Type Filter Chips */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {resourceTypes.map(t => {
+              const active = studentResourceType === t.key;
+              return (
+                <TouchableOpacity
+                  key={t.key}
+                  onPress={() => setStudentResourceType(t.key)}
+                  style={{
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 20,
+                    backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#F1F5F9'),
+                    borderWidth: 1,
+                    borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                  }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#64748B') }}>
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
+
+        {/* Resources List */}
+        {!reportStudentId ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <IconComp name="person-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12, textAlign: 'center', paddingHorizontal: 24 }}>
+              Select a child to see the resources shared with their class.
+            </Text>
+          </View>
+        ) : studentResourcesLoading && studentResources.length === 0 ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <ActivityIndicator size="large" color="#B07FA8" />
+            <Text style={{ fontSize: 13, color: '#94A3B8', marginTop: 12 }}>Loading resources...</Text>
+          </View>
+        ) : studentResourcesError ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 40, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 20 }}>
+            <IconComp name="alert-circle-outline" size={40} color="#EF4444" />
+            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#FCA5A5' : '#DC2626', marginTop: 10, textAlign: 'center' }}>{studentResourcesError}</Text>
+            <TouchableOpacity
+              onPress={() => fetchStudentResourcesList(String(reportStudentId))}
+              style={{ marginTop: 14, backgroundColor: '#B07FA8', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredResources.length === 0 ? (
+          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
+            <IconComp name="folder-open-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
+            <Text style={{ fontSize: 15, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12 }}>No Resources Yet</Text>
+            <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center', paddingHorizontal: 24 }}>
+              Resources teachers share with your child's class will appear here.
+            </Text>
+          </View>
+        ) : (
+          <View style={{ gap: 12 }}>
+            {filteredResources.map((res: any) => {
+              const rType = String(res.type || res.fileType || 'document').toLowerCase();
+              const typeIcon =
+                rType === 'video' ? 'videocam-outline' :
+                  rType === 'image' ? 'image-outline' :
+                    rType === 'link' ? 'link-outline' : 'document-text-outline';
+              const typeColor =
+                rType === 'video' ? '#EF4444' :
+                  rType === 'image' ? '#10B981' :
+                    rType === 'link' ? '#0EA5E9' : '#B07FA8';
+              const classBadge = formatResourceClassLabel(res);
+              const subjectBadge = String(res.subjectName || res.subject || 'General').toUpperCase();
+              const uploader = res.uploaderName || res.teacherName || '';
+              const hasAttachment = Boolean(res.fileUrl || res.url);
+
+              return (
+                <View
+                  key={res.id}
+                  style={{
+                    backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                    borderRadius: 18,
+                    padding: 16,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
+                    shadowColor: '#000',
+                    shadowOffset: { width: 0, height: 1 },
+                    shadowOpacity: 0.04,
+                    shadowRadius: 3,
+                    elevation: 1,
+                  }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
+                    <View
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 12,
+                        backgroundColor: isDarkMode ? `${typeColor}25` : `${typeColor}15`,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}>
+                      <IconComp name={typeIcon} size={22} color={typeColor} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.2 }}>
+                        {res.title}
+                      </Text>
+                      {!!uploader && (
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
+                          By {uploader}
+                        </Text>
+                      )}
+                      {!!res.description && (
+                        <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 6 }} numberOfLines={3}>
+                          {res.description}
+                        </Text>
+                      )}
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
+                        {!!classBadge && (
+                          <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#475569', letterSpacing: 0.3 }}>{classBadge}</Text>
+                          </View>
+                        )}
+                        <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8', letterSpacing: 0.3 }}>{subjectBadge}</Text>
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={{ height: 1, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', marginVertical: 12 }} />
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: '#94A3B8' }}>
+                      {formatResourceDate(res)}
+                    </Text>
+                    {hasAttachment ? (
+                      <TouchableOpacity
+                        onPress={() => handleOpenResource(res)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          backgroundColor: '#B07FA8',
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                        }}
+                        activeOpacity={0.8}>
+                        <IconComp name={rType === 'link' ? 'open-outline' : 'cloud-download-outline'} size={15} color="#FFFFFF" />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                          {rType === 'link' ? 'Open Link' : 'Download'}
                         </Text>
                       </TouchableOpacity>
+                    ) : (
+                      <Text style={{ fontSize: 11, color: '#94A3B8' }}>No file</Text>
                     )}
                   </View>
-                  <View
-                    style={[
-                      styles.hwStatusPill,
-                      String(leave.status).toLowerCase() === 'approved'
-                        ? { backgroundColor: isDarkMode ? 'rgba(16, 185, 129, 0.18)' : '#DCFCE7' }
-                        : String(leave.status).toLowerCase() === 'rejected'
-                          ? { backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEE2E2' }
-                          : { backgroundColor: isDarkMode ? 'rgba(245, 158, 11, 0.18)' : '#FEF3C7' },
-                    ]}>
-                    <Text
-                      style={[
-                        styles.hwStatusPillText,
-                        String(leave.status).toLowerCase() === 'approved'
-                          ? { color: isDarkMode ? '#4ADE80' : '#15803D' }
-                          : String(leave.status).toLowerCase() === 'rejected'
-                            ? { color: isDarkMode ? '#F87171' : '#DC2626' }
-                            : { color: isDarkMode ? '#FBBF24' : '#B45309' },
-                      ]}>
-                      {leave.status || 'Pending'}
-                    </Text>
-                  </View>
                 </View>
-                {String(leave.status || 'Pending').toLowerCase() === 'pending' && (
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      justifyContent: 'flex-end',
-                      marginTop: 10,
-                      paddingTop: 10,
-                      borderTopWidth: 1,
-                      borderTopColor: isDarkMode ? '#334155' : '#E2E8F0',
-                    }}>
+              );
+            })}
+          </View>
+        )}
+      </ScrollView>
+    );
+  };
+
+  // =========================================================================
+  // RENDER: MODULE — SETTINGS & PREFERENCES (Exact match to TeacherPortal Settings)
+  // Appearance, Light / Dark theme mode, Notification alerts, App info
+  // =========================================================================
+  const renderSettingsModule = () => (
+    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
+      <View style={styles.settingsContainer}>
+        {/* Settings Top Header Card */}
+        <View style={[styles.settingsHeaderCard, isDarkMode && styles.settingsCardDark]}>
+          <View style={styles.settingsHeaderIconRow}>
+            <View style={styles.settingsHeaderIconBadge}>
+              <IconComp name="settings-outline" size={24} color="#B07FA8" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.settingsHeaderTitle, isDarkMode && styles.textWhite]}>
+                Settings & Preferences
+              </Text>
+              <Text style={[styles.settingsHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
+                Customize appearance, dark/light theme modes, and notification alerts.
+              </Text>
+            </View>
+          </View>
+
+          {/* Segmented Tab Filter: Theme & Appearance vs Notifications */}
+          <View style={[styles.settingsSegmentedBar, isDarkMode && styles.settingsSegmentedBarDark]}>
+            <TouchableOpacity
+              style={[
+                styles.settingsSegmentBtn,
+                settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnActive,
+                settingsActiveTab === 'Appearance' && isDarkMode && styles.settingsSegmentBtnActiveDark,
+              ]}
+              onPress={() => setSettingsActiveTab('Appearance')}
+              activeOpacity={0.8}>
+              <IconComp
+                name={isDarkMode ? 'moon' : 'sunny'}
+                size={16}
+                color={settingsActiveTab === 'Appearance' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+              />
+              <Text
+                style={[
+                  styles.settingsSegmentBtnText,
+                  settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnTextActive,
+                  settingsActiveTab === 'Appearance' && isDarkMode && { color: '#D8B4D2' },
+                ]}>
+                Theme & Appearance
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.settingsSegmentBtn,
+                settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnActive,
+                settingsActiveTab === 'Notifications' && isDarkMode && styles.settingsSegmentBtnActiveDark,
+              ]}
+              onPress={() => setSettingsActiveTab('Notifications')}
+              activeOpacity={0.8}>
+              <IconComp
+                name="notifications-outline"
+                size={16}
+                color={settingsActiveTab === 'Notifications' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+              />
+              <Text
+                style={[
+                  styles.settingsSegmentBtnText,
+                  settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnTextActive,
+                  settingsActiveTab === 'Notifications' && isDarkMode && { color: '#D8B4D2' },
+                ]}>
+                Notifications
+              </Text>
+              {unreadNoticesCount > 0 && (
+                <View style={styles.settingsBadgeCounter}>
+                  <Text style={styles.settingsBadgeCounterText}>{unreadNoticesCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* SECTION 1: APPEARANCE & THEME MODE */}
+        {settingsActiveTab === 'Appearance' && (
+          <View style={{ gap: 14 }}>
+            {/* Persistent Profile Photo & Avatar Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <ProfileAvatar
+                  uri={studentPortalAvatarUri}
+                  initials={(parentDisplayName || activeStudent?.name || 'PR').trim().split(/\s+/).filter(Boolean).map((p: string) => p[0]).join('').slice(0, 2).toUpperCase() || 'PR'}
+                  size={54}
+                  borderRadius={27}
+                  backgroundColor="#10B981"
+                />
+                <View style={{ flex: 1, gap: 3 }}>
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Profile Photo & Avatar
+                  </Text>
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    {studentPortalAvatarUri ? 'Saved permanently across logins' : 'Upload a profile picture from gallery'}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
                     <TouchableOpacity
                       style={{
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 5,
-                        paddingHorizontal: 12,
-                        paddingVertical: 6,
-                        borderRadius: 8,
-                        backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.18)' : '#FAF5FF',
-                        borderWidth: 1,
-                        borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#E9D5FF',
-                      }}
-                      activeOpacity={0.8}
-                      onPress={() => handleOpenEditLeave(leave)}>
-                      <IconComp name="create-outline" size={14} color="#b07fa8" />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#b07fa8' }}>Edit</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            ))
-          )}
-        </View>
-      </View>
-    </ScrollView>
-  );
-};
-
-// =========================================================================
-// RENDER: MODULE 10 — TIMETABLE (1:1 Web ParentTimetable.jsx Table-Wise Weekly Grid)
-// =========================================================================
-const renderTimetableModule = () => {
-  const days: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday')[] = [
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-  ];
-  const todayName = days[new Date().getDay() - 1] || null;
-
-  const formatTimeStr = (t: string) => {
-    if (!t) return '';
-    if (t.includes('AM') || t.includes('PM') || t.includes('am') || t.includes('pm')) return t;
-    const parts = t.split(':');
-    if (parts.length < 2) return t;
-    let h = parseInt(parts[0], 10);
-    const m = parts[1];
-    const ampm = h >= 12 ? 'PM' : 'AM';
-    h = h % 12 || 12;
-    return `${h.toString().padStart(2, '0')}:${m} ${ampm}`;
-  };
-
-  const subjectOf = (p: any) =>
-    p?.subjectName || p?.subject?.name || (typeof p?.subject === 'string' ? p.subject : '') || 'Subject';
-  const teacherOf = (p: any) =>
-    p?.teacherName || p?.teacher?.name || (typeof p?.teacher === 'string' ? p.teacher : '') || '';
-
-  const classId = activeStudent?.classId || activeStudent?.class?.id || '';
-  const sectionId = activeStudent?.sectionId || activeStudent?.section?.id || '';
-  const ttKey = classId ? (sectionId ? `${classId}__${sectionId}` : String(classId)) : '';
-  const gradeClass = (activeStudent?.gradeClass || activeStudent?.className || '').trim().toLowerCase();
-
-  const rawSchedule: any =
-    (ttKey && dynamicTimetables[ttKey]) ||
-    (classId && dynamicTimetables[String(classId)]) ||
-    null;
-
-  const schedule: Record<string, any[]> = {};
-  days.forEach(d => {
-    schedule[d] = Array.isArray(rawSchedule?.[d]) ? rawSchedule[d] : [];
-  });
-
-  const hasAnyPeriod = days.some(d => schedule[d].length > 0);
-  const periodTemplate: any[] =
-    (ttKey && timetableTemplates[ttKey]) ||
-    timetableTemplates['__global'] ||
-    (classId && timetableTemplates[String(classId)]) ||
-    (gradeClass && timetableTemplates[gradeClass]) ||
-    [];
-
-  // Exact match to Web ParentTimetable.jsx slotIdOf(p) with leading-zero time tolerance
-  const normClock = (v: any) => String(v || '').trim().replace(/^0(?=\d:)/, '');
-  const slotIdOf = (p: any): string | null => {
-    if (p?.templateSlotId) {
-      const sid = String(p.templateSlotId);
-      if (periodTemplate.some((s: any) => String(s.id) === sid)) return sid;
-    }
-    const hit = periodTemplate.find(
-      (s: any) => !s.isBreak && normClock(s.start) === normClock(p?.startTime) && normClock(s.end) === normClock(p?.endTime)
-    );
-    return hit?.id ? String(hit.id) : null;
-  };
-
-  const studentDisplayName = activeStudent?.name || activeStudent?.firstName || 'Student';
-  const childClassLabel =
-    activeStudent?.gradeClass ||
-    [activeStudent?.class?.name || activeStudent?.className, activeStudent?.section?.name || activeStudent?.sectionName]
-      .filter(Boolean)
-      .join(' - ');
-
-  const PERIOD_COL_W = 130;
-  const DAY_COL_W = 136;
-  const TABLE_W = PERIOD_COL_W + days.length * DAY_COL_W;
-
-  const renderPeriodCard = (p: any) => (
-    <View
-      style={{
-        backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-        padding: 9,
-        flex: 1,
-        justifyContent: 'space-between',
-      }}>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
-        <IconComp name="book-outline" size={13} color="#B07FA8" style={{ marginTop: 2 }} />
-        <Text
-          style={{ fontSize: 12.5, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', flex: 1 }}
-          numberOfLines={2}>
-          {subjectOf(p)}
-        </Text>
-      </View>
-      {Boolean(teacherOf(p)) && (
-        <View
-          style={{
-            marginTop: 6,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 4,
-            backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
-            paddingHorizontal: 6,
-            paddingVertical: 3,
-            borderRadius: 7,
-            borderWidth: 1,
-            borderColor: isDarkMode ? '#334155' : '#F1F5F9',
-            alignSelf: 'flex-start',
-            maxWidth: '100%',
-          }}>
-          <IconComp name="person-outline" size={10} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-          <Text style={{ fontSize: 10.5, fontWeight: '600', color: isDarkMode ? '#CBD5E1' : '#475569' }} numberOfLines={1}>
-            {teacherOf(p)}
-          </Text>
-        </View>
-      )}
-    </View>
-  );
-
-  const others = periodTemplate.length > 0
-    ? days.flatMap(day => schedule[day].filter((p: any) => !slotIdOf(p)).map((p: any) => ({ day, p })))
-    : [];
-
-  return (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-      {/* Header Title (Matches Web ParentTimetable.jsx / Image 1) */}
-      <View style={styles.webPageHeaderBox}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <IconComp name="calendar-outline" size={26} color="#B07FA8" />
-          <Text style={[styles.webPageHeaderTitle, isDarkMode && styles.textWhite]}>Timetable</Text>
-        </View>
-        <Text style={[styles.webPageHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
-          Weekly schedule for {studentDisplayName}{childClassLabel ? ` (${childClassLabel})` : ''}
-        </Text>
-      </View>
-
-      {timetableLoading && !hasAnyPeriod ? (
-        <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12, paddingVertical: 56, alignItems: 'center' }]}>
-          <ActivityIndicator size="large" color="#B07FA8" />
-          <Text style={{ fontSize: 13, fontWeight: '600', color: '#64748B', marginTop: 12 }}>Loading timetable...</Text>
-        </View>
-      ) : !hasAnyPeriod ? (
-        <View style={[styles.webAttendanceCardSection, isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' }, { marginTop: 12 }]}>
-          <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 64, paddingHorizontal: 20 }}>
-            <IconComp name="calendar-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} style={{ marginBottom: 14, opacity: 0.8 }} />
-            <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center' }}>
-              No timetable has been published for this section yet.
-            </Text>
-          </View>
-        </View>
-      ) : periodTemplate.length > 0 ? (
-        /* Web Image 1 Template-Wise Table Grid */
-        <View
-          style={{
-            marginTop: 8,
-            borderRadius: 18,
-            borderWidth: 1,
-            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-            backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-            overflow: 'hidden',
-          }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator={true}>
-            <View style={{ width: TABLE_W }}>
-              {/* Header Row */}
-              <View
-                style={{
-                  flexDirection: 'row',
-                  backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-                  borderBottomWidth: 1,
-                  borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0',
-                }}>
-                <View style={{ width: PERIOD_COL_W, padding: 12, justifyContent: 'center' }}>
-                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: 0.6 }}>
-                    PERIOD
-                  </Text>
-                </View>
-                {days.map(day => {
-                  const isToday = day === todayName;
-                  return (
-                    <View
-                      key={day}
-                      style={{
-                        width: DAY_COL_W,
-                        padding: 12,
-                        borderLeftWidth: 1,
-                        borderLeftColor: isDarkMode ? '#334155' : '#E2E8F0',
-                        backgroundColor: isToday ? (isDarkMode ? 'rgba(176,127,168,0.2)' : '#FAEDF7') : 'transparent',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}>
-                      <Text
-                        style={{
-                          fontSize: 12,
-                          fontWeight: '800',
-                          textTransform: 'uppercase',
-                          letterSpacing: 0.5,
-                          color: isToday ? (isDarkMode ? '#D8B4D2' : '#8C5E85') : (isDarkMode ? '#E2E8F0' : '#334155'),
-                        }}>
-                        {day}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
-
-              {/* Template Rows (Periods + Breaks) */}
-              {periodTemplate.map((tSlot: any, sIdx: number) => {
-                const timeStr = [tSlot.start ? formatTimeStr(tSlot.start) : '', tSlot.end ? formatTimeStr(tSlot.end) : '']
-                  .filter(Boolean)
-                  .join(' - ');
-
-                if (tSlot.isBreak || tSlot.slotType !== 'PERIOD') {
-                  return (
-                    <View
-                      key={tSlot.id || `brk_${sIdx}`}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 6,
-                        paddingVertical: 9,
-                        paddingHorizontal: 12,
-                        backgroundColor: isDarkMode ? 'rgba(217, 119, 6, 0.16)' : '#FFFBEB',
-                        borderBottomWidth: 1,
-                        borderBottomColor: isDarkMode ? 'rgba(245, 158, 11, 0.3)' : '#FDE68A',
-                      }}>
-                      <IconComp
-                        name={tSlot.slotType === 'LUNCH' ? 'restaurant-outline' : 'cafe-outline'}
-                        size={13}
-                        color={isDarkMode ? '#FBBF24' : '#B45309'}
-                      />
-                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: isDarkMode ? '#FBBF24' : '#B45309' }}>
-                        {tSlot.name}{timeStr ? ` · ${timeStr}` : ''}
-                      </Text>
-                    </View>
-                  );
-                }
-
-                return (
-                  <View
-                    key={tSlot.id || `slot_${sIdx}`}
-                    style={{
-                      flexDirection: 'row',
-                      borderBottomWidth: sIdx === periodTemplate.length - 1 ? 0 : 1,
-                      borderBottomColor: isDarkMode ? '#1E293B' : '#E2E8F0',
-                      backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
-                    }}>
-                    {/* Period Column */}
-                    <View
-                      style={{
-                        width: PERIOD_COL_W,
-                        padding: 11,
-                        backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-                        justifyContent: 'center',
-                      }}>
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: isDarkMode ? '#F1F5F9' : '#1E293B' }}>
-                        {tSlot.name}
-                      </Text>
-                      {Boolean(timeStr) && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
-                          <IconComp name="time-outline" size={11} color="#B07FA8" />
-                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B07FA8', flexShrink: 1 }}>
-                            {timeStr}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    {/* Monday..Saturday Cells */}
-                    {days.map(day => {
-                      const p = schedule[day].find((x: any) => slotIdOf(x) === tSlot.id);
-                      return (
-                        <View
-                          key={day}
-                          style={{
-                            width: DAY_COL_W,
-                            padding: 7,
-                            borderLeftWidth: 1,
-                            borderLeftColor: isDarkMode ? '#1E293B' : '#E2E8F0',
-                            minHeight: 78,
-                            justifyContent: 'center',
-                          }}>
-                          {p ? (
-                            renderPeriodCard(p)
-                          ) : (
-                            <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: '700', color: isDarkMode ? '#475569' : '#CBD5E1' }}>
-                              —
-                            </Text>
-                          )}
-                        </View>
-                      );
-                    })}
-                  </View>
-                );
-              })}
-            </View>
-          </ScrollView>
-
-          {others.length > 0 && (
-            <View style={{ margin: 12, padding: 12, borderRadius: 14, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', gap: 6 }}>
-              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#E2E8F0' : '#334155', marginBottom: 2 }}>
-                Other periods
-              </Text>
-              {others.map(({ day, p }, oIdx) => (
-                <View
-                  key={`${day}_${p.id || oIdx}`}
-                  style={{
-                    backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-                    borderWidth: 1,
-                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                    borderRadius: 10,
-                    paddingHorizontal: 10,
-                    paddingVertical: 7,
-                  }}>
-                  <Text style={{ fontSize: 11.5, fontWeight: '600', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
-                    {day} · {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)} · {subjectOf(p)}{teacherOf(p) ? ` · ${teacherOf(p)}` : ''}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          )}
-        </View>
-      ) : (
-        /* No template yet: horizontally scrollable 6-day columns matching Web ParentTimetable.jsx */
-        <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginTop: 8 }} contentContainerStyle={{ gap: 12, paddingBottom: 8 }}>
-          {days.map(day => (
-            <View
-              key={day}
-              style={{
-                width: 175,
-                backgroundColor: isDarkMode ? '#131B2E' : '#F8FAFC',
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
-                padding: 12,
-              }}>
-              <View style={{ paddingBottom: 10, marginBottom: 10, borderBottomWidth: 1, borderBottomColor: isDarkMode ? '#334155' : '#E2E8F0', alignItems: 'center' }}>
-                <Text style={{ fontSize: 14, fontWeight: '900', color: day === todayName ? '#B07FA8' : (isDarkMode ? '#F8FAFC' : '#0F172A') }}>
-                  {day}
-                </Text>
-              </View>
-              {schedule[day].length > 0 ? (
-                <View style={{ gap: 10 }}>
-                  {schedule[day].map((p: any, idx: number) => (
-                    <View key={p.id || idx}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 }}>
-                        <IconComp name="time-outline" size={11} color="#B07FA8" />
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#B07FA8' }}>
-                          {formatTimeStr(p.startTime)} - {formatTimeStr(p.endTime)}
-                        </Text>
-                      </View>
-                      {renderPeriodCard(p)}
-                    </View>
-                  ))}
-                </View>
-              ) : (
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
-                  No Classes
-                </Text>
-              )}
-            </View>
-          ))}
-        </ScrollView>
-      )}
-    </ScrollView>
-  );
-};
-
-// =========================================================================
-// RENDER: MODULE 11 — RESOURCES (Real-time Sync with Teachers' Uploads)
-// =========================================================================
-const renderResourcesModule = () => {
-  const filteredResources = studentResources.filter((item: any) => {
-    const normalizedType = String(item.type || item.fileType || 'document').toLowerCase();
-    if (studentResourceType !== 'All' && normalizedType !== studentResourceType.toLowerCase()) {
-      return false;
-    }
-    const subjectLabel = item.subjectName || item.subject || 'General';
-    if (studentResourceSubject !== 'All' && subjectLabel !== studentResourceSubject) {
-      return false;
-    }
-    if (studentResourceSearch.trim()) {
-      const q = studentResourceSearch.trim().toLowerCase();
-      const hit = [
-        item.title,
-        item.subjectName,
-        item.subject,
-        item.description,
-        item.uploaderName,
-        item.teacherName,
-        normalizedType,
-      ].some(v => String(v || '').toLowerCase().includes(q));
-      if (!hit) return false;
-    }
-    return true;
-  });
-
-  const resourceTypes = [
-    { key: 'All', label: 'All Files' },
-    { key: 'Document', label: 'Documents' },
-    { key: 'Video', label: 'Videos' },
-    { key: 'Link', label: 'Links' },
-    { key: 'Image', label: 'Images' },
-  ];
-
-  const resolveResourceUrl = (raw: any): string => {
-    const s = String(raw || '').trim();
-    if (!s) return '';
-    if (s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:')) return s;
-    if (s.startsWith('/')) return `${BASE_URL}${s}`;
-    return `${BASE_URL}/uploads/${s}`;
-  };
-
-  const handleOpenResource = async (res: any) => {
-    const resolvedUrl = resolveResourceUrl(res.fileUrl || res.url);
-    if (!resolvedUrl) {
-      Alert.alert('Notice', 'No URL or attachment attached to this resource.');
-      return;
-    }
-    if (resolvedUrl.startsWith('data:')) {
-      try {
-        const commaIdx = resolvedUrl.indexOf(',');
-        const header = commaIdx > -1 ? resolvedUrl.slice(5, commaIdx) : '';
-        const mimeType = (header.split(';')[0] || 'application/octet-stream').trim();
-        const b64 = commaIdx > -1 ? resolvedUrl.slice(commaIdx + 1) : '';
-        const ext = mimeType.includes('pdf') ? 'pdf' : (mimeType.split('/')[1] || 'bin');
-        const safeTitle = String(res.title || 'resource').replace(/[^a-zA-Z0-9._-]/g, '_');
-        if (Platform.OS === 'android' && ZunaFilePicker && typeof ZunaFilePicker.downloadFile === 'function' && b64) {
-          const fname = `${safeTitle}.${ext}`;
-          await ZunaFilePicker.downloadFile(fname, mimeType, b64);
-          showToast(`Saved to Downloads: ${fname}`);
-          return;
-        }
-      } catch (err: any) {
-        Alert.alert('Download Error', err?.message || 'Could not save resource file.');
-        return;
-      }
-    }
-    Linking.openURL(resolvedUrl).catch(() => {
-      Alert.alert('Unable to open', 'Please verify the resource URL.');
-    });
-  };
-
-  const formatResourceClassLabel = (res: any): string => {
-    const cls = String(res.className || res.class || '').trim();
-    const sec = String(res.sectionName || res.section || '').trim();
-    if (!cls && !sec) return '';
-    if (!sec) return cls.toUpperCase();
-    const secText = sec.toLowerCase().startsWith('section') ? sec : `Section ${sec}`;
-    return `${cls} - ${secText}`.toUpperCase();
-  };
-
-  const formatResourceDate = (res: any): string => {
-    if (res.createdAt) {
-      const d = new Date(res.createdAt);
-      if (!Number.isNaN(d.getTime())) {
-        const dd = String(d.getDate()).padStart(2, '0');
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        return `${dd}/${mm}/${d.getFullYear()}`;
-      }
-    }
-    return res.date || 'Recently';
-  };
-
-  return (
-    <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false} refreshControl={pullRefresh}>
-      <ModuleHeaderCard
-        icon="folder-open-outline"
-        title="Resources"
-        subtitle="Study materials, notes and links shared by your child's teachers."
-        badgeText={`${filteredResources.length} Files`}
-      />
-
-      {/* Search + Refresh Row */}
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-        <View style={{ flex: 1 }}>
-          <SearchInputBox
-            wrapperStyle={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-              borderRadius: 14,
-              borderWidth: 1,
-              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-            }}
-            placeholder="Search resources..."
-            value={studentResourceSearch}
-            onChangeText={setStudentResourceSearch}
-            onClear={() => setStudentResourceSearch('')}
-          />
-        </View>
-        <TouchableOpacity
-          onPress={() => {
-            const targetSid = String(reportStudentId || activeStudent?.id || activeStudent?.studentId || '').trim();
-            if (targetSid) fetchStudentResourcesList(targetSid, true);
-          }}
-          disabled={!(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing}
-          activeOpacity={0.8}
-          style={{
-            height: 44,
-            paddingHorizontal: 12,
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-            backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 6,
-            opacity: !(reportStudentId || activeStudent?.id || activeStudent?.studentId) || studentResourcesRefreshing ? 0.65 : 1,
-          }}>
-          {studentResourcesRefreshing ? (
-            <ActivityIndicator size="small" color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-          ) : (
-            <IconComp name="refresh-outline" size={16} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-          )}
-          <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
-            {studentResourcesRefreshing ? 'Refreshing...' : 'Refresh'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* Type Filter Chips */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          {resourceTypes.map(t => {
-            const active = studentResourceType === t.key;
-            return (
-              <TouchableOpacity
-                key={t.key}
-                onPress={() => setStudentResourceType(t.key)}
-                style={{
-                  paddingHorizontal: 14,
-                  paddingVertical: 7,
-                  borderRadius: 20,
-                  backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#F1F5F9'),
-                  borderWidth: 1,
-                  borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
-                }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#64748B') }}>
-                  {t.label}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </ScrollView>
-
-      {/* Resources List */}
-      {!reportStudentId ? (
-        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
-          <IconComp name="person-outline" size={44} color={isDarkMode ? '#475569' : '#CBD5E1'} />
-          <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12, textAlign: 'center', paddingHorizontal: 24 }}>
-            Select a child to see the resources shared with their class.
-          </Text>
-        </View>
-      ) : studentResourcesLoading && studentResources.length === 0 ? (
-        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
-          <ActivityIndicator size="large" color="#B07FA8" />
-          <Text style={{ fontSize: 13, color: '#94A3B8', marginTop: 12 }}>Loading resources...</Text>
-        </View>
-      ) : studentResourcesError ? (
-        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 40, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 20 }}>
-          <IconComp name="alert-circle-outline" size={40} color="#EF4444" />
-          <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#FCA5A5' : '#DC2626', marginTop: 10, textAlign: 'center' }}>{studentResourcesError}</Text>
-          <TouchableOpacity
-            onPress={() => fetchStudentResourcesList(String(reportStudentId))}
-            style={{ marginTop: 14, backgroundColor: '#B07FA8', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10 }}>
-            <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>Retry</Text>
-          </TouchableOpacity>
-        </View>
-      ) : filteredResources.length === 0 ? (
-        <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 48, backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 20, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0' }}>
-          <IconComp name="folder-open-outline" size={48} color={isDarkMode ? '#475569' : '#CBD5E1'} />
-          <Text style={{ fontSize: 15, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B', marginTop: 12 }}>No Resources Yet</Text>
-          <Text style={{ fontSize: 12, color: '#94A3B8', marginTop: 4, textAlign: 'center', paddingHorizontal: 24 }}>
-            Resources teachers share with your child's class will appear here.
-          </Text>
-        </View>
-      ) : (
-        <View style={{ gap: 12 }}>
-          {filteredResources.map((res: any) => {
-            const rType = String(res.type || res.fileType || 'document').toLowerCase();
-            const typeIcon =
-              rType === 'video' ? 'videocam-outline' :
-                rType === 'image' ? 'image-outline' :
-                  rType === 'link' ? 'link-outline' : 'document-text-outline';
-            const typeColor =
-              rType === 'video' ? '#EF4444' :
-                rType === 'image' ? '#10B981' :
-                  rType === 'link' ? '#0EA5E9' : '#B07FA8';
-            const classBadge = formatResourceClassLabel(res);
-            const subjectBadge = String(res.subjectName || res.subject || 'General').toUpperCase();
-            const uploader = res.uploaderName || res.teacherName || '';
-            const hasAttachment = Boolean(res.fileUrl || res.url);
-
-            return (
-              <View
-                key={res.id}
-                style={{
-                  backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-                  borderRadius: 18,
-                  padding: 16,
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#1E293B' : '#E2E8F0',
-                  shadowColor: '#000',
-                  shadowOffset: { width: 0, height: 1 },
-                  shadowOpacity: 0.04,
-                  shadowRadius: 3,
-                  elevation: 1,
-                }}>
-                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12 }}>
-                  <View
-                    style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 12,
-                      backgroundColor: isDarkMode ? `${typeColor}25` : `${typeColor}15`,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}>
-                    <IconComp name={typeIcon} size={22} color={typeColor} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', letterSpacing: -0.2 }}>
-                      {res.title}
-                    </Text>
-                    {!!uploader && (
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 2 }}>
-                        By {uploader}
-                      </Text>
-                    )}
-                    {!!res.description && (
-                      <Text style={{ fontSize: 12, color: isDarkMode ? '#CBD5E1' : '#475569', marginTop: 6 }} numberOfLines={3}>
-                        {res.description}
-                      </Text>
-                    )}
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
-                      {!!classBadge && (
-                        <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0' }}>
-                          <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#475569', letterSpacing: 0.3 }}>{classBadge}</Text>
-                        </View>
-                      )}
-                      <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 }}>
-                        <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8', letterSpacing: 0.3 }}>{subjectBadge}</Text>
-                      </View>
-                    </View>
-                  </View>
-                </View>
-
-                <View style={{ height: 1, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', marginVertical: 12 }} />
-
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 11, fontWeight: '600', color: '#94A3B8' }}>
-                    {formatResourceDate(res)}
-                  </Text>
-                  {hasAttachment ? (
-                    <TouchableOpacity
-                      onPress={() => handleOpenResource(res)}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        backgroundColor: '#B07FA8',
-                        paddingHorizontal: 14,
-                        paddingVertical: 8,
-                        borderRadius: 10,
-                      }}
-                      activeOpacity={0.8}>
-                      <IconComp name={rType === 'link' ? 'open-outline' : 'cloud-download-outline'} size={15} color="#FFFFFF" />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
-                        {rType === 'link' ? 'Open Link' : 'Download'}
-                      </Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <Text style={{ fontSize: 11, color: '#94A3B8' }}>No file</Text>
-                  )}
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      )}
-    </ScrollView>
-  );
-};
-
-// =========================================================================
-// RENDER: MODULE — SETTINGS & PREFERENCES (Exact match to TeacherPortal Settings)
-// Appearance, Light / Dark theme mode, Notification alerts, App info
-// =========================================================================
-const renderSettingsModule = () => (
-  <ScrollView contentContainerStyle={styles.tabScrollContentWithFloatingNav} showsVerticalScrollIndicator={false}>
-    <View style={styles.settingsContainer}>
-      {/* Settings Top Header Card */}
-      <View style={[styles.settingsHeaderCard, isDarkMode && styles.settingsCardDark]}>
-        <View style={styles.settingsHeaderIconRow}>
-          <View style={styles.settingsHeaderIconBadge}>
-            <IconComp name="settings-outline" size={24} color="#B07FA8" />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.settingsHeaderTitle, isDarkMode && styles.textWhite]}>
-              Settings & Preferences
-            </Text>
-            <Text style={[styles.settingsHeaderSubtitle, isDarkMode && styles.textMutedDark]}>
-              Customize appearance, dark/light theme modes, and notification alerts.
-            </Text>
-          </View>
-        </View>
-
-        {/* Segmented Tab Filter: Theme & Appearance vs Notifications */}
-        <View style={[styles.settingsSegmentedBar, isDarkMode && styles.settingsSegmentedBarDark]}>
-          <TouchableOpacity
-            style={[
-              styles.settingsSegmentBtn,
-              settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnActive,
-              settingsActiveTab === 'Appearance' && isDarkMode && styles.settingsSegmentBtnActiveDark,
-            ]}
-            onPress={() => setSettingsActiveTab('Appearance')}
-            activeOpacity={0.8}>
-            <IconComp
-              name={isDarkMode ? 'moon' : 'sunny'}
-              size={16}
-              color={settingsActiveTab === 'Appearance' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
-            />
-            <Text
-              style={[
-                styles.settingsSegmentBtnText,
-                settingsActiveTab === 'Appearance' && styles.settingsSegmentBtnTextActive,
-                settingsActiveTab === 'Appearance' && isDarkMode && { color: '#D8B4D2' },
-              ]}>
-              Theme & Appearance
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[
-              styles.settingsSegmentBtn,
-              settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnActive,
-              settingsActiveTab === 'Notifications' && isDarkMode && styles.settingsSegmentBtnActiveDark,
-            ]}
-            onPress={() => setSettingsActiveTab('Notifications')}
-            activeOpacity={0.8}>
-            <IconComp
-              name="notifications-outline"
-              size={16}
-              color={settingsActiveTab === 'Notifications' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
-            />
-            <Text
-              style={[
-                styles.settingsSegmentBtnText,
-                settingsActiveTab === 'Notifications' && styles.settingsSegmentBtnTextActive,
-                settingsActiveTab === 'Notifications' && isDarkMode && { color: '#D8B4D2' },
-              ]}>
-              Notifications
-            </Text>
-            {unreadNoticesCount > 0 && (
-              <View style={styles.settingsBadgeCounter}>
-                <Text style={styles.settingsBadgeCounterText}>{unreadNoticesCount}</Text>
-              </View>
-            )}
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* SECTION 1: APPEARANCE & THEME MODE */}
-      {settingsActiveTab === 'Appearance' && (
-        <View style={{ gap: 14 }}>
-          {/* Persistent Profile Photo & Avatar Card */}
-          <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <ProfileAvatar
-                uri={studentPortalAvatarUri}
-                initials={(parentDisplayName || activeStudent?.name || 'PR').trim().split(/\s+/).filter(Boolean).map((p: string) => p[0]).join('').slice(0, 2).toUpperCase() || 'PR'}
-                size={54}
-                borderRadius={27}
-                backgroundColor="#10B981"
-              />
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
-                  Profile Photo & Avatar
-                </Text>
-                <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
-                  {studentPortalAvatarUri ? 'Saved permanently across logins' : 'Upload a profile picture from gallery'}
-                </Text>
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                  <TouchableOpacity
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      paddingHorizontal: 10,
-                      paddingVertical: 6,
-                      borderRadius: 10,
-                      backgroundColor: isDarkMode ? 'rgba(176,127,168,0.22)' : '#FAEDF7',
-                      borderWidth: 1,
-                      borderColor: '#B07FA8',
-                    }}
-                    activeOpacity={0.8}
-                    onPress={() => handlePickStudentAvatar()}>
-                    <IconComp name="camera-outline" size={14} color="#B07FA8" />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#B07FA8' }}>
-                      {studentPortalAvatarUri ? 'Change Photo' : 'Upload Photo'}
-                    </Text>
-                  </TouchableOpacity>
-                  {Boolean(studentPortalAvatarUri) && (
-                    <TouchableOpacity
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 4,
                         paddingHorizontal: 10,
                         paddingVertical: 6,
                         borderRadius: 10,
-                        backgroundColor: isDarkMode ? 'rgba(239,68,68,0.18)' : '#FEF2F2',
+                        backgroundColor: isDarkMode ? 'rgba(176,127,168,0.22)' : '#FAEDF7',
+                        borderWidth: 1,
+                        borderColor: '#B07FA8',
                       }}
                       activeOpacity={0.8}
-                      onPress={() => handleRemoveStudentAvatar()}>
-                      <IconComp name="trash-outline" size={14} color="#EF4444" />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#EF4444' }}>Remove</Text>
+                      onPress={() => handlePickStudentAvatar()}>
+                      <IconComp name="camera-outline" size={14} color="#B07FA8" />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#B07FA8' }}>
+                        {studentPortalAvatarUri ? 'Change Photo' : 'Upload Photo'}
+                      </Text>
                     </TouchableOpacity>
-                  )}
+                    {Boolean(studentPortalAvatarUri) && (
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 10,
+                          backgroundColor: isDarkMode ? 'rgba(239,68,68,0.18)' : '#FEF2F2',
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => handleRemoveStudentAvatar()}>
+                        <IconComp name="trash-outline" size={14} color="#EF4444" />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#EF4444' }}>Remove</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
               </View>
             </View>
-          </View>
 
-          {/* Theme Mode Card */}
-          <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
-            <View style={styles.settingsCardHeader}>
-              <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
-                <IconComp name="color-palette-outline" size={18} color="#B07FA8" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
-                  Interface Theme
-                </Text>
-                <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
-                  Choose between Light and Dark mode for comfortable viewing.
-                </Text>
-              </View>
-            </View>
-
-            {/* Theme Option Cards Side-by-Side */}
-            <View style={styles.themeCardsRow}>
-              {/* 1. Light Mode Card */}
-              <TouchableOpacity
-                style={[
-                  styles.themeOptionCard,
-                  !isDarkMode && styles.themeOptionCardActive,
-                  isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
-                ]}
-                onPress={() => toggleDarkMode(false)}
-                activeOpacity={0.85}>
-                <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FEF3C7' }]}>
-                  <IconComp name="sunny" size={24} color="#D97706" />
+            {/* Theme Mode Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={styles.settingsCardHeader}>
+                <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
+                  <IconComp name="color-palette-outline" size={18} color="#B07FA8" />
                 </View>
-                <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Light Mode</Text>
-                <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
-                  Bright & crisp white layout
-                </Text>
-                <View style={[styles.themeSelectRadio, !isDarkMode && styles.themeSelectRadioActive]}>
-                  {!isDarkMode ? <View style={styles.themeSelectRadioDot} /> : null}
-                </View>
-              </TouchableOpacity>
-
-              {/* 2. Dark Mode Card */}
-              <TouchableOpacity
-                style={[
-                  styles.themeOptionCard,
-                  isDarkMode && styles.themeOptionCardActiveDark,
-                  isDarkMode && { backgroundColor: '#241624', borderColor: '#D8B4D2' },
-                ]}
-                onPress={() => toggleDarkMode(true)}
-                activeOpacity={0.85}>
-                <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FAEDF7' }]}>
-                  <IconComp name="moon" size={24} color="#B07FA8" />
-                </View>
-                <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Dark Mode</Text>
-                <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
-                  Sleek slate for low eye-strain
-                </Text>
-                <View style={[styles.themeSelectRadio, isDarkMode && styles.themeSelectRadioActiveDark]}>
-                  {isDarkMode ? <View style={[styles.themeSelectRadioDot, { backgroundColor: '#B07FA8' }]} /> : null}
-                </View>
-              </TouchableOpacity>
-            </View>
-
-            {/* Quick Toggle Switch Row */}
-            <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-                <IconComp
-                  name={isDarkMode ? 'moon' : 'sunny-outline'}
-                  size={20}
-                  color={isDarkMode ? '#D8B4D2' : '#D97706'}
-                />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>
-                    Dark Theme Mode
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Interface Theme
                   </Text>
-                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>
-                    {isDarkMode ? 'Dark theme is currently activated' : 'Light theme is currently activated'}
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    Choose between Light and Dark mode for comfortable viewing.
                   </Text>
                 </View>
               </View>
-              <Switch
-                value={isDarkMode}
-                onValueChange={toggleDarkMode}
-                trackColor={{ false: '#CBD5E1', true: '#D8B4D2' }}
-                thumbColor={isDarkMode ? '#B07FA8' : '#FFFFFF'}
-              />
-            </View>
-          </View>
 
-          {/* Live Preview Display Card */}
-          <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
-            <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
-              Theme Live Preview
-            </Text>
-            <View style={[styles.themePreviewBox, isDarkMode ? styles.themePreviewBoxDark : styles.themePreviewBoxLight]}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: isDarkMode ? '#D8B4D2' : '#B07FA8' }} />
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                    {isDarkMode ? 'Dark Theme Preview' : 'Light Theme Preview'}
+              {/* Theme Option Cards Side-by-Side */}
+              <View style={styles.themeCardsRow}>
+                {/* 1. Light Mode Card */}
+                <TouchableOpacity
+                  style={[
+                    styles.themeOptionCard,
+                    !isDarkMode && styles.themeOptionCardActive,
+                    isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155' },
+                  ]}
+                  onPress={() => toggleDarkMode(false)}
+                  activeOpacity={0.85}>
+                  <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FEF3C7' }]}>
+                    <IconComp name="sunny" size={24} color="#D97706" />
+                  </View>
+                  <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Light Mode</Text>
+                  <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
+                    Bright & crisp white layout
                   </Text>
-                </View>
-                <View style={[styles.previewBadge, isDarkMode && { backgroundColor: '#334155' }]}>
-                  <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
-                    {isDarkMode ? 'DARK' : 'LIGHT'}
+                  <View style={[styles.themeSelectRadio, !isDarkMode && styles.themeSelectRadioActive]}>
+                    {!isDarkMode ? <View style={styles.themeSelectRadioDot} /> : null}
+                  </View>
+                </TouchableOpacity>
+
+                {/* 2. Dark Mode Card */}
+                <TouchableOpacity
+                  style={[
+                    styles.themeOptionCard,
+                    isDarkMode && styles.themeOptionCardActiveDark,
+                    isDarkMode && { backgroundColor: '#241624', borderColor: '#D8B4D2' },
+                  ]}
+                  onPress={() => toggleDarkMode(true)}
+                  activeOpacity={0.85}>
+                  <View style={[styles.themeOptionIconCircle, { backgroundColor: '#FAEDF7' }]}>
+                    <IconComp name="moon" size={24} color="#B07FA8" />
+                  </View>
+                  <Text style={[styles.themeOptionTitle, isDarkMode && styles.textWhite]}>Dark Mode</Text>
+                  <Text style={[styles.themeOptionSub, isDarkMode && styles.textMutedDark]}>
+                    Sleek slate for low eye-strain
                   </Text>
-                </View>
+                  <View style={[styles.themeSelectRadio, isDarkMode && styles.themeSelectRadioActiveDark]}>
+                    {isDarkMode ? <View style={[styles.themeSelectRadioDot, { backgroundColor: '#B07FA8' }]} /> : null}
+                  </View>
+                </TouchableOpacity>
               </View>
-              <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', lineHeight: 18 }}>
-                Visual elements, top navigation, modal dialogs, and cards respond dynamically to your theme selection.
+
+              {/* Quick Toggle Switch Row */}
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                  <IconComp
+                    name={isDarkMode ? 'moon' : 'sunny-outline'}
+                    size={20}
+                    color={isDarkMode ? '#D8B4D2' : '#D97706'}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>
+                      Dark Theme Mode
+                    </Text>
+                    <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>
+                      {isDarkMode ? 'Dark theme is currently activated' : 'Light theme is currently activated'}
+                    </Text>
+                  </View>
+                </View>
+                <Switch
+                  value={isDarkMode}
+                  onValueChange={toggleDarkMode}
+                  trackColor={{ false: '#CBD5E1', true: '#D8B4D2' }}
+                  thumbColor={isDarkMode ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+            </View>
+
+            {/* Live Preview Display Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
+                Theme Live Preview
               </Text>
+              <View style={[styles.themePreviewBox, isDarkMode ? styles.themePreviewBoxDark : styles.themePreviewBoxLight]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: isDarkMode ? '#D8B4D2' : '#B07FA8' }} />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                      {isDarkMode ? 'Dark Theme Preview' : 'Light Theme Preview'}
+                    </Text>
+                  </View>
+                  <View style={[styles.previewBadge, isDarkMode && { backgroundColor: '#334155' }]}>
+                    <Text style={{ fontSize: 10, fontWeight: '800', color: isDarkMode ? '#D8B4D2' : '#B07FA8' }}>
+                      {isDarkMode ? 'DARK' : 'LIGHT'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B', lineHeight: 18 }}>
+                  Visual elements, top navigation, modal dialogs, and cards respond dynamically to your theme selection.
+                </Text>
+              </View>
             </View>
-          </View>
 
-          {/* App Information Card */}
-          <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
-            <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
-              Application Information
-            </Text>
-            <View style={styles.settingsInfoRow}>
-              <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Application</Text>
-              <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>Zuna School Suite</Text>
-            </View>
-            <View style={styles.settingsInfoRow}>
-              <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Portal</Text>
-              <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>
-                {isParentAccount ? 'Parent Portal' : 'Student Portal'}
+            {/* App Information Card */}
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <Text style={[styles.settingsSectionSubHeader, isDarkMode && styles.textWhite]}>
+                Application Information
               </Text>
-            </View>
-            <View style={styles.settingsInfoRow}>
-              <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Version</Text>
-              <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>1.0.0 (Release)</Text>
-            </View>
-            <View style={[styles.settingsInfoRow, { borderBottomWidth: 0 }]}>
-              <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>System Status</Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#10B981' }} />
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#10B981' }}>Operational</Text>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Application</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>Zuna School Suite</Text>
+              </View>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Portal</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>
+                  {isParentAccount ? 'Parent Portal' : 'Student Portal'}
+                </Text>
+              </View>
+              <View style={styles.settingsInfoRow}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>Version</Text>
+                <Text style={[styles.settingsInfoValue, isDarkMode && styles.textWhite]}>1.0.0 (Release)</Text>
+              </View>
+              <View style={[styles.settingsInfoRow, { borderBottomWidth: 0 }]}>
+                <Text style={[styles.settingsInfoLabel, isDarkMode && styles.textMutedDark]}>System Status</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#10B981' }} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#10B981' }}>Operational</Text>
+                </View>
               </View>
             </View>
           </View>
-        </View>
-      )}
+        )}
 
-      {/* SECTION 2: NOTIFICATIONS TAB */}
-      {settingsActiveTab === 'Notifications' && (
-        <View style={{ gap: 14 }}>
-          <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
-            <View style={styles.settingsCardHeader}>
-              <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
-                <IconComp name="notifications" size={18} color="#B07FA8" />
+        {/* SECTION 2: NOTIFICATIONS TAB */}
+        {settingsActiveTab === 'Notifications' && (
+          <View style={{ gap: 14 }}>
+            <View style={[styles.settingsCard, isDarkMode && styles.settingsCardDark]}>
+              <View style={styles.settingsCardHeader}>
+                <View style={[styles.settingsCardIconBadge, { backgroundColor: '#FAEDF7' }]}>
+                  <IconComp name="notifications" size={18} color="#B07FA8" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
+                    Notification Preferences
+                  </Text>
+                  <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
+                    Manage how you receive alerts and broadcasts from the school.
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.settingsCardTitle, isDarkMode && styles.textWhite]}>
-                  Notification Preferences
+
+              <View style={[styles.themeSwitchRow, { borderTopWidth: 0, paddingTop: 0 }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Push Notifications</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Instant alerts for attendance & messages</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.push}
+                  onValueChange={v => updateStudentNotifPref('push', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.push ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>In-App Announcements</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Show banners for official school notices</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.inApp}
+                  onValueChange={v => updateStudentNotifPref('inApp', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.inApp ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Email Summaries</Text>
+                  <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Receive weekly fee and report card digests</Text>
+                </View>
+                <Switch
+                  value={notifPreferences.email}
+                  onValueChange={v => updateStudentNotifPref('email', v)}
+                  trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
+                  thumbColor={notifPreferences.email ? '#B07FA8' : '#FFFFFF'}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={{
+                  marginTop: 14,
+                  backgroundColor: '#B07FA8',
+                  borderRadius: 12,
+                  paddingVertical: 11,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+                activeOpacity={0.85}
+                onPress={async () => {
+                  const ok = await sendTestGlobalNotification('Student', parentDisplayName);
+                  showToast(ok ? 'Test notification sent to status bar!' : 'Please enable notification permission in phone settings');
+                }}>
+                <IconComp name="notifications-outline" size={16} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                  Test Global Phone Notification
                 </Text>
-                <Text style={[styles.settingsCardSub, isDarkMode && styles.textMutedDark]}>
-                  Manage how you receive alerts and broadcasts from the school.
-                </Text>
-              </View>
+              </TouchableOpacity>
             </View>
+          </View>
+        )}
+      </View>
+    </ScrollView>
+  );
 
-            <View style={[styles.themeSwitchRow, { borderTopWidth: 0, paddingTop: 0 }]}>
-              <View style={{ flex: 1, marginRight: 10 }}>
-                <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Push Notifications</Text>
-                <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Instant alerts for attendance & messages</Text>
-              </View>
-              <Switch
-                value={notifPreferences.push}
-                onValueChange={v => updateStudentNotifPref('push', v)}
-                trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
-                thumbColor={notifPreferences.push ? '#B07FA8' : '#FFFFFF'}
-              />
-            </View>
-
-            <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
-              <View style={{ flex: 1, marginRight: 10 }}>
-                <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>In-App Announcements</Text>
-                <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Show banners for official school notices</Text>
-              </View>
-              <Switch
-                value={notifPreferences.inApp}
-                onValueChange={v => updateStudentNotifPref('inApp', v)}
-                trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
-                thumbColor={notifPreferences.inApp ? '#B07FA8' : '#FFFFFF'}
-              />
-            </View>
-
-            <View style={[styles.themeSwitchRow, isDarkMode && { borderTopColor: '#334155' }]}>
-              <View style={{ flex: 1, marginRight: 10 }}>
-                <Text style={[styles.themeSwitchLabel, isDarkMode && styles.textWhite]}>Email Summaries</Text>
-                <Text style={[styles.themeSwitchSub, isDarkMode && styles.textMutedDark]}>Receive weekly fee and report card digests</Text>
-              </View>
-              <Switch
-                value={notifPreferences.email}
-                onValueChange={v => updateStudentNotifPref('email', v)}
-                trackColor={{ false: '#CBD5E1', true: '#B07FA8' }}
-                thumbColor={notifPreferences.email ? '#B07FA8' : '#FFFFFF'}
-              />
-            </View>
-
+  // =========================================================================
+  // RENDER: ACTIVE VIEW ROUTER
+  // =========================================================================
+  const renderActiveContent = () => {
+    // If a sub-module is active, render that with a Top Bar back button
+    // Module Sub-Header: Back Arrow Only
+    if (activeAllModule) {
+      return (
+        <View style={{ flex: 1 }}>
+          {/* Sub-module Header Bar with Back Arrow Only */}
+          <View style={[styles.subModuleNavHeader, isDarkMode && { backgroundColor: '#0B0F19', borderBottomColor: '#1E293B' }]}>
             <TouchableOpacity
-              style={{
-                marginTop: 14,
-                backgroundColor: '#B07FA8',
-                borderRadius: 12,
-                paddingVertical: 11,
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-              }}
-              activeOpacity={0.85}
-              onPress={async () => {
-                const ok = await sendTestGlobalNotification('Student', parentDisplayName);
-                showToast(ok ? 'Test notification sent to status bar!' : 'Please enable notification permission in phone settings');
-              }}>
-              <IconComp name="notifications-outline" size={16} color="#FFFFFF" />
-              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-                Test Global Phone Notification
-              </Text>
+              style={[
+                styles.subModuleBackBtn,
+                isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.45)' },
+              ]}
+              onPress={() => setActiveAllModule(null)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+              <IconComp name="arrow-back" size={18} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
             </TouchableOpacity>
           </View>
-        </View>
-      )}
-    </View>
-  </ScrollView>
-);
 
-// =========================================================================
-// RENDER: ACTIVE VIEW ROUTER
-// =========================================================================
-const renderActiveContent = () => {
-  // If a sub-module is active, render that with a Top Bar back button
-  // Module Sub-Header: Back Arrow Only
-  if (activeAllModule) {
+          {activeAllModule === 'My Children' && renderMyChildrenModule()}
+          {activeAllModule === 'Performance' && renderPerformanceModule()}
+          {activeAllModule === 'PTM Meetings' && renderPtmModule()}
+          {activeAllModule === 'Library' && renderLibraryModule()}
+          {activeAllModule === 'Noticeboard' && renderNoticeboardModule()}
+          {activeAllModule === 'Calendar' && renderCalendarModule()}
+          {activeAllModule === 'Canteen' && renderCanteenModule()}
+          {activeAllModule === 'Report Card' && renderReportCardModule()}
+          {activeAllModule === 'Fees & Payments' && renderFeesModule()}
+          {activeAllModule === 'Leave Requests' && renderLeaveRequestsModule()}
+          {activeAllModule === 'Timetable' && renderTimetableModule()}
+          {activeAllModule === 'Resources' && renderResourcesModule()}
+          {activeAllModule === 'Transport' && renderTransportModule()}
+          {activeAllModule === 'Settings' && renderSettingsModule()}
+        </View>
+      );
+    }
+
+    switch (activeBottomTab) {
+      case 'Dashboard':
+        return <View key="tab-dashboard" style={{ flex: 1 }}>{renderDashboard()}</View>;
+      case 'Attendance':
+        return <View key="tab-attendance" style={{ flex: 1 }}>{renderAttendance()}</View>;
+      case 'Homework':
+        return <View key="tab-homework" style={{ flex: 1 }}>{renderHomework()}</View>;
+      case 'Messages':
+        return <View key="tab-messages" style={{ flex: 1 }}>{renderMessages()}</View>;
+      case 'All':
+        return <View key="tab-all" style={{ flex: 1 }}>{renderAllModules()}</View>;
+      default:
+        return <View key="tab-default" style={{ flex: 1 }}>{renderDashboard()}</View>;
+    }
+  };
+
+  // =========================================================================
+  // STEP 2: TWO-STEP VERIFICATION LOCK SCREEN (DOB ONLY)
+  // =========================================================================
+  const renderParentDobLockScreen = () => {
     return (
-      <View style={{ flex: 1 }}>
-        {/* Sub-module Header Bar with Back Arrow Only */}
-        <View style={[styles.subModuleNavHeader, isDarkMode && { backgroundColor: '#0B0F19', borderBottomColor: '#1E293B' }]}>
-          <TouchableOpacity
-            style={[
-              styles.subModuleBackBtn,
-              isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.45)' },
-            ]}
-            onPress={() => setActiveAllModule(null)}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <IconComp name="arrow-back" size={18} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-          </TouchableOpacity>
-        </View>
+      <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+        <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]} edges={['top', 'bottom', 'left', 'right']}>
+          <AppStatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} backgroundColor={isDarkMode ? '#0B0F19' : '#FFFFFF'} translucent={false} />
+          {/* Top Header Bar */}
+          <View style={[styles.topHeaderBar, isDarkMode && styles.topHeaderBarDark]}>
+            <View style={styles.headerLogoBadge}>
+              <SchoolLogo size={28} />
+            </View>
+            <View style={styles.schoolBrandDetails}>
+              <Text style={[styles.headerBrandTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
+                {resolvedSchoolName}
+              </Text>
+              <View style={styles.schoolSubRow}>
+                <View style={[styles.officialBadgeInline, isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' }]}>
+                  <IconComp name="lock-closed" size={10} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
+                  <Text style={[styles.officialBadgeText, { color: isDarkMode ? '#D8B4D2' : '#8C5E85' }]}>Step 2: Verification</Text>
+                </View>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}
+              onPress={onLogout}>
+              <IconComp name="log-out-outline" size={16} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Sign Out</Text>
+            </TouchableOpacity>
+          </View>
 
-        {activeAllModule === 'My Children' && renderMyChildrenModule()}
-        {activeAllModule === 'Performance' && renderPerformanceModule()}
-        {activeAllModule === 'PTM Meetings' && renderPtmModule()}
-        {activeAllModule === 'Library' && renderLibraryModule()}
-        {activeAllModule === 'Noticeboard' && renderNoticeboardModule()}
-        {activeAllModule === 'Calendar' && renderCalendarModule()}
-        {activeAllModule === 'Canteen' && renderCanteenModule()}
-        {activeAllModule === 'Report Card' && renderReportCardModule()}
-        {activeAllModule === 'Fees & Payments' && renderFeesModule()}
-        {activeAllModule === 'Leave Requests' && renderLeaveRequestsModule()}
-        {activeAllModule === 'Timetable' && renderTimetableModule()}
-        {activeAllModule === 'Resources' && renderResourcesModule()}
-        {activeAllModule === 'Transport' && renderTransportModule()}
-        {activeAllModule === 'Settings' && renderSettingsModule()}
-      </View>
+          {/* Lock Screen Content */}
+          <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} showsVerticalScrollIndicator={false}>
+            <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 24, padding: 24, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 3 }}>
+              {/* Lock Badge */}
+              <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', borderWidth: 2, borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#D8B4D2', justifyContent: 'center', alignItems: 'center', alignSelf: 'center', marginBottom: 16 }}>
+                <IconComp name="shield-checkmark" size={32} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+              </View>
+
+              {/* Title & Description */}
+              <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', textAlign: 'center', letterSpacing: -0.5 }}>
+                Two-Step Verification
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center', marginTop: 8, lineHeight: 19 }}>
+                To securely connect your parent account and unlock your child's academic records, please verify your child's Date of Birth.
+              </Text>
+
+              {/* Error Message Banner */}
+              {step2Error ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2', borderWidth: 1, borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA', borderRadius: 12, padding: 12, marginTop: 16 }}>
+                  <IconComp name="alert-circle" size={18} color="#EF4444" />
+                  <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: isDarkMode ? '#FCA5A5' : '#B91C1C', lineHeight: 16 }}>
+                    {step2Error}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 18, marginBottom: 8 }}>
+                Child's Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+              <RNTextInput
+                style={{ borderWidth: 1.5, borderColor: linkChildAdmission ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'), borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 16, backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF' }}
+                placeholder="e.g. ADM-2024-001"
+                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                value={linkChildAdmission}
+                onChangeText={v => {
+                  setLinkChildAdmission(v);
+                  setStep2Error('');
+                }}
+              />
+
+              {/* Date of Birth Picker Field */}
+              <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 12, marginBottom: 8 }}>
+                Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+
+              <TouchableOpacity
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                  borderWidth: 1.5,
+                  borderColor: step2Dob ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'),
+                  borderRadius: 14,
+                  paddingHorizontal: 16,
+                  paddingVertical: 14,
+                }}
+                onPress={() => setShowStep2DatePicker(true)}
+                activeOpacity={0.8}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <IconComp name="calendar-outline" size={20} color={step2Dob ? '#B07FA8' : '#94A3B8'} />
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: step2Dob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                    {step2Dob ? formatDisplayDob(step2Dob) : 'Select Date of Birth'}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>Pick Date</Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Verification Button */}
+              <TouchableOpacity
+                style={{
+                  backgroundColor: '#B07FA8',
+                  borderRadius: 14,
+                  paddingVertical: 14,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginTop: 24,
+                  shadowColor: '#B07FA8',
+                  shadowOffset: { width: 0, height: 4 },
+                  shadowOpacity: 0.3,
+                  shadowRadius: 8,
+                  elevation: 4,
+                  opacity: isVerifyingStep2 ? 0.7 : 1,
+                }}
+                onPress={handleVerifyStep2Dob}
+                disabled={isVerifyingStep2}
+                activeOpacity={0.85}>
+                {isVerifyingStep2 ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <IconComp name="lock-open-outline" size={18} color="#FFFFFF" />
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: '#FFFFFF' }}>
+                      Verify & Connect Child
+                    </Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+
+              {/* Security Guarantee Note */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 }}>
+                <IconComp name="shield-outline" size={14} color="#94A3B8" />
+                <Text style={{ fontSize: 11, color: '#94A3B8', fontWeight: '500' }}>
+                  End-to-End Encrypted Verification • Instant Access
+                </Text>
+              </View>
+            </View>
+          </ScrollView>
+
+          {/* Date Picker Modal */}
+          <CalendarDatePickerModal
+            visible={showStep2DatePicker}
+            title="Select Child's Date of Birth"
+            currentDateStr={step2Dob}
+            onSelectDate={dStr => {
+              setStep2Dob(dStr);
+              setStep2Error('');
+              setShowStep2DatePicker(false);
+            }}
+            onClose={() => setShowStep2DatePicker(false)}
+          />
+        </SafeAreaView>
+      </StudentThemeContext.Provider>
+    );
+  };
+
+  // Loading Screen Gate
+  if (loadingInitial) {
+    return (
+      <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
+        <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]}>
+          <ActivityIndicator size="large" color="#B07FA8" />
+          <Text style={{ marginTop: 14, fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
+            Loading your student profile...
+          </Text>
+        </View>
+      </StudentThemeContext.Provider>
     );
   }
 
-  switch (activeBottomTab) {
-    case 'Dashboard':
-      return <View key="tab-dashboard" style={{ flex: 1 }}>{renderDashboard()}</View>;
-    case 'Attendance':
-      return <View key="tab-attendance" style={{ flex: 1 }}>{renderAttendance()}</View>;
-    case 'Homework':
-      return <View key="tab-homework" style={{ flex: 1 }}>{renderHomework()}</View>;
-    case 'Messages':
-      return <View key="tab-messages" style={{ flex: 1 }}>{renderMessages()}</View>;
-    case 'All':
-      return <View key="tab-all" style={{ flex: 1 }}>{renderAllModules()}</View>;
-    default:
-      return <View key="tab-default" style={{ flex: 1 }}>{renderDashboard()}</View>;
+  // Two-Step Verification Gate: Unverified Parent Accounts See Step 2 Lock Screen
+  if (isParentAccount && !isDobVerified) {
+    return renderParentDobLockScreen();
   }
-};
 
-// =========================================================================
-// STEP 2: TWO-STEP VERIFICATION LOCK SCREEN (DOB ONLY)
-// =========================================================================
-const renderParentDobLockScreen = () => {
+  // =========================================================================
+  // MAIN RETURN (VERIFIED ACCOUNT)
+  // =========================================================================
   return (
     <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
-      <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]} edges={['top', 'bottom', 'left', 'right']}>
-        <AppStatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} backgroundColor={isDarkMode ? '#0B0F19' : '#FFFFFF'} translucent={false} />
-        {/* Top Header Bar */}
-        <View style={[styles.topHeaderBar, isDarkMode && styles.topHeaderBarDark]}>
-          <View style={styles.headerLogoBadge}>
-            <SchoolLogo size={28} />
-          </View>
-          <View style={styles.schoolBrandDetails}>
-            <Text style={[styles.headerBrandTitle, isDarkMode && { color: '#F8FAFC' }]} numberOfLines={1}>
-              {resolvedSchoolName}
-            </Text>
-            <View style={styles.schoolSubRow}>
-              <View style={[styles.officialBadgeInline, isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.2)', borderColor: 'rgba(176, 127, 168, 0.4)' } : { backgroundColor: '#FAEDF7', borderColor: '#E5C9E0' }]}>
-                <IconComp name="lock-closed" size={10} color={isDarkMode ? '#D8B4D2' : '#8C5E85'} />
-                <Text style={[styles.officialBadgeText, { color: isDarkMode ? '#D8B4D2' : '#8C5E85' }]}>Step 2: Verification</Text>
+      <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#FFFFFF' }]} edges={['top', 'bottom', 'left', 'right']}>
+        <AppStatusBar barStyle={isDarkMode ? "light-content" : "dark-content"} backgroundColor={isDarkMode ? "#0B0F19" : "#FFFFFF"} translucent={false} />
+        <View style={{ flex: 1 }} onLayout={onRootKeyboardLayout}>
+          <View style={[{ flex: 1 }, androidKbOverlap > 0 && { paddingBottom: androidKbOverlap }]}>
+            {/* Top Header Bar */}
+            {renderTopHeader()}
+
+            {/* Toast Notification Banner */}
+            {toastMessage && (
+              <View style={styles.toastBannerBox}>
+                <IconComp name="sparkles-outline" size={16} color="#FFFFFF" />
+                <Text style={styles.toastBannerText}>{toastMessage}</Text>
               </View>
-            </View>
+            )}
+
+            {/* Main Screen Content */}
+            <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}>{renderActiveContent()}</View>
           </View>
-          <TouchableOpacity
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}
-            onPress={onLogout}>
-            <IconComp name="log-out-outline" size={16} color={isDarkMode ? '#CBD5E1' : '#64748B'} />
-            <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Sign Out</Text>
-          </TouchableOpacity>
         </View>
 
-        {/* Lock Screen Content */}
-        <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} showsVerticalScrollIndicator={false}>
-          <View style={{ backgroundColor: isDarkMode ? '#0F172A' : '#FFFFFF', borderRadius: 24, padding: 24, borderWidth: 1, borderColor: isDarkMode ? '#1E293B' : '#E2E8F0', shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 12, elevation: 3 }}>
-            {/* Lock Badge */}
-            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', borderWidth: 2, borderColor: isDarkMode ? 'rgba(176, 127, 168, 0.4)' : '#D8B4D2', justifyContent: 'center', alignItems: 'center', alignSelf: 'center', marginBottom: 16 }}>
-              <IconComp name="shield-checkmark" size={32} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
-            </View>
-
-            {/* Title & Description */}
-            <Text style={{ fontSize: 22, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', textAlign: 'center', letterSpacing: -0.5 }}>
-              Two-Step Verification
-            </Text>
-            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', textAlign: 'center', marginTop: 8, lineHeight: 19 }}>
-              To securely connect your parent account and unlock your child's academic records, please verify your child's Date of Birth.
-            </Text>
-
-            {/* Error Message Banner */}
-            {step2Error ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: isDarkMode ? 'rgba(239, 68, 68, 0.18)' : '#FEF2F2', borderWidth: 1, borderColor: isDarkMode ? 'rgba(248, 113, 113, 0.4)' : '#FECACA', borderRadius: 12, padding: 12, marginTop: 16 }}>
-                <IconComp name="alert-circle" size={18} color="#EF4444" />
-                <Text style={{ flex: 1, fontSize: 12, fontWeight: '600', color: isDarkMode ? '#FCA5A5' : '#B91C1C', lineHeight: 16 }}>
-                  {step2Error}
-                </Text>
-              </View>
-            ) : null}
-
-            <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 18, marginBottom: 8 }}>
-              Child's Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
-            </Text>
-            <RNTextInput
-              style={{ borderWidth: 1.5, borderColor: linkChildAdmission ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'), borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 16, backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF' }}
-              placeholder="e.g. ADM-2024-001"
-              placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-              autoCapitalize="characters"
-              autoCorrect={false}
-              value={linkChildAdmission}
-              onChangeText={v => {
-                setLinkChildAdmission(v);
-                setStep2Error('');
-              }}
-            />
-
-            {/* Date of Birth Picker Field */}
-            <Text style={{ fontSize: 12, fontWeight: '800', color: isDarkMode ? '#CBD5E1' : '#334155', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 12, marginBottom: 8 }}>
-              Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
-            </Text>
-
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
-                borderWidth: 1.5,
-                borderColor: step2Dob ? '#B07FA8' : (isDarkMode ? '#334155' : '#CBD5E1'),
-                borderRadius: 14,
-                paddingHorizontal: 16,
-                paddingVertical: 14,
-              }}
-              onPress={() => setShowStep2DatePicker(true)}
-              activeOpacity={0.8}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <IconComp name="calendar-outline" size={20} color={step2Dob ? '#B07FA8' : '#94A3B8'} />
-                <Text style={{ fontSize: 15, fontWeight: '700', color: step2Dob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
-                  {step2Dob ? formatDisplayDob(step2Dob) : 'Select Date of Birth'}
-                </Text>
-              </View>
-              <View style={{ backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#FAEDF7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 }}>
-                <Text style={{ fontSize: 11, fontWeight: '700', color: isDarkMode ? '#D8B4D2' : '#8C5E85' }}>Pick Date</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* Verification Button */}
-            <TouchableOpacity
-              style={{
-                backgroundColor: '#B07FA8',
-                borderRadius: 14,
-                paddingVertical: 14,
-                alignItems: 'center',
-                justifyContent: 'center',
-                marginTop: 24,
-                shadowColor: '#B07FA8',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.3,
-                shadowRadius: 8,
-                elevation: 4,
-                opacity: isVerifyingStep2 ? 0.7 : 1,
-              }}
-              onPress={handleVerifyStep2Dob}
-              disabled={isVerifyingStep2}
-              activeOpacity={0.85}>
-              {isVerifyingStep2 ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <IconComp name="lock-open-outline" size={18} color="#FFFFFF" />
-                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#FFFFFF' }}>
-                    Verify & Connect Child
-                  </Text>
-                </View>
-              )}
-            </TouchableOpacity>
-
-            {/* Security Guarantee Note */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 18 }}>
-              <IconComp name="shield-outline" size={14} color="#94A3B8" />
-              <Text style={{ fontSize: 11, color: '#94A3B8', fontWeight: '500' }}>
-                End-to-End Encrypted Verification • Instant Access
-              </Text>
-            </View>
-          </View>
-        </ScrollView>
-
-        {/* Date Picker Modal */}
-        <CalendarDatePickerModal
-          visible={showStep2DatePicker}
-          title="Select Child's Date of Birth"
-          currentDateStr={step2Dob}
-          onSelectDate={dStr => {
-            setStep2Dob(dStr);
-            setStep2Error('');
-            setShowStep2DatePicker(false);
-          }}
-          onClose={() => setShowStep2DatePicker(false)}
-        />
-      </SafeAreaView>
-    </StudentThemeContext.Provider>
-  );
-};
-
-// Loading Screen Gate
-if (loadingInitial) {
-  return (
-    <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
-      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }]}>
-        <ActivityIndicator size="large" color="#B07FA8" />
-        <Text style={{ marginTop: 14, fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', fontWeight: '600' }}>
-          Loading your student profile...
-        </Text>
-      </View>
-    </StudentThemeContext.Provider>
-  );
-}
-
-// Two-Step Verification Gate: Unverified Parent Accounts See Step 2 Lock Screen
-if (isParentAccount && !isDobVerified) {
-  return renderParentDobLockScreen();
-}
-
-// =========================================================================
-// MAIN RETURN (VERIFIED ACCOUNT)
-// =========================================================================
-return (
-  <StudentThemeContext.Provider value={{ isDark: isDarkMode }}>
-    <SafeAreaView style={[styles.container, { backgroundColor: isDarkMode ? '#0B0F19' : '#FFFFFF' }]} edges={['top', 'bottom', 'left', 'right']}>
-      <AppStatusBar barStyle={isDarkMode ? "light-content" : "dark-content"} backgroundColor={isDarkMode ? "#0B0F19" : "#FFFFFF"} translucent={false} />
-      <View style={{ flex: 1 }} onLayout={onRootKeyboardLayout}>
-        <View style={[{ flex: 1 }, androidKbOverlap > 0 && { paddingBottom: androidKbOverlap }]}>
-          {/* Top Header Bar */}
-          {renderTopHeader()}
-
-          {/* Toast Notification Banner */}
-          {toastMessage && (
-            <View style={styles.toastBannerBox}>
-              <IconComp name="sparkles-outline" size={16} color="#FFFFFF" />
-              <Text style={styles.toastBannerText}>{toastMessage}</Text>
-            </View>
-          )}
-
-          {/* Main Screen Content */}
-          <View style={{ flex: 1, backgroundColor: isDarkMode ? '#0B0F19' : '#F8FAFC' }}>{renderActiveContent()}</View>
-        </View>
-      </View>
-
-      {/* =========================================================================
+        {/* =========================================================================
           PERSISTENT FLOATING BOTTOM NAVIGATION (EXACTLY 5 TABS)
           1. Dashboard, 2. Attendance, 3. Homework, 4. Messages, 5. All
           Active state styled with #B07FA8
          ========================================================================= */}
-      {!activeAllModule && !isKeyboardVisible && (
-        <View style={styles.floatingNavWrapper}>
-          <View style={[styles.floatingNavPillContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', shadowColor: '#000' }]}>
-            {(['Dashboard', 'Attendance', 'Homework', 'Messages', 'All'] as BottomTab[]).map(tab => {
-              const isActive = activeBottomTab === tab && (!activeAllModule || tab === 'All');
-              const iconMap: Record<BottomTab, string> = {
-                'Dashboard': 'person-circle-outline',
-                'Attendance': 'calendar-outline',
-                'Homework': 'book-outline',
-                'Messages': 'chatbubbles-outline',
-                'All': 'apps-outline',
-              };
-              const labelMap: Record<BottomTab, string> = {
-                'Dashboard': 'Overview',
-                'Attendance': 'Attendance',
-                'Homework': 'Homework',
-                'Messages': 'Messages',
-                'All': 'All',
-              };
+        {!activeAllModule && !isKeyboardVisible && (
+          <View style={styles.floatingNavWrapper}>
+            <View style={[styles.floatingNavPillContainer, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', shadowColor: '#000' }]}>
+              {(['Dashboard', 'Attendance', 'Homework', 'Messages', 'All'] as BottomTab[]).map(tab => {
+                const isActive = activeBottomTab === tab && (!activeAllModule || tab === 'All');
+                const iconMap: Record<BottomTab, string> = {
+                  'Dashboard': 'person-circle-outline',
+                  'Attendance': 'calendar-outline',
+                  'Homework': 'book-outline',
+                  'Messages': 'chatbubbles-outline',
+                  'All': 'apps-outline',
+                };
+                const labelMap: Record<BottomTab, string> = {
+                  'Dashboard': 'Overview',
+                  'Attendance': 'Attendance',
+                  'Homework': 'Homework',
+                  'Messages': 'Messages',
+                  'All': 'All',
+                };
 
-              return (
-                <TouchableOpacity
-                  key={tab}
-                  style={[
-                    styles.floatingTabItemBtn,
-                    isActive && (isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.25)' } : styles.floatingTabItemBtnActive),
-                  ]}
-                  onPress={() => {
-                    setActiveBottomTab(tab);
-                    if (tab !== 'All') {
-                      setActiveAllModule(null);
-                    }
-                  }}
-                  activeOpacity={0.8}>
-                  <View style={{ position: 'relative' }}>
-                    <IconComp
-                      name={iconMap[tab]}
-                      size={18}
-                      color={isActive ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#94A3B8' : '#64748B')}
-                    />
-                    {(() => {
-                      const tabCount =
-                        tab === 'All'
-                          ? allTabBadgeCount
-                          : tab === 'Dashboard'
-                            ? 0
-                            : (parentModuleBadges[tab] || 0);
-                      if (tabCount <= 0) return null;
-                      return (
-                        <View
-                          style={{
-                            position: 'absolute',
-                            top: -5,
-                            right: -10,
-                            minWidth: 16,
-                            height: 16,
-                            paddingHorizontal: 4,
-                            borderRadius: 8,
-                            backgroundColor: '#EF4444',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            borderWidth: 1.5,
-                            borderColor: isDarkMode ? '#0F172A' : '#FFFFFF',
-                          }}>
-                          <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
-                            {tabCount > 99 ? '99+' : tabCount}
-                          </Text>
-                        </View>
-                      );
-                    })()}
-                  </View>
-                  <Text
+                return (
+                  <TouchableOpacity
+                    key={tab}
                     style={[
-                      styles.floatingTabLabelText,
-                      isDarkMode && { color: '#94A3B8' },
-                      isActive && (isDarkMode ? { color: '#D8B4D2', fontWeight: '800' } : styles.floatingTabLabelTextActive),
-                    ]}>
-                    {labelMap[tab]}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+                      styles.floatingTabItemBtn,
+                      isActive && (isDarkMode ? { backgroundColor: 'rgba(176, 127, 168, 0.25)' } : styles.floatingTabItemBtnActive),
+                    ]}
+                    onPress={() => {
+                      setActiveBottomTab(tab);
+                      if (tab !== 'All') {
+                        setActiveAllModule(null);
+                      }
+                    }}
+                    activeOpacity={0.8}>
+                    <View style={{ position: 'relative' }}>
+                      <IconComp
+                        name={iconMap[tab]}
+                        size={18}
+                        color={isActive ? (isDarkMode ? '#D8B4D2' : '#B07FA8') : (isDarkMode ? '#94A3B8' : '#64748B')}
+                      />
+                      {(() => {
+                        const tabCount =
+                          tab === 'All'
+                            ? allTabBadgeCount
+                            : tab === 'Dashboard'
+                              ? 0
+                              : (parentModuleBadges[tab] || 0);
+                        if (tabCount <= 0) return null;
+                        return (
+                          <View
+                            style={{
+                              position: 'absolute',
+                              top: -5,
+                              right: -10,
+                              minWidth: 16,
+                              height: 16,
+                              paddingHorizontal: 4,
+                              borderRadius: 8,
+                              backgroundColor: '#EF4444',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              borderWidth: 1.5,
+                              borderColor: isDarkMode ? '#0F172A' : '#FFFFFF',
+                            }}>
+                            <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '800' }}>
+                              {tabCount > 99 ? '99+' : tabCount}
+                            </Text>
+                          </View>
+                        );
+                      })()}
+                    </View>
+                    <Text
+                      style={[
+                        styles.floatingTabLabelText,
+                        isDarkMode && { color: '#94A3B8' },
+                        isActive && (isDarkMode ? { color: '#D8B4D2', fontWeight: '800' } : styles.floatingTabLabelTextActive),
+                      ]}>
+                      {labelMap[tab]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
-        </View>
-      )}
+        )}
 
-      {/* =========================================================================
+        {/* =========================================================================
           MODALS WITH CALENDAR DATE PICKERS
          ========================================================================= */}
 
-      {/* Date Picker Modal for Attendance */}
-      <CalendarDatePickerModal
-        visible={showAttDatePicker}
-        title="Select Attendance Date"
-        currentDateStr={attendanceDateFilter}
-        onSelectDate={dStr => setAttendanceDateFilter(dStr)}
-        onClose={() => setShowAttDatePicker(false)}
-      />
+        {/* Date Picker Modal for Attendance */}
+        <CalendarDatePickerModal
+          visible={showAttDatePicker}
+          title="Select Attendance Date"
+          currentDateStr={attendanceDateFilter}
+          onSelectDate={dStr => setAttendanceDateFilter(dStr)}
+          onClose={() => setShowAttDatePicker(false)}
+        />
 
-      {/* Date Picker Modal for Canteen */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'canteen'}
-        title="Select Meal Date"
-        currentDateStr={canteenDate}
-        onSelectDate={dStr => setCanteenDate(dStr)}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for Canteen */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'canteen'}
+          title="Select Meal Date"
+          currentDateStr={canteenDate}
+          onSelectDate={dStr => setCanteenDate(dStr)}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* Date Picker Modal for PTM */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'ptm'}
-        title="Select PTM Date"
-        currentDateStr={ptmForm.date}
-        onSelectDate={dStr => {
-          setPtmForm(prev => ({ ...prev, date: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
+        {/* Date Picker Modal for PTM */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'ptm'}
+          title="Select PTM Date"
+          currentDateStr={ptmForm.date}
+          onSelectDate={dStr => {
+            setPtmForm(prev => ({ ...prev, date: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
 
-      {/* =========================================================================
+        {/* =========================================================================
           MODAL: REQUEST LEAVE ON BEHALF OF STUDENT (Screenshots 2 & 3)
          ========================================================================= */}
-      <Modal
-        visible={showApplyLeaveModal}
-        transparent
-        animationType="slide"
-        onRequestClose={() => {
-          setShowApplyLeaveModal(false);
-          setEditingLeave(null);
-        }}>
-        <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxHeight: '90%', padding: 20 }]}>
-            {/* Modal Title Bar */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                {editingLeave ? 'Edit Student Leave Request' : 'Request Leave on Behalf of Student'}
-              </Text>
-              <TouchableOpacity
-                onPress={() => {
-                  setShowApplyLeaveModal(false);
-                  setEditingLeave(null);
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
-              {/* Field 1: Leave Type Dropdown Trigger (Screenshot 2) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                Leave Type
-              </Text>
-              <TouchableOpacity
-                style={{
-                  height: 44,
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                  borderRadius: 8,
-                  paddingHorizontal: 12,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                  marginBottom: 12,
-                }}
-                onPress={() => setShowLeaveTypeDropdown(true)}
-                activeOpacity={0.8}>
-                <Text style={{ fontSize: 13, color: isDarkMode ? '#F8FAFC' : '#0F172A', fontWeight: '500' }}>
-                  {leaveForm.leaveType}
+        <Modal
+          visible={showApplyLeaveModal}
+          transparent
+          animationType="slide"
+          onRequestClose={() => {
+            setShowApplyLeaveModal(false);
+            setEditingLeave(null);
+          }}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxHeight: '90%', padding: 20 }]}>
+              {/* Modal Title Bar */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                  {editingLeave ? 'Edit Student Leave Request' : 'Request Leave on Behalf of Student'}
                 </Text>
-                <IconComp name="chevron-down" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              </TouchableOpacity>
-
-              {/* Field 2 (Conditional): Specify Leave Type (Screenshot 3 - ONLY when Others is selected) */}
-              {leaveForm.leaveType === 'Others' && (
-                <View style={{ marginBottom: 12 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                    Specify Leave Type
-                  </Text>
-                  <FocusTextInput
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      fontSize: 13,
-                      color: isDarkMode ? '#F8FAFC' : '#0F172A',
-                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                    }}
-                    placeholder="e.g. Travel / Family Function"
-                    placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-                    value={leaveForm.customType}
-                    onChangeText={txt => setLeaveForm(prev => ({ ...prev, customType: txt }))}
-                  />
-                </View>
-              )}
-
-              {/* Fields 3 & 4: Start Date & End Date (2-Columns matching Screenshots 2 & 3) */}
-              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                    Start Date
-                  </Text>
-                  <TouchableOpacity
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                    }}
-                    onPress={() => setDatePickerTarget('leaveStart')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 13, color: leaveForm.startDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
-                      {leaveForm.startDate || 'dd-mm-yyyy'}
-                    </Text>
-                    <IconComp name="calendar-outline" size={16} color="#94A3B8" />
-                  </TouchableOpacity>
-                </View>
-
-                <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                    End Date
-                  </Text>
-                  <TouchableOpacity
-                    style={{
-                      height: 44,
-                      borderWidth: 1,
-                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                      borderRadius: 8,
-                      paddingHorizontal: 12,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                    }}
-                    onPress={() => setDatePickerTarget('leaveEnd')}
-                    activeOpacity={0.8}>
-                    <Text style={{ fontSize: 13, color: leaveForm.endDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
-                      {leaveForm.endDate || 'dd-mm-yyyy'}
-                    </Text>
-                    <IconComp name="calendar-outline" size={16} color="#94A3B8" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {/* Field 5: Reason for Leave (Screenshots 2 & 3) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                Reason for Leave
-              </Text>
-              <FocusTextInput
-                style={{
-                  height: 70,
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                  borderRadius: 8,
-                  paddingHorizontal: 12,
-                  paddingTop: 10,
-                  fontSize: 13,
-                  color: isDarkMode ? '#F8FAFC' : '#0F172A',
-                  backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                  textAlignVertical: 'top',
-                  marginBottom: 12,
-                }}
-                placeholder="Explain why the student requires leave..."
-                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-                multiline
-                value={leaveForm.reason}
-                onChangeText={txt => setLeaveForm(prev => ({ ...prev, reason: txt }))}
-              />
-
-              {/* Field 6: Supporting Document (Optional) (Screenshots 2 & 3) */}
-              <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
-                Supporting Document (Optional)
-              </Text>
-              {editingLeave?.supportingDoc && !leaveSelectedFile && (
-                <Text style={{ fontSize: 11, color: '#94A3B8', marginBottom: 6 }}>
-                  Current attachment: {typeof editingLeave.supportingDoc === 'string' ? 'Uploaded document' : editingLeave.supportingDoc.name || 'Uploaded document'} (upload a new file to replace)
-                </Text>
-              )}
-              <TouchableOpacity
-                style={{
-                  borderWidth: 1.5,
-                  borderStyle: 'dashed',
-                  borderColor: leaveSelectedFile ? '#059669' : (isDarkMode ? '#475569' : '#CBD5E1'),
-                  borderRadius: 12,
-                  backgroundColor: leaveSelectedFile ? (isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#F0FDF4') : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                  paddingVertical: 18,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  marginBottom: 16,
-                }}
-                onPress={handlePickLeaveDoc}
-                activeOpacity={0.8}>
-                <IconComp
-                  name="folder-open-outline"
-                  size={28}
-                  color={leaveSelectedFile ? '#059669' : '#b07fa8'}
-                />
-                <Text
-                  style={{
-                    fontSize: 13,
-                    fontWeight: '700',
-                    color: leaveSelectedFile ? '#059669' : '#b07fa8',
-                    marginTop: 6,
-                  }}>
-                  {leaveSelectedFile ? leaveSelectedFile.name : 'Select a file'}
-                </Text>
-                <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>
-                  {leaveSelectedFile ? leaveSelectedFile.size : 'PDF, PNG, JPG up to 3MB'}
-                </Text>
-              </TouchableOpacity>
-
-              {/* Footer Buttons */}
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 4 }}>
                 <TouchableOpacity
-                  style={{
-                    paddingHorizontal: 16,
-                    paddingVertical: 10,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                  }}
                   onPress={() => {
                     setShowApplyLeaveModal(false);
                     setEditingLeave(null);
-                  }}>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Cancel</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={{
-                    backgroundColor: '#b07fa8',
-                    paddingHorizontal: 20,
-                    paddingVertical: 10,
-                    borderRadius: 8,
-                    opacity: isSubmittingLeave ? 0.7 : 1,
-                  }}
-                  onPress={handleApplyLeaveSubmit}
-                  disabled={isSubmittingLeave}>
-                  {isSubmittingLeave ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>
-                      {editingLeave ? 'Save Changes' : 'Submit Request'}
-                    </Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardSafeView>
-      </Modal>
-
-      {/* Date Picker Modal for Leave Start */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'leaveStart'}
-        title="Select Leave Start Date"
-        currentDateStr={leaveForm.startDate}
-        onSelectDate={dStr => {
-          setLeaveForm(prev => ({ ...prev, startDate: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
-
-      {/* Date Picker Modal for Leave End */}
-      <CalendarDatePickerModal
-        visible={datePickerTarget === 'leaveEnd'}
-        title="Select Leave End Date"
-        currentDateStr={leaveForm.endDate}
-        onSelectDate={dStr => {
-          setLeaveForm(prev => ({ ...prev, endDate: dStr }));
-          setDatePickerTarget(null);
-        }}
-        onClose={() => setDatePickerTarget(null)}
-      />
-
-      {/* Leave Type Dropdown Selection Modal */}
-      <Modal visible={showLeaveTypeDropdown} transparent animationType="fade" onRequestClose={() => setShowLeaveTypeDropdown(false)}>
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => setShowLeaveTypeDropdown(false)}>
-          <View style={[styles.modalCardContainer, { maxWidth: 300, padding: 18, borderRadius: 16 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Leave Type</Text>
-              <TouchableOpacity onPress={() => setShowLeaveTypeDropdown(false)}>
-                <IconComp name="close-outline" size={20} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              </TouchableOpacity>
-            </View>
-
-            {['Sick Leave', 'Casual Leave', 'Medical Leave', 'Others'].map(opt => {
-              const isSelected = leaveForm.leaveType === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.attDropdownOptionRow,
-                    isSelected && styles.attDropdownOptionRowSelected,
-                  ]}
-                  onPress={() => {
-                    setLeaveForm(prev => ({ ...prev, leaveType: opt }));
-                    setShowLeaveTypeDropdown(false);
-                  }}
-                  activeOpacity={0.75}>
-                  <Text style={[styles.attDropdownOptionText, isSelected && styles.attDropdownOptionTextSelected]}>
-                    {opt}
-                  </Text>
-                  {isSelected && <IconComp name="checkmark-outline" size={18} color="#b07fa8" />}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
-      {/* Book PTM Modal */}
-      <Modal visible={showBookPtmModal} transparent animationType="slide" onRequestClose={() => setShowBookPtmModal(false)}>
-        <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 380, maxHeight: '90%', padding: 20 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Schedule PTM Conference</Text>
-              <TouchableOpacity onPress={() => setShowBookPtmModal(false)}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.inputLabelText}>Meeting Date</Text>
-              <TouchableOpacity
-                style={styles.calendarPickerTriggerBox}
-                onPress={() => setDatePickerTarget('ptm')}>
-                <IconComp name="calendar" size={16} color="#B07FA8" />
-                <Text style={{ fontSize: 13, color: ptmForm.date ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: '600' }}>
-                  {ptmForm.date || 'Select meeting date'}
-                </Text>
-              </TouchableOpacity>
-
-              <Text style={[styles.inputLabelText, { marginTop: 10 }]}>Meeting Time</Text>
-              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
-                {['09:00 AM', '10:00 AM', '11:30 AM', '02:00 PM'].map(t => (
-                  <TouchableOpacity
-                    key={t}
-                    style={[styles.filterChipBtn, ptmForm.time === t && styles.filterChipBtnActive]}
-                    onPress={() => setPtmForm(prev => ({ ...prev, time: t }))}>
-                    <Text style={[styles.filterChipText, ptmForm.time === t && styles.filterChipTextActive]}>{t}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <Text style={styles.inputLabelText}>Topic / Discussion Notes</Text>
-              <FocusTextInput
-                style={[styles.formTextInput, { minHeight: 70, textAlignVertical: 'top' }]}
-                placeholder="What would you like to discuss with the teacher?"
-                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-                multiline
-                value={ptmForm.notes}
-                onChangeText={txt => setPtmForm(prev => ({ ...prev, notes: txt }))}
-              />
-
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16, paddingBottom: 10 }}>
-                <TouchableOpacity
-                  style={{ paddingHorizontal: 16, paddingVertical: 10 }}
-                  onPress={() => setShowBookPtmModal(false)}>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.primaryActionBtn}
-                  onPress={handleBookPtmSubmit}
-                  disabled={isSubmittingPtm}>
-                  {isSubmittingPtm ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.primaryActionBtnText}>Confirm Meeting</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardSafeView>
-      </Modal>
-
-      {/* PTM Request Reschedule Modal (Matching Web Parent/PTM.jsx) */}
-      <Modal
-        visible={rescheduleModal.isOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          if (!isSubmittingReschedule) {
-            setRescheduleModal({ isOpen: false, meetingId: null });
-            setRescheduleReason('');
-          }
-        }}>
-        <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 380, padding: 20 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <IconComp name="calendar-outline" size={20} color="#B07FA8" />
-                <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                  Request Reschedule
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => {
-                  if (!isSubmittingReschedule) {
-                    setRescheduleModal({ isOpen: false, meetingId: null });
-                    setRescheduleReason('');
-                  }
-                }}
-                disabled={isSubmittingReschedule}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color="#94A3B8" />
-              </TouchableOpacity>
-            </View>
-
-            <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 8 }}>
-              Reason for reschedule <Text style={{ color: '#EF4444' }}>*</Text>
-            </Text>
-            <RNTextInput
-              style={[
-                styles.modalFieldTextInput,
-                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' },
-                { minHeight: 96, textAlignVertical: 'top' },
-              ]}
-              multiline
-              numberOfLines={4}
-              value={rescheduleReason}
-              onChangeText={setRescheduleReason}
-              placeholder="Share why you need to reschedule and any preferred date or time..."
-              placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-              editable={!isSubmittingReschedule}
-            />
-
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
-              <TouchableOpacity
-                style={{
-                  paddingHorizontal: 16,
-                  paddingVertical: 10,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                }}
-                disabled={isSubmittingReschedule}
-                onPress={() => {
-                  setRescheduleModal({ isOpen: false, meetingId: null });
-                  setRescheduleReason('');
-                }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
-                  Go Back
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.primaryActionBtn,
-                  (isSubmittingReschedule || rescheduleReason.trim().length < 3) && { opacity: 0.55 },
-                ]}
-                disabled={isSubmittingReschedule || rescheduleReason.trim().length < 3}
-                onPress={() => {
-                  const { meetingId } = rescheduleModal;
-                  const reason = rescheduleReason.trim();
-                  if (!meetingId || reason.length < 3) return;
-                  setIsSubmittingReschedule(true);
-                  apiFetch(`/api/v1/ptm/${encodeURIComponent(meetingId)}/status`, {
-                    method: 'PATCH',
-                    body: JSON.stringify({
-                      status: 'Reschedule Requested',
-                      notes: reason,
-                    }),
-                  })
-                    .then(async () => {
-                      showToast('Reschedule request sent to the teacher');
-                      setRescheduleModal({ isOpen: false, meetingId: null });
-                      setRescheduleReason('');
-                      if (activeStudent?.id) {
-                        const res: any = await apiFetch(`/api/v1/ptm/student/${encodeURIComponent(activeStudent.id)}`);
-                        const rows = res?.data || (Array.isArray(res) ? res : []);
-                        rows.sort((a: any, b: any) => (String(b.date || '') > String(a.date || '') ? 1 : -1));
-                        setPtmList(rows);
-                      } else {
-                        setPtmList(prev =>
-                          prev.map((m: any) =>
-                            m.id === meetingId ? { ...m, status: 'Reschedule Requested' } : m
-                          )
-                        );
-                      }
-                    })
-                    .catch((err: any) => {
-                      Alert.alert('Request Failed', err?.message || 'Failed to send reschedule request.');
-                    })
-                    .finally(() => {
-                      setIsSubmittingReschedule(false);
-                    });
-                }}>
-                {isSubmittingReschedule ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.primaryActionBtnText}>Send Request</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardSafeView>
-      </Modal>
-
-      {/* Pay Invoice Fee Modal */}
-      <Modal visible={!!selectedInvoiceToPay} transparent animationType="fade" onRequestClose={() => setSelectedInvoiceToPay(null)}>
-        <View style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 360 }]}>
-            <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
-              <IconComp name="card-outline" size={24} color="#B07FA8" />
-            </View>
-            <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Confirm Fee Payment</Text>
-            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 18 }}>
-              You are paying ₹{selectedInvoiceToPay?.amount} for "{selectedInvoiceToPay?.name}" for{' '}
-              {activeStudent?.firstName || 'Student'}.
-            </Text>
-
-            <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, padding: 12, marginVertical: 14, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Invoice ID:</Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.id?.slice(0, 10)}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Amount Due:</Text>
-                <Text style={{ fontSize: 14, fontWeight: '900', color: '#B07FA8' }}>₹{selectedInvoiceToPay?.amount}</Text>
-              </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Due Date:</Text>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.dueDate || 'Immediate'}</Text>
-              </View>
-            </View>
-
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
-              <TouchableOpacity
-                style={{ paddingHorizontal: 16, paddingVertical: 10 }}
-                onPress={() => setSelectedInvoiceToPay(null)}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.primaryActionBtn, isPayingInvoice && { opacity: 0.7 }]}
-                onPress={handlePayInvoice}
-                disabled={isPayingInvoice}>
-                {isPayingInvoice ? (
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                ) : (
-                  <Text style={styles.primaryActionBtnText}>Confirm & Pay</Text>
-                )}
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* =========================================================================
-          LINK ANOTHER CHILD MODAL (Screenshots 4 & 5)
-         ========================================================================= */}
-      <Modal
-        visible={isLinkAnotherModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setIsLinkAnotherModalOpen(false);
-          setLinkChildError('');
-        }}>
-        <KeyboardSafeView
-          excludeSafeBottom={false}
-          style={styles.modalOverlayDark}>
-          <View style={[styles.modalCardContainer, { maxWidth: 380, width: '92%', maxHeight: '88%' }]}>
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} extraPadding={40}>
-              {/* Header */}
-              <View style={styles.linkModalHeaderRow}>
-                <Text style={styles.linkModalTitle}>Link Another Child</Text>
-                <TouchableOpacity
-                  onPress={() => {
-                    setIsLinkAnotherModalOpen(false);
-                    setLinkChildError('');
                   }}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
                   <IconComp name="close-outline" size={22} color="#94A3B8" />
                 </TouchableOpacity>
               </View>
 
-              {/* Error State Banner (Screenshot 5) */}
-              {linkChildError ? (
-                <View style={styles.linkErrorBannerBox}>
-                  <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
-                </View>
-              ) : null}
-
-              <Text style={styles.linkFieldLabel}>
-                Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
-              </Text>
-              <RNTextInput
-                style={{ borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 12 }}
-                placeholder="e.g. ADM-2024-001"
-                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
-                autoCapitalize="characters"
-                value={linkChildAdmission}
-                onChangeText={setLinkChildAdmission}
-              />
-              <Text style={styles.linkFieldLabel}>Relationship</Text>
-              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
-                {['Father', 'Mother', 'Guardian'].map(r => (
-                  <TouchableOpacity
-                    key={r}
-                    onPress={() => setLinkChildRelationship(r)}
-                    style={{ paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1, borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'), backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF') }}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569') }}>{r}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              {/* Field: Date of Birth */}
-              <Text style={styles.linkFieldLabel}>
-                Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
-              </Text>
-              <TouchableOpacity
-                style={styles.linkDobInputRow}
-                onPress={() => setShowLinkDatePicker(true)}
-                activeOpacity={0.85}>
-                <Text style={{ flex: 1, fontSize: 14, color: linkChildDob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: linkChildDob ? '600' : '400', paddingVertical: 10, paddingHorizontal: 12 }}>
-                  {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
+                {/* Field 1: Leave Type Dropdown Trigger (Screenshot 2) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Leave Type
                 </Text>
-                <View style={styles.linkDobCalendarIconBtn}>
-                  <IconComp name="calendar-outline" size={18} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-                </View>
-              </TouchableOpacity>
-
-              {/* Action Buttons: Cancel and Link Child (Screenshot 4) */}
-              <View style={styles.linkModalButtonsRow}>
                 <TouchableOpacity
-                  style={styles.linkCancelBtn}
-                  onPress={() => {
-                    setIsLinkAnotherModalOpen(false);
-                    setLinkChildError('');
-                  }}>
-                  <Text style={styles.linkCancelBtnText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.linkSubmitBtn, isLinkingChild && { opacity: 0.7 }]}
-                  onPress={handleLinkChildSubmit}
-                  disabled={isLinkingChild}
-                  activeOpacity={0.85}>
-                  {isLinkingChild ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.linkSubmitBtnText}>Link Child</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardSafeView>
-      </Modal>
-
-      {/* Date Picker Modal for Link Another Child DOB */}
-      <CalendarDatePickerModal
-        visible={showLinkDatePicker}
-        title="Select Date of Birth"
-        currentDateStr={linkChildDob}
-        onSelectDate={dStr => {
-          const parts = dStr.split('-');
-          if (parts.length === 3) {
-            setLinkChildDob(`${parts[2]}-${parts[1]}-${parts[0]}`);
-          } else {
-            setLinkChildDob(dStr);
-          }
-          setLinkChildError('');
-          setShowLinkDatePicker(false);
-        }}
-        onClose={() => setShowLinkDatePicker(false)}
-      />
-
-      {/* =========================================================================
-          ADD OR LINK A CHILD MODAL (Screenshots 2 & 3)
-         ========================================================================= */}
-      <Modal
-        visible={isAddOrLinkModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setIsAddOrLinkModalOpen(false);
-          setLinkChildError('');
-          setEditingSiblingId(null);
-        }}>
-        <KeyboardSafeView
-          excludeSafeBottom={false}
-          style={styles.modalOverlayDark}>
-          <View
-            style={[
-              styles.modalCardContainer,
-              { maxWidth: 420, width: '94%', maxHeight: '92%' },
-              isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
-            ]}>
-            {/* Header */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
-                  {editingSiblingId ? 'Edit Sibling Details' : 'Add or Link a Child'}
-                </Text>
-                <Text style={[{ fontSize: 12, color: '#64748B', marginTop: 2 }, isDarkMode && { color: '#94A3B8' }]}>
-                  Link an enrolled school account or record family details.
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => {
-                  setIsAddOrLinkModalOpen(false);
-                  setLinkChildError('');
-                  setEditingSiblingId(null);
-                }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Segmented Tab Switcher (only show when creating new) */}
-            {!editingSiblingId && (
-              <View
-                style={[
-                  styles.addOrLinkTabsWrapper,
-                  isDarkMode && { backgroundColor: '#1E293B' },
-                ]}>
-                <TouchableOpacity
-                  style={[
-                    styles.addOrLinkTabBtn,
-                    addOrLinkTab === 'link_enrolled' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
-                  ]}
-                  onPress={() => setAddOrLinkTab('link_enrolled')}
-                  activeOpacity={0.8}>
-                  <IconComp
-                    name="school-outline"
-                    size={15}
-                    color={addOrLinkTab === 'link_enrolled' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
-                  />
-                  <Text
-                    style={[
-                      styles.addOrLinkTabBtnText,
-                      addOrLinkTab === 'link_enrolled'
-                        ? { color: '#B07FA8', fontWeight: '800' }
-                        : (isDarkMode ? { color: '#94A3B8' } : {}),
-                    ]}>
-                    Link Enrolled Student
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.addOrLinkTabBtn,
-                    addOrLinkTab === 'manual_sibling' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
-                  ]}
-                  onPress={() => setAddOrLinkTab('manual_sibling')}
-                  activeOpacity={0.8}>
-                  <IconComp
-                    name="people-outline"
-                    size={15}
-                    color={addOrLinkTab === 'manual_sibling' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
-                  />
-                  <Text
-                    style={[
-                      styles.addOrLinkTabBtnText,
-                      addOrLinkTab === 'manual_sibling'
-                        ? { color: '#B07FA8', fontWeight: '800' }
-                        : (isDarkMode ? { color: '#94A3B8' } : {}),
-                    ]}>
-                    Other Sibling / Dependent
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 10 }}>
-              {/* TAB 1: Link Enrolled Student */}
-              {addOrLinkTab === 'link_enrolled' && !editingSiblingId ? (
-                <View>
-                  {/* Pink Notice Banner */}
-                  <View
-                    style={[
-                      styles.linkNoticeBannerBox,
-                      isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.15)', borderColor: 'rgba(176, 127, 168, 0.3)' },
-                    ]}>
-                    <Text style={[styles.linkNoticeBannerText, isDarkMode && { color: '#eec9db' }]}>
-                      Enter your child's <Text style={{ fontWeight: '800' }}>Admission Number</Text> and{' '}
-                      <Text style={{ fontWeight: '800' }}>Date of Birth</Text> as registered in school records to
-                      securely link their profile.
-                    </Text>
-                  </View>
-
-                  {/* Error banner if any */}
-                  {linkChildError ? (
-                    <View style={styles.linkErrorBannerBox}>
-                      <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
-                    </View>
-                  ) : null}
-
-                  <Text style={[styles.modalFieldLabel, { marginTop: 8 }, isDarkMode && { color: '#94A3B8' }]}>
-                    ADMISSION NUMBER <Text style={{ color: '#EF4444' }}>*</Text>
-                  </Text>
-                  <RNTextInput
-                    style={[
-                      { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A' },
-                      isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
-                    ]}
-                    placeholder="e.g. ADM-2024-001"
-                    placeholderTextColor="#94A3B8"
-                    autoCapitalize="characters"
-                    value={linkChildAdmission}
-                    onChangeText={setLinkChildAdmission}
-                  />
-
-                  <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
-                  <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-                    {['Father', 'Mother', 'Guardian', 'Child', 'Parent'].map(r => (
-                      <TouchableOpacity
-                        key={r}
-                        onPress={() => setLinkChildRelationship(r)}
-                        style={{
-                          paddingHorizontal: 14,
-                          paddingVertical: 7,
-                          borderRadius: 20,
-                          borderWidth: 1,
-                          borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
-                          backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            fontWeight: '700',
-                            color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#94A3B8' : '#475569'),
-                          }}>
-                          {r}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-
-                  {/* Date of Birth */}
-                  <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
-                    CHILD'S DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
-                  </Text>
-                  <TouchableOpacity
-                    style={[
-                      styles.modalDobInputBox,
-                      isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                    ]}
-                    onPress={() => setShowLinkDatePicker(true)}
-                    activeOpacity={0.85}>
-                    <Text
-                      style={{
-                        flex: 1,
-                        fontSize: 14,
-                        color: linkChildDob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
-                        fontWeight: linkChildDob ? '600' : '400',
-                        paddingVertical: 10,
-                        paddingHorizontal: 12,
-                      }}>
-                      {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
-                    </Text>
-                    <View style={{ padding: 4 }}>
-                      <IconComp name="calendar-outline" size={18} color="#64748B" />
-                    </View>
-                  </TouchableOpacity>
-
-                  {/* Buttons */}
-                  <View style={styles.modalActionButtonsRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalCancelBtn,
-                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                      ]}
-                      onPress={() => {
-                        setIsAddOrLinkModalOpen(false);
-                        setLinkChildError('');
-                      }}>
-                      <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[styles.modalVerifyLinkBtn, isLinkingChild && { opacity: 0.7 }]}
-                      onPress={handleLinkChildSubmit}
-                      disabled={isLinkingChild}
-                      activeOpacity={0.85}>
-                      {isLinkingChild ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.modalVerifyLinkBtnText}>Verify & Link Student</Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ) : (
-                /* TAB 2: Other Sibling / Dependent */
-                <View>
-                  {/* Full Name */}
-                  <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
-                    FULL NAME <Text style={{ color: '#EF4444' }}>*</Text>
-                  </Text>
-                  <FocusTextInput
-                    style={[
-                      styles.modalFieldTextInput,
-                      isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
-                    ]}
-                    placeholder="e.g. Sarah Doe"
-                    placeholderTextColor="#94A3B8"
-                    value={siblingForm.name}
-                    onChangeText={txt => setSiblingForm(prev => ({ ...prev, name: txt }))}
-                  />
-
-                  {/* DOB & Gender Dual Row */}
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
-                        DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
-                      </Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalDobInputBox,
-                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                        ]}
-                        onPress={() => setShowSiblingDatePicker(true)}
-                        activeOpacity={0.85}>
-                        <Text
-                          style={{
-                            flex: 1,
-                            fontSize: 13,
-                            color: siblingForm.dob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
-                            fontWeight: siblingForm.dob ? '600' : '400',
-                            paddingVertical: 10,
-                            paddingHorizontal: 10,
-                          }}>
-                          {siblingForm.dob ? formatDisplayDob(siblingForm.dob) : 'Select DOB'}
-                        </Text>
-                        <View style={{ padding: 4 }}>
-                          <IconComp name="calendar-outline" size={18} color="#64748B" />
-                        </View>
-                      </TouchableOpacity>
-                    </View>
-
-                    {/* Gender Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>GENDER</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                        ]}
-                        onPress={() => {
-                          setShowGenderDropdown(prev => !prev);
-                          setShowRelationshipDropdown(false);
-                          setShowBloodGroupDropdown(false);
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            color: siblingForm.gender ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
-                            fontWeight: siblingForm.gender ? '600' : '400',
-                          }}>
-                          {siblingForm.gender || 'Select Gender'}
-                        </Text>
-                        <IconComp name={showGenderDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
-
-                      {showGenderDropdown && (
-                        <View
-                          style={{
-                            backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                            borderWidth: 1,
-                            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                            borderRadius: 10,
-                            marginTop: 4,
-                            elevation: 4,
-                            shadowColor: '#000',
-                            shadowOpacity: 0.1,
-                            shadowRadius: 4,
-                            overflow: 'hidden',
-                          }}>
-                          {['Male', 'Female', 'Other'].map(g => (
-                            <TouchableOpacity
-                              key={g}
-                              style={{
-                                paddingVertical: 10,
-                                paddingHorizontal: 12,
-                                backgroundColor: siblingForm.gender === g
-                                  ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
-                                  : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                                borderBottomWidth: 1,
-                                borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
-                              }}
-                              onPress={() => {
-                                setSiblingForm(prev => ({ ...prev, gender: g }));
-                                setShowGenderDropdown(false);
-                              }}>
-                              <Text
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: siblingForm.gender === g ? '700' : '500',
-                                  color: siblingForm.gender === g ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
-                                }}>
-                                {g}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      )}
-                    </View>
-                  </View>
-
-                  {/* Relationship & Blood Group Dual Row */}
-                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                    {/* Relationship Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                        ]}
-                        onPress={() => {
-                          setShowRelationshipDropdown(prev => !prev);
-                          setShowGenderDropdown(false);
-                          setShowBloodGroupDropdown(false);
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            color: siblingForm.relationship ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
-                            fontWeight: siblingForm.relationship ? '600' : '400',
-                          }}>
-                          {siblingForm.relationship || 'Select Relationship'}
-                        </Text>
-                        <IconComp name={showRelationshipDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
-
-                      {showRelationshipDropdown && (
-                        <View
-                          style={{
-                            backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                            borderWidth: 1,
-                            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                            borderRadius: 10,
-                            marginTop: 4,
-                            elevation: 4,
-                            shadowColor: '#000',
-                            shadowOpacity: 0.1,
-                            shadowRadius: 4,
-                            overflow: 'hidden',
-                          }}>
-                          {['Sibling', 'Child', 'Dependent', 'Other'].map(r => (
-                            <TouchableOpacity
-                              key={r}
-                              style={{
-                                paddingVertical: 10,
-                                paddingHorizontal: 12,
-                                backgroundColor: siblingForm.relationship === r
-                                  ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
-                                  : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                                borderBottomWidth: 1,
-                                borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
-                              }}
-                              onPress={() => {
-                                setSiblingForm(prev => ({ ...prev, relationship: r }));
-                                setShowRelationshipDropdown(false);
-                              }}>
-                              <Text
-                                style={{
-                                  fontSize: 13,
-                                  fontWeight: siblingForm.relationship === r ? '700' : '500',
-                                  color: siblingForm.relationship === r ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
-                                }}>
-                                {r}
-                              </Text>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      )}
-                    </View>
-
-                    {/* Blood Group Dropdown */}
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>BLOOD GROUP</Text>
-                      <TouchableOpacity
-                        style={[
-                          styles.modalFieldTextInput,
-                          {
-                            flexDirection: 'row',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            height: 44,
-                            paddingHorizontal: 12,
-                          },
-                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                        ]}
-                        onPress={() => {
-                          setShowBloodGroupDropdown(prev => !prev);
-                          setShowGenderDropdown(false);
-                          setShowRelationshipDropdown(false);
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            color: siblingForm.bloodGroup ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
-                            fontWeight: siblingForm.bloodGroup ? '600' : '400',
-                          }}>
-                          {siblingForm.bloodGroup || 'Select Blood'}
-                        </Text>
-                        <IconComp name={showBloodGroupDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
-                      </TouchableOpacity>
-
-                      {showBloodGroupDropdown && (
-                        <View
-                          style={{
-                            backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
-                            borderWidth: 1,
-                            borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                            borderRadius: 10,
-                            marginTop: 4,
-                            elevation: 4,
-                            shadowColor: '#000',
-                            shadowOpacity: 0.1,
-                            shadowRadius: 4,
-                            overflow: 'hidden',
-                            maxHeight: 180,
-                          }}>
-                          <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={true}>
-                            {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map(bg => (
-                              <TouchableOpacity
-                                key={bg}
-                                style={{
-                                  paddingVertical: 9,
-                                  paddingHorizontal: 12,
-                                  backgroundColor: siblingForm.bloodGroup === bg
-                                    ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
-                                    : (isDarkMode ? '#1E293B' : '#FFFFFF'),
-                                  borderBottomWidth: 1,
-                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
-                                }}
-                                onPress={() => {
-                                  setSiblingForm(prev => ({ ...prev, bloodGroup: bg }));
-                                  setShowBloodGroupDropdown(false);
-                                }}>
-                                <Text
-                                  style={{
-                                    fontSize: 13,
-                                    fontWeight: siblingForm.bloodGroup === bg ? '700' : '500',
-                                    color: siblingForm.bloodGroup === bg ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
-                                  }}>
-                                  {bg}
-                                </Text>
-                              </TouchableOpacity>
-                            ))}
-                          </ScrollView>
-                        </View>
-                      )}
-                    </View>
-                  </View>
-
-                  {/* School Name Optional */}
-                  <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
-                    SCHOOL NAME (OPTIONAL)
-                  </Text>
-                  <FocusTextInput
-                    style={[
-                      styles.modalFieldTextInput,
-                      isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
-                    ]}
-                    placeholder="If studying at another school..."
-                    placeholderTextColor="#94A3B8"
-                    value={siblingForm.schoolName}
-                    onChangeText={txt => setSiblingForm(prev => ({ ...prev, schoolName: txt }))}
-                    onFocus={() => {
-                      setTimeout(() => {
-                        siblingScrollRef.current?.scrollToEnd({ animated: true });
-                      }, 150);
-                    }}
-                  />
-
-                  {/* Buttons */}
-                  <View style={[styles.modalActionButtonsRow, { marginTop: 16 }]}>
-                    <TouchableOpacity
-                      style={[
-                        styles.modalCancelBtn,
-                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
-                      ]}
-                      onPress={() => {
-                        setIsAddOrLinkModalOpen(false);
-                        setEditingSiblingId(null);
-                      }}>
-                      <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.modalAddSiblingBtn}
-                      onPress={handleAddSiblingSubmit}
-                      activeOpacity={0.85}>
-                      <Text style={styles.modalAddSiblingBtnText}>
-                        {editingSiblingId ? 'Save Changes' : 'Add Sibling'}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            </KeyboardAwareFormScrollView>
-          </View>
-        </KeyboardSafeView>
-      </Modal>
-
-      {/* =========================================================================
-          UNLINK STUDENT CONFIRMATION MODAL (Matching Image 4)
-         ========================================================================= */}
-      <Modal
-        visible={!!unlinkingStudent}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setUnlinkingStudent(null)}>
-        <View style={styles.modalOverlayDark}>
-          <View
-            style={[
-              styles.modalCardContainer,
-              { maxWidth: 360, alignItems: 'center', padding: 24, borderRadius: 24 },
-              isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
-            ]}>
-            {/* Red Circle with Broken Link Icon */}
-            <View style={styles.unlinkModalCircleIconBox}>
-              <IconComp name="unlink-outline" size={26} color="#DC2626" />
-            </View>
-
-            <Text style={[styles.unlinkModalTitleText, isDarkMode && styles.textWhite]}>Unlink Student?</Text>
-            <Text style={[styles.unlinkModalMessageText, isDarkMode && { color: '#94A3B8' }]}>
-              Are you sure you want to unlink{' '}
-              <Text style={[{ fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
-                {`${unlinkingStudent?.firstName || ''} ${unlinkingStudent?.lastName || unlinkingStudent?.name || 'this student'}`.trim()}
-              </Text>{' '}
-              from this parent account? You can re-link them at any time with their Admission Number.
-            </Text>
-
-            {/* Buttons Row */}
-            <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginTop: 24 }}>
-              <TouchableOpacity
-                style={[styles.unlinkModalCancelBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
-                onPress={() => setUnlinkingStudent(null)}
-                activeOpacity={0.8}>
-                <Text style={[styles.unlinkModalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.unlinkModalConfirmBtn}
-                onPress={handleConfirmUnlinkStudent}
-                activeOpacity={0.85}>
-                <Text style={styles.unlinkModalConfirmBtnText}>Yes, Unlink</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* =========================================================================
-          ATTENDANCE TIMEFRAME DROPDOWN MODAL (Options: This Week, This Month, This Term)
-         ========================================================================= */}
-      <Modal
-        visible={showAttDropdown}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAttDropdown(false)}>
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => setShowAttDropdown(false)}>
-          <View style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Timeframe</Text>
-              <TouchableOpacity onPress={() => setShowAttDropdown(false)}>
-                <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              </TouchableOpacity>
-            </View>
-
-            {(['This Week', 'This Month', 'This Term', 'All Time'] as const).map((opt) => {
-              const isSelected = attTimeFilter === opt;
-              return (
-                <TouchableOpacity
-                  key={opt}
-                  style={[
-                    styles.attDropdownOptionRow,
-                    isSelected && styles.attDropdownOptionRowSelected,
-                  ]}
-                  onPress={() => {
-                    setAttTimeFilter(opt);
-                    setShowAttDropdown(false);
+                  style={{
+                    height: 44,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    marginBottom: 12,
                   }}
-                  activeOpacity={0.75}>
-                  <Text
-                    style={[
-                      styles.attDropdownOptionText,
-                      isSelected && styles.attDropdownOptionTextSelected,
-                    ]}>
-                    {opt}
+                  onPress={() => setShowLeaveTypeDropdown(true)}
+                  activeOpacity={0.8}>
+                  <Text style={{ fontSize: 13, color: isDarkMode ? '#F8FAFC' : '#0F172A', fontWeight: '500' }}>
+                    {leaveForm.leaveType}
                   </Text>
-                  {isSelected && (
-                    <IconComp name="checkmark-outline" size={18} color="#B07FA8" />
-                  )}
+                  <IconComp name="chevron-down" size={16} color={isDarkMode ? '#94A3B8' : '#64748B'} />
                 </TouchableOpacity>
-              );
-            })}
-          </View>
-        </TouchableOpacity>
-      </Modal>
 
-      {/* =========================================================================
-          FEE CATEGORY DROPDOWN MODAL (All categories, Book Fee, Hostel, Transport, Term I-III)
-         ========================================================================= */}
-      <Modal
-        visible={showFeeCategoryDropdown}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowFeeCategoryDropdown(false)}>
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => setShowFeeCategoryDropdown(false)}>
-          <View
-            style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}
-            onStartShouldSetResponder={() => true}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
-                Fee Category
-              </Text>
-              <TouchableOpacity onPress={() => setShowFeeCategoryDropdown(false)}>
-                <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
-              </TouchableOpacity>
+                {/* Field 2 (Conditional): Specify Leave Type (Screenshot 3 - ONLY when Others is selected) */}
+                {leaveForm.leaveType === 'Others' && (
+                  <View style={{ marginBottom: 12 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      Specify Leave Type
+                    </Text>
+                    <FocusTextInput
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        fontSize: 13,
+                        color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      placeholder="e.g. Travel / Family Function"
+                      placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                      value={leaveForm.customType}
+                      onChangeText={txt => setLeaveForm(prev => ({ ...prev, customType: txt }))}
+                    />
+                  </View>
+                )}
+
+                {/* Fields 3 & 4: Start Date & End Date (2-Columns matching Screenshots 2 & 3) */}
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      Start Date
+                    </Text>
+                    <TouchableOpacity
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      onPress={() => setDatePickerTarget('leaveStart')}
+                      activeOpacity={0.8}>
+                      <Text style={{ fontSize: 13, color: leaveForm.startDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                        {leaveForm.startDate || 'dd-mm-yyyy'}
+                      </Text>
+                      <IconComp name="calendar-outline" size={16} color="#94A3B8" />
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                      End Date
+                    </Text>
+                    <TouchableOpacity
+                      style={{
+                        height: 44,
+                        borderWidth: 1,
+                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                        borderRadius: 8,
+                        paddingHorizontal: 12,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                      }}
+                      onPress={() => setDatePickerTarget('leaveEnd')}
+                      activeOpacity={0.8}>
+                      <Text style={{ fontSize: 13, color: leaveForm.endDate ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8' }}>
+                        {leaveForm.endDate || 'dd-mm-yyyy'}
+                      </Text>
+                      <IconComp name="calendar-outline" size={16} color="#94A3B8" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {/* Field 5: Reason for Leave (Screenshots 2 & 3) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Reason for Leave
+                </Text>
+                <FocusTextInput
+                  style={{
+                    height: 70,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    borderRadius: 8,
+                    paddingHorizontal: 12,
+                    paddingTop: 10,
+                    fontSize: 13,
+                    color: isDarkMode ? '#F8FAFC' : '#0F172A',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    textAlignVertical: 'top',
+                    marginBottom: 12,
+                  }}
+                  placeholder="Explain why the student requires leave..."
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  multiline
+                  value={leaveForm.reason}
+                  onChangeText={txt => setLeaveForm(prev => ({ ...prev, reason: txt }))}
+                />
+
+                {/* Field 6: Supporting Document (Optional) (Screenshots 2 & 3) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 6 }}>
+                  Supporting Document (Optional)
+                </Text>
+                {editingLeave?.supportingDoc && !leaveSelectedFile && (
+                  <Text style={{ fontSize: 11, color: '#94A3B8', marginBottom: 6 }}>
+                    Current attachment: {typeof editingLeave.supportingDoc === 'string' ? 'Uploaded document' : editingLeave.supportingDoc.name || 'Uploaded document'} (upload a new file to replace)
+                  </Text>
+                )}
+                <TouchableOpacity
+                  style={{
+                    borderWidth: 1.5,
+                    borderStyle: 'dashed',
+                    borderColor: leaveSelectedFile ? '#059669' : (isDarkMode ? '#475569' : '#CBD5E1'),
+                    borderRadius: 12,
+                    backgroundColor: leaveSelectedFile ? (isDarkMode ? 'rgba(16, 185, 129, 0.14)' : '#F0FDF4') : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                    paddingVertical: 18,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginBottom: 16,
+                  }}
+                  onPress={handlePickLeaveDoc}
+                  activeOpacity={0.8}>
+                  <IconComp
+                    name="folder-open-outline"
+                    size={28}
+                    color={leaveSelectedFile ? '#059669' : '#b07fa8'}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: leaveSelectedFile ? '#059669' : '#b07fa8',
+                      marginTop: 6,
+                    }}>
+                    {leaveSelectedFile ? leaveSelectedFile.name : 'Select a file'}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>
+                    {leaveSelectedFile ? leaveSelectedFile.size : 'PDF, PNG, JPG up to 3MB'}
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Footer Buttons */}
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginTop: 4 }}>
+                  <TouchableOpacity
+                    style={{
+                      paddingHorizontal: 16,
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                      backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                    }}
+                    onPress={() => {
+                      setShowApplyLeaveModal(false);
+                      setEditingLeave(null);
+                    }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#64748B' }}>Cancel</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#b07fa8',
+                      paddingHorizontal: 20,
+                      paddingVertical: 10,
+                      borderRadius: 8,
+                      opacity: isSubmittingLeave ? 0.7 : 1,
+                    }}
+                    onPress={handleApplyLeaveSubmit}
+                    disabled={isSubmittingLeave}>
+                    {isSubmittingLeave ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>
+                        {editingLeave ? 'Save Changes' : 'Submit Request'}
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
             </View>
+          </KeyboardSafeView>
+        </Modal>
 
-            <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
-              {feeCategoryOptions.map(opt => {
-                const isSelected = feeCategoryFilter === opt;
+        {/* Date Picker Modal for Leave Start */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveStart'}
+          title="Select Leave Start Date"
+          currentDateStr={leaveForm.startDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, startDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
+
+        {/* Date Picker Modal for Leave End */}
+        <CalendarDatePickerModal
+          visible={datePickerTarget === 'leaveEnd'}
+          title="Select Leave End Date"
+          currentDateStr={leaveForm.endDate}
+          onSelectDate={dStr => {
+            setLeaveForm(prev => ({ ...prev, endDate: dStr }));
+            setDatePickerTarget(null);
+          }}
+          onClose={() => setDatePickerTarget(null)}
+        />
+
+        {/* Leave Type Dropdown Selection Modal */}
+        <Modal visible={showLeaveTypeDropdown} transparent animationType="fade" onRequestClose={() => setShowLeaveTypeDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowLeaveTypeDropdown(false)}>
+            <View style={[styles.modalCardContainer, { maxWidth: 300, padding: 18, borderRadius: 16 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Leave Type</Text>
+                <TouchableOpacity onPress={() => setShowLeaveTypeDropdown(false)}>
+                  <IconComp name="close-outline" size={20} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              {['Sick Leave', 'Casual Leave', 'Medical Leave', 'Others'].map(opt => {
+                const isSelected = leaveForm.leaveType === opt;
                 return (
                   <TouchableOpacity
                     key={opt}
@@ -14173,8 +13171,1005 @@ return (
                       isSelected && styles.attDropdownOptionRowSelected,
                     ]}
                     onPress={() => {
-                      setFeeCategoryFilter(opt);
-                      setShowFeeCategoryDropdown(false);
+                      setLeaveForm(prev => ({ ...prev, leaveType: opt }));
+                      setShowLeaveTypeDropdown(false);
+                    }}
+                    activeOpacity={0.75}>
+                    <Text style={[styles.attDropdownOptionText, isSelected && styles.attDropdownOptionTextSelected]}>
+                      {opt}
+                    </Text>
+                    {isSelected && <IconComp name="checkmark-outline" size={18} color="#b07fa8" />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Book PTM Modal */}
+        <Modal visible={showBookPtmModal} transparent animationType="slide" onRequestClose={() => setShowBookPtmModal(false)}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, maxHeight: '90%', padding: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Schedule PTM Conference</Text>
+                <TouchableOpacity onPress={() => setShowBookPtmModal(false)}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false}>
+                <Text style={styles.inputLabelText}>Meeting Date</Text>
+                <TouchableOpacity
+                  style={styles.calendarPickerTriggerBox}
+                  onPress={() => setDatePickerTarget('ptm')}>
+                  <IconComp name="calendar" size={16} color="#B07FA8" />
+                  <Text style={{ fontSize: 13, color: ptmForm.date ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: '600' }}>
+                    {ptmForm.date || 'Select meeting date'}
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={[styles.inputLabelText, { marginTop: 10 }]}>Meeting Time</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 10 }}>
+                  {['09:00 AM', '10:00 AM', '11:30 AM', '02:00 PM'].map(t => (
+                    <TouchableOpacity
+                      key={t}
+                      style={[styles.filterChipBtn, ptmForm.time === t && styles.filterChipBtnActive]}
+                      onPress={() => setPtmForm(prev => ({ ...prev, time: t }))}>
+                      <Text style={[styles.filterChipText, ptmForm.time === t && styles.filterChipTextActive]}>{t}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={styles.inputLabelText}>Topic / Discussion Notes</Text>
+                <FocusTextInput
+                  style={[styles.formTextInput, { minHeight: 70, textAlignVertical: 'top' }]}
+                  placeholder="What would you like to discuss with the teacher?"
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  multiline
+                  value={ptmForm.notes}
+                  onChangeText={txt => setPtmForm(prev => ({ ...prev, notes: txt }))}
+                />
+
+                <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16, paddingBottom: 10 }}>
+                  <TouchableOpacity
+                    style={{ paddingHorizontal: 16, paddingVertical: 10 }}
+                    onPress={() => setShowBookPtmModal(false)}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.primaryActionBtn}
+                    onPress={handleBookPtmSubmit}
+                    disabled={isSubmittingPtm}>
+                    {isSubmittingPtm ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.primaryActionBtnText}>Confirm Meeting</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* PTM Request Reschedule Modal (Matching Web Parent/PTM.jsx) */}
+        <Modal
+          visible={rescheduleModal.isOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            if (!isSubmittingReschedule) {
+              setRescheduleModal({ isOpen: false, meetingId: null });
+              setRescheduleReason('');
+            }
+          }}>
+          <KeyboardSafeView excludeSafeBottom={false} style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, padding: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <IconComp name="calendar-outline" size={20} color="#B07FA8" />
+                  <Text style={{ fontSize: 17, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                    Request Reschedule
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    if (!isSubmittingReschedule) {
+                      setRescheduleModal({ isOpen: false, meetingId: null });
+                      setRescheduleReason('');
+                    }
+                  }}
+                  disabled={isSubmittingReschedule}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close-outline" size={22} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#334155', marginBottom: 8 }}>
+                Reason for reschedule <Text style={{ color: '#EF4444' }}>*</Text>
+              </Text>
+              <RNTextInput
+                style={[
+                  styles.modalFieldTextInput,
+                  isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', color: '#F8FAFC' },
+                  { minHeight: 96, textAlignVertical: 'top' },
+                ]}
+                multiline
+                numberOfLines={4}
+                value={rescheduleReason}
+                onChangeText={setRescheduleReason}
+                placeholder="Share why you need to reschedule and any preferred date or time..."
+                placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                editable={!isSubmittingReschedule}
+              />
+
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
+                <TouchableOpacity
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                  }}
+                  disabled={isSubmittingReschedule}
+                  onPress={() => {
+                    setRescheduleModal({ isOpen: false, meetingId: null });
+                    setRescheduleReason('');
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#CBD5E1' : '#475569' }}>
+                    Go Back
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.primaryActionBtn,
+                    (isSubmittingReschedule || rescheduleReason.trim().length < 3) && { opacity: 0.55 },
+                  ]}
+                  disabled={isSubmittingReschedule || rescheduleReason.trim().length < 3}
+                  onPress={() => {
+                    const { meetingId } = rescheduleModal;
+                    const reason = rescheduleReason.trim();
+                    if (!meetingId || reason.length < 3) return;
+                    setIsSubmittingReschedule(true);
+                    apiFetch(`/api/v1/ptm/${encodeURIComponent(meetingId)}/status`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        status: 'Reschedule Requested',
+                        notes: reason,
+                      }),
+                    })
+                      .then(async () => {
+                        showToast('Reschedule request sent to the teacher');
+                        setRescheduleModal({ isOpen: false, meetingId: null });
+                        setRescheduleReason('');
+                        if (activeStudent?.id) {
+                          const res: any = await apiFetch(`/api/v1/ptm/student/${encodeURIComponent(activeStudent.id)}`);
+                          const rows = res?.data || (Array.isArray(res) ? res : []);
+                          rows.sort((a: any, b: any) => (String(b.date || '') > String(a.date || '') ? 1 : -1));
+                          setPtmList(rows);
+                        } else {
+                          setPtmList(prev =>
+                            prev.map((m: any) =>
+                              m.id === meetingId ? { ...m, status: 'Reschedule Requested' } : m
+                            )
+                          );
+                        }
+                      })
+                      .catch((err: any) => {
+                        Alert.alert('Request Failed', err?.message || 'Failed to send reschedule request.');
+                      })
+                      .finally(() => {
+                        setIsSubmittingReschedule(false);
+                      });
+                  }}>
+                  {isSubmittingReschedule ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryActionBtnText}>Send Request</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* Pay Invoice Fee Modal */}
+        <Modal visible={!!selectedInvoiceToPay} transparent animationType="fade" onRequestClose={() => setSelectedInvoiceToPay(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 360 }]}>
+              <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#faedf7', justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
+                <IconComp name="card-outline" size={24} color="#B07FA8" />
+              </View>
+              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Confirm Fee Payment</Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginTop: 4, lineHeight: 18 }}>
+                You are paying ₹{selectedInvoiceToPay?.amount} for "{selectedInvoiceToPay?.name}" for{' '}
+                {activeStudent?.firstName || 'Student'}.
+              </Text>
+
+              <View style={{ backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC', borderRadius: 12, padding: 12, marginVertical: 14, borderWidth: isDarkMode ? 1 : 0, borderColor: '#334155' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Invoice ID:</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.id?.slice(0, 10)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Amount Due:</Text>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: '#B07FA8' }}>₹{selectedInvoiceToPay?.amount}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 12, color: isDarkMode ? '#94A3B8' : '#64748B' }}>Due Date:</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>{selectedInvoiceToPay?.dueDate || 'Immediate'}</Text>
+                </View>
+              </View>
+
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10 }}>
+                <TouchableOpacity
+                  style={{ paddingHorizontal: 16, paddingVertical: 10 }}
+                  onPress={() => setSelectedInvoiceToPay(null)}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.primaryActionBtn, isPayingInvoice && { opacity: 0.7 }]}
+                  onPress={handlePayInvoice}
+                  disabled={isPayingInvoice}>
+                  {isPayingInvoice ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.primaryActionBtnText}>Confirm & Pay</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* =========================================================================
+          LINK ANOTHER CHILD MODAL (Screenshots 4 & 5)
+         ========================================================================= */}
+        <Modal
+          visible={isLinkAnotherModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setIsLinkAnotherModalOpen(false);
+            setLinkChildError('');
+          }}>
+          <KeyboardSafeView
+            excludeSafeBottom={false}
+            style={styles.modalOverlayDark}>
+            <View style={[styles.modalCardContainer, { maxWidth: 380, width: '92%', maxHeight: '88%' }]}>
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} extraPadding={40}>
+                {/* Header */}
+                <View style={styles.linkModalHeaderRow}>
+                  <Text style={styles.linkModalTitle}>Link Another Child</Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setIsLinkAnotherModalOpen(false);
+                      setLinkChildError('');
+                    }}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <IconComp name="close-outline" size={22} color="#94A3B8" />
+                  </TouchableOpacity>
+                </View>
+
+                {/* Error State Banner (Screenshot 5) */}
+                {linkChildError ? (
+                  <View style={styles.linkErrorBannerBox}>
+                    <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
+                  </View>
+                ) : null}
+
+                <Text style={styles.linkFieldLabel}>
+                  Admission Number <Text style={{ color: '#EF4444' }}>*</Text>
+                </Text>
+                <RNTextInput
+                  style={{ borderWidth: 1, borderColor: isDarkMode ? '#334155' : '#E2E8F0', backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 12 }}
+                  placeholder="e.g. ADM-2024-001"
+                  placeholderTextColor={isDarkMode ? '#64748B' : '#94A3B8'}
+                  autoCapitalize="characters"
+                  value={linkChildAdmission}
+                  onChangeText={setLinkChildAdmission}
+                />
+                <Text style={styles.linkFieldLabel}>Relationship</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                  {['Father', 'Mother', 'Guardian'].map(r => (
+                    <TouchableOpacity
+                      key={r}
+                      onPress={() => setLinkChildRelationship(r)}
+                      style={{ paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, borderWidth: 1, borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'), backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF') }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#475569') }}>{r}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                {/* Field: Date of Birth */}
+                <Text style={styles.linkFieldLabel}>
+                  Child's Date of Birth <Text style={{ color: '#EF4444' }}>*</Text>
+                </Text>
+                <TouchableOpacity
+                  style={styles.linkDobInputRow}
+                  onPress={() => setShowLinkDatePicker(true)}
+                  activeOpacity={0.85}>
+                  <Text style={{ flex: 1, fontSize: 14, color: linkChildDob ? (isDarkMode ? '#F8FAFC' : '#0F172A') : '#94A3B8', fontWeight: linkChildDob ? '600' : '400', paddingVertical: 10, paddingHorizontal: 12 }}>
+                    {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
+                  </Text>
+                  <View style={styles.linkDobCalendarIconBtn}>
+                    <IconComp name="calendar-outline" size={18} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                  </View>
+                </TouchableOpacity>
+
+                {/* Action Buttons: Cancel and Link Child (Screenshot 4) */}
+                <View style={styles.linkModalButtonsRow}>
+                  <TouchableOpacity
+                    style={styles.linkCancelBtn}
+                    onPress={() => {
+                      setIsLinkAnotherModalOpen(false);
+                      setLinkChildError('');
+                    }}>
+                    <Text style={styles.linkCancelBtnText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.linkSubmitBtn, isLinkingChild && { opacity: 0.7 }]}
+                    onPress={handleLinkChildSubmit}
+                    disabled={isLinkingChild}
+                    activeOpacity={0.85}>
+                    {isLinkingChild ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.linkSubmitBtnText}>Link Child</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* Date Picker Modal for Link Another Child DOB */}
+        <CalendarDatePickerModal
+          visible={showLinkDatePicker}
+          title="Select Date of Birth"
+          currentDateStr={linkChildDob}
+          onSelectDate={dStr => {
+            const parts = dStr.split('-');
+            if (parts.length === 3) {
+              setLinkChildDob(`${parts[2]}-${parts[1]}-${parts[0]}`);
+            } else {
+              setLinkChildDob(dStr);
+            }
+            setLinkChildError('');
+            setShowLinkDatePicker(false);
+          }}
+          onClose={() => setShowLinkDatePicker(false)}
+        />
+
+        {/* =========================================================================
+          ADD OR LINK A CHILD MODAL (Screenshots 2 & 3)
+         ========================================================================= */}
+        <Modal
+          visible={isAddOrLinkModalOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            setIsAddOrLinkModalOpen(false);
+            setLinkChildError('');
+            setEditingSiblingId(null);
+          }}>
+          <KeyboardSafeView
+            excludeSafeBottom={false}
+            style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 420, width: '94%', maxHeight: '92%' },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
+              ]}>
+              {/* Header */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={[{ fontSize: 18, fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                    {editingSiblingId ? 'Edit Sibling Details' : 'Add or Link a Child'}
+                  </Text>
+                  <Text style={[{ fontSize: 12, color: '#64748B', marginTop: 2 }, isDarkMode && { color: '#94A3B8' }]}>
+                    Link an enrolled school account or record family details.
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => {
+                    setIsAddOrLinkModalOpen(false);
+                    setLinkChildError('');
+                    setEditingSiblingId(null);
+                  }}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              {/* Segmented Tab Switcher (only show when creating new) */}
+              {!editingSiblingId && (
+                <View
+                  style={[
+                    styles.addOrLinkTabsWrapper,
+                    isDarkMode && { backgroundColor: '#1E293B' },
+                  ]}>
+                  <TouchableOpacity
+                    style={[
+                      styles.addOrLinkTabBtn,
+                      addOrLinkTab === 'link_enrolled' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
+                    ]}
+                    onPress={() => setAddOrLinkTab('link_enrolled')}
+                    activeOpacity={0.8}>
+                    <IconComp
+                      name="school-outline"
+                      size={15}
+                      color={addOrLinkTab === 'link_enrolled' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+                    />
+                    <Text
+                      style={[
+                        styles.addOrLinkTabBtnText,
+                        addOrLinkTab === 'link_enrolled'
+                          ? { color: '#B07FA8', fontWeight: '800' }
+                          : (isDarkMode ? { color: '#94A3B8' } : {}),
+                      ]}>
+                      Link Enrolled Student
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.addOrLinkTabBtn,
+                      addOrLinkTab === 'manual_sibling' && (isDarkMode ? { backgroundColor: '#0F172A' } : styles.addOrLinkTabBtnActive),
+                    ]}
+                    onPress={() => setAddOrLinkTab('manual_sibling')}
+                    activeOpacity={0.8}>
+                    <IconComp
+                      name="people-outline"
+                      size={15}
+                      color={addOrLinkTab === 'manual_sibling' ? '#B07FA8' : (isDarkMode ? '#94A3B8' : '#64748B')}
+                    />
+                    <Text
+                      style={[
+                        styles.addOrLinkTabBtnText,
+                        addOrLinkTab === 'manual_sibling'
+                          ? { color: '#B07FA8', fontWeight: '800' }
+                          : (isDarkMode ? { color: '#94A3B8' } : {}),
+                      ]}>
+                      Other Sibling / Dependent
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <KeyboardAwareFormScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 10 }}>
+                {/* TAB 1: Link Enrolled Student */}
+                {addOrLinkTab === 'link_enrolled' && !editingSiblingId ? (
+                  <View>
+                    {/* Pink Notice Banner */}
+                    <View
+                      style={[
+                        styles.linkNoticeBannerBox,
+                        isDarkMode && { backgroundColor: 'rgba(176, 127, 168, 0.15)', borderColor: 'rgba(176, 127, 168, 0.3)' },
+                      ]}>
+                      <Text style={[styles.linkNoticeBannerText, isDarkMode && { color: '#eec9db' }]}>
+                        Enter your child's <Text style={{ fontWeight: '800' }}>Admission Number</Text> and{' '}
+                        <Text style={{ fontWeight: '800' }}>Date of Birth</Text> as registered in school records to
+                        securely link their profile.
+                      </Text>
+                    </View>
+
+                    {/* Error banner if any */}
+                    {linkChildError ? (
+                      <View style={styles.linkErrorBannerBox}>
+                        <Text style={styles.linkErrorBannerText}>{linkChildError}</Text>
+                      </View>
+                    ) : null}
+
+                    <Text style={[styles.modalFieldLabel, { marginTop: 8 }, isDarkMode && { color: '#94A3B8' }]}>
+                      ADMISSION NUMBER <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <RNTextInput
+                      style={[
+                        { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A' },
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="e.g. ADM-2024-001"
+                      placeholderTextColor="#94A3B8"
+                      autoCapitalize="characters"
+                      value={linkChildAdmission}
+                      onChangeText={setLinkChildAdmission}
+                    />
+
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
+                    <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+                      {['Father', 'Mother', 'Guardian', 'Child', 'Parent'].map(r => (
+                        <TouchableOpacity
+                          key={r}
+                          onPress={() => setLinkChildRelationship(r)}
+                          style={{
+                            paddingHorizontal: 14,
+                            paddingVertical: 7,
+                            borderRadius: 20,
+                            borderWidth: 1,
+                            borderColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
+                            backgroundColor: linkChildRelationship === r ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '700',
+                              color: linkChildRelationship === r ? '#FFFFFF' : (isDarkMode ? '#94A3B8' : '#475569'),
+                            }}>
+                            {r}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    {/* Date of Birth */}
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
+                      CHILD'S DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <TouchableOpacity
+                      style={[
+                        styles.modalDobInputBox,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                      ]}
+                      onPress={() => setShowLinkDatePicker(true)}
+                      activeOpacity={0.85}>
+                      <Text
+                        style={{
+                          flex: 1,
+                          fontSize: 14,
+                          color: linkChildDob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                          fontWeight: linkChildDob ? '600' : '400',
+                          paddingVertical: 10,
+                          paddingHorizontal: 12,
+                        }}>
+                        {linkChildDob ? formatDisplayDob(linkChildDob) : 'Select child Date of Birth'}
+                      </Text>
+                      <View style={{ padding: 4 }}>
+                        <IconComp name="calendar-outline" size={18} color="#64748B" />
+                      </View>
+                    </TouchableOpacity>
+
+                    {/* Buttons */}
+                    <View style={styles.modalActionButtonsRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.modalCancelBtn,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        ]}
+                        onPress={() => {
+                          setIsAddOrLinkModalOpen(false);
+                          setLinkChildError('');
+                        }}>
+                        <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.modalVerifyLinkBtn, isLinkingChild && { opacity: 0.7 }]}
+                        onPress={handleLinkChildSubmit}
+                        disabled={isLinkingChild}
+                        activeOpacity={0.85}>
+                        {isLinkingChild ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <Text style={styles.modalVerifyLinkBtnText}>Verify & Link Student</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : (
+                  /* TAB 2: Other Sibling / Dependent */
+                  <View>
+                    {/* Full Name */}
+                    <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
+                      FULL NAME <Text style={{ color: '#EF4444' }}>*</Text>
+                    </Text>
+                    <FocusTextInput
+                      style={[
+                        styles.modalFieldTextInput,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="e.g. Sarah Doe"
+                      placeholderTextColor="#94A3B8"
+                      value={siblingForm.name}
+                      onChangeText={txt => setSiblingForm(prev => ({ ...prev, name: txt }))}
+                    />
+
+                    {/* DOB & Gender Dual Row */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>
+                          DATE OF BIRTH <Text style={{ color: '#EF4444' }}>*</Text>
+                        </Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalDobInputBox,
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => setShowSiblingDatePicker(true)}
+                          activeOpacity={0.85}>
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 13,
+                              color: siblingForm.dob ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.dob ? '600' : '400',
+                              paddingVertical: 10,
+                              paddingHorizontal: 10,
+                            }}>
+                            {siblingForm.dob ? formatDisplayDob(siblingForm.dob) : 'Select DOB'}
+                          </Text>
+                          <View style={{ padding: 4 }}>
+                            <IconComp name="calendar-outline" size={18} color="#64748B" />
+                          </View>
+                        </TouchableOpacity>
+                      </View>
+
+                      {/* Gender Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>GENDER</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowGenderDropdown(prev => !prev);
+                            setShowRelationshipDropdown(false);
+                            setShowBloodGroupDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.gender ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.gender ? '600' : '400',
+                            }}>
+                            {siblingForm.gender || 'Select Gender'}
+                          </Text>
+                          <IconComp name={showGenderDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
+
+                        {showGenderDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                            }}>
+                            {['Male', 'Female', 'Other'].map(g => (
+                              <TouchableOpacity
+                                key={g}
+                                style={{
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 12,
+                                  backgroundColor: siblingForm.gender === g
+                                    ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                    : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                }}
+                                onPress={() => {
+                                  setSiblingForm(prev => ({ ...prev, gender: g }));
+                                  setShowGenderDropdown(false);
+                                }}>
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: siblingForm.gender === g ? '700' : '500',
+                                    color: siblingForm.gender === g ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                  }}>
+                                  {g}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* Relationship & Blood Group Dual Row */}
+                    <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                      {/* Relationship Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>RELATIONSHIP</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowRelationshipDropdown(prev => !prev);
+                            setShowGenderDropdown(false);
+                            setShowBloodGroupDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.relationship ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.relationship ? '600' : '400',
+                            }}>
+                            {siblingForm.relationship || 'Select Relationship'}
+                          </Text>
+                          <IconComp name={showRelationshipDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
+
+                        {showRelationshipDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                            }}>
+                            {['Sibling', 'Child', 'Dependent', 'Other'].map(r => (
+                              <TouchableOpacity
+                                key={r}
+                                style={{
+                                  paddingVertical: 10,
+                                  paddingHorizontal: 12,
+                                  backgroundColor: siblingForm.relationship === r
+                                    ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                    : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                }}
+                                onPress={() => {
+                                  setSiblingForm(prev => ({ ...prev, relationship: r }));
+                                  setShowRelationshipDropdown(false);
+                                }}>
+                                <Text
+                                  style={{
+                                    fontSize: 13,
+                                    fontWeight: siblingForm.relationship === r ? '700' : '500',
+                                    color: siblingForm.relationship === r ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                  }}>
+                                  {r}
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Blood Group Dropdown */}
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.modalFieldLabel, isDarkMode && { color: '#94A3B8' }]}>BLOOD GROUP</Text>
+                        <TouchableOpacity
+                          style={[
+                            styles.modalFieldTextInput,
+                            {
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              height: 44,
+                              paddingHorizontal: 12,
+                            },
+                            isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                          ]}
+                          onPress={() => {
+                            setShowBloodGroupDropdown(prev => !prev);
+                            setShowGenderDropdown(false);
+                            setShowRelationshipDropdown(false);
+                          }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              color: siblingForm.bloodGroup ? (isDarkMode ? '#FFFFFF' : '#0F172A') : '#94A3B8',
+                              fontWeight: siblingForm.bloodGroup ? '600' : '400',
+                            }}>
+                            {siblingForm.bloodGroup || 'Select Blood'}
+                          </Text>
+                          <IconComp name={showBloodGroupDropdown ? 'chevron-up' : 'chevron-down'} size={16} color="#64748B" />
+                        </TouchableOpacity>
+
+                        {showBloodGroupDropdown && (
+                          <View
+                            style={{
+                              backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF',
+                              borderWidth: 1,
+                              borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                              borderRadius: 10,
+                              marginTop: 4,
+                              elevation: 4,
+                              shadowColor: '#000',
+                              shadowOpacity: 0.1,
+                              shadowRadius: 4,
+                              overflow: 'hidden',
+                              maxHeight: 180,
+                            }}>
+                            <ScrollView nestedScrollEnabled showsVerticalScrollIndicator={true}>
+                              {['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'].map(bg => (
+                                <TouchableOpacity
+                                  key={bg}
+                                  style={{
+                                    paddingVertical: 9,
+                                    paddingHorizontal: 12,
+                                    backgroundColor: siblingForm.bloodGroup === bg
+                                      ? (isDarkMode ? 'rgba(176, 127, 168, 0.25)' : '#faedf7')
+                                      : (isDarkMode ? '#1E293B' : '#FFFFFF'),
+                                    borderBottomWidth: 1,
+                                    borderBottomColor: isDarkMode ? '#334155' : '#F1F5F9',
+                                  }}
+                                  onPress={() => {
+                                    setSiblingForm(prev => ({ ...prev, bloodGroup: bg }));
+                                    setShowBloodGroupDropdown(false);
+                                  }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 13,
+                                      fontWeight: siblingForm.bloodGroup === bg ? '700' : '500',
+                                      color: siblingForm.bloodGroup === bg ? '#B07FA8' : (isDarkMode ? '#FFFFFF' : '#0F172A'),
+                                    }}>
+                                    {bg}
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </ScrollView>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* School Name Optional */}
+                    <Text style={[styles.modalFieldLabel, { marginTop: 12 }, isDarkMode && { color: '#94A3B8' }]}>
+                      SCHOOL NAME (OPTIONAL)
+                    </Text>
+                    <FocusTextInput
+                      style={[
+                        styles.modalFieldTextInput,
+                        isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155', color: '#FFFFFF' },
+                      ]}
+                      placeholder="If studying at another school..."
+                      placeholderTextColor="#94A3B8"
+                      value={siblingForm.schoolName}
+                      onChangeText={txt => setSiblingForm(prev => ({ ...prev, schoolName: txt }))}
+                      onFocus={() => {
+                        setTimeout(() => {
+                          siblingScrollRef.current?.scrollToEnd({ animated: true });
+                        }, 150);
+                      }}
+                    />
+
+                    {/* Buttons */}
+                    <View style={[styles.modalActionButtonsRow, { marginTop: 16 }]}>
+                      <TouchableOpacity
+                        style={[
+                          styles.modalCancelBtn,
+                          isDarkMode && { backgroundColor: '#1E293B', borderColor: '#334155' },
+                        ]}
+                        onPress={() => {
+                          setIsAddOrLinkModalOpen(false);
+                          setEditingSiblingId(null);
+                        }}>
+                        <Text style={[styles.modalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.modalAddSiblingBtn}
+                        onPress={handleAddSiblingSubmit}
+                        activeOpacity={0.85}>
+                        <Text style={styles.modalAddSiblingBtnText}>
+                          {editingSiblingId ? 'Save Changes' : 'Add Sibling'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+              </KeyboardAwareFormScrollView>
+            </View>
+          </KeyboardSafeView>
+        </Modal>
+
+        {/* =========================================================================
+          UNLINK STUDENT CONFIRMATION MODAL (Matching Image 4)
+         ========================================================================= */}
+        <Modal
+          visible={!!unlinkingStudent}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setUnlinkingStudent(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 360, alignItems: 'center', padding: 24, borderRadius: 24 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#334155', borderWidth: 1 },
+              ]}>
+              {/* Red Circle with Broken Link Icon */}
+              <View style={styles.unlinkModalCircleIconBox}>
+                <IconComp name="unlink-outline" size={26} color="#DC2626" />
+              </View>
+
+              <Text style={[styles.unlinkModalTitleText, isDarkMode && styles.textWhite]}>Unlink Student?</Text>
+              <Text style={[styles.unlinkModalMessageText, isDarkMode && { color: '#94A3B8' }]}>
+                Are you sure you want to unlink{' '}
+                <Text style={[{ fontWeight: '800', color: '#0F172A' }, isDarkMode && styles.textWhite]}>
+                  {`${unlinkingStudent?.firstName || ''} ${unlinkingStudent?.lastName || unlinkingStudent?.name || 'this student'}`.trim()}
+                </Text>{' '}
+                from this parent account? You can re-link them at any time with their Admission Number.
+              </Text>
+
+              {/* Buttons Row */}
+              <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginTop: 24 }}>
+                <TouchableOpacity
+                  style={[styles.unlinkModalCancelBtn, isDarkMode && { backgroundColor: '#1E293B' }]}
+                  onPress={() => setUnlinkingStudent(null)}
+                  activeOpacity={0.8}>
+                  <Text style={[styles.unlinkModalCancelBtnText, isDarkMode && { color: '#94A3B8' }]}>Cancel</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.unlinkModalConfirmBtn}
+                  onPress={handleConfirmUnlinkStudent}
+                  activeOpacity={0.85}>
+                  <Text style={styles.unlinkModalConfirmBtnText}>Yes, Unlink</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* =========================================================================
+          ATTENDANCE TIMEFRAME DROPDOWN MODAL (Options: This Week, This Month, This Term)
+         ========================================================================= */}
+        <Modal
+          visible={showAttDropdown}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowAttDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowAttDropdown(false)}>
+            <View style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>Select Timeframe</Text>
+                <TouchableOpacity onPress={() => setShowAttDropdown(false)}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
+
+              {(['This Week', 'This Month', 'This Term', 'All Time'] as const).map((opt) => {
+                const isSelected = attTimeFilter === opt;
+                return (
+                  <TouchableOpacity
+                    key={opt}
+                    style={[
+                      styles.attDropdownOptionRow,
+                      isSelected && styles.attDropdownOptionRowSelected,
+                    ]}
+                    onPress={() => {
+                      setAttTimeFilter(opt);
+                      setShowAttDropdown(false);
                     }}
                     activeOpacity={0.75}>
                     <Text
@@ -14190,419 +14185,612 @@ return (
                   </TouchableOpacity>
                 );
               })}
-            </ScrollView>
-          </View>
-        </TouchableOpacity>
-      </Modal>
+            </View>
+          </TouchableOpacity>
+        </Modal>
 
-      {/* Date Picker Modal for Sibling DOB */}
-      <CalendarDatePickerModal
-        visible={showSiblingDatePicker}
-        title="Select Date of Birth"
-        currentDateStr={siblingForm.dob}
-        onSelectDate={dStr => {
-          const parts = dStr.split('-');
-          if (parts.length === 3) {
-            setSiblingForm(prev => ({ ...prev, dob: `${parts[2]}-${parts[1]}-${parts[0]}` }));
-          } else {
-            setSiblingForm(prev => ({ ...prev, dob: dStr }));
-          }
-          setShowSiblingDatePicker(false);
-        }}
-        onClose={() => setShowSiblingDatePicker(false)}
-      />
+        {/* =========================================================================
+          FEE CATEGORY DROPDOWN MODAL (All categories, Book Fee, Hostel, Transport, Term I-III)
+         ========================================================================= */}
+        <Modal
+          visible={showFeeCategoryDropdown}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowFeeCategoryDropdown(false)}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => setShowFeeCategoryDropdown(false)}>
+            <View
+              style={[styles.modalCardContainer, { maxWidth: 320, padding: 20, borderRadius: 20 }]}
+              onStartShouldSetResponder={() => true}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                  Fee Category
+                </Text>
+                <TouchableOpacity onPress={() => setShowFeeCategoryDropdown(false)}>
+                  <IconComp name="close-outline" size={22} color={isDarkMode ? '#94A3B8' : '#64748B'} />
+                </TouchableOpacity>
+              </View>
 
-      {/* Full-screen Image Preview + Download Modal (1:1 Web Lightbox Parity) */}
-      <MediaImagePreviewModal
-        visible={Boolean(previewMediaModal && previewMediaModal.type === 'image')}
-        url={previewMediaModal?.url}
-        title={previewMediaModal?.title}
-        onClose={() => setPreviewMediaModal(null)}
-        showToast={showToast}
-      />
+              <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
+                {feeCategoryOptions.map(opt => {
+                  const isSelected = feeCategoryFilter === opt;
+                  return (
+                    <TouchableOpacity
+                      key={opt}
+                      style={[
+                        styles.attDropdownOptionRow,
+                        isSelected && styles.attDropdownOptionRowSelected,
+                      ]}
+                      onPress={() => {
+                        setFeeCategoryFilter(opt);
+                        setShowFeeCategoryDropdown(false);
+                      }}
+                      activeOpacity={0.75}>
+                      <Text
+                        style={[
+                          styles.attDropdownOptionText,
+                          isSelected && styles.attDropdownOptionTextSelected,
+                        ]}>
+                        {opt}
+                      </Text>
+                      {isSelected && (
+                        <IconComp name="checkmark-outline" size={18} color="#B07FA8" />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </TouchableOpacity>
+        </Modal>
 
-      {/* Chat Message Delete Scope Modal (Web Parent/Chat.jsx Parity) */}
-      <Modal
-        visible={deleteModal.isOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
-        <TouchableOpacity
-          style={styles.modalOverlayDark}
-          activeOpacity={1}
-          onPress={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
-          <View
-            style={[styles.modalCardContainer, { maxWidth: 340, padding: 20, borderRadius: 22 }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 }]}
-            onStartShouldSetResponder={() => true}>
-            <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 6 }}>
-              Delete Message
-            </Text>
-            <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginBottom: 16, lineHeight: 19 }}>
-              Are you sure you want to delete this message?
-            </Text>
-            <View style={{ gap: 10 }}>
-              {deleteModal.isMe && !(deleteModal.msg?.deleted || deleteModal.msg?.isDeletedForEveryone) && (
+        {/* Date Picker Modal for Sibling DOB */}
+        <CalendarDatePickerModal
+          visible={showSiblingDatePicker}
+          title="Select Date of Birth"
+          currentDateStr={siblingForm.dob}
+          onSelectDate={dStr => {
+            const parts = dStr.split('-');
+            if (parts.length === 3) {
+              setSiblingForm(prev => ({ ...prev, dob: `${parts[2]}-${parts[1]}-${parts[0]}` }));
+            } else {
+              setSiblingForm(prev => ({ ...prev, dob: dStr }));
+            }
+            setShowSiblingDatePicker(false);
+          }}
+          onClose={() => setShowSiblingDatePicker(false)}
+        />
+
+        {/* Full-screen Image Preview + Download Modal (1:1 Web Lightbox Parity) */}
+        <MediaImagePreviewModal
+          visible={Boolean(previewMediaModal && previewMediaModal.type === 'image')}
+          url={previewMediaModal?.url}
+          title={previewMediaModal?.title}
+          onClose={() => setPreviewMediaModal(null)}
+          showToast={showToast}
+        />
+
+        {/* Chat Message Delete Scope Modal (Web Parent/Chat.jsx Parity) */}
+        <Modal
+          visible={deleteModal.isOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+          <TouchableOpacity
+            style={styles.modalOverlayDark}
+            activeOpacity={1}
+            onPress={() => { if (!deletingMessage) setDeleteModal({ isOpen: false, msg: null, isMe: false }); }}>
+            <View
+              style={[styles.modalCardContainer, { maxWidth: 340, padding: 20, borderRadius: 22 }, isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 }]}
+              onStartShouldSetResponder={() => true}>
+              <Text style={{ fontSize: 18, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A', marginBottom: 6 }}>
+                Delete Message
+              </Text>
+              <Text style={{ fontSize: 13, color: isDarkMode ? '#94A3B8' : '#64748B', marginBottom: 16, lineHeight: 19 }}>
+                Are you sure you want to delete this message?
+              </Text>
+              <View style={{ gap: 10 }}>
+                {deleteModal.isMe && !(deleteModal.msg?.deleted || deleteModal.msg?.isDeletedForEveryone) && (
+                  <TouchableOpacity
+                    disabled={deletingMessage}
+                    onPress={() => { void handleDeleteAction('for_everyone'); }}
+                    style={{
+                      paddingVertical: 12,
+                      paddingHorizontal: 14,
+                      borderRadius: 12,
+                      backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.2)' : '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.45)' : '#FECACA',
+                      alignItems: 'center',
+                      opacity: deletingMessage ? 0.6 : 1,
+                    }}>
+                    <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FCA5A5' : '#DC2626' }}>
+                      Delete for Everyone
+                    </Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   disabled={deletingMessage}
-                  onPress={() => { void handleDeleteAction('for_everyone'); }}
+                  onPress={() => { void handleDeleteAction('for_me'); }}
                   style={{
                     paddingVertical: 12,
                     paddingHorizontal: 14,
                     borderRadius: 12,
-                    backgroundColor: isDarkMode ? 'rgba(220, 38, 38, 0.2)' : '#FEF2F2',
+                    backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
                     borderWidth: 1,
-                    borderColor: isDarkMode ? 'rgba(239, 68, 68, 0.45)' : '#FECACA',
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
                     alignItems: 'center',
                     opacity: deletingMessage ? 0.6 : 1,
                   }}>
-                  <Text style={{ fontSize: 14, fontWeight: '800', color: isDarkMode ? '#FCA5A5' : '#DC2626' }}>
-                    Delete for Everyone
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
+                    Delete for Me
                   </Text>
                 </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                disabled={deletingMessage}
-                onPress={() => { void handleDeleteAction('for_me'); }}
-                style={{
-                  paddingVertical: 12,
-                  paddingHorizontal: 14,
-                  borderRadius: 12,
-                  backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                  alignItems: 'center',
-                  opacity: deletingMessage ? 0.6 : 1,
-                }}>
-                <Text style={{ fontSize: 14, fontWeight: '700', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
-                  Delete for Me
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                disabled={deletingMessage}
-                onPress={() => setDeleteModal({ isOpen: false, msg: null, isMe: false })}
-                style={{
-                  paddingVertical: 11,
-                  paddingHorizontal: 14,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                  alignItems: 'center',
-                }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
-              </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={deletingMessage}
+                  onPress={() => setDeleteModal({ isOpen: false, msg: null, isMe: false })}
+                  style={{
+                    paddingVertical: 11,
+                    paddingHorizontal: 14,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                    alignItems: 'center',
+                  }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: isDarkMode ? '#94A3B8' : '#64748B' }}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </TouchableOpacity>
+        </Modal>
+
+        {/* Report Card Details Modal (1:1 Web ReportCardView.jsx / Image 4 Sheet Parity) */}
+        <Modal
+          visible={Boolean(selectedReportCard)}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedReportCard(null)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 520, width: '96%', maxHeight: '92%', padding: 14, borderRadius: 22 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 },
+              ]}>
+              {(() => {
+                const rc = selectedReportCard;
+                if (!rc) return null;
+                const doc = getReportCardDoc(rc);
+                const colWidths = doc.columns.map((_, i) => (i === 0 ? 128 : 68));
+                const tableWidth = colWidths.reduce((a, b) => a + b, 0);
+
+                return (
+                  <>
+                    {/* Top Action Bar matching Web Grades.jsx */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+                      <TouchableOpacity
+                        onPress={() => setSelectedReportCard(null)}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 5,
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? '#334155' : '#E2E8F0',
+                          backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                        }}>
+                        <IconComp name="arrow-back-outline" size={15} color={isDarkMode ? '#F8FAFC' : '#334155'} />
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#334155' }}>Back to List</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => handleDownloadReportCard(rc)}
+                        disabled={downloadingReportId === String(rc.id)}
+                        activeOpacity={0.8}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          paddingHorizontal: 14,
+                          paddingVertical: 8,
+                          borderRadius: 10,
+                          backgroundColor: '#0F172A',
+                          borderWidth: 1,
+                          borderColor: isDarkMode ? '#334155' : '#0F172A',
+                          opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
+                        }}>
+                        {downloadingReportId === String(rc.id) ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <IconComp name="download-outline" size={15} color="#FFFFFF" />
+                        )}
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>
+                          {downloadingReportId === String(rc.id) ? 'Preparing...' : 'Download Report Card'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {/* Official White Report Card Sheet matching Web Image 4 */}
+                    <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                      <View style={{ padding: 14 }}>
+                        {/* School Header */}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', paddingBottom: 10, borderBottomWidth: 3, borderBottomColor: doc.themeColor, gap: 10 }}>
+                          {doc.logoUrl ? (
+                            <Image
+                              source={{ uri: doc.logoUrl }}
+                              style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: '#F8FAFC' }}
+                              resizeMode="contain"
+                            />
+                          ) : null}
+                          <View style={{ flex: 1, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, textTransform: 'uppercase', textAlign: 'center' }}>
+                              {doc.schoolTitle}
+                            </Text>
+                            {doc.schoolAddress ? (
+                              <Text style={{ fontSize: 11, color: '#334155', marginTop: 2, textAlign: 'center' }}>
+                                {doc.schoolAddress}
+                              </Text>
+                            ) : null}
+                            {(doc.schoolPhone || doc.schoolEmail) ? (
+                              <Text style={{ fontSize: 10, color: '#334155', fontWeight: '600', marginTop: 2, textAlign: 'center' }}>
+                                {[doc.schoolPhone ? `Contact Number: ${doc.schoolPhone}` : '', doc.schoolEmail ? `Email: ${doc.schoolEmail}` : ''].filter(Boolean).join(' | ')}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+
+                        {/* Progress Report Title */}
+                        <View style={{ alignItems: 'center', paddingVertical: 14 }}>
+                          <Text
+                            style={{
+                              fontSize: 16,
+                              fontWeight: '800',
+                              color: '#0F172A',
+                              textTransform: 'uppercase',
+                              textDecorationLine: 'underline',
+                              textDecorationColor: doc.themeColor,
+                            }}>
+                            {doc.title}
+                          </Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 3 }}>
+                            {doc.subtitle}
+                          </Text>
+                        </View>
+
+                        {/* Student Info Grid Box */}
+                        <View style={{ borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', padding: 10, marginBottom: 14, gap: 6 }}>
+                          {doc.studentFields.map((f, idx) => (
+                            <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: idx === doc.studentFields.length - 1 ? 0 : 1, borderBottomColor: '#E2E8F0', paddingBottom: idx === doc.studentFields.length - 1 ? 0 : 4 }}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>{f.label}:</Text>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', flexShrink: 1, textAlign: 'right', paddingLeft: 8 }}>{f.value}</Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Multi-Column Report Table (Horizontal Scroll preserves all Web columns cleanly) */}
+                        <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginBottom: 14 }}>
+                          <View style={{ minWidth: '100%', width: Math.max(tableWidth, 300), borderWidth: 1, borderColor: '#94A3B8' }}>
+                            {/* Table Header */}
+                            <View style={{ flexDirection: 'row', backgroundColor: doc.themeColor, borderBottomWidth: 1, borderBottomColor: '#94A3B8' }}>
+                              {doc.columns.map((c, cIdx) => (
+                                <View
+                                  key={c.key}
+                                  style={{
+                                    width: colWidths[cIdx],
+                                    paddingVertical: 7,
+                                    paddingHorizontal: 6,
+                                    borderRightWidth: cIdx === doc.columns.length - 1 ? 0 : 1,
+                                    borderRightColor: 'rgba(255,255,255,0.35)',
+                                    justifyContent: 'center',
+                                  }}>
+                                  <Text
+                                    style={{
+                                      fontSize: 10,
+                                      fontWeight: '800',
+                                      color: '#FFFFFF',
+                                      textTransform: 'uppercase',
+                                      textAlign: c.align === 'left' ? 'left' : 'center',
+                                    }}>
+                                    {c.label}
+                                  </Text>
+                                </View>
+                              ))}
+                            </View>
+
+                            {/* Table Rows */}
+                            {doc.rows.length === 0 ? (
+                              <View style={{ padding: 14, alignItems: 'center', backgroundColor: '#FFFFFF' }}>
+                                <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
+                                  No subject marks recorded for this examination yet.
+                                </Text>
+                              </View>
+                            ) : (
+                              doc.rows.map((row, rIdx) => {
+                                const borderBottom = rIdx === doc.rows.length - 1 ? 0 : 1;
+                                if (row.kind === 'heading') {
+                                  return (
+                                    <View key={rIdx} style={{ backgroundColor: '#F1F5F9', paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#0F172A', textAlign: 'center', textTransform: 'uppercase' }}>
+                                        {row.label}
+                                      </Text>
+                                    </View>
+                                  );
+                                }
+                                if (row.kind === 'span') {
+                                  const firstW = colWidths[0] || 128;
+                                  return (
+                                    <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <View style={{ width: firstW, paddingVertical: 6, paddingHorizontal: 6, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '600', color: '#0F172A' }}>{row.label}</Text>
+                                      </View>
+                                      <View style={{ flex: 1, paddingVertical: 6, paddingHorizontal: 8, justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F172A' }}>{row.value}</Text>
+                                      </View>
+                                    </View>
+                                  );
+                                }
+                                if (row.kind === 'summaryRow') {
+                                  const leadW = colWidths.slice(0, row.leadSpan).reduce((a, b) => a + b, 0);
+                                  return (
+                                    <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                      <View style={{ width: leadW, paddingVertical: 7, paddingHorizontal: 8, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'right', textTransform: 'uppercase' }}>
+                                          {row.leadLabel}
+                                        </Text>
+                                      </View>
+                                      {row.tailCells.map((cell, cIdx) => {
+                                        const cw = colWidths[row.leadSpan + cIdx] || 68;
+                                        return (
+                                          <View key={cIdx} style={{ width: cw, paddingVertical: 7, paddingHorizontal: 6, borderRightWidth: cIdx === row.tailCells.length - 1 ? 0 : 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
+                                            <Text style={{ fontSize: 11, fontWeight: '800', color: cell.accent ? doc.themeColor : '#0F172A', textAlign: 'center' }}>
+                                              {cell.text}
+                                            </Text>
+                                          </View>
+                                        );
+                                      })}
+                                    </View>
+                                  );
+                                }
+                                return (
+                                  <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: rIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
+                                    {row.cells.map((cell, cIdx) => (
+                                      <View
+                                        key={cIdx}
+                                        style={{
+                                          width: colWidths[cIdx] || 68,
+                                          paddingVertical: 6,
+                                          paddingHorizontal: 6,
+                                          borderRightWidth: cIdx === row.cells.length - 1 ? 0 : 1,
+                                          borderRightColor: '#94A3B8',
+                                          justifyContent: 'center',
+                                        }}>
+                                        <Text
+                                          style={{
+                                            fontSize: 11,
+                                            fontWeight: cell.isAbsent ? '900' : (cIdx === 0 ? '600' : '700'),
+                                            color: cell.isAbsent ? '#DC2626' : '#0F172A',
+                                            textAlign: cell.align,
+                                          }}>
+                                          {cell.text}
+                                        </Text>
+                                      </View>
+                                    ))}
+                                  </View>
+                                );
+                              })
+                            )}
+                          </View>
+                        </ScrollView>
+
+                        {/* Summary Strip matching Web Image 4 */}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', marginBottom: 14 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                            <View>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Total Marks:</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A', marginTop: 1 }}>
+                                {doc.totalObtained} / {doc.totalMax}
+                              </Text>
+                            </View>
+                            <View style={{ borderLeftWidth: 1, borderLeftColor: '#CBD5E1', paddingLeft: 14 }}>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Grade:</Text>
+                              <Text style={{ fontSize: 15, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
+                                {doc.overallGrade || '-'}
+                              </Text>
+                            </View>
+                          </View>
+                          {doc.showPercentage ? (
+                            <View style={{ alignItems: 'flex-end' }}>
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Percentage:</Text>
+                              <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
+                                {doc.percentage}%
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+
+                        {/* Remarks */}
+                        {doc.showRemarks && doc.remarks ? (
+                          <View style={{ padding: 10, borderRadius: 10, borderWidth: 1.5, borderColor: '#CBD5E1', marginBottom: 14 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155', marginBottom: 3 }}>Class Teacher's Remarks:</Text>
+                            <Text style={{ fontSize: 11, fontStyle: 'italic', color: '#475569', lineHeight: 16 }}>{doc.remarks}</Text>
+                          </View>
+                        ) : null}
+
+                        {/* Signatures */}
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingTop: 18, gap: 8 }}>
+                          {doc.signatures.map((sig, i) => (
+                            <View key={i} style={{ alignItems: 'center', flex: 1 }}>
+                              <View style={{ width: '88%', height: 1.5, backgroundColor: '#0F172A', marginBottom: 5 }} />
+                              <Text style={{ fontSize: 9, fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>
+                                {sig}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+
+                        {/* Grading Scale Footer */}
+                        {doc.gradingScaleText ? (
+                          <View style={{ borderTopWidth: 1, borderTopColor: '#CBD5E1', marginTop: 14, paddingTop: 8, alignItems: 'center' }}>
+                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase', marginBottom: 2 }}>
+                              Grading Scale
+                            </Text>
+                            <Text style={{ fontSize: 9.5, color: '#475569', textAlign: 'center', lineHeight: 13 }}>
+                              {doc.gradingScaleText}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </ScrollView>
+                  </>
+                );
+              })()}
             </View>
           </View>
-        </TouchableOpacity>
-      </Modal>
+        </Modal>
 
-      {/* Report Card Details Modal (1:1 Web ReportCardView.jsx / Image 4 Sheet Parity) */}
-      <Modal
-        visible={Boolean(selectedReportCard)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedReportCard(null)}>
-        <View style={styles.modalOverlayDark}>
-          <View
-            style={[
-              styles.modalCardContainer,
-              { maxWidth: 520, width: '96%', maxHeight: '92%', padding: 14, borderRadius: 22 },
-              isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 },
-            ]}>
-            {(() => {
-              const rc = selectedReportCard;
-              if (!rc) return null;
-              const doc = getReportCardDoc(rc);
-              const colWidths = doc.columns.map((_, i) => (i === 0 ? 128 : 68));
-              const tableWidth = colWidths.reduce((a, b) => a + b, 0);
+        {/* All Scheduled Calendar Events Modal */}
+        <Modal
+          visible={showAllCalendarEventsModal}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowAllCalendarEventsModal(false)}>
+          <View style={styles.modalOverlayDark}>
+            <View
+              style={[
+                styles.modalCardContainer,
+                { maxWidth: 480, width: '94%', maxHeight: '86%', padding: 18, borderRadius: 22 },
+                isDarkMode && { backgroundColor: '#0F172A', borderColor: '#1E293B', borderWidth: 1 },
+              ]}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <View style={{ width: 34, height: 34, borderRadius: 10, backgroundColor: isDarkMode ? 'rgba(176, 127, 168, 0.2)' : '#FAEDF7', alignItems: 'center', justifyContent: 'center' }}>
+                    <IconComp name="calendar-outline" size={18} color={isDarkMode ? '#D8B4D2' : '#B07FA8'} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 16, fontWeight: '800', color: isDarkMode ? '#F8FAFC' : '#0F172A' }}>
+                      All Scheduled Events
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: isDarkMode ? '#94A3B8' : '#64748B' }}>
+                      {allScheduledEvents.length} {allScheduledEvents.length === 1 ? 'event' : 'events'} scheduled
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setShowAllCalendarEventsModal(false)}
+                  style={{ padding: 6, borderRadius: 10, backgroundColor: isDarkMode ? '#1E293B' : '#F1F5F9' }}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <IconComp name="close" size={18} color={isDarkMode ? '#CBD5E1' : '#475569'} />
+                </TouchableOpacity>
+              </View>
 
-              return (
-                <>
-                  {/* Top Action Bar matching Web Grades.jsx */}
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8 }}>
+              {/* Filter Chips */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ maxHeight: 40, marginBottom: 12 }} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
+                {([
+                  { key: 'all', label: 'All', count: allScheduledEvents.length, dot: '#B07FA8' },
+                  { key: 'event', label: 'Events', count: allScheduledEvents.filter(e => e.type === 'event').length, dot: '#B07FA8' },
+                  { key: 'holiday', label: 'Holidays', count: allScheduledEvents.filter(e => e.type === 'holiday').length, dot: '#EF4444' },
+                  { key: 'exam', label: 'Exams', count: allScheduledEvents.filter(e => e.type === 'exam').length, dot: '#F59E0B' },
+                ] as const).map(tab => {
+                  const active = allEventsFilterType === tab.key;
+                  return (
                     <TouchableOpacity
-                      onPress={() => setSelectedReportCard(null)}
+                      key={tab.key}
+                      onPress={() => setAllEventsFilterType(tab.key)}
                       style={{
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 5,
-                        paddingHorizontal: 12,
-                        paddingVertical: 8,
+                        paddingHorizontal: 11,
+                        paddingVertical: 6,
                         borderRadius: 10,
                         borderWidth: 1,
-                        borderColor: isDarkMode ? '#334155' : '#E2E8F0',
-                        backgroundColor: isDarkMode ? '#1E293B' : '#F8FAFC',
+                        backgroundColor: active ? '#B07FA8' : (isDarkMode ? '#1E293B' : '#F8FAFC'),
+                        borderColor: active ? '#B07FA8' : (isDarkMode ? '#334155' : '#E2E8F0'),
                       }}>
-                      <IconComp name="arrow-back-outline" size={15} color={isDarkMode ? '#F8FAFC' : '#334155'} />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: isDarkMode ? '#F8FAFC' : '#334155' }}>Back to List</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={() => handleDownloadReportCard(rc)}
-                      disabled={downloadingReportId === String(rc.id)}
-                      activeOpacity={0.8}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 6,
-                        paddingHorizontal: 14,
-                        paddingVertical: 8,
-                        borderRadius: 10,
-                        backgroundColor: '#0F172A',
-                        borderWidth: 1,
-                        borderColor: isDarkMode ? '#334155' : '#0F172A',
-                        opacity: downloadingReportId === String(rc.id) ? 0.6 : 1,
-                      }}>
-                      {downloadingReportId === String(rc.id) ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <IconComp name="download-outline" size={15} color="#FFFFFF" />
+                      {tab.key !== 'all' && (
+                        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: active ? '#FFFFFF' : tab.dot }} />
                       )}
-                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#FFFFFF' }}>
-                        {downloadingReportId === String(rc.id) ? 'Preparing...' : 'Download Report Card'}
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : (isDarkMode ? '#CBD5E1' : '#334155') }}>
+                        {tab.label} ({tab.count})
                       </Text>
                     </TouchableOpacity>
-                  </View>
+                  );
+                })}
+              </ScrollView>
 
-                  {/* Official White Report Card Sheet matching Web Image 4 */}
-                  <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0' }}>
-                    <View style={{ padding: 14 }}>
-                      {/* School Header */}
-                      <View style={{ flexDirection: 'row', alignItems: 'center', paddingBottom: 10, borderBottomWidth: 3, borderBottomColor: doc.themeColor, gap: 10 }}>
-                        {doc.logoUrl ? (
-                          <Image
-                            source={{ uri: doc.logoUrl }}
-                            style={{ width: 46, height: 46, borderRadius: 23, backgroundColor: '#F8FAFC' }}
-                            resizeMode="contain"
-                          />
-                        ) : null}
-                        <View style={{ flex: 1, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, textTransform: 'uppercase', textAlign: 'center' }}>
-                            {doc.schoolTitle}
-                          </Text>
-                          {doc.schoolAddress ? (
-                            <Text style={{ fontSize: 11, color: '#334155', marginTop: 2, textAlign: 'center' }}>
-                              {doc.schoolAddress}
-                            </Text>
-                          ) : null}
-                          {(doc.schoolPhone || doc.schoolEmail) ? (
-                            <Text style={{ fontSize: 10, color: '#334155', fontWeight: '600', marginTop: 2, textAlign: 'center' }}>
-                              {[doc.schoolPhone ? `Contact Number: ${doc.schoolPhone}` : '', doc.schoolEmail ? `Email: ${doc.schoolEmail}` : ''].filter(Boolean).join(' | ')}
-                            </Text>
-                          ) : null}
-                        </View>
-                      </View>
-
-                      {/* Progress Report Title */}
-                      <View style={{ alignItems: 'center', paddingVertical: 14 }}>
-                        <Text
-                          style={{
-                            fontSize: 16,
-                            fontWeight: '800',
-                            color: '#0F172A',
-                            textTransform: 'uppercase',
-                            textDecorationLine: 'underline',
-                            textDecorationColor: doc.themeColor,
-                          }}>
-                          {doc.title}
-                        </Text>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569', marginTop: 3 }}>
-                          {doc.subtitle}
-                        </Text>
-                      </View>
-
-                      {/* Student Info Grid Box */}
-                      <View style={{ borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', padding: 10, marginBottom: 14, gap: 6 }}>
-                        {doc.studentFields.map((f, idx) => (
-                          <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: idx === doc.studentFields.length - 1 ? 0 : 1, borderBottomColor: '#E2E8F0', paddingBottom: idx === doc.studentFields.length - 1 ? 0 : 4 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569' }}>{f.label}:</Text>
-                            <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', flexShrink: 1, textAlign: 'right', paddingLeft: 8 }}>{f.value}</Text>
-                          </View>
-                        ))}
-                      </View>
-
-                      {/* Multi-Column Report Table (Horizontal Scroll preserves all Web columns cleanly) */}
-                      <ScrollView horizontal showsHorizontalScrollIndicator={true} style={{ marginBottom: 14 }}>
-                        <View style={{ minWidth: '100%', width: Math.max(tableWidth, 300), borderWidth: 1, borderColor: '#94A3B8' }}>
-                          {/* Table Header */}
-                          <View style={{ flexDirection: 'row', backgroundColor: doc.themeColor, borderBottomWidth: 1, borderBottomColor: '#94A3B8' }}>
-                            {doc.columns.map((c, cIdx) => (
-                              <View
-                                key={c.key}
-                                style={{
-                                  width: colWidths[cIdx],
-                                  paddingVertical: 7,
-                                  paddingHorizontal: 6,
-                                  borderRightWidth: cIdx === doc.columns.length - 1 ? 0 : 1,
-                                  borderRightColor: 'rgba(255,255,255,0.35)',
-                                  justifyContent: 'center',
-                                }}>
-                                <Text
-                                  style={{
-                                    fontSize: 10,
-                                    fontWeight: '800',
-                                    color: '#FFFFFF',
-                                    textTransform: 'uppercase',
-                                    textAlign: c.align === 'left' ? 'left' : 'center',
-                                  }}>
-                                  {c.label}
-                                </Text>
-                              </View>
-                            ))}
-                          </View>
-
-                          {/* Table Rows */}
-                          {doc.rows.length === 0 ? (
-                            <View style={{ padding: 14, alignItems: 'center', backgroundColor: '#FFFFFF' }}>
-                              <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
-                                No subject marks recorded for this examination yet.
-                              </Text>
-                            </View>
-                          ) : (
-                            doc.rows.map((row, rIdx) => {
-                              const borderBottom = rIdx === doc.rows.length - 1 ? 0 : 1;
-                              if (row.kind === 'heading') {
-                                return (
-                                  <View key={rIdx} style={{ backgroundColor: '#F1F5F9', paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
-                                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#0F172A', textAlign: 'center', textTransform: 'uppercase' }}>
-                                      {row.label}
-                                    </Text>
-                                  </View>
-                                );
-                              }
-                              if (row.kind === 'span') {
-                                const firstW = colWidths[0] || 128;
-                                return (
-                                  <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#FFFFFF', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
-                                    <View style={{ width: firstW, paddingVertical: 6, paddingHorizontal: 6, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
-                                      <Text style={{ fontSize: 11, fontWeight: '600', color: '#0F172A' }}>{row.label}</Text>
-                                    </View>
-                                    <View style={{ flex: 1, paddingVertical: 6, paddingHorizontal: 8, justifyContent: 'center' }}>
-                                      <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F172A' }}>{row.value}</Text>
-                                    </View>
-                                  </View>
-                                );
-                              }
-                              if (row.kind === 'summaryRow') {
-                                const leadW = colWidths.slice(0, row.leadSpan).reduce((a, b) => a + b, 0);
-                                return (
-                                  <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
-                                    <View style={{ width: leadW, paddingVertical: 7, paddingHorizontal: 8, borderRightWidth: 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
-                                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#0F172A', textAlign: 'right', textTransform: 'uppercase' }}>
-                                        {row.leadLabel}
-                                      </Text>
-                                    </View>
-                                    {row.tailCells.map((cell, cIdx) => {
-                                      const cw = colWidths[row.leadSpan + cIdx] || 68;
-                                      return (
-                                        <View key={cIdx} style={{ width: cw, paddingVertical: 7, paddingHorizontal: 6, borderRightWidth: cIdx === row.tailCells.length - 1 ? 0 : 1, borderRightColor: '#94A3B8', justifyContent: 'center' }}>
-                                          <Text style={{ fontSize: 11, fontWeight: '800', color: cell.accent ? doc.themeColor : '#0F172A', textAlign: 'center' }}>
-                                            {cell.text}
-                                          </Text>
-                                        </View>
-                                      );
-                                    })}
-                                  </View>
-                                );
-                              }
-                              return (
-                                <View key={rIdx} style={{ flexDirection: 'row', backgroundColor: rIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC', borderBottomWidth: borderBottom, borderBottomColor: '#94A3B8' }}>
-                                  {row.cells.map((cell, cIdx) => (
-                                    <View
-                                      key={cIdx}
-                                      style={{
-                                        width: colWidths[cIdx] || 68,
-                                        paddingVertical: 6,
-                                        paddingHorizontal: 6,
-                                        borderRightWidth: cIdx === row.cells.length - 1 ? 0 : 1,
-                                        borderRightColor: '#94A3B8',
-                                        justifyContent: 'center',
-                                      }}>
-                                      <Text
-                                        style={{
-                                          fontSize: 11,
-                                          fontWeight: cell.isAbsent ? '900' : (cIdx === 0 ? '600' : '700'),
-                                          color: cell.isAbsent ? '#DC2626' : '#0F172A',
-                                          textAlign: cell.align,
-                                        }}>
-                                        {cell.text}
-                                      </Text>
-                                    </View>
-                                  ))}
-                                </View>
-                              );
-                            })
-                          )}
-                        </View>
-                      </ScrollView>
-
-                      {/* Summary Strip matching Web Image 4 */}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', marginBottom: 14 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
-                          <View>
-                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Total Marks:</Text>
-                            <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F172A', marginTop: 1 }}>
-                              {doc.totalObtained} / {doc.totalMax}
-                            </Text>
-                          </View>
-                          <View style={{ borderLeftWidth: 1, borderLeftColor: '#CBD5E1', paddingLeft: 14 }}>
-                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Grade:</Text>
-                            <Text style={{ fontSize: 15, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
-                              {doc.overallGrade || '-'}
-                            </Text>
-                          </View>
-                        </View>
-                        {doc.showPercentage ? (
-                          <View style={{ alignItems: 'flex-end' }}>
-                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase' }}>Percentage:</Text>
-                            <Text style={{ fontSize: 18, fontWeight: '900', color: doc.themeColor, marginTop: 1 }}>
-                              {doc.percentage}%
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-
-                      {/* Remarks */}
-                      {doc.showRemarks && doc.remarks ? (
-                        <View style={{ padding: 10, borderRadius: 10, borderWidth: 1.5, borderColor: '#CBD5E1', marginBottom: 14 }}>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155', marginBottom: 3 }}>Class Teacher's Remarks:</Text>
-                          <Text style={{ fontSize: 11, fontStyle: 'italic', color: '#475569', lineHeight: 16 }}>{doc.remarks}</Text>
-                        </View>
-                      ) : null}
-
-                      {/* Signatures */}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-around', paddingTop: 18, gap: 8 }}>
-                        {doc.signatures.map((sig, i) => (
-                          <View key={i} style={{ alignItems: 'center', flex: 1 }}>
-                            <View style={{ width: '88%', height: 1.5, backgroundColor: '#0F172A', marginBottom: 5 }} />
-                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>
-                              {sig}
-                            </Text>
-                          </View>
-                        ))}
-                      </View>
-
-                      {/* Grading Scale Footer */}
-                      {doc.gradingScaleText ? (
-                        <View style={{ borderTopWidth: 1, borderTopColor: '#CBD5E1', marginTop: 14, paddingTop: 8, alignItems: 'center' }}>
-                          <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B', textTransform: 'uppercase', marginBottom: 2 }}>
-                            Grading Scale
-                          </Text>
-                          <Text style={{ fontSize: 9.5, color: '#475569', textAlign: 'center', lineHeight: 13 }}>
-                            {doc.gradingScaleText}
-                          </Text>
-                        </View>
-                      ) : null}
+              {/* Events List */}
+              {(() => {
+                const filteredAll =
+                  allEventsFilterType === 'all'
+                    ? allScheduledEvents
+                    : allScheduledEvents.filter(ev => ev.type === allEventsFilterType);
+                if (filteredAll.length === 0) {
+                  return (
+                    <View style={[styles.calNoEventsBox, { justifyContent: 'center', paddingVertical: 28 }]}>
+                      <IconComp name="calendar-clear-outline" size={22} color="#94A3B8" />
+                      <Text style={styles.calNoEventsText}>No scheduled events found.</Text>
                     </View>
+                  );
+                }
+                return (
+                  <ScrollView showsVerticalScrollIndicator={true} style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 10, paddingBottom: 6 }}>
+                    {filteredAll.map((ev: any, idx: number) => {
+                      const isHol = ev.type === 'holiday';
+                      const isEx = ev.type === 'exam';
+                      const badgeColor = isHol ? '#EF4444' : isEx ? '#F59E0B' : '#B07FA8';
+                      const badgeBg = isHol
+                        ? (isDarkMode ? '#450A0A' : '#FEF2F2')
+                        : isEx
+                          ? (isDarkMode ? '#451A03' : '#FFFBEB')
+                          : (isDarkMode ? '#241624' : '#FAEDF7');
+                      const typeLabel = isHol ? 'HOLIDAY' : isEx ? 'EXAM' : 'EVENT';
+                      const isMulti = ev.startDate && ev.endDate && ev.startDate !== ev.endDate;
+                      return (
+                        <TouchableOpacity
+                          key={ev.id || idx}
+                          activeOpacity={0.75}
+                          onPress={() => {
+                            if (ev.startDate) {
+                              const [ey, em] = String(ev.startDate).split('-').map(Number);
+                              if (ey && em) {
+                                const now = new Date();
+                                const diff = (ey - now.getFullYear()) * 12 + (em - 1 - now.getMonth());
+                                setCalendarMonthOffset(diff);
+                              }
+                              setCalendarSelectedDateStr(ev.startDate);
+                            }
+                            setShowAllCalendarEventsModal(false);
+                          }}
+                          style={[styles.calDetailCard, isDarkMode && styles.calDetailCardDark]}>
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
+                            <View style={[styles.calDetailTypeTag, { backgroundColor: badgeBg, borderColor: badgeColor }]}>
+                              <View style={[styles.calDetailTypeDot, { backgroundColor: badgeColor }]} />
+                              <Text style={[styles.calDetailTypeText, { color: badgeColor }]}>{typeLabel}</Text>
+                            </View>
+                            <Text style={styles.calDetailDateRange}>
+                              {isMulti ? `${ev.startDate} to ${ev.endDate}` : formatCalendarDisplayDate(ev.startDate)}
+                            </Text>
+                          </View>
+                          <Text style={[styles.calDetailTitle, isDarkMode && styles.textWhite]}>{ev.title}</Text>
+                          {Boolean(ev.description) && (
+                            <Text style={styles.calDetailDesc}>{ev.description}</Text>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
                   </ScrollView>
-                </>
-              );
-            })()}
+                );
+              })()}
+            </View>
           </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
-  </StudentThemeContext.Provider>
-);
+        </Modal>
+      </SafeAreaView>
+    </StudentThemeContext.Provider>
+  );
 };
 
 // =========================================================================

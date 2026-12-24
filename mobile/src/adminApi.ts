@@ -186,6 +186,8 @@ export const adminApi = {
 
   // --- Exams, Assessments & Report Cards ---
   listExams: (params: any = {}) => apiFetch(`/api/v1/exams${qs(params)}`),
+  getExamProgress: (examId: string) =>
+    apiFetch(`/api/v1/exams/${encodeURIComponent(examId)}/progress`),
   createExam: (payload: any) =>
     apiFetch('/api/v1/exams', { method: 'POST', body: JSON.stringify(payload) }),
   updateExam: (id: string, payload: any) =>
@@ -195,10 +197,14 @@ export const adminApi = {
   deleteExam: (id: string) =>
     apiFetch(`/api/v1/exams/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listAssessments: (params: any = {}) => apiFetch(`/api/v1/assessments${qs(params)}`),
+  listAssessmentGrades: (assessmentId: string, params: any = {}) =>
+    apiFetch(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/grades${qs(params)}`),
   createAssessment: (payload: any) =>
     apiFetch('/api/v1/assessments', { method: 'POST', body: JSON.stringify(payload) }),
   bulkSaveAssessmentGrades: (assessmentId: string, grades: any[]) =>
     apiFetch(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/grades/bulk`, { method: 'POST', body: JSON.stringify({ grades }) }),
+  previewReportCards: (payload: any) =>
+    apiFetch('/api/v1/report-cards/preview', { method: 'POST', body: JSON.stringify(payload) }),
   publishReportCards: (payload: any) =>
     apiFetch('/api/v1/report-cards/publish', { method: 'POST', body: JSON.stringify(payload) }),
   getReportCardTemplate: (templateType = 'default') =>
@@ -258,6 +264,11 @@ export const adminApi = {
     apiFetch(`/api/v1/leaves/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status, ...(rejectionReason ? { rejectionReason } : {}) }),
+    }),
+  cancelLeave: (id: string, cancelReason: string) =>
+    apiFetch(`/api/v1/leaves/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ cancelReason }),
     }),
   deleteLeave: (id: string) =>
     apiFetch(`/api/v1/leaves/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -346,6 +357,27 @@ export const adminApi = {
   listNotifications: (params: any = {}) => apiFetch(`/api/v1/notifications${qs(params)}`),
   markNotificationRead: (id: string) =>
     apiFetch(`/api/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH', body: JSON.stringify({}) }),
+  markAllNotificationsRead: () =>
+    apiFetch('/api/v1/notifications/read-all', { method: 'PATCH', body: JSON.stringify({}) }),
+
+  // --- PTM Scheduler (Admin) ---
+  listAdminPtms: (params: any = {}) => apiFetch(`/api/v1/ptm/teacher${qs(params)}`),
+  createPtmAppointment: (payload: any) =>
+    apiFetch('/api/v1/ptm', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePtmStatus: (id: string, payload: any) =>
+    apiFetch(`/api/v1/ptm/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePtmAppointment: (id: string) =>
+    apiFetch(`/api/v1/ptm/${encodeURIComponent(id)}/permanent`, { method: 'DELETE' }),
+
+  // --- Zuna Central Support ---
+  listZunaSupportTickets: (params: any = {}) => apiFetch(`/api/v1/zuna-support/tickets${qs(params)}`),
+  createZunaSupportTicket: (payload: any) =>
+    apiFetch('/api/v1/zuna-support/tickets', { method: 'POST', body: JSON.stringify(payload) }),
+  getZunaSupportTicket: (id: string) =>
+    apiFetch(`/api/v1/zuna-support/tickets/${encodeURIComponent(id)}`),
+  addZunaSupportMessage: (id: string, message: string) =>
+    apiFetch(`/api/v1/zuna-support/tickets/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ message }) }),
+
   // --- Substitution ---
   getSubstitutionSummary: (params: any = {}) => apiFetch(`/api/v1/substitution/summary${qs(params)}`),
   getSubstitutionHistory: (params: any = {}) => apiFetch(`/api/v1/substitution/history${qs(params)}`),
