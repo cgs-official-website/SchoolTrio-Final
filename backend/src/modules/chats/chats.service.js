@@ -9,6 +9,8 @@ import {
   TenantAccessError
 } from '../../utils/app-error.js';
 import { SENDER_ROLES } from './chats.schema.js';
+import { findUpcomingYear } from '../dashboard/dashboard-year.service.js';
+import { findUpcomingYearMonitorRoster } from './chats.upcoming-year.js';
 import { getTeacherScope, isStudentInScope, resolveClassTeacherForStudent, resolveClassTeachersForStudent } from '../classes/teacher-scope.js';
 
 export const MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -953,6 +955,26 @@ export async function adminListThreads(schoolId, query = {}, actor) {
     order: query.order || 'desc'
   };
 
+  // Upcoming academic year: only that year's students and class incharges. The current
+  // year never takes this branch.
+  const upcomingYear = query.academicYearId
+    ? await findUpcomingYear(targetSchoolId, query.academicYearId)
+    : null;
+  if (upcomingYear) {
+    const roster = await findUpcomingYearMonitorRoster(targetSchoolId, upcomingYear, options);
+    return {
+      data: roster.slice(skip, skip + limit).map(formatMonitorRosterRow),
+      pagination: {
+        page,
+        limit,
+        total: roster.length,
+        totalPages: Math.ceil(roster.length / limit) || 1,
+        hasNextPage: page * limit < roster.length,
+        hasPrevPage: page > 1
+      }
+    };
+  }
+
   // Class / section filter: list every student of that class / section with the class
   // incharge (alphabetical), including students who have not started a chat yet.
   if (query.classId || query.sectionId) {
@@ -1266,10 +1288,10 @@ export async function listChannelPosts(schoolId, channelId, query = {}, actor) {
     const countsByPost =
       typeof chatsRepository.countReadsByPost === 'function'
         ? await chatsRepository.countReadsByPost(
-            schoolId,
-            orderedPosts.map((p) => p.id),
-            audienceUserIds
-          )
+          schoolId,
+          orderedPosts.map((p) => p.id),
+          audienceUserIds
+        )
         : new Map();
     data = orderedPosts.map((post) =>
       formatChannelPost(post, {

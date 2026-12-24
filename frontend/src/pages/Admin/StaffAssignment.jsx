@@ -2376,13 +2376,13 @@ export default function StaffAssignment() {
                           {yearClassTeacherUnits.length > 0 ? (
                             yearClassTeacherUnits.map((u, idx) => (
                               <span key={`yct-${idx}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
-                                {u.label} (Class)
+                                {u.label} (Class Incharge)
                               </span>
                             ))
                           ) : (
                             assignedClassIds.map(cid => (
                               <span key={`class-${cid}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
-                                {getClassName(cid, member)} (Class)
+                                {getClassName(cid, member)} (Class Incharge)
                               </span>
                             ))
                           )}

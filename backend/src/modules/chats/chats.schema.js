@@ -141,6 +141,7 @@ export const adminListThreadsSchema = {
     studentId: z.string().regex(REGEX.UUID, 'Invalid student ID format').optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional(),
     search: z.string().trim().max(100).optional(),
     status: z.string().trim().optional(),
     includeEmpty: z.preprocess(
