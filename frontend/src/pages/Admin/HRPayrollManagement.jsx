@@ -26,6 +26,26 @@ import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 
+export const isEligiblePayrollStaff = (s) => {
+  if (!s || s.status === 'Inactive') return false;
+  const systemRole = String(s.user?.systemRole || '').trim().toLowerCase();
+  if (systemRole.includes('parent') || systemRole.includes('student')) return false;
+
+  const designation = String(s.designation || '').trim().toLowerCase();
+  const staffType = String(s.staffType || '').trim().toLowerCase();
+  if (designation.includes('parent') || designation.includes('student')) return false;
+  if (staffType.includes('parent') || staffType.includes('student')) return false;
+
+  const roleAssignments = Array.isArray(s.user?.roleAssignments) ? s.user.roleAssignments : [];
+  const roleTexts = roleAssignments.map((r) => `${r.schoolRole?.slug || ''} ${r.schoolRole?.name || ''}`.toLowerCase());
+  if (roleTexts.some((t) => t.includes('parent') || t.includes('student'))) {
+    const hasStaffRole = roleTexts.some((t) => !t.includes('parent') && !t.includes('student') && t.trim().length > 0);
+    if (!hasStaffRole) return false;
+  }
+
+  return true;
+};
+
 export default function HRPayrollManagement() {
   const { userProfile } = useAuth();
   const schoolId = userProfile?.schoolId;
@@ -184,32 +204,16 @@ export default function HRPayrollManagement() {
     }
   }, []);
 
-  const isParentAccount = (s) => {
-  const systemRole = String(s.user?.systemRole || '').toLowerCase();
-  const roleText = (s.user?.roleAssignments || [])
-    .map((r) => `${r.schoolRole?.slug || ''} ${r.schoolRole?.name || ''}`.toLowerCase())
-    .join(' ');
-  const designation = String(s.designation || '').toLowerCase();
-  return (
-    systemRole.includes('parent') ||
-    roleText.includes('parent') ||
-    designation.includes('parent')
-  );
-};
-
 const fetchStaffList = useCallback(async () => {
   try {
-    const res = await listStaff({ limit: 100 });
+    const res = await listStaff({ limit: 100, excludeNonStaff: true });
     if (res?.data) {
-      const eligible = res.data.filter(
-        (s) => s.status !== 'Inactive' && !isParentAccount(s)
-      );
-      setTeachers(eligible);
+      setTeachers(res.data.filter(isEligiblePayrollStaff));
     }
   } catch (err) {
     console.error("Failed to fetch staff list", err);
   }
-}, []);
+}, [yearSel?.id]);
 
   // Fetch Payroll Records
   const fetchPayrollList = useCallback(async () => {
@@ -497,7 +501,7 @@ const fetchStaffList = useCallback(async () => {
   };
 
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto h-[calc(100vh-2rem)] flex flex-col min-w-0 print:p-0 print:h-auto">
+    <div className="p-4 sm:p-8 max-w-7xl mx-auto min-w-0 print:p-0">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end mb-8 gap-4 shrink-0 print:hidden w-full">
         <div>
           <h1 className="text-3xl font-bold text-slate-900 dark:text-white">HR & Payroll</h1>
@@ -574,7 +578,7 @@ const fetchStaffList = useCallback(async () => {
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden flex-1 flex flex-col min-h-0 print:border-none print:shadow-none">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden print:border-none print:shadow-none">
         <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-4 shrink-0 print:hidden">
           <div className="relative w-full sm:w-80">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
@@ -588,18 +592,18 @@ const fetchStaffList = useCallback(async () => {
           </div>
         </div>
 
-        <div className="flex-1 overflow-auto min-h-0 custom-scrollbar print:overflow-visible">
+        <div className="w-full overflow-x-auto custom-scrollbar print:overflow-visible">
           <table className="w-full text-left border-collapse text-sm">
-            <thead className="bg-slate-50/50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-100 dark:border-slate-800 sticky top-0 backdrop-blur-sm z-10">
+            <thead className="bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-700">
               <tr>
-                <th className="p-4">Employee</th>
-                <th className="p-4">Designation</th>
-                <th className="p-4">Month</th>
-                <th className="p-4">Base Salary</th>
-                <th className="p-4">Deductions</th>
-                <th className="p-4">Net Pay</th>
-                <th className="p-4">Status</th>
-                <th className="p-4 text-right">Actions</th>
+                <th className="p-4 whitespace-nowrap">Employee</th>
+                <th className="p-4 whitespace-nowrap">Designation</th>
+                <th className="p-4 whitespace-nowrap">Month</th>
+                <th className="p-4 whitespace-nowrap">Base Salary</th>
+                <th className="p-4 whitespace-nowrap">Deductions</th>
+                <th className="p-4 whitespace-nowrap">Net Pay</th>
+                <th className="p-4 whitespace-nowrap">Status</th>
+                <th className="p-4 whitespace-nowrap text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -618,14 +622,14 @@ const fetchStaffList = useCallback(async () => {
                 const displayRole = staff.designation || payroll.role || 'Staff';
 
                 return (
-                  <tr key={payroll.id} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="p-4 font-bold text-slate-900 dark:text-white truncate" title={displayName}>{displayName}</td>
-                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium truncate" title={displayRole}>{displayRole}</td>
-                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium truncate" title={payroll.month}>{payroll.month}{payroll.academicYearRef?.label && <span className="block text-[10px] text-slate-400 font-semibold">{payroll.academicYearRef.label}</span>}</td>
-                    <td className="p-4 text-slate-700 dark:text-slate-200 truncate">₹{baseSalary.toLocaleString()}</td>
-                    <td className="p-4 text-red-600 truncate">-₹{deductions.toLocaleString()}</td>
-                    <td className="p-4 font-bold text-emerald-600 truncate">₹{netPay.toLocaleString()}</td>
-                    <td className="p-4 truncate">
+                  <tr key={payroll.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/60 transition-colors">
+                    <td className="p-4 font-bold text-slate-900 dark:text-white whitespace-nowrap" title={displayName}>{displayName}</td>
+                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap" title={displayRole}>{displayRole}</td>
+                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap" title={payroll.month}>{payroll.month}{payroll.academicYearRef?.label && <span className="block text-[10px] text-slate-400 font-semibold">{payroll.academicYearRef.label}</span>}</td>
+                    <td className="p-4 text-slate-700 dark:text-slate-200 whitespace-nowrap">₹{baseSalary.toLocaleString()}</td>
+                    <td className="p-4 text-red-600 dark:text-red-400 whitespace-nowrap">-₹{deductions.toLocaleString()}</td>
+                    <td className="p-4 font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">₹{netPay.toLocaleString()}</td>
+                    <td className="p-4 whitespace-nowrap">
                       <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${
                         payroll.status === 'Paid' ? 'bg-emerald-100 text-emerald-700' : 
                         payroll.status === 'Payslip Released' ? 'bg-purple-100 text-purple-700' : 
@@ -695,7 +699,7 @@ const fetchStaffList = useCallback(async () => {
 
         {/* Pagination Controls */}
         {totalPages > 1 && (
-          <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50/30 flex flex-col sm:flex-row gap-4 items-center justify-between shrink-0">
+          <div className="p-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex flex-col sm:flex-row gap-4 items-center justify-between">
             <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">
               Showing {indexOfFirstItem + 1} to {Math.min(indexOfLastItem, filteredPayrolls.length)} of {filteredPayrolls.length} records
             </span>
@@ -759,11 +763,11 @@ const fetchStaffList = useCallback(async () => {
                     value={formData.teacherId} 
                     onChange={e => handleTeacherSelect(e.target.value)}
                     disabled={!!formData.id}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 disabled:opacity-60"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white disabled:opacity-60"
                   >
-                    <option value="">-- Choose Employee --</option>
+                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">-- Choose Employee --</option>
                     {teachers.map(t => (
-                      <option key={t.id} value={t.id}>
+                      <option key={t.id} value={t.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                         {t.name || `${t.firstName || ''} ${t.lastName || ''}`.trim()} ({t.designation || t.staffType || 'Staff'})
                       </option>
                     ))}
@@ -776,7 +780,7 @@ const fetchStaffList = useCallback(async () => {
                     <input 
                       type="number" required min="0"
                       value={formData.baseSalary} onChange={e => handleSalaryChange(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                     />
                   </div>
                   <div>
@@ -784,7 +788,7 @@ const fetchStaffList = useCallback(async () => {
                     <input 
                       type="number" required min="0"
                       value={formData.deductions} onChange={e => setFormData({...formData, deductions: parseFloat(e.target.value) || 0})}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500"
                     />
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       Includes 12% PF (₹{formData.pfCalculated || 0}) and 0.75% ESI (₹{formData.esiCalculated || 0}). Edit if needed.
@@ -796,7 +800,7 @@ const fetchStaffList = useCallback(async () => {
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Status</label>
                   <select 
                     value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                   >
                     <option>Paid</option>
                     <option>Pending</option>

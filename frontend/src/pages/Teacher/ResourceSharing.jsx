@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { LuFolderDown, LuSearch, LuPlus, LuFileText, LuLink, LuVideo, LuImage, LuTrash2, LuDownload, LuExternalLink, LuX, LuChevronDown, LuCheck, LuFolderUp } from 'react-icons/lu';
+import { LuFolderDown, LuSearch, LuPlus, LuFileText, LuLink, LuVideo, LuImage, LuTrash2, LuDownload, LuExternalLink, LuX, LuChevronDown, LuCheck, LuFolderUp, LuPencil } from 'react-icons/lu';
 import { useAuth } from '../../context/AuthContext';
-import { listAcademicResources, createAcademicResource, deleteAcademicResource, uploadAcademicResourceFile, getResourceUploadConfig } from '../../api/academic-resources';
+import { listAcademicResources, createAcademicResource, updateAcademicResource, deleteAcademicResource, uploadAcademicResourceFile, getResourceUploadConfig } from '../../api/academic-resources';
 import { listClasses } from '../../api/classes';
 import { listSubjects } from '../../api/subjects';
 import toast from 'react-hot-toast';
@@ -150,8 +150,9 @@ function ClassSectionMultiSelect({ options, selectedKeys, onChange }) {
 
 export default function ResourceSharing() {
   const { userProfile, currentUser } = useAuth();
-  const { canCreate, canDelete } = usePermissions();
+  const { canCreate, canEdit, canDelete } = usePermissions();
   const hasCreatePermission = canCreate('resources');
+  const hasEditPermission = canEdit('resources');
   const hasDeletePermission = canDelete('resources'); // backend still limits non-admins to their own uploads
   const schoolId = userProfile?.schoolId;
   const currentUserId = userProfile?.id || userProfile?.userId || currentUser?.id || currentUser?.uid;
@@ -159,10 +160,12 @@ export default function ResourceSharing() {
   const [pickedYearId, setPickedYearId] = useState('');
   const viewYear = years.find(y => y.id === pickedYearId) || selected;
   const viewYearId = viewYear?.id;
-  const isAdmin = userProfile?.role?.toLowerCase() === 'admin' ||
-    userProfile?.role?.toLowerCase() === 'superadmin' ||
-    userProfile?.systemRole?.toLowerCase() === 'admin' ||
-    userProfile?.systemRole?.toLowerCase() === 'super_admin';
+  const normalizedRole = String(userProfile?.role || '').toLowerCase();
+  const normalizedSystemRole = String(userProfile?.systemRole || '').toLowerCase();
+  const isAdmin =
+    ['admin', 'school_admin', 'tenant_admin', 'superadmin', 'super_admin'].includes(normalizedRole) ||
+    ['admin', 'school_admin', 'tenant_admin', 'superadmin', 'super_admin'].includes(normalizedSystemRole);
+  const isAdminPortal = isAdmin || String(userProfile?.loginPanel || '').toLowerCase() === 'admin';
 
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState('all');
@@ -173,6 +176,7 @@ export default function ResourceSharing() {
 
   // Modal & Form State
   const [showModal, setShowModal] = useState(false);
+  const [editingResource, setEditingResource] = useState(null);
   const [confirmModal, setConfirmModal] = useState({ isOpen: false, resourceId: null, resourceTitle: '' });
   const [submitting, setSubmitting] = useState(false);
   const [submittingAudience, setSubmittingAudience] = useState(null);
@@ -329,6 +333,7 @@ export default function ResourceSharing() {
 
   const handleOpenCreate = () => {
     if (!hasCreatePermission) return;
+    setEditingResource(null);
     setFormData({
       title: '',
       type: 'document',
@@ -340,8 +345,33 @@ export default function ResourceSharing() {
     setSelectedFile(null);
     setShowModal(true);
   };
+
+  const handleOpenEdit = (resource) => {
+    if (isAdminPortal || !hasEditPermission) return;
+    const rows = Array.isArray(resource.rows) && resource.rows.length > 0 ? resource.rows : [resource];
+    const validKeySet = new Set(targetOptions.map(o => o.key));
+    const initialKeys = Array.from(
+      new Set(
+        rows
+          .map(r => `${r.classId}:${r.sectionId || ''}`)
+          .filter(k => validKeySet.has(k))
+      )
+    );
+    setEditingResource(resource);
+    setFormData({
+      title: resource.title || '',
+      type: (resource.type || resource.fileType || 'document').toLowerCase(),
+      subjectId: resource.subjectId || '',
+      url: resource.fileUrl || resource.url || '',
+      description: resource.description || ''
+    });
+    setSelectedKeys(initialKeys.length > 0 ? initialKeys : (targetOptions[0] ? [targetOptions[0].key] : []));
+    setSelectedFile(null);
+    setShowModal(true);
+  };
   
   const handleShareAgain = (resource) => {
+    setEditingResource(null);
     setFormData({
       title: resource.title || '',
       type: resource.type || resource.fileType || 'document',
@@ -450,6 +480,67 @@ export default function ResourceSharing() {
         }
       }
 
+      if (editingResource) {
+        const existingRows = Array.isArray(editingResource.rows) && editingResource.rows.length > 0
+          ? editingResource.rows
+          : [editingResource];
+        const existingKeys = new Set(existingRows.map(r => `${r.classId}:${r.sectionId || ''}`));
+        const selectedKeySet = new Set(selectedTargets.map(o => `${o.classId}:${o.sectionId || ''}`));
+        const targetsUnchanged =
+          existingKeys.size === selectedKeySet.size &&
+          Array.from(existingKeys).every(k => selectedKeySet.has(k));
+
+        if (existingRows.length === 1 && selectedTargets.length === 1) {
+          const target = selectedTargets[0];
+          await updateAcademicResource(editingResource.id, {
+            title: formData.title.trim(),
+            classId: target.classId,
+            sectionId: target.sectionId || null,
+            subjectId: formData.subjectId || null,
+            fileUrl: fileUrl || null,
+            type: formData.type || 'document',
+            audience,
+            description: formData.description || null
+          });
+        } else if (targetsUnchanged) {
+          await Promise.all(
+            existingRows.map(row =>
+              updateAcademicResource(row.id, {
+                title: formData.title.trim(),
+                subjectId: formData.subjectId || null,
+                fileUrl: fileUrl || null,
+                type: formData.type || 'document',
+                audience,
+                description: formData.description || null
+              })
+            )
+          );
+        } else {
+          // Multi-class target set changed: create updated batch first, then clean up old batch
+          const recreatePayload = {
+            title: formData.title.trim(),
+            ...(sendToAll
+              ? { allClasses: true }
+              : { targets: selectedTargets.map(o => ({ classId: o.classId, sectionId: o.sectionId || null })) }),
+            subjectId: formData.subjectId || null,
+            fileUrl: fileUrl || null,
+            type: formData.type || 'document',
+            audience,
+            description: formData.description || null
+          };
+          await createAcademicResource(recreatePayload);
+          await deleteAcademicResource(editingResource.id);
+        }
+
+        toast.success('Resource updated successfully!');
+        setSelectedFile(null);
+        setEditingResource(null);
+        setShowModal(false);
+        notifyDataChanged('resources');
+        fetchResources(true);
+        return;
+      }
+
       const payload = {
         title: formData.title.trim(),
         // "All Class" ticked -> backend expands it; otherwise the exact picked class/sections.
@@ -483,8 +574,8 @@ export default function ResourceSharing() {
       notifyDataChanged('resources');
       fetchResources(true);
     } catch (error) {
-      console.error('Create resource error:', error);
-      toast.error(describeApiError(error, "Failed to save resource."));
+      console.error(editingResource ? 'Update resource error:' : 'Create resource error:', error);
+      toast.error(describeApiError(error, editingResource ? "Failed to update resource." : "Failed to save resource."));
     } finally {
       setSubmitting(false);
       setSubmittingAudience(null);
@@ -603,6 +694,7 @@ export default function ResourceSharing() {
                 // Delete follows the role's 'resources -> Delete' permission (admins always pass).
                 // The server additionally limits non-admins to their own uploads.
                 const canDeleteThis = hasDeletePermission || (hasCreatePermission && resource.uploaderId === currentUserId);
+                const canEditThis = !isAdminPortal && hasEditPermission && resource.uploaderId === currentUserId && (!viewYear || viewYear.isCurrent);
 
                 return (
                   <div key={resource.id} className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 hover:shadow-md transition-all group flex flex-col">
@@ -640,11 +732,9 @@ export default function ResourceSharing() {
                       <span className="px-2.5 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-primary-50 text-primary-600">
                         {resourceSubject}
                       </span>
-                      {isAdmin && (
-                        <span className={`px-2.5 py-1 rounded-lg text-xs font-bold tracking-wider ${resource.audience === 'teachers_students' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
-                          {resource.audience === 'teachers_students' ? 'Teachers + Students' : 'Teachers only'}
-                        </span>
-                      )}
+                      <span className={`px-2.5 py-1 rounded-lg text-xs font-bold tracking-wider ${resource.audience === 'teachers_students' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                        {resource.audience === 'teachers_students' ? 'Parents / Students' : 'Teacher Only'}
+                      </span>
                     </div>
 
                     <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center mt-auto">
@@ -677,6 +767,17 @@ export default function ResourceSharing() {
                             className="px-2 py-1 text-xs font-bold text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg"
                           >
                             Share again
+                          </button>
+                        )}
+                        {canEditThis && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(resource)}
+                            className="p-2 text-slate-400 dark:text-slate-300 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                            title="Edit Resource"
+                            aria-label="Edit Resource"
+                          >
+                            <LuPencil size={16} />
                           </button>
                         )}
                         {canDeleteThis && (
@@ -716,10 +817,12 @@ export default function ResourceSharing() {
           >
             {/* Modal Header */}
             <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-xl font-bold text-slate-900 dark:text-white">Add New Resource</h3>
+              <h3 className="text-xl font-bold text-slate-900 dark:text-white">
+                {editingResource ? 'Edit Resource' : 'Add New Resource'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => { setShowModal(false); setEditingResource(null); }}
                 className="p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-400 dark:text-slate-300 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl transition-colors"
               >
                 <LuX size={20} />
@@ -849,6 +952,11 @@ export default function ResourceSharing() {
                         </label>
                       </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">{`${RESOURCE_TYPE_RULES[formData.type]?.hint || 'Select a file'}${uploadLimit ? ` · up to ${uploadLimit.mb}MB` : ''}`}</p>
+                      {editingResource && !selectedFile && formData.url && (
+                        <p className="mt-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                          Current file kept. Select a new file only if you want to replace it.
+                        </p>
+                      )}
                       {selectedFile && (
                         <div className="mt-2 p-2 bg-slate-100/80 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-3">
                           <span className="truncate max-w-[200px]">{selectedFile.name}</span>
@@ -865,7 +973,7 @@ export default function ResourceSharing() {
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex items-center justify-end gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={() => { setShowModal(false); setEditingResource(null); }}
                 className="px-4 py-2 border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 transition-colors"
               >
                 Cancel
@@ -878,7 +986,9 @@ export default function ResourceSharing() {
                   title="Only the class teacher and the subject teacher of the selected section will get this"
                   className="px-5 py-2 border border-primary-600 text-primary-700 hover:bg-primary-50 dark:hover:bg-slate-700 rounded-xl text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
                 >
-                  {submittingAudience === 'teachers' ? 'Sending...' : 'Send to Teachers'}
+                  {submittingAudience === 'teachers'
+                    ? (editingResource ? 'Saving...' : 'Sending...')
+                    : (editingResource ? 'Save (Teachers Only)' : 'Send to Teachers')}
                 </button>
               )}
               <button
@@ -891,8 +1001,8 @@ export default function ResourceSharing() {
                 className="px-5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-xl text-sm font-bold shadow-sm transition-colors disabled:opacity-50"
               >
                 {submittingAudience === 'teachers_students'
-                  ? 'Sending...'
-                  : (isAdmin ? 'Send to Teachers & Students' : 'Send to Students')}
+                  ? (editingResource ? 'Saving...' : 'Sending...')
+                  : (editingResource ? (isAdmin ? 'Save (Teachers & Students)' : 'Save Changes') : (isAdmin ? 'Send to Teachers & Students' : 'Send to Students'))}
               </button>
             </div>
           </form>

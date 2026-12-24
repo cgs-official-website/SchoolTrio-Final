@@ -31,4 +31,13 @@ router.patch(
   controller.updateFeeEntry
 );
 
+router.post(
+  '/import',
+  authenticate,
+  tenantContext({ requireTenant: true }),
+  requirePermission('fees', 'create'),
+  validate(schemas.importFeeEntriesSchema),
+  controller.importEntries
+);
+
 export default router;

@@ -14,6 +14,7 @@ import {
   RelationshipConflictError,
   ValidationError
 } from '../../utils/app-error.js';
+import { academicYearOf } from './fee-period.js';
 
 const actorName = (actor) => actor?.email || actor?.name || 'Administrator';
 const actorRole = (actor) => actor?.systemRole || actor?.role || null;
@@ -71,10 +72,13 @@ export function formatFeeEntry(inv) {
     amount: Number(inv.amount),
     concessionAmount: concessionPaise / 100,
     balance: (amountPaise - concessionPaise) / 100,
+    month: inv.feeStructure?.customData?.month ?? null,
     dueDate: inv.dueDate,
     status: inv.status,
     feeCategory: inv.feeStructure?.feeCategory?.name ?? inv.feeName,
     feeType: inv.feeStructure?.targetType ?? 'CLASS',
+    studentType: inv.feeStructure?.customData?.studentType ?? null,
+    studentCategory: inv.feeStructure?.customData?.studentCategory ?? null,
     feeStructureId: inv.feeStructureId,
     locked: inv.status !== 'Pending'
   };
@@ -109,8 +113,8 @@ export async function createFeeEntry(schoolId, data, actor, yearOptions = null) 
   if (yearOptions?.yearScope) {
     assertCurrentYearWritableForBilling(yearOptions.yearScope);
   }
-  assertNotPast(data.dueDate, await getSchoolTimezone(schoolId));
-
+  if (data.dueDate) assertNotPast(data.dueDate, await getSchoolTimezone(schoolId));
+  
   const category = await repo.findFeeCategoryInTenant(schoolId, data.feeCategoryId);
   if (!category) {
     throw new RelationshipConflictError('Fee category does not exist in this school');
@@ -123,6 +127,21 @@ export async function createFeeEntry(schoolId, data, actor, yearOptions = null) 
         `One or more selected ${TARGET_LABEL[data.feeType]} do not exist in this school`
       );
     }
+  }
+
+  const [studentType, studentCategory] = await Promise.all([
+    data.studentTypeId
+      ? prisma.studentType.findFirst({ where: { schoolId, id: data.studentTypeId } })
+      : null,
+    data.studentCategoryId
+      ? prisma.studentCategory.findFirst({ where: { schoolId, id: data.studentCategoryId } })
+      : null
+  ]);
+  if (data.studentTypeId && !studentType) {
+    throw new RelationshipConflictError('Student type does not exist in this school');
+  }
+  if (data.studentCategoryId && !studentCategory) {
+    throw new RelationshipConflictError('Student category does not exist in this school');
   }
 
   const resolvedYear = yearOptions?.yearScope || (await resolveCurrentYear(schoolId));
@@ -144,6 +163,12 @@ export async function createFeeEntry(schoolId, data, actor, yearOptions = null) 
           targetType: data.feeType,
           targetIds: data.targetIds,
           gender: data.gender,
+          customData: {
+            month: data.month ?? null,
+            academicYear: academicYearOf(data.dueDate),
+            studentType: studentType?.name ?? null,
+            studentCategory: studentCategory?.name ?? null
+          },
           ...(resolvedYear?.id && { academicYearId: resolvedYear.id })
         },
         tx

@@ -500,12 +500,24 @@ export default function TransportManagement() {
     }
   };
 
+  const BUS_ASSIGNED_DELETE_ERROR =
+    'Students are currently assigned to this bus. Please reassign them to another bus before deleting this record.';
+
+  const getRouteAssignedCount = (route) =>
+    Number(route?.assignedStudents?.length ?? route?._count?.students ?? 0);
+
   const handleDeleteRoute = async () => {
     if (!canDeleteThisView) {
       toast.error("You do not have permission to delete transport routes.");
       return;
     }
     if (!confirmDeleteState.id) return;
+    const targetRoute = routes.find((r) => r.id === confirmDeleteState.id);
+    if (targetRoute && getRouteAssignedCount(targetRoute) > 0) {
+      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+      setConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      return;
+    }
     try {
       await adapter.deleteRoute(confirmDeleteState.id);
       notifyDataChanged('transport');
@@ -514,7 +526,8 @@ export default function TransportManagement() {
       await loadAllTransportData();
     } catch (error) {
       console.error("Error deleting route:", error);
-      toast.error(error.message || "Failed to delete route");
+      setConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      toast.error(error?.message || "Failed to delete route");
     }
   };
 
@@ -723,6 +736,14 @@ export default function TransportManagement() {
       return;
     }
     if (!vehicleConfirmDeleteState.id) return;
+    const hasAssignedStudents = routes.some(
+      (r) => r.vehicleId === vehicleConfirmDeleteState.id && getRouteAssignedCount(r) > 0
+    );
+    if (hasAssignedStudents) {
+      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+      setVehicleConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      return;
+    }
     try {
       await deleteVehicle(vehicleConfirmDeleteState.id);
       notifyDataChanged('transport');
@@ -731,7 +752,8 @@ export default function TransportManagement() {
       await loadAllTransportData();
     } catch (error) {
       console.error("Error deleting vehicle:", error);
-      toast.error(error.message || "Failed to delete vehicle");
+      setVehicleConfirmDeleteState({ isOpen: false, id: null, name: '' });
+      toast.error(error?.message || "Failed to delete vehicle");
     }
   };
 
@@ -1244,7 +1266,13 @@ export default function TransportManagement() {
                             {canDeleteThisView && (
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteState({ isOpen: true, id: route.id, name: route.name })}
+                                onClick={() => {
+                                  if (count > 0) {
+                                    toast.error(BUS_ASSIGNED_DELETE_ERROR);
+                                    return;
+                                  }
+                                  setConfirmDeleteState({ isOpen: true, id: route.id, name: route.name });
+                                }}
                                 className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                                 title="Delete Bus Route"
                               >
@@ -1440,7 +1468,16 @@ export default function TransportManagement() {
                               )}
                               {hasDeletePermission && (
                                 <button
-                                  onClick={() => setVehicleConfirmDeleteState({ isOpen: true, id: vehicle.id, name: vehicle.vehicleName || vehicle.registrationNumber })}
+                                  onClick={() => {
+                                    const hasAssignedStudents = routes.some(
+                                      (r) => r.vehicleId === vehicle.id && getRouteAssignedCount(r) > 0
+                                    );
+                                    if (hasAssignedStudents) {
+                                      toast.error(BUS_ASSIGNED_DELETE_ERROR);
+                                      return;
+                                    }
+                                    setVehicleConfirmDeleteState({ isOpen: true, id: vehicle.id, name: vehicle.vehicleName || vehicle.registrationNumber });
+                                  }}
                                   className="p-1.5 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                                   title="Delete Vehicle"
                                 >
@@ -1940,7 +1977,7 @@ export default function TransportManagement() {
       <ConfirmModal
         isOpen={confirmDeleteState.isOpen}
         title="Delete Transport Route"
-        message={`Are you sure you want to delete "${confirmDeleteState.name}"? All student assignments will be unlinked.`}
+        message={`Are you sure you want to delete "${confirmDeleteState.name}"? This action cannot be undone.`}
         confirmText="Delete Route"
         onConfirm={handleDeleteRoute}
         onCancel={() => setConfirmDeleteState({ isOpen: false, id: null, name: '' })}

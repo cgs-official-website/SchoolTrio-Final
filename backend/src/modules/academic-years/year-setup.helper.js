@@ -937,10 +937,13 @@ export async function ensureCurrentYearStudentsInitialized(schoolId, yearScope, 
   const existingSetup = await tx.academicYearModuleSetup?.findFirst?.({
     where: { schoolId, academicYearId: yearScope.id, moduleKey: MODULE_KEYS.STUDENTS }
   });
-  const existingCount = await tx.studentAcademicYearEnrollment.count({
-    where: { schoolId, academicYearId: yearScope.id }
-  });
-  if (existingSetup && existingCount > 0) return;
+  const [existingCount, masterCount] = await Promise.all([
+    tx.studentAcademicYearEnrollment.count({
+      where: { schoolId, academicYearId: yearScope.id }
+    }),
+    tx.student.count({ where: { schoolId } })
+  ]);
+  if (existingSetup && existingCount > 0 && masterCount <= existingCount) return;
 
   const masterStudents = await tx.student.findMany({
     where: { schoolId },

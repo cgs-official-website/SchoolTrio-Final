@@ -519,6 +519,21 @@ export function isAnyClassIncharge(member, classes = [], inchargeIndex = null) {
   return index.has(member.id);
 }
 
+/**
+ * Removes redundant class-level units (e.g. "XI") when section-level units
+ * for that same class (e.g. "XI - A") are also present.
+ */
+export function filterSectionOverriddenClassUnits(units = []) {
+  const list = Array.isArray(units) ? units : [];
+  const sectionClassIds = new Set(
+    list
+      .filter((u) => u && (u.type === 'SECTION' || Boolean(u.sectionId)) && u.classId)
+      .map((u) => u.classId)
+  );
+  if (sectionClassIds.size === 0) return list;
+  return list.filter((u) => !((u?.type === 'CLASS' || !u?.sectionId) && sectionClassIds.has(u?.classId)));
+}
+
 export default function StaffAssignment() {
   const { userProfile } = useAuth();
   const { selected: selectedYear } = useAcademicYear();
@@ -2309,10 +2324,19 @@ export default function StaffAssignment() {
               ) : (
                 paginatedStaff.map((member) => {
                   const name = member.name || `${member.firstName} ${member.lastName}`;
-                  const assignedClassIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
+                  const rawAssignedClassIds = Array.isArray(member.assignedSectionIds) && member.assignedSectionIds.length > 0
                     ? Array.from(new Set(member.assignedSectionIds.filter(Boolean)))
                     : (member.assignedClassId ? [member.assignedClassId] : []);
-                  const isAssigned = assignedClassIds.length > 0;
+                  const assignedSectionSet = new Set(rawAssignedClassIds);
+                  const assignedClassIds = rawAssignedClassIds.filter((cid) => {
+                    const parentCls = (classes || []).find((c) => c.id === cid);
+                    if (!parentCls || !Array.isArray(parentCls.sections) || parentCls.sections.length === 0) {
+                      return true;
+                    }
+                    return !parentCls.sections.some((sec) => sec && assignedSectionSet.has(sec.id));
+                  });
+                  const yearClassTeacherUnits = filterSectionOverriddenClassUnits(member.yearAssignments?.classTeacherUnits);
+                  const isAssigned = yearClassTeacherUnits.length > 0 || assignedClassIds.length > 0;
 
                   return (
                     <tr key={member.id} className="hover:bg-slate-50/50 transition-colors">
@@ -2349,8 +2373,8 @@ export default function StaffAssignment() {
                       </td>
                       <td className="p-4">
                         <div className="flex flex-wrap gap-1.5 max-w-[280px]">
-                          {Array.isArray(member.yearAssignments?.classTeacherUnits) && member.yearAssignments.classTeacherUnits.length > 0 ? (
-                            member.yearAssignments.classTeacherUnits.map((u, idx) => (
+                          {yearClassTeacherUnits.length > 0 ? (
+                            yearClassTeacherUnits.map((u, idx) => (
                               <span key={`yct-${idx}`} className="inline-flex items-center px-2 py-0.5 rounded border border-primary-200/60 bg-primary-50/50 text-primary-700 text-[11px] font-semibold uppercase tracking-wide">
                                 {u.label} (Class)
                               </span>

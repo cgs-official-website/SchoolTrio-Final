@@ -13,6 +13,7 @@ import ExpandableReasonText from '../../components/ExpandableReasonText';
 import { getLeaveStatusMeta, applyCancelledLeaveUpdate } from '../../utils/leaveStatus';
 import { formatDate } from '../../utils/dateUtils';
 import { formatDecisionAttribution, validateLeaveReason } from '../../utils/leaveReason';
+import { downloadAttachment } from '../../utils/fileDownload';
 
 export default function LeaveRequests() {
   const { userProfile, currentUser } = useAuth();
@@ -500,21 +501,20 @@ export default function LeaveRequests() {
                           <span className="truncate max-w-[120px]">{leave.supportingDoc.name}</span>
                           <span className="text-slate-400 dark:text-slate-300 shrink-0">({leave.supportingDoc.size})</span>
                         </div>
-                        <a
-                          href={leave.supportingDoc.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => {
-                            if (!leave.supportingDoc.url || leave.supportingDoc.url === '#') {
-                              e.preventDefault();
-                              toast.error("Document URL is invalid or not available.");
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await downloadAttachment(leave.supportingDoc);
+                            } catch (err) {
+                              toast.error(err?.message || 'Document URL is invalid or not available.');
                             }
                           }}
-                          className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0"
+                          className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                         >
                           <LuDownload size={12} />
                           Download
-                        </a>
+                        </button>
                       </div>
                     )}
 
@@ -701,15 +701,20 @@ export default function LeaveRequests() {
                   {leave.supportingDoc && leave.supportingDoc.url && (
                     <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                       <span className="truncate max-w-[120px] mr-2">{leave.supportingDoc.name}</span>
-                      <a
-                        href={leave.supportingDoc.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0"
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await downloadAttachment(leave.supportingDoc);
+                          } catch (err) {
+                            toast.error(err?.message || 'Document URL is invalid or not available.');
+                          }
+                        }}
+                        className="text-primary-600 hover:text-primary-800 font-bold hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer"
                       >
                         <LuDownload size={12} />
                         Download
-                      </a>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -753,13 +758,13 @@ export default function LeaveRequests() {
                 <select
                   value={formData.leaveType}
                   onChange={(e) => setFormData({ ...formData, leaveType: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 >
-                  <option value="annual">Annual Leave</option>
-                  <option value="sick">Sick Leave</option>
-                  <option value="maternity">Maternity Leave</option>
-                  <option value="paternity">Paternity Leave</option>
-                  <option value="others">Others</option>
+                  <option value="annual" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Annual Leave</option>
+                  <option value="sick" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Sick Leave</option>
+                  <option value="maternity" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Maternity Leave</option>
+                  <option value="paternity" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Paternity Leave</option>
+                  <option value="others" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">Others</option>
                 </select>
               </div>
 
@@ -772,7 +777,7 @@ export default function LeaveRequests() {
                     placeholder="e.g. Training / Bereavement"
                     value={formData.customType}
                     onChange={(e) => setFormData({ ...formData, customType: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
               )}
@@ -785,7 +790,7 @@ export default function LeaveRequests() {
                     required
                     value={formData.startDate}
                     onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
                 <div>
@@ -795,7 +800,7 @@ export default function LeaveRequests() {
                     required
                     value={formData.endDate}
                     onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                   />
                 </div>
               </div>
@@ -808,7 +813,7 @@ export default function LeaveRequests() {
                   placeholder="Explain why you are requesting leave..."
                   value={formData.reason}
                   onChange={(e) => setFormData({ ...formData, reason: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
                 />
               </div>
 
