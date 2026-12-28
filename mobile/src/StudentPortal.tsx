@@ -3081,14 +3081,24 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const viewedNoticeIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (activeAllModule !== 'Noticeboard') return;
+    const newlyViewedIds: string[] = [];
     noticesList.slice(0, 30).forEach((n: any) => {
       if (!n?.id || viewedNoticeIdsRef.current.has(n.id)) return;
       viewedNoticeIdsRef.current.add(n.id);
+      newlyViewedIds.push(String(n.id));
       apiFetch(`/api/v1/notices/${n.id}/view`, { method: 'POST' }).catch(() => {
         viewedNoticeIdsRef.current.delete(n.id);
       });
     });
-  }, [activeAllModule, noticesList]);
+    if (newlyViewedIds.length > 0) {
+      setReadNoticeIds(prev => {
+        const next = Array.from(new Set([...prev, ...newlyViewedIds]));
+        if (next.length === prev.length) return prev;
+        AsyncStorage.setItem(readStorageKey, JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+    }
+  }, [activeAllModule, noticesList, readStorageKey]);
 
   // Hook 7: Fetch PTM Meetings (connected to backend matching web PTM.jsx)
   useEffect(() => {
@@ -5717,14 +5727,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
               {/* Notifications List */}
               <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
-                {parentBellItems.length === 0 ? (
-                  <View style={styles.notifEmptyBox}>
-                    <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
-                    <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No Notifications</Text>
-                    <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
-                  </View>
-                ) : (
-                  parentBellItems.slice(0, 20).map((item: any, idx: number) => {
+                {(() => {
+                  const unreadBellItems = parentBellItems.filter((item: any) => !isAlertAlreadyRead(item));
+                  if (unreadBellItems.length === 0) {
+                    return (
+                      <View style={styles.notifEmptyBox}>
+                        <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
+                        <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No new messages</Text>
+                        <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
+                      </View>
+                    );
+                  }
+                  return unreadBellItems.slice(0, 20).map((item: any, idx: number) => {
                     const id = item.id || item._id;
                     const isUnread = !isAlertAlreadyRead(item);
                     const dateStr = item.createdAt
@@ -5770,8 +5784,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         </View>
                       </TouchableOpacity>
                     );
-                  })
-                )}
+                  });
+                })()}
               </ScrollView>
 
               {/* Modal Footer Link */}
@@ -5906,6 +5920,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
           </View>
+          {Array.isArray(activeStudent?.classTeachers) && (
+            <View style={styles.darkHeroSubRow}>
+              <IconComp name="person-outline" size={14} color="#94A3B8" />
+              <Text style={[styles.darkHeroClassText, { flexShrink: 1 }]}>
+                Class In-charge:{' '}
+                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+                  {activeStudent.classTeachers.length > 0
+                    ? activeStudent.classTeachers.map((t: any) => t.name).join(', ')
+                    : 'Not assigned yet'}
+                </Text>
+              </Text>
+            </View>
+          )}
         </View>
       </View>
 

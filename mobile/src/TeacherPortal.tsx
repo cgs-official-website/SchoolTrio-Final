@@ -8514,11 +8514,11 @@ export default function TeacherPortal({
               showsVerticalScrollIndicator={false}
             >
               {
-                ((vy = teacherBellItems),
+                ((vy = teacherBellItems.filter((item: any) => !isTeacherAlertRead(item))),
                   0 === vy.length ? (
                     <View style={Tl.notifEmptyBox}>
                       <O name="notifications-off-outline" size={38} color="#94A3B8" />
-                      <Text style={[Tl.notifEmptyTitle, fl && Tl.textWhite]}>No Notifications</Text>
+                      <Text style={[Tl.notifEmptyTitle, fl && Tl.textWhite]}>No new messages</Text>
                       <Text style={Tl.notifEmptySubtitle}>
                         You're all caught up with school updates.
                       </Text>
