@@ -2103,6 +2103,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     return children[selectedChildIndex] || children[0];
   }, [children, selectedChildIndex]);
 
+  // Class In-charge teachers: use authoritative API array from /parents/me/children,
+  // or fall back to section/class teachers from classDetails (for student login) without leaking sibling sections.
+  const resolvedClassTeachers = useMemo(() => {
+    if (Array.isArray(activeStudent?.classTeachers)) {
+      return activeStudent.classTeachers.filter((t: any) => t && t.name);
+    }
+    if (!classDetails) return [];
+    const sections: any[] = Array.isArray(classDetails.sections) ? classDetails.sections : [];
+    const secId = activeStudent?.sectionId || activeStudent?.section?.id;
+    const secMatch = secId ? sections.find((s: any) => String(s?.id) === String(secId)) : null;
+    const extractSectionTeachers = (sec: any): any[] => {
+      if (!sec) return [];
+      const list = Array.isArray(sec.classTeachers)
+        ? sec.classTeachers.map((ct: any) => ct?.staff || ct).filter((t: any) => t && t.name)
+        : [];
+      if (list.length > 0) return list;
+      return sec.classTeacher?.name ? [sec.classTeacher] : [];
+    };
+    if (secMatch) {
+      const own = extractSectionTeachers(secMatch);
+      if (own.length > 0) return own;
+    }
+    const siblingHasTeacher = sections.some((s: any) => extractSectionTeachers(s).length > 0);
+    if (siblingHasTeacher) return [];
+    return classDetails.classTeacher?.name ? [classDetails.classTeacher] : [];
+  }, [activeStudent, classDetails]);
+
   // Persistent Student / Parent Avatar Loader
   useEffect(() => {
     let alive = true;
@@ -3357,21 +3384,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (activeStudent?.id && (activeAllModule === 'Performance' || activeBottomTab === 'Dashboard')) {
       apiFetch('/api/v1/parents/me/children')
         .then((res: any) => {
-          const rows: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-          const list = rows
-            .map((r: any) => {
-              const s = r?.student;
-              if (!s) return r;
-              const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
-              return {
-                ...s,
-                name: full || s.name || 'Student',
-                gradeClass: s.class?.name ? `${s.class.name}${s.section?.name ? ' - ' + s.section.name : ''}` : s.gradeClass || '',
-                relationship: r.relationship,
-                linkId: r.id,
-              };
-            })
-            .filter((c: any) => !!c && !!c.id);
+          const list = flattenChildRows(res);
           if (list.length > 0) setChildren(list);
         })
         .catch(() => {
@@ -5920,14 +5933,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
           </View>
-          {Array.isArray(activeStudent?.classTeachers) && (
-            <View style={styles.darkHeroSubRow}>
-              <IconComp name="person-outline" size={14} color="#94A3B8" />
-              <Text style={[styles.darkHeroClassText, { flexShrink: 1 }]}>
+          {Boolean(activeStudent) && (
+            <View style={[styles.darkHeroSubRow, { alignItems: 'flex-start', flexWrap: 'nowrap', marginTop: 6 }]}>
+              <View style={{ marginTop: 2 }}>
+                <IconComp name="person-outline" size={14} color="#94A3B8" />
+              </View>
+              <Text style={[styles.darkHeroClassText, { flex: 1 }]}>
                 Class In-charge:{' '}
                 <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
-                  {activeStudent.classTeachers.length > 0
-                    ? activeStudent.classTeachers.map((t: any) => t.name).join(', ')
+                  {resolvedClassTeachers.length > 0
+                    ? resolvedClassTeachers.map((t: any) => t.name).join(', ')
                     : 'Not assigned yet'}
                 </Text>
               </Text>
