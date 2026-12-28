@@ -705,6 +705,15 @@ export async function replaceClassTimetable(schoolId, classId, periodsData, tx, 
     }
   });
 
+  // 1b. Once a class is saved with a section, obsolete class-wide (section-less) periods
+  //     within this academic year must never linger and leak into teacher or section views.
+  //     Removed before inserting, because they would clash with the new periods.
+  if (sectionId) {
+    await tx.timetablePeriod.deleteMany({
+      where: { schoolId, classId, sectionId: null, ...yearFilter }
+    });
+  }
+
   // 2. Insert validated periods
   if (periodsData.length > 0) {
     if (!schemaReady && typeof tx?.$executeRaw === 'function') {
@@ -753,14 +762,6 @@ export async function replaceClassTimetable(schoolId, classId, periodsData, tx, 
         }))
       });
     }
-  }
-
-  // 2b. Once a class is saved with a section, obsolete class-wide (section-less) periods
-  //     within this academic year must never linger and leak into teacher or section views.
-  if (sectionId) {
-    await tx.timetablePeriod.deleteMany({
-      where: { schoolId, classId, sectionId: null, ...yearFilter }
-    });
   }
 
   // 3. Return fresh structured periods
@@ -843,28 +844,28 @@ export async function saveTemplate(schoolId, { name, slots, academicYearId = und
 
   const existingTemplate = schemaReady
     ? await tx.timetableTemplate.findFirst({
-        where: { schoolId, academicYearId: targetYearId ?? null },
-        select: { id: true }
-      })
+      where: { schoolId, academicYearId: targetYearId ?? null },
+      select: { id: true }
+    })
     : await tx.timetableTemplate.findFirst({
-        where: { schoolId },
-        select: { id: true }
-      });
+      where: { schoolId },
+      select: { id: true }
+    });
 
   const template = existingTemplate
     ? await tx.timetableTemplate.update({
-        where: { id: existingTemplate.id },
-        data: name ? { name } : {},
-        select: { id: true }
-      })
+      where: { id: existingTemplate.id },
+      data: name ? { name } : {},
+      select: { id: true }
+    })
     : await tx.timetableTemplate.create({
-        data: {
-          schoolId,
-          ...(schemaReady ? { academicYearId: targetYearId ?? null } : {}),
-          name: name || 'Default Schedule'
-        },
-        select: { id: true }
-      });
+      data: {
+        schoolId,
+        ...(schemaReady ? { academicYearId: targetYearId ?? null } : {}),
+        name: name || 'Default Schedule'
+      },
+      select: { id: true }
+    });
 
   const existing = await tx.timetableTemplateSlot.findMany({
     where: { schoolId, templateId: template.id },

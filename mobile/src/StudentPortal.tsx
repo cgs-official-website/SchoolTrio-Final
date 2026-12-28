@@ -1153,6 +1153,7 @@ interface CalendarDatePickerModalProps {
   visible: boolean;
   title?: string;
   currentDateStr?: string; // YYYY-MM-DD
+  minDate?: string; // YYYY-MM-DD, earlier days are disabled
   onSelectDate: (dateStr: string) => void;
   onClose: () => void;
 }
@@ -1161,6 +1162,7 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
   visible,
   title = 'Select Date',
   currentDateStr,
+  minDate,
   onSelectDate,
   onClose,
 }) => {
@@ -1251,16 +1253,20 @@ const CalendarDatePickerModal: React.FC<CalendarDatePickerModalProps> = ({
   }
 
   for (let day = 1; day <= daysInMonth; day++) {
-    const isSelected = selectedDay === day;
+    const cellIso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const isDisabled = Boolean(minDate && cellIso < minDate);
+    const isSelected = !isDisabled && selectedDay === day;
     cells.push(
       <TouchableOpacity
         key={`day-${day}`}
+        disabled={isDisabled}
         onPress={() => handleSelectDay(day)}
         style={{
           width: '14.28%',
           height: 40,
           justifyContent: 'center',
           alignItems: 'center',
+          opacity: isDisabled ? 0.3 : 1,
         }}>
         <View
           style={{
@@ -1868,6 +1874,11 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [leavesList, setLeavesList] = useState<any[]>([]);
   const [showApplyLeaveModal, setShowApplyLeaveModal] = useState<boolean>(false);
   const [editingLeave, setEditingLeave] = useState<any | null>(null);
+  // Leave cannot start in the past; an edit may keep its original start date
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const originalLeaveStart = String(editingLeave?.startDate || '').slice(0, 10);
+  const leaveMinDate = originalLeaveStart && originalLeaveStart < todayIso ? originalLeaveStart : todayIso;
   const [showLeaveTypeDropdown, setShowLeaveTypeDropdown] = useState<boolean>(false);
   const [leaveSelectedFile, setLeaveSelectedFile] = useState<{ name: string; size: string; url?: string; uri?: string } | null>(null);
   const [leaveForm, setLeaveForm] = useState({
@@ -2091,6 +2102,33 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (!children || children.length === 0) return null;
     return children[selectedChildIndex] || children[0];
   }, [children, selectedChildIndex]);
+
+  // Class In-charge teachers: use authoritative API array from /parents/me/children,
+  // or fall back to section/class teachers from classDetails (for student login) without leaking sibling sections.
+  const resolvedClassTeachers = useMemo(() => {
+    if (Array.isArray(activeStudent?.classTeachers)) {
+      return activeStudent.classTeachers.filter((t: any) => t && t.name);
+    }
+    if (!classDetails) return [];
+    const sections: any[] = Array.isArray(classDetails.sections) ? classDetails.sections : [];
+    const secId = activeStudent?.sectionId || activeStudent?.section?.id;
+    const secMatch = secId ? sections.find((s: any) => String(s?.id) === String(secId)) : null;
+    const extractSectionTeachers = (sec: any): any[] => {
+      if (!sec) return [];
+      const list = Array.isArray(sec.classTeachers)
+        ? sec.classTeachers.map((ct: any) => ct?.staff || ct).filter((t: any) => t && t.name)
+        : [];
+      if (list.length > 0) return list;
+      return sec.classTeacher?.name ? [sec.classTeacher] : [];
+    };
+    if (secMatch) {
+      const own = extractSectionTeachers(secMatch);
+      if (own.length > 0) return own;
+    }
+    const siblingHasTeacher = sections.some((s: any) => extractSectionTeachers(s).length > 0);
+    if (siblingHasTeacher) return [];
+    return classDetails.classTeacher?.name ? [classDetails.classTeacher] : [];
+  }, [activeStudent, classDetails]);
 
   // Persistent Student / Parent Avatar Loader
   useEffect(() => {
@@ -3070,14 +3108,24 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const viewedNoticeIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (activeAllModule !== 'Noticeboard') return;
+    const newlyViewedIds: string[] = [];
     noticesList.slice(0, 30).forEach((n: any) => {
       if (!n?.id || viewedNoticeIdsRef.current.has(n.id)) return;
       viewedNoticeIdsRef.current.add(n.id);
+      newlyViewedIds.push(String(n.id));
       apiFetch(`/api/v1/notices/${n.id}/view`, { method: 'POST' }).catch(() => {
         viewedNoticeIdsRef.current.delete(n.id);
       });
     });
-  }, [activeAllModule, noticesList]);
+    if (newlyViewedIds.length > 0) {
+      setReadNoticeIds(prev => {
+        const next = Array.from(new Set([...prev, ...newlyViewedIds]));
+        if (next.length === prev.length) return prev;
+        AsyncStorage.setItem(readStorageKey, JSON.stringify(next)).catch(() => { });
+        return next;
+      });
+    }
+  }, [activeAllModule, noticesList, readStorageKey]);
 
   // Hook 7: Fetch PTM Meetings (connected to backend matching web PTM.jsx)
   useEffect(() => {
@@ -3336,21 +3384,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     if (activeStudent?.id && (activeAllModule === 'Performance' || activeBottomTab === 'Dashboard')) {
       apiFetch('/api/v1/parents/me/children')
         .then((res: any) => {
-          const rows: any[] = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
-          const list = rows
-            .map((r: any) => {
-              const s = r?.student;
-              if (!s) return r;
-              const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
-              return {
-                ...s,
-                name: full || s.name || 'Student',
-                gradeClass: s.class?.name ? `${s.class.name}${s.section?.name ? ' - ' + s.section.name : ''}` : s.gradeClass || '',
-                relationship: r.relationship,
-                linkId: r.id,
-              };
-            })
-            .filter((c: any) => !!c && !!c.id);
+          const list = flattenChildRows(res);
           if (list.length > 0) setChildren(list);
         })
         .catch(() => {
@@ -4401,6 +4435,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     const endIso = normIso(leaveForm.endDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
       Alert.alert('Invalid Date', 'Please select valid Start and End dates (YYYY-MM-DD).');
+      return;
+    }
+    if (startIso < leaveMinDate) {
+      Alert.alert('Invalid Date', 'Leave cannot be applied for a past date.');
       return;
     }
     if (startIso > endIso) {
@@ -5702,14 +5740,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
 
               {/* Notifications List */}
               <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
-                {parentBellItems.length === 0 ? (
-                  <View style={styles.notifEmptyBox}>
-                    <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
-                    <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No Notifications</Text>
-                    <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
-                  </View>
-                ) : (
-                  parentBellItems.slice(0, 20).map((item: any, idx: number) => {
+                {(() => {
+                  const unreadBellItems = parentBellItems.filter((item: any) => !isAlertAlreadyRead(item));
+                  if (unreadBellItems.length === 0) {
+                    return (
+                      <View style={styles.notifEmptyBox}>
+                        <IconComp name="notifications-off-outline" size={38} color="#94A3B8" />
+                        <Text style={[styles.notifEmptyTitle, isDarkMode && styles.textWhite]}>No new messages</Text>
+                        <Text style={styles.notifEmptySubtitle}>You're all caught up with school updates.</Text>
+                      </View>
+                    );
+                  }
+                  return unreadBellItems.slice(0, 20).map((item: any, idx: number) => {
                     const id = item.id || item._id;
                     const isUnread = !isAlertAlreadyRead(item);
                     const dateStr = item.createdAt
@@ -5755,8 +5797,8 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         </View>
                       </TouchableOpacity>
                     );
-                  })
-                )}
+                  });
+                })()}
               </ScrollView>
 
               {/* Modal Footer Link */}
@@ -5891,6 +5933,21 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </Text>
             </View>
           </View>
+          {Boolean(activeStudent) && (
+            <View style={[styles.darkHeroSubRow, { alignItems: 'flex-start', flexWrap: 'nowrap', marginTop: 6 }]}>
+              <View style={{ marginTop: 2 }}>
+                <IconComp name="person-outline" size={14} color="#94A3B8" />
+              </View>
+              <Text style={[styles.darkHeroClassText, { flex: 1 }]}>
+                Class In-charge:{' '}
+                <Text style={{ color: '#FFFFFF', fontWeight: '800' }}>
+                  {resolvedClassTeachers.length > 0
+                    ? resolvedClassTeachers.map((t: any) => t.name).join(', ')
+                    : 'Not assigned yet'}
+                </Text>
+              </Text>
+            </View>
+          )}
         </View>
       </View>
 
@@ -13127,6 +13184,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <CalendarDatePickerModal
           visible={datePickerTarget === 'leaveStart'}
           title="Select Leave Start Date"
+          minDate={leaveMinDate}
           currentDateStr={leaveForm.startDate}
           onSelectDate={dStr => {
             setLeaveForm(prev => ({ ...prev, startDate: dStr }));
@@ -13139,6 +13197,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         <CalendarDatePickerModal
           visible={datePickerTarget === 'leaveEnd'}
           title="Select Leave End Date"
+          minDate={leaveForm.startDate > leaveMinDate ? leaveForm.startDate : leaveMinDate}
           currentDateStr={leaveForm.endDate}
           onSelectDate={dStr => {
             setLeaveForm(prev => ({ ...prev, endDate: dStr }));

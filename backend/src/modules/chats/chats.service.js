@@ -582,10 +582,10 @@ export async function listMessages(schoolId, roomId, query = {}, actor) {
   const limit = Math.min(100, Math.max(1, Number(query.limit) || defaultLimit));
   const skip = (page - 1) * limit;
 
-  // Admin monitoring fetches newest messages first per page and reverses them into chronological order
+  // Fetch the newest messages per page and reverse them into chronological order,
   // unless the caller explicitly specifies sort order.
-  const useLatestWindowAsc = isAdmin && !query.order;
-  const fetchOrder = useLatestWindowAsc ? 'desc' : (query.order || 'asc');
+  const useLatestWindowAsc = !query.order;
+  const fetchOrder = useLatestWindowAsc ? 'desc' : query.order;
   const hiddenFilter = !isAdmin && actorId ? { hiddenForUserId: actorId } : {};
 
   // Chat Monitor sends the selected academic year: keep to that year's messages.

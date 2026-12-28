@@ -22,8 +22,8 @@ export default function LeaveRequests() {
   const schoolId = userProfile?.schoolId;
   const studentId = activeStudentId || userProfile?.linkedStudentId;
 
-  const resolvedStudentName = activeChild?.name || 
-    (activeChild?.firstName ? `${activeChild.firstName} ${activeChild.lastName || ''}`.trim() : null) || 
+  const resolvedStudentName = activeChild?.name ||
+    (activeChild?.firstName ? `${activeChild.firstName} ${activeChild.lastName || ''}`.trim() : null) ||
     'Student';
 
   const [leaves, setLeaves] = useState([]);
@@ -116,6 +116,15 @@ export default function LeaveRequests() {
     setShowModal(true);
   };
 
+  // Today as YYYY-MM-DD in the school's timezone
+  const todayDateStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: userProfile?.schoolTimezone || 'Asia/Kolkata'
+  }).format(new Date());
+
+  // Past dates are blocked; an edit may keep its original start date
+  const originalStartDate = String(editingLeave?.startDate || '').slice(0, 10);
+  const minStartDate = originalStartDate && originalStartDate < todayDateStr ? originalStartDate : todayDateStr;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!studentId) {
@@ -125,6 +134,11 @@ export default function LeaveRequests() {
 
     if (!formData.startDate || !formData.endDate || !formData.reason.trim()) {
       toast.error('Please fill in all required fields.');
+      return;
+    }
+
+    if (formData.startDate < minStartDate) {
+      toast.error('Leave cannot be applied for a past date.');
       return;
     }
 
@@ -148,12 +162,12 @@ export default function LeaveRequests() {
       return formData.startDate <= end && formData.endDate >= start;
     });
 
-  if (clash) {
-    toast.error(
-      `A ${String(clash.status || 'Pending').toLowerCase()} leave request already exists from ${formatDate(clash.startDate)} to ${formatDate(clash.endDate)}.`
-    );
-    return;
-  }
+    if (clash) {
+      toast.error(
+        `A ${String(clash.status || 'Pending').toLowerCase()} leave request already exists from ${formatDate(clash.startDate)} to ${formatDate(clash.endDate)}.`
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -210,8 +224,8 @@ export default function LeaveRequests() {
     const icon = meta.key === 'approved'
       ? <LuCircleCheck size={14} />
       : meta.key === 'pending'
-      ? <LuClock size={14} />
-      : <LuCircleX size={14} />;
+        ? <LuClock size={14} />
+        : <LuCircleX size={14} />;
     return (
       <span className={`flex items-center gap-1.5 px-3 py-1 ${meta.pillClass} rounded-full text-xs font-bold`}>
         {icon} {meta.label}
@@ -227,7 +241,7 @@ export default function LeaveRequests() {
           <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">Student Leave Requests</h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Submit leaves on behalf of {resolvedStudentName} and track approval status.</p>
         </div>
-        <button 
+        <button
           onClick={handleOpenModal}
           className="px-6 py-2.5 bg-primary-600 text-white font-bold rounded-xl hover:bg-primary-700 transition-colors flex items-center gap-2"
         >
@@ -362,7 +376,7 @@ export default function LeaveRequests() {
       {/* Request Leave Modal */}
       {showModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[999] flex items-center justify-center p-4">
-          <form 
+          <form
             onSubmit={handleSubmit}
             className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden transform transition-all flex flex-col max-h-[90vh]"
           >
@@ -370,7 +384,7 @@ export default function LeaveRequests() {
               <h3 className="text-xl font-bold text-slate-900 dark:text-white">
                 {editingLeave ? 'Edit Student Leave Request' : 'Request Leave on Behalf of Student'}
               </h3>
-              <button 
+              <button
                 type="button"
                 onClick={() => {
                   setShowModal(false);
@@ -415,6 +429,7 @@ export default function LeaveRequests() {
                   <input
                     type="date"
                     required
+                    min={minStartDate}
                     value={formData.startDate}
                     onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
@@ -425,6 +440,7 @@ export default function LeaveRequests() {
                   <input
                     type="date"
                     required
+                    min={formData.startDate || minStartDate}
                     value={formData.endDate}
                     onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
@@ -457,9 +473,9 @@ export default function LeaveRequests() {
                     <div className="flex text-sm text-slate-600 dark:text-slate-300 justify-center">
                       <label className="relative cursor-pointer bg-white dark:bg-slate-900 rounded-md font-bold text-primary-600 hover:text-primary-700 focus-within:outline-none">
                         <span>{selectedFile ? 'Change file' : 'Select a file'}</span>
-                        <input 
-                          type="file" 
-                          className="sr-only" 
+                        <input
+                          type="file"
+                          className="sr-only"
                           onChange={(e) => {
                             const file = e.target.files[0];
                             if (file) {
