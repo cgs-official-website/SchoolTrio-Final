@@ -10,6 +10,11 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES } from '../../config/constants.js';
 import { isTeacherActor } from '../../utils/teacher-scope.js';
+import {
+  findAttendanceYear,
+  validateStudentsForAttendance,
+  assertTeacherDateInCurrentYear
+} from './attendance-enrollment.js';
 import { limitToYear, clampDateToYear, assertDateInOpenYear } from './attendance-year.js';
 import {
   normalizeYearLabel,
@@ -27,7 +32,7 @@ export async function resolveAcademicYear(schoolId, explicitYear = null, dateStr
   const explicit = normalizeYearLabel(explicitYear);
   if (explicit) return explicit;
   if (explicitYear && typeof explicitYear === 'string' && explicitYear.trim()) {
-    return explicitYear.trim(); 
+    return explicitYear.trim();
   }
 
   if (schoolId) {
@@ -536,8 +541,9 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
   }
 
   const { classId, sectionId, date, session = 'STANDARD', records } = data;
-  
+
   await assertDateInOpenYear(schoolId, date);
+  if (actor && isTeacherActor(actor)) await assertTeacherDateInCurrentYear(schoolId, date);
 
   // 1. Verify Class exists in tenant
   const cls = await prisma.class.findFirst({
@@ -561,23 +567,10 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
   // 3. Verify Teacher Authorization
   await verifyTeacherClassAuthorization(schoolId, classId, actor, sectionId || null);
 
-  // 4. Validate Student IDs belong to target Class & Tenant
+  // 4. Validate Student IDs against the academic year of the attendance date
   const studentIds = records.map(r => r.studentId);
-  const validStudents = await prisma.student.findMany({
-    where: {
-      id: { in: studentIds },
-      schoolId,
-      classId,
-      ...(sectionId ? { sectionId } : {})
-    },
-    select: { id: true, firstName: true, lastName: true }
-  });
-
-  const foundStudentIds = new Set(validStudents.map(s => s.id));
-  const hasInvalidStudent = studentIds.some(id => !foundStudentIds.has(id));
-  if (hasInvalidStudent) {
-    throw new ValidationError('One or more students do not belong to the target class/section and school');
-  }
+  const year = await findAttendanceYear(schoolId, date);
+  const validStudents = await validateStudentsForAttendance({ schoolId, classId, sectionId, studentIds, year });
 
   // 5. Resolve Academic Year and Absentee Threshold
   const academicYear = await resolveAcademicYear(schoolId, data.academicYear, date);
@@ -619,7 +612,8 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
       academicYear,
       monthStr,
       absenteeThreshold,
-      tx
+      tx,
+      year
     );
 
     // Step D: Auto-resolve pending attendance notifications for this class & date
@@ -683,28 +677,23 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
 
   await assertDateInOpenYear(schoolId, existingSession.date);
 
+  if (actor && isTeacherActor(actor)) await assertTeacherDateInCurrentYear(schoolId, existingSession.date);
+
   // 1. Verify Teacher Authorization
   await verifyTeacherClassAuthorization(schoolId, existingSession.classId, actor, existingSession.sectionId || null);
 
   const { records } = data;
 
-  // 2. Validate Student IDs belong to target Class & Tenant
+  // 2. Validate Student IDs against the academic year of the session date
   const studentIds = records.map(r => r.studentId);
-  const validStudents = await prisma.student.findMany({
-    where: {
-      id: { in: studentIds },
-      schoolId,
-      classId: existingSession.classId,
-      ...(existingSession.sectionId ? { sectionId: existingSession.sectionId } : {})
-    },
-    select: { id: true, firstName: true, lastName: true }
+  const year = await findAttendanceYear(schoolId, existingSession.date);
+  const validStudents = await validateStudentsForAttendance({
+    schoolId,
+    classId: existingSession.classId,
+    sectionId: existingSession.sectionId,
+    studentIds,
+    year
   });
-
-  const foundStudentIds = new Set(validStudents.map(s => s.id));
-  const hasInvalidStudent = studentIds.some(id => !foundStudentIds.has(id));
-  if (hasInvalidStudent) {
-    throw new ValidationError('One or more students do not belong to the target class/section and school');
-  }
 
   const academicYear = await resolveAcademicYear(schoolId, null, existingSession.date);
   const absenteeThreshold = await resolveAbsenteeThreshold(schoolId);
@@ -733,7 +722,8 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
       academicYear,
       monthStr,
       absenteeThreshold,
-      tx
+      tx,
+      year
     );
 
     // Step D: Auto-resolve pending attendance notifications for this class & date
@@ -799,7 +789,7 @@ export async function deleteAttendanceSession(schoolId, id, actor = null) {
   }
 
   const existingSession = await attendanceRepository.findSessionById(schoolId, id);
-    if (!existingSession) {
+  if (!existingSession) {
     throw new NotFoundError('Attendance session');
   }
 
@@ -808,6 +798,8 @@ export async function deleteAttendanceSession(schoolId, id, actor = null) {
   const academicYear = await resolveAcademicYear(schoolId, null, existingSession.date);
   const absenteeThreshold = await resolveAbsenteeThreshold(schoolId);
   const monthStr = existingSession.date.slice(0, 7);
+
+  const year = await findAttendanceYear(schoolId, existingSession.date);
 
   await prisma.$transaction(async (tx) => {
     // Step A: Lock session for update
@@ -828,7 +820,8 @@ export async function deleteAttendanceSession(schoolId, id, actor = null) {
       academicYear,
       monthStr,
       absenteeThreshold,
-      tx
+      tx,
+      year
     );
   }, {
     maxWait: 10000,

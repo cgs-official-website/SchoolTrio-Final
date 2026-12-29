@@ -8,6 +8,7 @@ import {
 } from '../../api/attendance';
 import { getClass, listClasses } from '../../api/classes';
 import { listStudents } from '../../api/students';
+import { useAcademicYear } from '../../context/AcademicYearContext';
 import {
   LuCalendar as CalendarIcon,
   LuCircleCheck as CheckCircle2,
@@ -88,6 +89,9 @@ export default function Attendance() {
 
   const today = new Date().toISOString().split('T')[0];
   const [selectedDate, setSelectedDate] = useState(today);
+  // Teachers stay inside the academic year the admin has set as current
+  const { current: currentYear } = useAcademicYear();
+  const minDate = isAdminActor ? undefined : currentYear?.startDate?.slice(0, 10);
   const [selectedSession, setSelectedSession] = useState('FN');
 
   const [classDetails, setClassDetails] = useState(null);
@@ -939,9 +943,14 @@ export default function Attendance() {
                 <CalendarIcon size={16} className="text-slate-500" />
                 <input
                   type="date"
+                  min={minDate}
                   max={today}
                   value={selectedDate}
-                  onChange={(e) => setSelectedDate(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    if (!next || (minDate && next < minDate)) return;
+                    setSelectedDate(next);
+                  }}
                   className="bg-transparent border-none text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none"
                 />
               </div>

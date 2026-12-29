@@ -1269,6 +1269,17 @@ export default function TeacherPortal({
     myUnitsAll.length > 0 &&
     (!attUnit || unitMarkFlag(attUnit) === false || (!unitIsIncharge(attUnit) && unitMarkFlag(attUnit) !== true));
   const isFutureAttendanceDate = F(Ye) > A();
+  // Teachers stay inside the academic year the admin has set as current
+  const [attMinDate, setAttMinDate] = React.useState<string | undefined>(undefined);
+  React.useEffect(() => {
+    apiFetch('/api/v1/academic-years')
+      .then((res: any) => {
+        const current = toArr(res).find((y: any) => y.isCurrent);
+        setAttMinDate(current?.startDate?.slice(0, 10));
+      })
+      .catch(() => { });
+  }, []);
+
   const handleAttendanceDateChange = (nextDate: string) => {
     const normalized = F(nextDate);
     const todayStr = A();
@@ -9850,7 +9861,7 @@ export default function TeacherPortal({
                     <View style={Tl.attDailyControlsRow}>
                       <TouchableOpacity
                         style={Tl.attDatePickerBtn}
-                        onPress={() => vm(Ye, 'Select Attendance Date', handleAttendanceDateChange, { maxDate: A() })}
+                        onPress={() => vm(Ye, 'Select Attendance Date', handleAttendanceDateChange, { maxDate: A(), minDate: attMinDate })}
                       >
                         <O name="calendar-outline" size={15} color="#64748B" />
                         <Text style={Tl.attDatePickerText}>{I(Ye)}</Text>
