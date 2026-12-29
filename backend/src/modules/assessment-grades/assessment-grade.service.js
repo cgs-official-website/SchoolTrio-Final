@@ -14,7 +14,7 @@ import {
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
 import { logger } from '../../utils/logger.js';
 import { isTeacherActor, getTeacherScope, getAssessmentAccess } from '../../utils/teacher-scope.js';
-import { assertAssessmentWritable } from '../academic-years/academic-year.service.js';
+import { assertAssessmentWritable, findYearForDate, ensureCurrentYear } from '../academic-years/academic-year.service.js';
 import {
   notifyUsers,
   parentUserIdsForStudent,
@@ -25,6 +25,41 @@ import {
  * Assessment Grade Service
  * Core business domain logic for recording, updating, bulk-saving, and clearing student marks.
  */
+
+/**
+ * Returns the IDs of students who belong to the assessment's class. Membership is either the
+ * student profile's classId or a confirmed enrollment in that class for the assessment's
+ * academic year (the source the class roster is built from).
+ */
+async function findAssessmentClassMemberIds(schoolId, assessment, students, tx = prisma) {
+  const memberIds = new Set(students.filter((s) => s.classId === assessment.classId).map((s) => s.id));
+  const otherIds = students.filter((s) => !memberIds.has(s.id)).map((s) => s.id);
+  if (otherIds.length === 0 || !tx.studentAcademicYearEnrollment?.findMany) return memberIds;
+
+  const exam = assessment.examId
+    ? await tx.examination.findFirst({
+      where: { id: assessment.examId, schoolId },
+      select: { academicYearId: true }
+    })
+    : null;
+  const yearId = exam?.academicYearId
+    || (assessment.date ? (await findYearForDate(schoolId, assessment.date, tx))?.id : null)
+    || (await ensureCurrentYear(schoolId, tx))?.id;
+  if (!yearId) return memberIds;
+
+  const enrollments = await tx.studentAcademicYearEnrollment.findMany({
+    where: {
+      schoolId,
+      academicYearId: yearId,
+      classId: assessment.classId,
+      studentId: { in: otherIds },
+      isDraft: false
+    },
+    select: { studentId: true }
+  });
+  enrollments.forEach((e) => memberIds.add(e.studentId));
+  return memberIds;
+}
 
 /**
  * Helper to serialize Decimal and numerical values cleanly.
@@ -68,12 +103,12 @@ export function serializeGrade(grade) {
     updatedAt: grade.updatedAt,
     student: grade.student
       ? {
-          id: grade.student.id,
-          firstName: grade.student.firstName,
-          lastName: grade.student.lastName || null,
-          admissionNumber: grade.student.admissionNumber,
-          rollNumber: grade.student.rollNumber || null
-        }
+        id: grade.student.id,
+        firstName: grade.student.firstName,
+        lastName: grade.student.lastName || null,
+        admissionNumber: grade.student.admissionNumber,
+        rollNumber: grade.student.rollNumber || null
+      }
       : undefined
   };
 }
@@ -290,7 +325,7 @@ export async function getAssessmentGrade(schoolId, assessmentId, studentId, acto
       }
 
       const student = await assessmentGradeRepository.findStudentForGradeOperation(schoolId, studentId);
-      if (!student || student.classId !== assessment.classId) {
+      if (!student || !(await findAssessmentClassMemberIds(schoolId, assessment, [student])).has(student.id)) {
         throw new ForbiddenError('Access denied: Assessment does not belong to the student\'s class');
       }
     }
@@ -384,19 +419,19 @@ export async function listStudentAssessmentGrades(schoolId, studentId, query = {
     ...serializeGrade(g),
     assessment: g.assessment
       ? {
-          id: g.assessment.id,
-          title: g.assessment.title,
-          totalMarks: Number(g.assessment.totalMarks),
-          passingMarks: g.assessment.passingMarks !== null && g.assessment.passingMarks !== undefined
-            ? Number(g.assessment.passingMarks)
-            : null,
-          date: g.assessment.date,
-          createdAt: g.assessment.createdAt,
-          classId: g.assessment.classId,
-          sectionId: g.assessment.sectionId,
-          subjectId: g.assessment.subjectId,
-          examId: g.assessment.examId
-        }
+        id: g.assessment.id,
+        title: g.assessment.title,
+        totalMarks: Number(g.assessment.totalMarks),
+        passingMarks: g.assessment.passingMarks !== null && g.assessment.passingMarks !== undefined
+          ? Number(g.assessment.passingMarks)
+          : null,
+        date: g.assessment.date,
+        createdAt: g.assessment.createdAt,
+        classId: g.assessment.classId,
+        sectionId: g.assessment.sectionId,
+        subjectId: g.assessment.subjectId,
+        examId: g.assessment.examId
+      }
       : null
   }));
 }
@@ -449,7 +484,7 @@ export async function upsertSingleGrade(schoolId, assessmentId, studentId, data,
     throw new NotFoundError(`Student with ID '${studentId}' not found`);
   }
 
-  if (student.classId !== assessment.classId) {
+  if (!(await findAssessmentClassMemberIds(schoolId, assessment, [student])).has(student.id)) {
     const studentName = `${student.firstName} ${student.lastName || ''}`.trim();
     throw new ConflictError(
       `Student '${studentName}' (ID: '${studentId}') is enrolled in class '${student.classId}', not assessment class '${assessment.classId}'`
@@ -630,10 +665,13 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
   }
   const studentIds = Array.from(seenStudentIds);
 
+  // Lookups run before the transaction so they do not count against its time limit
+  const students = await assessmentGradeRepository.findStudentsByIdsForGradeOperation(schoolId, studentIds);
+  const memberIds = await findAssessmentClassMemberIds(schoolId, assessment, students);
+
   // 3. Execute atomic batch inside transaction
   const savedRecords = await assessmentGradeRepository.executeInTransaction(async (tx) => {
-    // 3a. Batch load all referenced students
-    const students = await assessmentGradeRepository.findStudentsByIdsForGradeOperation(schoolId, studentIds, tx);
+    // 3a. Index the referenced students
     const loadedStudentMap = new Map(students.map((s) => [s.id, s]));
 
     // 3b. Validate each item before writing
@@ -643,7 +681,7 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
         throw new NotFoundError(`Student with ID '${item.studentId}' not found`);
       }
 
-      if (student.classId !== assessment.classId) {
+      if (!memberIds.has(student.id)) {
         const studentName = `${student.firstName} ${student.lastName || ''}`.trim();
         throw new ConflictError(
           `Student '${studentName}' (ID: '${item.studentId}') does not belong to Assessment class '${assessment.classId}'`
@@ -736,8 +774,8 @@ export async function bulkUpsertGrades(schoolId, assessmentId, data, actor = nul
   });
 
   // 4. Update assessment task status based on draft vs submit
-  const newAssessmentStatus = isLocked 
-    ? 'LOCKED' 
+  const newAssessmentStatus = isLocked
+    ? 'LOCKED'
     : (data.isDraft ? 'IN_PROGRESS' : 'SUBMITTED');
 
   if (assessmentGradeRepository.updateAssessmentStatus) {
