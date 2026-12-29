@@ -592,7 +592,7 @@ export async function deleteAbsenteeFlag(schoolId, studentId, monthStr, tx = pri
 /**
  * Efficiently recalculates and upserts attendance stats and absentee flags for a batch of students.
  */
-export async function batchRecalculateStudentStats(schoolId, classId, studentIds, academicYear, monthStr, absenteeThreshold, tx = prisma) {
+export async function batchRecalculateStudentStats(schoolId, classId, studentIds, academicYear, monthStr, absenteeThreshold, tx = prisma, year = null) {
   if (!studentIds || studentIds.length === 0) return;
 
   const uniqueStudentIds = Array.from(new Set(studentIds)).sort();
@@ -601,7 +601,11 @@ export async function batchRecalculateStudentStats(schoolId, classId, studentIds
   const allRecords = await tx.attendanceRecord.findMany({
     where: {
       schoolId,
-      studentId: { in: uniqueStudentIds }
+      studentId: { in: uniqueStudentIds },
+      // Count only the sessions that fall inside this academic year
+      ...(year?.startDate && year?.endDate
+        ? { session: { date: { gte: year.startDate, lte: year.endDate } } }
+        : {})
     },
     select: {
       studentId: true,

@@ -348,10 +348,15 @@ export const findCandidateUsersByIdentifier = async (
     }
   };
 
-  // 1. Direct Email Match
+  // 1. Direct Email Match (case-insensitive across all schools)
   const normalizedEmail = raw.toLowerCase();
   const usersByEmail = await client.user.findMany({
-    where: { email: normalizedEmail },
+    where: {
+      email: {
+        equals: normalizedEmail,
+        mode: 'insensitive'
+      }
+    },
     select
   });
   usersByEmail.forEach(addCandidate);
