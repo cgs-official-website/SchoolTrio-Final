@@ -1,4 +1,5 @@
 import * as assessmentGradeRepository from './assessment-grade.repository.js';
+import { getClassTeacherUnits } from '../classes/class.service.js';
 import { prisma } from '../../database/prisma.client.js';
 import { realtimeService } from '../../services/realtime.service.js';
 import { findParentByUserId, findParentStudentLink } from '../parents/parent.repository.js';
@@ -191,14 +192,14 @@ async function authorizeTeacherGradeReadAccess(
   if (!scope) throw new ForbiddenError('Staff profile not found for authenticated teacher');
   if (classTeacherOnly) {
     const effectiveSectionId = targetSectionId || sectionId || null;
-    const headedUnits = scope.headedUnits || [];
+    const headedUnits = await getClassTeacherUnits(schoolId, actor.id || actor.userId);
     const isClassTeacher = headedUnits.some(
       (u) => u.classId === classId && (!u.sectionId || !effectiveSectionId || u.sectionId === effectiveSectionId)
     );
     if (!isClassTeacher) {
       throw new ForbiddenError('Teachers can only view performance grades for sections they are class teacher of');
     }
-    return scope;
+    return { ...scope, headedUnits };
   }
   if (!getAssessmentAccess(scope, { classId, sectionId, subjectId }).canView) {
     throw new ForbiddenError('You are only authorized to view marks for classes you teach or lead');
