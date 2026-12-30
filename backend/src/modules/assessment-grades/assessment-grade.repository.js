@@ -379,5 +379,9 @@ export async function updateAssessmentStatus(schoolId, assessmentId, status, tx 
 export async function executeInTransaction(callback) {
   return prisma.$transaction(async (tx) => {
     return callback(tx);
+  }, {
+    // A class is saved one student at a time, which can exceed Prisma's 5s default on a remote database
+    maxWait: 10000,
+    timeout: 60000
   });
 }

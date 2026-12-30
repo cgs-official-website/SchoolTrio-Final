@@ -95,6 +95,13 @@ export default function Grades() {
 
   // Active Assessment State
   const [activeAssessment, setActiveAssessment] = useState(null);
+  const [expanded, setExpanded] = useState(false); // full-screen mark entry
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const onKey = (e) => e.key === 'Escape' && setExpanded(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded]);
   const [grades, setGrades] = useState({}); // { studentId: number | '' }
   const [componentGrades, setComponentGrades] = useState({}); // { studentId: { [componentKey]: number | '' } }
   const [absentMap, setAbsentMap] = useState({}); // { studentId: boolean }
@@ -272,7 +279,7 @@ export default function Grades() {
     [layoutCols, reportTemplate]
   );
   const layoutMax = layoutCols ? computeColumns(layoutCols, {}, totalCfg).max : null;
-    
+
   // Derive active assessment components from assessment or template config (only manual mark entry components)
   const activeComponents = useMemo(() => {
     let list = [];
@@ -354,7 +361,7 @@ export default function Grades() {
     });
   }, [layoutCols, totalCfg, componentGrades, absentMap, exemptMap, students, activeAssessment?.totalMarks]);
 
-  
+
   useEffect(() => {
     if (loadingGrades || layoutCols || textMode || activeComponents.length === 0) return;
     setGrades((prev) => {
@@ -363,7 +370,7 @@ export default function Grades() {
       students.forEach((s) => {
         if (absentMap[s.id] || exemptMap[s.id]) return;
         const comps = componentGrades[s.id];
-        if (!comps || Object.keys(comps).length === 0) return; 
+        if (!comps || Object.keys(comps).length === 0) return;
         let sum = 0;
         let has = false;
         activeComponents.forEach((c) => {
@@ -472,31 +479,31 @@ export default function Grades() {
   };
 
   const handleDeleteAssessment = (assessment) => {
-  if (!hasDeletePermission) return;
+    if (!hasDeletePermission) return;
     setAssessmentToDelete(assessment); // just opens the modal
   };
 
-const confirmDeleteAssessment = async () => {
-  const assessment = assessmentToDelete;
-  if (!assessment || !hasDeletePermission) return;
-  setDeletingId(assessment.id);
-  try {
-    await deleteAssessment(assessment.id);
-    setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
-    if (activeAssessment?.id === assessment.id) {
-      setActiveAssessment(null);
-      selectedAssessmentIdRef.current = null;
+  const confirmDeleteAssessment = async () => {
+    const assessment = assessmentToDelete;
+    if (!assessment || !hasDeletePermission) return;
+    setDeletingId(assessment.id);
+    try {
+      await deleteAssessment(assessment.id);
+      setAssessments((prev) => prev.filter((a) => a.id !== assessment.id));
+      if (activeAssessment?.id === assessment.id) {
+        setActiveAssessment(null);
+        selectedAssessmentIdRef.current = null;
+      }
+      toast.success('Assessment deleted');
+      notifyDataChanged('exams');
+      notifyDataChanged('marks');
+      setAssessmentToDelete(null);
+    } catch (error) {
+      toast.error(error?.message || 'Failed to delete assessment.');
+    } finally {
+      setDeletingId(null);
     }
-    toast.success('Assessment deleted');
-    notifyDataChanged('exams');
-    notifyDataChanged('marks');
-    setAssessmentToDelete(null);
-  } catch (error) {
-    toast.error(error?.message || 'Failed to delete assessment.');
-  } finally {
-    setDeletingId(null);
-  }
-};
+  };
 
   const confirmClearMarks = async () => {
     if (!activeAssessment || !hasDeletePermission || clearingMarks) return;
@@ -661,7 +668,7 @@ const confirmDeleteAssessment = async () => {
     if (textMode && (remarksMap[sId] || '').trim()) return true;
     if (layoutCols) {
       const comp = componentGrades[sId] || {};
-        return (totalCfg?.sources || [])
+      return (totalCfg?.sources || [])
         .every((k) => comp[k] !== '' && comp[k] !== undefined && comp[k] !== null);
     }
     const v = grades[sId];
@@ -780,10 +787,10 @@ const confirmDeleteAssessment = async () => {
         prev.map((a) =>
           a.id === activeAssessment.id
             ? {
-                ...a,
-                status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
-                _count: { ...(a._count || {}), assessmentGrades: nextCount }
-              }
+              ...a,
+              status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
+              _count: { ...(a._count || {}), assessmentGrades: nextCount }
+            }
             : a
         )
       );
@@ -797,10 +804,10 @@ const confirmDeleteAssessment = async () => {
       setActiveAssessment((prev) =>
         prev
           ? {
-              ...prev,
-              status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
-              _count: { ...(prev._count || {}), assessmentGrades: nextCount }
-            }
+            ...prev,
+            status: nextCount > 0 ? (isDraft ? 'IN_PROGRESS' : 'SUBMITTED') : 'PENDING',
+            _count: { ...(prev._count || {}), assessmentGrades: nextCount }
+          }
           : null
       );
       setEditingSubmitted(false);
@@ -942,7 +949,7 @@ const confirmDeleteAssessment = async () => {
   }
 
   return (
-    <div className="p-4 sm:p-8 max-w-7xl mx-auto pb-24 h-[calc(100vh-2rem)] flex flex-col min-w-0 w-full">
+    <div className="p-4 sm:p-8 max-w-7xl mx-auto pb-8 flex flex-col min-w-0 w-full">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end mb-8 shrink-0 gap-4 w-full">
         <div className="min-w-0">
           <h1 className="text-3xl font-bold text-slate-900 dark:text-white truncate">Grades & Assessments</h1>
@@ -997,10 +1004,10 @@ const confirmDeleteAssessment = async () => {
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-8 flex-1 min-h-0">
+      <div className="flex flex-col lg:flex-row gap-4 shrink-0 lg:h-[calc(100vh-3rem)] lg:min-h-[600px]">
 
         {/* Sidebar - Assessment List */}
-        <div className="w-full lg:w-80 flex flex-col gap-4 shrink-0 overflow-y-auto">
+        <div className="w-full lg:w-64 max-h-72 lg:max-h-none flex flex-col gap-4 shrink-0 overflow-y-auto">
           <h2 className="text-sm font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider pl-2">Assessments</h2>
 
           {assessments.length === 0 ? (
@@ -1043,51 +1050,50 @@ const confirmDeleteAssessment = async () => {
 
                 return (
                   <div key={assessment.id} className="relative group">
-                  <button
-                    onClick={() => handleSelectAssessment(assessment)}
-                    className={`w-full text-left p-4 rounded-2xl border transition-all ${isActive
-                      ? 'bg-white dark:bg-slate-900 border-primary-500 shadow-md ring-1 ring-primary-500'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 shadow-sm opacity-80 hover:opacity-100'
-                      }`}
-                  >
-                    <div className="font-bold text-slate-900 dark:text-white truncate pr-7">{assessment.title}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex justify-between">
-                      <span>{assessment.date || 'No Date'}</span>
-                      <span className="font-mono">{assessment.totalMarks} Marks</span>
-                    </div>
-                    {assessment.subject && (
-                      <div className="text-xs font-semibold text-primary-600 dark:text-primary-400 mt-1">
-                        {assessment.subject.name}
-                      </div>
-                    )}
-                    {creatorName && (
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
-                        Created by {creatorName}
-                      </div>
-                    )}
-
-                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Progress</span>
-                      <span className={`text-xs font-bold ${isComplete ? 'text-green-600' : 'text-primary-600'}`}>
-                        {gradedCount} / {totalStudents} Graded
-                      </span>
-                    </div>
-                  </button>
-                  {showDeleteControl && (
                     <button
-                      type="button"
-                      onClick={() => canDeleteThis && handleDeleteAssessment(assessment)}
-                      disabled={!canDeleteThis || deletingId === assessment.id}
-                      title={canDeleteThis ? 'Delete assessment' : deleteDisabledReason}
-                      className={`absolute top-3 right-3 p-1.5 rounded-lg transition-all ${
-                        canDeleteThis
-                          ? 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 disabled:opacity-50'
-                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed sm:opacity-0 sm:group-hover:opacity-70 focus:opacity-70'
-                      }`}
+                      onClick={() => handleSelectAssessment(assessment)}
+                      className={`w-full text-left p-4 rounded-2xl border transition-all ${isActive
+                        ? 'bg-white dark:bg-slate-900 border-primary-500 shadow-md ring-1 ring-primary-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-slate-700 shadow-sm opacity-80 hover:opacity-100'
+                        }`}
                     >
-                      <Trash2 size={15} />
+                      <div className="font-bold text-slate-900 dark:text-white truncate pr-7">{assessment.title}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex justify-between">
+                        <span>{assessment.date || 'No Date'}</span>
+                        <span className="font-mono">{assessment.totalMarks} Marks</span>
+                      </div>
+                      {assessment.subject && (
+                        <div className="text-xs font-semibold text-primary-600 dark:text-primary-400 mt-1">
+                          {assessment.subject.name}
+                        </div>
+                      )}
+                      {creatorName && (
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
+                          Created by {creatorName}
+                        </div>
+                      )}
+
+                      <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Progress</span>
+                        <span className={`text-xs font-bold ${isComplete ? 'text-green-600' : 'text-primary-600'}`}>
+                          {gradedCount} / {totalStudents} Graded
+                        </span>
+                      </div>
                     </button>
-                  )}
+                    {showDeleteControl && (
+                      <button
+                        type="button"
+                        onClick={() => canDeleteThis && handleDeleteAssessment(assessment)}
+                        disabled={!canDeleteThis || deletingId === assessment.id}
+                        title={canDeleteThis ? 'Delete assessment' : deleteDisabledReason}
+                        className={`absolute top-3 right-3 p-1.5 rounded-lg transition-all ${canDeleteThis
+                            ? 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 disabled:opacity-50'
+                            : 'text-slate-300 dark:text-slate-600 cursor-not-allowed sm:opacity-0 sm:group-hover:opacity-70 focus:opacity-70'
+                          }`}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1096,7 +1102,9 @@ const confirmDeleteAssessment = async () => {
         </div>
 
         {/* Main Content - Grading Interface */}
-        <div className="flex-1 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col min-h-0 overflow-hidden">
+        <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm flex flex-col overflow-hidden ${expanded && activeAssessment
+          ? 'fixed inset-0 z-[60]'
+          : 'flex-1 min-w-0 h-[80vh] lg:h-auto lg:min-h-0 rounded-3xl'}`}>
           {activeAssessment ? (
             <>
               {/* Header */}
@@ -1125,13 +1133,20 @@ const confirmDeleteAssessment = async () => {
                       </div>
                     )}
 
-                    <div className="p-6 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex flex-wrap justify-between items-center gap-4">
+                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 flex flex-wrap justify-between items-center gap-3">
                       <div>
                         <div className="flex items-center gap-3">
                           <h2 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
                             <BookOpen size={20} className="text-primary-600" />
                             {activeAssessment.title}
                           </h2>
+                          <button
+                            type="button"
+                            onClick={() => setExpanded((v) => !v)}
+                            className="order-last px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                          >
+                            {expanded ? 'Exit full screen (Esc)' : 'Full screen'}
+                          </button>
                           <span className={`text-xs px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider ${isLocked
                             ? 'bg-red-500/10 text-red-600 border border-red-500/20'
                             : activeAssessment.status === 'SUBMITTED'
@@ -1226,16 +1241,15 @@ const confirmDeleteAssessment = async () => {
                         <table className="w-full text-left border-collapse min-w-max">
                           <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 shadow-sm z-10">
                             <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-xs uppercase tracking-wider font-semibold">
-                              <th className="p-4 pl-6 min-w-[200px]">Student</th>
-                              <th className="p-4 min-w-[130px]">Admission No.</th>
-                              <th className="p-4 text-center w-20">Absent</th>
-                              <th className="p-4 text-center w-20">Exempt</th>
+                              <th className="px-3 py-2.5 pl-6 min-w-[170px]">Student</th>
+                              <th className="px-3 py-2.5 text-center w-20">Absent</th>
+                              <th className="px-3 py-2.5 text-center w-20">Exempt</th>
                               {layoutCols ? (
                                 <>
                                   {layoutCols.map((c) => (
-                                    <th key={c.key} className="p-4 text-center min-w-[110px]">
+                                    <th key={c.key} className="px-3 py-2.5 text-center min-w-[110px]">
                                       <div className="font-bold text-slate-800 dark:text-slate-100">{c.label}</div>
-                                        {c.type !== 'grade' && (
+                                      {c.type !== 'grade' && (
                                         <div className="text-[10px] text-slate-400 font-normal">
                                           Max {c.type === 'total'
                                             ? (layoutMax || '')
@@ -1248,28 +1262,46 @@ const confirmDeleteAssessment = async () => {
                               ) : activeComponents.length > 0 ? (
                                 <>
                                   {activeComponents.map((comp) => (
-                                    <th key={comp.key} className="p-4 text-center min-w-[110px]">
+                                    <th key={comp.key} className="px-3 py-2.5 text-center min-w-[110px]">
                                       <div className="font-bold text-slate-800 dark:text-slate-100">{comp.label}</div>
                                       <div className="text-[10px] text-slate-400 font-normal">Max {comp.maxMarks}</div>
                                     </th>
                                   ))}
-                                  <th className="p-4 text-center min-w-[120px]">
+                                  <th className="px-3 py-2.5 text-center min-w-[120px]">
                                     <div className="font-bold text-slate-800 dark:text-slate-100">Total</div>
                                     <div className="text-[10px] text-slate-400 font-normal">Max {activeAssessment.totalMarks}</div>
                                   </th>
-                                  <th className="p-4 text-center min-w-[90px] pr-6">Grade</th>
+                                  <th className="px-3 py-2.5 text-center min-w-[90px] pr-6">Grade</th>
                                 </>
                               ) : (
-                                <th className="p-4 w-48 text-right pr-6">
+                                <th className="px-3 py-2.5 w-48 text-right pr-6">
                                   {textMode ? 'Entry' : 'Marks Achieved'}
                                 </th>
                               )}
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          <tbody
+                            className="divide-y divide-slate-100 dark:divide-slate-800"
+                            onKeyDown={(e) => {
+                              const el = e.target;
+                              if (e.key !== 'Enter' || el.tagName !== 'INPUT' || el.type === 'checkbox') return;
+                              e.preventDefault();
+                              const cell = el.closest('td');
+                              let row = cell.parentElement.nextElementSibling;
+                              while (row) {
+                                const next = row.children[cell.cellIndex]?.querySelector('input:not(:disabled)');
+                                if (next) {
+                                  next.focus();
+                                  next.select();
+                                  return;
+                                }
+                                row = row.nextElementSibling;
+                              }
+                            }}
+                          >
                             {students.length === 0 ? (
                               <tr>
-                                <td colSpan={layoutCols ? layoutCols.length + 4 : activeComponents.length > 0 ? activeComponents.length + 6 : 5} className="p-16 text-center text-slate-500 dark:text-slate-400">
+                                <td colSpan={layoutCols ? layoutCols.length + 3 : activeComponents.length > 0 ? activeComponents.length + 5 : 4} className="p-16 text-center text-slate-500 dark:text-slate-400">
                                   <GraduationCap size={40} className="mx-auto mb-4 text-slate-300" />
                                   <p className="font-bold text-slate-900 dark:text-white">No students enrolled</p>
                                 </td>
@@ -1292,20 +1324,18 @@ const confirmDeleteAssessment = async () => {
 
                                 return (
                                   <tr key={student.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors">
-                                    <td className="p-4 pl-6">
+                                    <td className="px-3 py-2.5 pl-6">
                                       <div className="flex items-center gap-3">
                                         <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center font-bold text-xs border border-slate-200 dark:border-slate-700">
                                           {student.firstName.charAt(0)}{student.lastName.charAt(0)}
                                         </div>
                                         <div className="font-bold text-slate-900 dark:text-white">
                                           {student.firstName} {student.lastName}
+                                          <div className="font-mono text-xs font-normal text-slate-500 dark:text-slate-400">{student.admissionNumber}</div>
                                         </div>
                                       </div>
                                     </td>
-                                    <td className="p-4 font-mono text-sm text-slate-500 dark:text-slate-400">
-                                      {student.admissionNumber}
-                                    </td>
-                                    <td className="p-4 text-center">
+                                    <td className="px-3 py-2.5 text-center">
                                       <input
                                         type="checkbox"
                                         disabled={marksReadOnly}
@@ -1321,7 +1351,7 @@ const confirmDeleteAssessment = async () => {
                                         className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:opacity-50"
                                       />
                                     </td>
-                                    <td className="p-4 text-center">
+                                    <td className="px-3 py-2.5 text-center">
                                       <input
                                         type="checkbox"
                                         disabled={marksReadOnly}
@@ -1346,7 +1376,7 @@ const confirmDeleteAssessment = async () => {
                                             const compVal = componentGrades[student.id]?.[c.key];
                                             const hasVal = compVal !== undefined && compVal !== '' && compVal !== null;
                                             return (
-                                              <td key={c.key} className="p-4 text-center">
+                                              <td key={c.key} className="px-3 py-2.5 text-center">
                                                 {isAbsent ? (
                                                   <span className="text-[10px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded">ABS</span>
                                                 ) : isExempt ? (
@@ -1371,7 +1401,7 @@ const confirmDeleteAssessment = async () => {
                                           const v = layoutResult?.values?.[c.key];
                                           const has = v !== '' && v !== undefined && v !== null;
                                           return (
-                                            <td key={c.key} className="p-4 text-center">
+                                            <td key={c.key} className="px-3 py-2.5 text-center">
                                               {isAbsent ? (
                                                 <span className="text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded border border-rose-200 dark:border-rose-900">ABSENT</span>
                                               ) : isExempt ? (
@@ -1392,7 +1422,7 @@ const confirmDeleteAssessment = async () => {
                                           const compVal = componentGrades[student.id]?.[comp.key];
                                           const hasVal = compVal !== undefined && compVal !== '' && compVal !== null;
                                           return (
-                                            <td key={comp.key} className="p-4 text-center">
+                                            <td key={comp.key} className="px-3 py-2.5 text-center">
                                               {isAbsent ? (
                                                 <span className="text-[10px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded">ABS</span>
                                               ) : isExempt ? (
@@ -1417,7 +1447,7 @@ const confirmDeleteAssessment = async () => {
                                         })}
 
                                         {/* Total Marks Column */}
-                                        <td className="p-4 text-center">
+                                        <td className="px-3 py-2.5 text-center">
                                           {isAbsent ? (
                                             <span className="text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded border border-rose-200 dark:border-rose-900">
                                               ABSENT
@@ -1439,7 +1469,7 @@ const confirmDeleteAssessment = async () => {
                                         </td>
 
                                         {/* Grade Column */}
-                                        <td className="p-4 pr-6 text-center">
+                                        <td className="px-3 py-2.5 pr-6 text-center">
                                           {!isAbsent && !isExempt && studentGrade ? (
                                             <>
                                               <span className={`text-xs font-black px-2 py-0.5 rounded ${['A1', 'A2', 'B1'].includes(studentGrade)
@@ -1463,7 +1493,7 @@ const confirmDeleteAssessment = async () => {
                                       </>
                                     ) : (
                                       /* Fallback: single Marks Achieved column if template has no components */
-                                      <td className="p-4 pr-6 text-right">
+                                      <td className="px-3 py-2.5 pr-6 text-right">
                                         <div className="flex items-center justify-end gap-3">
                                           {isAbsent ? (
                                             <span className="text-xs font-bold text-rose-600 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">ABSENT</span>
@@ -1526,7 +1556,7 @@ const confirmDeleteAssessment = async () => {
 
       {/* Create Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4 sm:p-6">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[70] p-4 sm:p-6">
           <div className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-2xl shadow-2xl overflow-hidden animate-fade-in-up flex flex-col max-h-[90vh]">
             <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center bg-slate-50 dark:bg-slate-800 shrink-0">
               <div>
@@ -1632,7 +1662,7 @@ const confirmDeleteAssessment = async () => {
       {/* Delete Assessment Confirmation Modal */}
       {assessmentToDelete && (
         <div
-          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[70] p-4"
           onClick={() => !deletingId && setAssessmentToDelete(null)}
         >
           <div
@@ -1687,7 +1717,7 @@ const confirmDeleteAssessment = async () => {
       {/* Clear All Marks Confirmation Modal */}
       {confirmClearModal && activeAssessment && (
         <div
-          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+          className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[70] p-4"
           onClick={() => !clearingMarks && setConfirmClearModal(false)}
         >
           <div
