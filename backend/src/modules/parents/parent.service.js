@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import * as parentRepository from './parent.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import { prisma } from '../../database/prisma.client.js';
+import { findStudentClassTeachers } from '../classes/student-class-teachers.js';
 import {
   NotFoundError,
   ConflictError,
@@ -511,7 +512,19 @@ export async function getMyChildren(userId, schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve children');
   }
 
-  return parentRepository.findChildrenByParentUserId(userId, schoolId);
+  const links = await parentRepository.findChildrenByParentUserId(userId, schoolId);
+
+  return Promise.all(links.map(async (link) => {
+    if (!link.student) return link;
+    try {
+      const classTeachers = await findStudentClassTeachers(schoolId, link.student);
+      return { ...link, student: { ...link.student, classTeachers } };
+    } catch (error) {
+      // The in-charge name is extra information: never block the child list because of it
+      console.error('[getMyChildren] Class teacher lookup failed:', error.message);
+      return link;
+    }
+  }));
 }
 
 /**

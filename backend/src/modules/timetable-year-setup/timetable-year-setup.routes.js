@@ -37,7 +37,6 @@ const requireTimetableYearSchema = async (req, res, next) => {
 };
 
 const router = Router();
-router.use(requireTimetableYearSchema);
 
 router.get(
   '/overview',
@@ -53,6 +52,7 @@ router.post(
   '/start',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'create'),
   validate(schemas.startSetupSchema),
@@ -72,6 +72,7 @@ router.put(
   '/template',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(putTemplateSchema),
@@ -82,6 +83,7 @@ router.post(
   '/template/copy',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'create'),
   validate(schemas.copyTemplateSchema),
@@ -92,6 +94,7 @@ router.post(
   '/carry-forward',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'create'),
   validate(schemas.carryForwardSchema),
@@ -102,6 +105,7 @@ router.put(
   '/classes/:classId/no-timetable',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(schemas.toggleNoTimetableClassSchema),
@@ -121,6 +125,7 @@ router.post(
   '/publish',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(schemas.publishSetupSchema),
@@ -131,6 +136,7 @@ router.post(
   '/unpublish',
   authenticate,
   tenantContext({ requireTenant: true }),
+  requireTimetableYearSchema,
   withAcademicYearContext,
   requirePermission('timetables', 'edit'),
   validate(schemas.unpublishSetupSchema),

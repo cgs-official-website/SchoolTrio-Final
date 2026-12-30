@@ -56,7 +56,8 @@ export default function StudentOverview() {
           photoUrl: st.photoUrl || null,
           status: st.status || 'Active',
           classId: st.classId || st.class?.id || null,
-          sectionId: st.sectionId || st.section?.id || null
+          sectionId: st.sectionId || st.section?.id || null,
+          classTeachers: st.classTeachers || []
         });
         const clsId = st.classId || st.class?.id || null;
         setResolvedClassId(clsId);
@@ -214,7 +215,8 @@ export default function StudentOverview() {
         photoUrl: st.photoUrl || null,
         status: st.status || 'Active',
         classId: st.classId || st.class?.id || null,
-        sectionId: st.sectionId || st.section?.id || null
+        sectionId: st.sectionId || st.section?.id || null,
+        classTeachers: st.classTeachers || []
       });
       const clsId = st.classId || st.class?.id || null;
       setResolvedClassId(clsId);
@@ -278,7 +280,7 @@ export default function StudentOverview() {
   }, []);
 
   useLiveDataRefresh(refreshAllData, [refreshAllData], [
-    'students', 'parents', 'attendance', 'fees', 'invoices', 'fee', 'invoice', 'marks', 'exams', 'assessments', 'grades', 'report_cards'
+    'students', 'parents', 'classes', 'staff', 'attendance', 'fees', 'invoices', 'fee', 'invoice', 'marks', 'exams', 'assessments', 'grades', 'report_cards'
   ]);
 
   if (loading) {
@@ -332,6 +334,15 @@ export default function StudentOverview() {
               <span className="flex items-center gap-1"><GraduationCap size={18} className="text-primary-400" /> {classDetails ? [classDetails.name, classDetails.section].filter(Boolean).join(' - ') || 'Class' : 'Class'}</span>
               <span className="text-slate-500 dark:text-slate-400">•</span>
               <span className="font-mono text-sm bg-slate-800/50 px-2 py-1 rounded text-slate-300">ID: {student.admissionNumber}</span>
+            </p>
+            <p className="mt-3 flex flex-wrap items-center justify-center md:justify-start gap-2 text-sm text-slate-300">
+              <_UserCircle size={18} className="text-primary-400 shrink-0" />
+              <span>Class In-charge:</span>
+              <span className="font-bold text-white break-words min-w-0">
+                {student.classTeachers?.length
+                  ? student.classTeachers.map((t) => t.name).join(', ')
+                  : 'Not assigned yet'}
+              </span>
             </p>
           </div>
         </div>

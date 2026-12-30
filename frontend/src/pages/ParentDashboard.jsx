@@ -260,7 +260,7 @@ export default function ParentDashboard() {
   }, [activeStudentId, fetchFeeBadge]);
 
   useLiveDataRefresh(handleLiveFeeRefresh, [handleLiveFeeRefresh], ['fees', 'invoices']);
-  useLiveDataRefresh(loadChildren, [loadChildren], ['students', 'parents', 'performance']);
+  useLiveDataRefresh(loadChildren, [loadChildren], ['students', 'parents', 'classes', 'staff', 'performance']);
 
   // Listen for payment events to refresh badge immediately
   useEffect(() => {

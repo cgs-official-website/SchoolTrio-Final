@@ -1269,6 +1269,17 @@ export default function TeacherPortal({
     myUnitsAll.length > 0 &&
     (!attUnit || unitMarkFlag(attUnit) === false || (!unitIsIncharge(attUnit) && unitMarkFlag(attUnit) !== true));
   const isFutureAttendanceDate = F(Ye) > A();
+  // Teachers stay inside the academic year the admin has set as current
+  const [attMinDate, setAttMinDate] = React.useState<string | undefined>(undefined);
+  React.useEffect(() => {
+    apiFetch('/api/v1/academic-years')
+      .then((res: any) => {
+        const current = toArr(res).find((y: any) => y.isCurrent);
+        setAttMinDate(current?.startDate?.slice(0, 10));
+      })
+      .catch(() => { });
+  }, []);
+
   const handleAttendanceDateChange = (nextDate: string) => {
     const normalized = F(nextDate);
     const todayStr = A();
@@ -1683,11 +1694,19 @@ export default function TeacherPortal({
   const [teacherEventDesc, setTeacherEventDesc] = useState('');
   const [isSavingTeacherEvent, setIsSavingTeacherEvent] = useState(false);
   var Bm = useRef(null);
-  var vm = (e, t, r, opts?: { maxDate?: string }) => {
+  const [calMinDate, setCalMinDate] = useState<string | null>(null);
+  // Leave cannot start in the past; an edit may keep its original start date
+  var leaveMinDate = () => {
+    const original = editingLeave?.startDate ? String(editingLeave.startDate).slice(0, 10) : '';
+    return original && original < A() ? original : A();
+  };
+  var vm = (e, t, r, opts?: { maxDate?: string; minDate?: string }) => {
     const maxIso = opts?.maxDate ? F(opts.maxDate) : null;
+    const minIso = opts?.minDate ? F(opts.minDate) : null;
     setCalMaxDate(maxIso);
+    setCalMinDate(minIso);
     if ((xm(t || 'Select Date'), (Bm.current = r), e && e.trim().length > 0)) {
-      var clamped = maxIso && F(e) > maxIso ? maxIso : F(e);
+      var clamped = maxIso && F(e) > maxIso ? maxIso : minIso && F(e) < minIso ? minIso : F(e);
       var o = clamped.split('-');
       3 === o.length &&
         (ym(parseInt(o[0], 10) || new Date().getFullYear()),
@@ -5594,6 +5613,10 @@ export default function TeacherPortal({
           Alert.alert('Required', 'Please select start and end dates.');
           return;
         }
+        if (F(Vd.startDate) < leaveMinDate()) {
+          Alert.alert('Invalid Dates', 'Leave cannot be applied for a past date.');
+          return;
+        }
         if (F(Vd.endDate) < F(Vd.startDate)) {
           Alert.alert('Invalid Dates', 'End date must be on or after the start date.');
           return;
@@ -8502,11 +8525,11 @@ export default function TeacherPortal({
               showsVerticalScrollIndicator={false}
             >
               {
-                ((vy = teacherBellItems),
+                ((vy = teacherBellItems.filter((item: any) => !isTeacherAlertRead(item))),
                   0 === vy.length ? (
                     <View style={Tl.notifEmptyBox}>
                       <O name="notifications-off-outline" size={38} color="#94A3B8" />
-                      <Text style={[Tl.notifEmptyTitle, fl && Tl.textWhite]}>No Notifications</Text>
+                      <Text style={[Tl.notifEmptyTitle, fl && Tl.textWhite]}>No new messages</Text>
                       <Text style={Tl.notifEmptySubtitle}>
                         You're all caught up with school updates.
                       </Text>
@@ -9838,7 +9861,7 @@ export default function TeacherPortal({
                     <View style={Tl.attDailyControlsRow}>
                       <TouchableOpacity
                         style={Tl.attDatePickerBtn}
-                        onPress={() => vm(Ye, 'Select Attendance Date', handleAttendanceDateChange, { maxDate: A() })}
+                        onPress={() => vm(Ye, 'Select Attendance Date', handleAttendanceDateChange, { maxDate: A(), minDate: attMinDate })}
                       >
                         <O name="calendar-outline" size={15} color="#64748B" />
                         <Text style={Tl.attDatePickerText}>{I(Ye)}</Text>
@@ -12739,177 +12762,177 @@ export default function TeacherPortal({
                         </View>
 
                         {leaveActiveTab === 'history' && (
-                        <View style={Tl.leaveHistoryCardContainer}>
-                          <View style={Tl.leaveHistoryCardHeader}>
-                            <Text style={Tl.leaveHistoryCardTitle}>Leave History</Text>
-                            <Text style={Tl.leaveHistoryCardCount}>
-                              {ad.length}
-                              {' Applications'}
-                            </Text>
-                          </View>
-                          {0 === ad.length ? (
-                            <View style={Tl.leaveEmptyContainer}>
-                              <View style={Tl.leaveEmptyIconBox}>
-                                <O name="calendar-outline" size={44} color="#94A3B8" />
-                              </View>
-                              <Text style={Tl.leaveEmptyText}>No leave requests submitted yet.</Text>
+                          <View style={Tl.leaveHistoryCardContainer}>
+                            <View style={Tl.leaveHistoryCardHeader}>
+                              <Text style={Tl.leaveHistoryCardTitle}>Leave History</Text>
+                              <Text style={Tl.leaveHistoryCardCount}>
+                                {ad.length}
+                                {' Applications'}
+                              </Text>
                             </View>
-                          ) : (
-                            <View
-                              style={{
-                                gap: 12,
-                              }}
-                            >
-                              {ad.map((e, t) => {
-                                var r = e.status || 'Pending',
-                                  o = 'Approved' === r,
-                                  a = 'Rejected' === r,
-                                  i = I(e.startDate),
-                                  l = I(e.endDate);
-                                return (
-                                  <View key={e.id || t} style={Tl.leaveItemCard}>
-                                    <View
-                                      style={{
-                                        flexDirection: 'row',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        marginBottom: 8,
-                                      }}
-                                    >
-                                      <View style={Tl.leaveTypeBadge}>
-                                        <Text style={Tl.leaveTypeBadgeText}>
-                                          {e.leaveType || 'Annual Leave'}
-                                        </Text>
-                                      </View>
-                                      <View
-                                        style={[
-                                          Tl.leaveStatusBadge,
-                                          o && Tl.leaveStatusApproved,
-                                          a && Tl.leaveStatusRejected,
-                                        ]}
-                                      >
-                                        <O
-                                          name={
-                                            o
-                                              ? 'checkmark-circle-outline'
-                                              : a
-                                                ? 'close-circle-outline'
-                                                : 'time-outline'
-                                          }
-                                          size={13}
-                                          color={o ? '#15803D' : a ? '#DC2626' : '#D97706'}
-                                        />
-                                        <Text
-                                          style={[
-                                            Tl.leaveStatusText,
-                                            o && Tl.leaveStatusTextApproved,
-                                            a && Tl.leaveStatusTextRejected,
-                                          ]}
-                                        >
-                                          {r}
-                                        </Text>
-                                      </View>
-                                    </View>
-                                    <View
-                                      style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        gap: 6,
-                                        marginBottom: 6,
-                                      }}
-                                    >
-                                      <O name="calendar-outline" size={14} color="#64748B" />
-                                      <Text style={Tl.leaveItemDateText}>
-                                        {i}
-                                        {' \u2014 '}
-                                        {l}
-                                      </Text>
-                                    </View>
-                                    <Text style={Tl.leaveItemReasonText} numberOfLines={3}>
-                                      "{e.reason}"
-                                    </Text>
-                                    {e.supportingDoc && (
-                                      <TouchableOpacity
-                                        style={Tl.leaveItemDocRow}
-                                        activeOpacity={0.75}
-                                        onPress={() => openLeaveSupportingDoc(e.supportingDoc)}
-                                      >
-                                        <O name="attach-outline" size={14} color="#B07FA8" />
-                                        <Text style={[Tl.leaveItemDocText, { flex: 1 }]} numberOfLines={1}>
-                                          {typeof e.supportingDoc === 'string'
-                                            ? 'Supporting Document'
-                                            : e.supportingDoc.name || e.supportingDoc.fileName || 'Supporting Document'}
-                                        </Text>
-                                        <O name="open-outline" size={14} color="#B07FA8" />
-                                      </TouchableOpacity>
-                                    )}
-                                    {'Pending' === r && (
+                            {0 === ad.length ? (
+                              <View style={Tl.leaveEmptyContainer}>
+                                <View style={Tl.leaveEmptyIconBox}>
+                                  <O name="calendar-outline" size={44} color="#94A3B8" />
+                                </View>
+                                <Text style={Tl.leaveEmptyText}>No leave requests submitted yet.</Text>
+                              </View>
+                            ) : (
+                              <View
+                                style={{
+                                  gap: 12,
+                                }}
+                              >
+                                {ad.map((e, t) => {
+                                  var r = e.status || 'Pending',
+                                    o = 'Approved' === r,
+                                    a = 'Rejected' === r,
+                                    i = I(e.startDate),
+                                    l = I(e.endDate);
+                                  return (
+                                    <View key={e.id || t} style={Tl.leaveItemCard}>
                                       <View
                                         style={{
                                           flexDirection: 'row',
-                                          justifyContent: 'flex-end',
-                                          gap: 10,
-                                          marginTop: 10,
-                                          paddingTop: 10,
-                                          borderTopWidth: 1,
-                                          borderTopColor: fl ? '#334155' : '#F1F5F9',
+                                          justifyContent: 'space-between',
+                                          alignItems: 'center',
+                                          marginBottom: 8,
                                         }}
                                       >
-                                        <TouchableOpacity
-                                          style={{
-                                            flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 4,
-                                            paddingHorizontal: 12,
-                                            paddingVertical: 6,
-                                            borderRadius: 8,
-                                            backgroundColor: fl ? 'rgba(148, 163, 184, 0.14)' : '#F8FAFC',
-                                            borderWidth: 1,
-                                            borderColor: fl ? '#334155' : '#E2E8F0',
-                                          }}
-                                          onPress={() => handleOpenEditLeave(e)}
-                                          disabled={deletingLeaveId === e.id}
-                                        >
-                                          <O name="create-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
-                                          <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
-                                            Edit
+                                        <View style={Tl.leaveTypeBadge}>
+                                          <Text style={Tl.leaveTypeBadgeText}>
+                                            {e.leaveType || 'Annual Leave'}
                                           </Text>
-                                        </TouchableOpacity>
+                                        </View>
+                                        <View
+                                          style={[
+                                            Tl.leaveStatusBadge,
+                                            o && Tl.leaveStatusApproved,
+                                            a && Tl.leaveStatusRejected,
+                                          ]}
+                                        >
+                                          <O
+                                            name={
+                                              o
+                                                ? 'checkmark-circle-outline'
+                                                : a
+                                                  ? 'close-circle-outline'
+                                                  : 'time-outline'
+                                            }
+                                            size={13}
+                                            color={o ? '#15803D' : a ? '#DC2626' : '#D97706'}
+                                          />
+                                          <Text
+                                            style={[
+                                              Tl.leaveStatusText,
+                                              o && Tl.leaveStatusTextApproved,
+                                              a && Tl.leaveStatusTextRejected,
+                                            ]}
+                                          >
+                                            {r}
+                                          </Text>
+                                        </View>
+                                      </View>
+                                      <View
+                                        style={{
+                                          flexDirection: 'row',
+                                          alignItems: 'center',
+                                          gap: 6,
+                                          marginBottom: 6,
+                                        }}
+                                      >
+                                        <O name="calendar-outline" size={14} color="#64748B" />
+                                        <Text style={Tl.leaveItemDateText}>
+                                          {i}
+                                          {' \u2014 '}
+                                          {l}
+                                        </Text>
+                                      </View>
+                                      <Text style={Tl.leaveItemReasonText} numberOfLines={3}>
+                                        "{e.reason}"
+                                      </Text>
+                                      {e.supportingDoc && (
                                         <TouchableOpacity
+                                          style={Tl.leaveItemDocRow}
+                                          activeOpacity={0.75}
+                                          onPress={() => openLeaveSupportingDoc(e.supportingDoc)}
+                                        >
+                                          <O name="attach-outline" size={14} color="#B07FA8" />
+                                          <Text style={[Tl.leaveItemDocText, { flex: 1 }]} numberOfLines={1}>
+                                            {typeof e.supportingDoc === 'string'
+                                              ? 'Supporting Document'
+                                              : e.supportingDoc.name || e.supportingDoc.fileName || 'Supporting Document'}
+                                          </Text>
+                                          <O name="open-outline" size={14} color="#B07FA8" />
+                                        </TouchableOpacity>
+                                      )}
+                                      {'Pending' === r && (
+                                        <View
                                           style={{
                                             flexDirection: 'row',
-                                            alignItems: 'center',
-                                            gap: 4,
-                                            paddingHorizontal: 12,
-                                            paddingVertical: 6,
-                                            borderRadius: 8,
-                                            backgroundColor: fl ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2',
-                                            borderWidth: 1,
-                                            borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
-                                            opacity: deletingLeaveId === e.id ? 0.6 : 1,
+                                            justifyContent: 'flex-end',
+                                            gap: 10,
+                                            marginTop: 10,
+                                            paddingTop: 10,
+                                            borderTopWidth: 1,
+                                            borderTopColor: fl ? '#334155' : '#F1F5F9',
                                           }}
-                                          onPress={() => handleDeleteMyLeave(e)}
-                                          disabled={deletingLeaveId === e.id}
                                         >
-                                          {deletingLeaveId === e.id ? (
-                                            <ActivityIndicator size="small" color="#DC2626" />
-                                          ) : (
-                                            <>
-                                              <O name="trash-outline" size={14} color={fl ? '#FCA5A5' : '#DC2626'} />
-                                              <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#FCA5A5' : '#DC2626' }}>
-                                                Delete
-                                              </Text>
-                                            </>
-                                          )}
-                                        </TouchableOpacity>
-                                      </View>
-                                    )}
-                                  </View>
-                                );
-                              })}
-                            </View>
-                          )}
-                        </View>
+                                          <TouchableOpacity
+                                            style={{
+                                              flexDirection: 'row',
+                                              alignItems: 'center',
+                                              gap: 4,
+                                              paddingHorizontal: 12,
+                                              paddingVertical: 6,
+                                              borderRadius: 8,
+                                              backgroundColor: fl ? 'rgba(148, 163, 184, 0.14)' : '#F8FAFC',
+                                              borderWidth: 1,
+                                              borderColor: fl ? '#334155' : '#E2E8F0',
+                                            }}
+                                            onPress={() => handleOpenEditLeave(e)}
+                                            disabled={deletingLeaveId === e.id}
+                                          >
+                                            <O name="create-outline" size={14} color={fl ? '#CBD5E1' : '#475569'} />
+                                            <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#CBD5E1' : '#475569' }}>
+                                              Edit
+                                            </Text>
+                                          </TouchableOpacity>
+                                          <TouchableOpacity
+                                            style={{
+                                              flexDirection: 'row',
+                                              alignItems: 'center',
+                                              gap: 4,
+                                              paddingHorizontal: 12,
+                                              paddingVertical: 6,
+                                              borderRadius: 8,
+                                              backgroundColor: fl ? 'rgba(220, 38, 38, 0.16)' : '#FEF2F2',
+                                              borderWidth: 1,
+                                              borderColor: fl ? 'rgba(239, 68, 68, 0.4)' : '#FECACA',
+                                              opacity: deletingLeaveId === e.id ? 0.6 : 1,
+                                            }}
+                                            onPress={() => handleDeleteMyLeave(e)}
+                                            disabled={deletingLeaveId === e.id}
+                                          >
+                                            {deletingLeaveId === e.id ? (
+                                              <ActivityIndicator size="small" color="#DC2626" />
+                                            ) : (
+                                              <>
+                                                <O name="trash-outline" size={14} color={fl ? '#FCA5A5' : '#DC2626'} />
+                                                <Text style={{ fontSize: 12, fontWeight: '600', color: fl ? '#FCA5A5' : '#DC2626' }}>
+                                                  Delete
+                                                </Text>
+                                              </>
+                                            )}
+                                          </TouchableOpacity>
+                                        </View>
+                                      )}
+                                    </View>
+                                  );
+                                })}
+                              </View>
+                            )}
+                          </View>
                         )}
                         {leaveActiveTab === 'student' && (() => {
                           const leaveClassKeyOf = (c: any) => `${c?.id || c?.classId || ''}:${c?.sectionId || ''}`;
@@ -18673,9 +18696,9 @@ export default function TeacherPortal({
                   padding: 6,
                   opacity:
                     calMaxDate &&
-                    (gm > parseInt(calMaxDate.slice(0, 4), 10) ||
-                      (gm === parseInt(calMaxDate.slice(0, 4), 10) &&
-                        Tm >= parseInt(calMaxDate.slice(5, 7), 10) - 1))
+                      (gm > parseInt(calMaxDate.slice(0, 4), 10) ||
+                        (gm === parseInt(calMaxDate.slice(0, 4), 10) &&
+                          Tm >= parseInt(calMaxDate.slice(5, 7), 10) - 1))
                       ? 0.3
                       : 1,
                 }}
@@ -18750,7 +18773,7 @@ export default function TeacherPortal({
                     (e, t) => t + 1
                   ).map((e) => {
                     var cellIso = `${gm}-${String(Tm + 1).padStart(2, '0')}-${String(e).padStart(2, '0')}`;
-                    var isDisabledFuture = Boolean(calMaxDate && cellIso > calMaxDate);
+                    var isDisabledFuture = Boolean((calMaxDate && cellIso > calMaxDate) || (calMinDate && cellIso < calMinDate));
                     var t = !isDisabledFuture && Cm === e;
                     return (
                       <TouchableOpacity
@@ -18791,6 +18814,10 @@ export default function TeacherPortal({
                 var e = `${gm}-${String(Tm + 1).padStart(2, '0')}-${String(Cm).padStart(2, '0')}`;
                 if (calMaxDate && e > calMaxDate) {
                   Alert.alert('Future Date Restricted', 'Attendance cannot be marked or saved for future dates.');
+                  return;
+                }
+                if (calMinDate && e < calMinDate) {
+                  Alert.alert('Past Date Not Allowed', 'Please select an available date.');
                   return;
                 }
                 setShowCalYearGrid(false);
@@ -23247,7 +23274,8 @@ export default function TeacherPortal({
                         Ed((t) => ({
                           ...t,
                           startDate: e,
-                        }))
+                        })),
+                        { minDate: leaveMinDate() }
                       )
                     }
                   >
@@ -23271,7 +23299,8 @@ export default function TeacherPortal({
                         Ed((t) => ({
                           ...t,
                           endDate: e,
-                        }))
+                        })),
+                        { minDate: Vd.startDate && F(Vd.startDate) > leaveMinDate() ? Vd.startDate : leaveMinDate() }
                       )
                     }
                   >
@@ -23836,12 +23865,12 @@ var w = (e) =>
       var g = l('<< /Length ' + streamStr.length + ' >>\nstream\n' + streamStr + '\nendstream');
       var y = l(
         '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents ' +
-          g +
-          ' 0 R /Resources << /Font << /F1 ' +
-          n +
-          ' 0 R /F2 ' +
-          s +
-          ' 0 R >> >> >>'
+        g +
+        ' 0 R /Resources << /Font << /F1 ' +
+        n +
+        ' 0 R /F2 ' +
+        s +
+        ' 0 R >> >> >>'
       );
       d.push(y);
     };

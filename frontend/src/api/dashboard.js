@@ -24,3 +24,13 @@ export async function getAiBriefing(context = {}) {
   });
 }
 
+
+/**
+ * Real dashboard numbers of an UPCOMING academic year.
+ * Calls GET /api/v1/dashboard/year-summary.
+ */
+export async function getUpcomingYearSummary(academicYearId) {
+  return apiClient(`/api/v1/dashboard/year-summary?academicYearId=${encodeURIComponent(academicYearId)}`, {
+    method: 'GET'
+  });
+}
