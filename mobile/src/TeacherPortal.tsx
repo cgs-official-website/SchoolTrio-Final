@@ -3827,6 +3827,15 @@ export default function TeacherPortal({
         }
         if (!gt)
           if (de) {
+            var missed = Nm.filter((s) => !ut[s.id]);
+            if (missed.length > 0) {
+              var names = missed.slice(0, 3).map((s) => s.name || [s.firstName, s.lastName].filter(Boolean).join(' ')).filter(Boolean).join(', ');
+              Alert.alert(
+                'Attendance not saved',
+                `You missed ${names || missed.length + ' student(s)'}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''}. Mark everyone before saving.`
+              );
+              return;
+            }
             var e = Nm.filter((e) => !!ut[e.id]);
             if (0 !== e.length) {
               yt(true), br('');
