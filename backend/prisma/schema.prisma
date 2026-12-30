@@ -862,6 +862,8 @@ model Examination {
   subjectsConfig Json?    @map("subjects_config")
   startDate      String?  @map("start_date") @db.VarChar(10)
   endDate        String?  @map("end_date") @db.VarChar(10)
+  attendanceStartDate String?  @map("attendance_start_date") @db.VarChar(10)
+  attendanceEndDate   String?  @map("attendance_end_date") @db.VarChar(10)
   academicYearId String?  @map("academic_year_id") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")

@@ -169,6 +169,8 @@ export default function ExamManagement() {
     name: '',
     startDate: '',
     endDate: '',
+    attendanceStartDate: '',
+    attendanceEndDate: '',
     examType: 'Final',
     term: '',
     classIds: [],
@@ -446,6 +448,8 @@ export default function ExamManagement() {
     name: '',
     startDate: '',
     endDate: '',
+    attendanceStartDate: '',
+    attendanceEndDate: '',
     examType: 'Final',
     term: '',
     classIds: [],
@@ -467,6 +471,8 @@ export default function ExamManagement() {
       name: exam.name || '',
       startDate: exam.startDate || '',
       endDate: exam.endDate || '',
+      attendanceStartDate: exam.attendanceStartDate || '',
+      attendanceEndDate: exam.attendanceEndDate || '',
       examType: exam.examType || 'Final',
       term: exam.term || '',
       classIds: exam.classId ? [exam.classId] : [],
@@ -522,13 +528,20 @@ export default function ExamManagement() {
         return;
       }
     }
+    if (newExam.attendanceStartDate && newExam.attendanceEndDate &&
+        newExam.attendanceStartDate > newExam.attendanceEndDate) {
+      toast.error("Attendance From cannot be after Attendance To");
+      return;
+    }
     setCreating(true);
     try {
       const payload = {
         name: newExam.name.trim(),
         examType: newExam.examType || 'Final',
         startDate: newExam.startDate || null,
-        endDate: newExam.endDate || null
+        endDate: newExam.endDate || null,
+        attendanceStartDate: newExam.attendanceStartDate || null,
+        attendanceEndDate: newExam.attendanceEndDate || null
       };
 
       if (newExam.term && newExam.term.trim()) {
@@ -1501,7 +1514,10 @@ export default function ExamManagement() {
                   <Field label="Start Date" value={fmtDate(viewingExam.startDate)} />
                   <Field label="End Date" value={fmtDate(viewingExam.endDate)} />
                 </div>
-
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <Field label="Attendance From" value={fmtDate(viewingExam.attendanceStartDate)} />
+                  <Field label="Attendance To" value={fmtDate(viewingExam.attendanceEndDate)} />
+                </div>
                 <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-3">
                     Subjects & Mark Scheme ({subjects.length} Subject{subjects.length === 1 ? '' : 's'} Configured)
@@ -1714,7 +1730,20 @@ export default function ExamManagement() {
                     />
                   </div>
                 </div>
-
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {[['attendanceStartDate', 'Attendance From'], ['attendanceEndDate', 'Attendance To']].map(([key, label]) => (
+                    <div key={key}>
+                      <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">{label}</label>
+                      <input
+                        type="date"
+                        value={newExam[key]}
+                        min={key === 'attendanceEndDate' ? newExam.attendanceStartDate || undefined : undefined}
+                        onChange={(e) => setNewExam(prev => ({ ...prev, [key]: e.target.value }))}
+                        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900"
+                      />
+                    </div>
+                  ))}
+                </div>
                 {/* Subject Configuration Table */}
                 <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
                   <div className="flex justify-between items-center mb-3">

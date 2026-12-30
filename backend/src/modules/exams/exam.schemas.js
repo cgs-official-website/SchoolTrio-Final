@@ -58,6 +58,14 @@ const EXAM_DATE_WINDOW_ERROR = {
   path: ['subjectsConfig']
 };
 
+const attendanceRangeValid = (d) =>
+  !d.attendanceStartDate || !d.attendanceEndDate || d.attendanceStartDate <= d.attendanceEndDate;
+
+const ATTENDANCE_RANGE_ERROR = {
+  message: 'Attendance start date cannot be after end date',
+  path: ['attendanceStartDate']
+};
+
 export const createExamSchema = {
   body: z
     .object({
@@ -113,7 +121,9 @@ export const createExamSchema = {
         .string()
         .regex(REGEX.DATE_ISO, 'End date must be in YYYY-MM-DD format')
         .optional()
-        .nullable()
+        .nullable(),
+      attendanceStartDate: z.string().regex(REGEX.DATE_ISO, 'Attendance start date must be YYYY-MM-DD').optional().nullable(),
+      attendanceEndDate: z.string().regex(REGEX.DATE_ISO, 'Attendance end date must be YYYY-MM-DD').optional().nullable(),
     })
     .refine(
       (data) => {
@@ -128,6 +138,7 @@ export const createExamSchema = {
       }
     )
     .refine(examDatesWithinWindow, EXAM_DATE_WINDOW_ERROR)
+    .refine(attendanceRangeValid, ATTENDANCE_RANGE_ERROR)
     .refine(
       (data) => !!data.classId || (Array.isArray(data.targets) && data.targets.length > 0),
       { message: 'Select at least one target class', path: ['targets'] }
@@ -187,7 +198,9 @@ export const updateExamSchema = {
         .string()
         .regex(REGEX.DATE_ISO, 'End date must be in YYYY-MM-DD format')
         .optional()
-        .nullable()
+        .nullable(),
+      attendanceStartDate: z.string().regex(REGEX.DATE_ISO, 'Attendance start date must be YYYY-MM-DD').optional().nullable(),
+      attendanceEndDate: z.string().regex(REGEX.DATE_ISO, 'Attendance end date must be YYYY-MM-DD').optional().nullable(),
     })
     .refine(
       (data) => {
@@ -202,4 +215,5 @@ export const updateExamSchema = {
       }
     )
     .refine(examDatesWithinWindow, EXAM_DATE_WINDOW_ERROR)
+    .refine(attendanceRangeValid, ATTENDANCE_RANGE_ERROR)
 };
