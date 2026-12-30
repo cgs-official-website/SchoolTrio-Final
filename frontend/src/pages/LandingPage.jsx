@@ -134,7 +134,8 @@ export default function LandingPage() {
 
   useEffect(() => {
     let isMounted = true;
-    const fetchPlans = async () => {
+    let retryTimer = null;
+    const fetchPlans = async (attempt = 0) => {
       try {
         const response = await getPublicPlans();
         if (isMounted && response?.data) {
@@ -152,6 +153,11 @@ export default function LandingPage() {
           setPlans(visiblePlans);
         }
       } catch (err) {
+        const isTransient = err?.status === 503 || err?.status === 0;
+        if (isTransient && attempt < 2 && isMounted) {
+          retryTimer = setTimeout(() => fetchPlans(attempt + 1), 1500);
+          return;
+        }
         console.error('Failed to load public plans:', err);
       }
     };
@@ -159,6 +165,7 @@ export default function LandingPage() {
     fetchPlans();
     return () => {
       isMounted = false;
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, []);
   useEffect(() => {
