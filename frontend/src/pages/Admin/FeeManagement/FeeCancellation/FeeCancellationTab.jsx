@@ -453,7 +453,7 @@ export default function FeeCancellationTab() {
         }
       />
 
-            <ExportModal
+      <ExportModal
         isOpen={exporter.open}
         onClose={exporter.closeModal}
         title="Export Fee Cancellations"

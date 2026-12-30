@@ -128,7 +128,7 @@ export default function FeeImport({ onDone }) {
             <label>
               <input type="checkbox" checked={afterConcession} disabled={!!busy}
                 onChange={(e) => { setAfterConcession(e.target.checked); setResult(null); setRows([]); }} />
-              {' '}Amount is after concession (old software report)
+              {' '}Amount is after concession
             </label>
             <input type="file" accept=".xls,.xlsx,.csv" disabled={!!busy}
               onChange={(e) => { readFile(e.target.files[0]); e.target.value = ''; }} />

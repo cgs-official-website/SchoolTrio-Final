@@ -794,7 +794,7 @@ export default function HomeworkManagement() {
               <option key={u.id} value={u.id}>
                 {unitLabel(u)}
                 {isScoped && u.isClassTeacher ? ' (Class Teacher)' : ''}
-                {isScoped && u.canEnterMarks ? ' (Subject Teacher)' : ''}
+                {isScoped && u.isSubjectTeacher ? ' (Subject Teacher)' : ''}
               </option>
             ))}
           </select>

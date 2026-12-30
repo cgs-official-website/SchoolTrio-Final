@@ -16,6 +16,7 @@ import { useAcademicYear } from '../../context/AcademicYearContext';
 import { getUpcomingYearSummary } from '../../api/dashboard';
 
 import ConfirmModal from '../../components/ConfirmModal';
+import TodayAttendanceCard from './TodayAttendanceCard';
 import toast from 'react-hot-toast';
 import {
   LuUsers as Users,
@@ -793,6 +794,7 @@ export default function AdminOverview() {
 
           {/* Attendance Summary */}
           {config.widgets.attendanceSummary !== false && hasModule('attendance') && (
+            <TodayAttendanceCard />
             <div className="col-span-1 rounded-xl bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col">
               <div className="border-b border-slate-100 dark:border-slate-800 px-6 py-4 shrink-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">

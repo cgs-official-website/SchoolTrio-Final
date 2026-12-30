@@ -402,17 +402,19 @@ export async function issueBook(schoolId, actor, data) {
         throw new NotFoundError('Student');
       }
 
-      // 2. Verify book exists in current tenant
-      const book = await libraryRepo.findBookById(schoolId, bookId, tx);
-      if (!book) {
+      const locked = await libraryRepo.lockBookForUpdate(schoolId, bookId, tx);
+      if (!locked) {
         throw new NotFoundError('Book');
       }
 
-      // 3. Atomic stock decrement
-      const updatedCount = await libraryRepo.decrementBookAvailableQuantityAtomic(schoolId, bookId, tx);
-      if (updatedCount === 0) {
-        throw new ConflictError('Book is out of stock or unavailable');
+      const outNow = await libraryRepo.countActiveBookIssues(schoolId, bookId, tx);
+      if (outNow >= locked.totalQuantity) {
+        throw new ConflictError('All copies of this book are already issued');
       }
+      if (await libraryRepo.findActiveIssueForStudent(schoolId, bookId, studentId, tx)) {
+        throw new ConflictError('This student already has this book');
+      }
+      await libraryRepo.setBookAvailableQuantity(schoolId, bookId, locked.totalQuantity - outNow - 1, tx);
 
       // 4. Create Issue record
       return libraryRepo.createIssue(
@@ -469,8 +471,9 @@ export async function returnBook(schoolId, actor, issueId) {
         throw new ConflictError('Book is already marked as returned');
       }
 
-      // 3. Increment book stock
-      await libraryRepo.incrementBookAvailableQuantityAtomic(schoolId, existing.bookId, tx);
+      const locked = await libraryRepo.lockBookForUpdate(schoolId, existing.bookId, tx);
+      const outNow = await libraryRepo.countActiveBookIssues(schoolId, existing.bookId, tx);
+      await libraryRepo.setBookAvailableQuantity(schoolId, existing.bookId, locked.totalQuantity - outNow, tx);
 
       // Return updated issue representation
       return libraryRepo.findIssueById(schoolId, issueId, tx);
