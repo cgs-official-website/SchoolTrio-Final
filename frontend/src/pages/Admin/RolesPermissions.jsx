@@ -528,8 +528,10 @@ export default function RolesPermissions() {
                 <select
                   value={loginPanels[activeRole] || 'admin'}
                   onChange={e => setLoginPanels(prev => ({ ...prev, [activeRole]: e.target.value }))}
+                  disabled={rolesMap[activeRole]?.slug === 'parent'}
                   className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium focus:ring-2 focus:ring-primary-500"
                 >
+                  {rolesMap[activeRole]?.slug === 'parent' && <option value={loginPanels[activeRole]}>Parent Portal</option>}
                   <option value="admin">Admin Panel</option>
                   <option value="teacher">Teacher Panel</option>
                 </select>
@@ -581,7 +583,8 @@ export default function RolesPermissions() {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {(() => {
                   const activePanel = loginPanels[activeRole] || 'admin';
-                  const filtered = displayModules.filter(module => {
+                  const isParentRole = rolesMap[activeRole]?.slug === 'parent';
+                  const filtered = isParentRole ? [] : displayModules.filter(module => {
                     if (activePanel === 'teacher') {
                       return TEACHER_PANEL_MODULES.includes(module.id);
                     } else {
@@ -592,7 +595,7 @@ export default function RolesPermissions() {
                   if (filtered.length === 0) {
                     return (
                       <tr>
-                        <td colSpan="6" className="p-8 text-center text-slate-500 dark:text-slate-400">No modules available to configure.</td>
+                        <td colSpan="6" className="p-8 text-center text-slate-500 dark:text-slate-400">{isParentRole ? 'Parent access is managed automatically. There is nothing to tick.' : 'No modules available to configure.'}</td>
                       </tr>
                     );
                   }

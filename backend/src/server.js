@@ -1,7 +1,7 @@
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
-import { disconnectPrisma } from './database/prisma.client.js';
+import { basePrisma, disconnectPrisma } from './database/prisma.client.js';
 import { disconnectRedis } from './database/redis.client.js';
 
 // Initialize Express application
@@ -13,6 +13,15 @@ const server = app.listen(env.PORT, () => {
   logger.info(`[SMS BACKEND] Health ready endpoint: http://localhost:${env.PORT}/health/ready`);
   logger.info(`[SMS BACKEND] API v1 base: http://localhost:${env.PORT}/api/v1`);
 });
+
+// Data fix: Parent roles saved with a staff login panel are reset to 'parent'. Safe to run repeatedly.
+basePrisma.schoolRole
+  .updateMany({
+    where: { slug: 'parent', OR: [{ loginPanel: null }, { loginPanel: { not: 'parent' } }] },
+    data: { loginPanel: 'parent' }
+  })
+  .then(({ count }) => logger.info(`[SMS BACKEND] Parent role login panel fix: ${count} updated`))
+  .catch((err) => logger.error({ msg: '[SMS BACKEND] Parent role fix failed', error: err.message }));
 
 /**
  * Handles graceful process termination.

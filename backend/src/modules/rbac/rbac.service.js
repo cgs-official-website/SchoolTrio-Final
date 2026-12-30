@@ -177,7 +177,8 @@ export async function updateRole(schoolId, roleId, data, actor = null) {
     }
   }
 
-  if (data.loginPanel) {
+  // The Parent role's panel is fixed: it must never become 'admin' or 'teacher'
+  if (data.loginPanel && existingRole.slug !== 'parent') {
     updates.loginPanel = data.loginPanel;
   }
 
@@ -832,7 +833,8 @@ export async function getUserEffectivePermissions(schoolId, userId) {
 
   for (const assignment of assignments) {
     const role = assignment.schoolRole;
-    if (Array.isArray(role?.permissions)) {
+    // Ticks on the Parent role never grant staff module access; parent routes have their own checks
+    if (role?.slug !== 'parent' && Array.isArray(role?.permissions)) {
       for (const perm of role.permissions) {
         const key = perm.moduleKey;
         if (effectivePermissions[key] && approvedMap[key] !== false) {
