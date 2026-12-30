@@ -96,7 +96,7 @@ export default function AdminOverview() {
   // Upcoming academic year: all numbers come from that year's own records.
   // For the current (and past) years `upcomingYear` is null and nothing below changes.
   const { selected: selectedYear, current: currentYear } = useAcademicYear();
-  const upcomingYear = selectedYear && currentYear && selectedYear.startDate > currenhhtYear.startDate ? selectedYear : null;
+  const upcomingYear = selectedYear && currentYear && selectedYear.startDate > currentYear.startDate ? selectedYear : null;
   const upcomingYearId = upcomingYear?.id || null;
   const [yearSummary, setYearSummary] = useState({ yearId: null, data: null });
 
@@ -795,54 +795,6 @@ export default function AdminOverview() {
           {/* Attendance Summary */}
           {config.widgets.attendanceSummary !== false && hasModule('attendance') && (
             <TodayAttendanceCard />
-            <div className="col-span-1 rounded-xl bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-700 flex flex-col">
-              <div className="border-b border-slate-100 dark:border-slate-800 px-6 py-4 shrink-0">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                  <BarChart2 className="text-primary-500" size={20} /> Today's Attendance
-                </h2>
-              </div>
-              {upcomingYear ? (
-                <div className="p-6 flex flex-col items-center justify-center flex-1 text-center text-sm text-slate-500 dark:text-slate-400">
-                  No attendance recorded for {upcomingYear.label} yet.
-                </div>
-              ) : (
-                <div className="p-6 flex flex-col justify-center flex-1">
-                  <div className="text-center mb-6">
-                    <div className="text-4xl font-black text-slate-800 dark:text-slate-100">85%</div>
-                    <div className="text-sm font-bold text-slate-400 dark:text-slate-300 uppercase tracking-wider mt-1">School Average</div>
-                  </div>
-                  <div className="space-y-4 w-full max-w-sm mx-auto">
-                    <div>
-                      <div className="flex justify-between text-xs font-semibold mb-1">
-                        <span className="text-slate-600 dark:text-slate-300">Students</span>
-                        <span className="text-emerald-600">82% Present</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '82%' }}></div>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-xs font-semibold mb-1">
-                        <span className="text-slate-600 dark:text-slate-300">Teaching Staff</span>
-                        <span className="text-emerald-600">96% Present</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '96%' }}></div>
-                      </div>
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-xs font-semibold mb-1">
-                        <span className="text-slate-600 dark:text-slate-300">Non-Teaching Staff</span>
-                        <span className="text-emerald-600">90% Present</span>
-                      </div>
-                      <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden">
-                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: '90%' }}></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
           )}
         </div>
       </div>
