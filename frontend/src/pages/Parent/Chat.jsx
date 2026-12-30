@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { chatsApi } from '../../api/chats';
-import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuPencil as Pencil, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuForward as Forward, LuBan as Ban } from 'react-icons/lu';
+import { LuMessageSquare as MessageSquare, LuFile as FileIcon, LuTrash2 as Trash2, LuPencil as Pencil, LuDownload as DownloadIcon, LuX as XIcon, LuCopy as Copy, LuBan as Ban } from 'react-icons/lu';
 import toast from 'react-hot-toast';
 import ChatInput from '../../components/ChatInput';
 import CustomAudioPlayer from '../../components/CustomAudioPlayer';
@@ -409,7 +409,7 @@ export default function ParentChat() {
         return;
       }
       lastMarkedChannelPostRef.current = { channelId: activeChannelId, postId: newestChannelPostId };
-      chatsApi.markChannelRead(activeChannelId).catch(() => {});
+      chatsApi.markChannelRead(activeChannelId).catch(() => { });
     };
 
     markIfVisible();
@@ -486,14 +486,14 @@ export default function ParentChat() {
         const nextMessages = messagesRef.current.map((m) =>
           m.id === targetMsgId
             ? {
-                ...m,
-                text: null,
-                mediaUrl: null,
-                mediaType: null,
-                deleted: true,
-                isDeletedForEveryone: true,
-                deletedAt: data?.deletedAt || new Date().toISOString()
-              }
+              ...m,
+              text: null,
+              mediaUrl: null,
+              mediaType: null,
+              deleted: true,
+              isDeletedForEveryone: true,
+              deletedAt: data?.deletedAt || new Date().toISOString()
+            }
             : m
         );
         setMessages(nextMessages);
@@ -518,10 +518,10 @@ export default function ParentChat() {
           prev.map((c) =>
             c.roomId === roomId
               ? {
-                  ...c,
-                  lastMessage: getPreviewFromMessage(latestMsg),
-                  lastMessageTime: latestMsg?.createdAt || null
-                }
+                ...c,
+                lastMessage: getPreviewFromMessage(latestMsg),
+                lastMessageTime: latestMsg?.createdAt || null
+              }
               : c
           )
         );
@@ -589,12 +589,6 @@ export default function ParentChat() {
     if (!text) return;
     navigator.clipboard.writeText(text);
     toast.success("Message copied");
-  };
-
-  const handleForward = (text) => {
-    if (!text) return;
-    navigator.clipboard.writeText(text);
-    toast.success("Message copied to clipboard for forwarding");
   };
 
   const formatDateSeparator = (dateString) => {
@@ -839,7 +833,6 @@ export default function ParentChat() {
                             {isMe && !isDeleted && (
                               <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
                                 {msg.text && <button onClick={() => handleCopy(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Copy"><Copy size={14} /></button>}
-                                {msg.text && <button onClick={() => handleForward(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Forward"><Forward size={14} /></button>}
                                 {isActualSender && (
                                   <button
                                     type="button"
@@ -914,7 +907,6 @@ export default function ParentChat() {
                             {!isMe && !isDeleted && (
                               <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 z-10 shrink-0">
                                 {msg.text && <button onClick={() => handleCopy(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Copy"><Copy size={14} /></button>}
-                                {msg.text && <button onClick={() => handleForward(msg.text)} className="p-1.5 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100 shadow-sm border border-slate-200 dark:border-slate-700" title="Forward"><Forward size={14} /></button>}
                                 <button onClick={() => setDeleteModal({ isOpen: true, msgId: msg.id, isMe: false })} className="p-1.5 bg-white dark:bg-slate-900 text-red-500 rounded-full hover:bg-red-50 dark:hover:bg-slate-800 hover:text-red-700 shadow-sm border border-slate-200 dark:border-slate-700" title="Delete"><Trash2 size={14} /></button>
                               </div>
                             )}

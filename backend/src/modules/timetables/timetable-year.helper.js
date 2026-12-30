@@ -10,28 +10,41 @@ const HAS_PRISMA_TIMETABLE_YEAR = Boolean(
   Prisma?.TimetableTemplateScalarFieldEnum?.academicYearId
 );
 let timetableYearSchemaReadyCache = false;
+let lastSchemaFalseAt = 0;
+const SCHEMA_NEGATIVE_CACHE_TTL_MS = 5000;
 
 /**
- * Clears the positive schema cache (primarily for tests).
+ * Clears the schema readiness cache (primarily for tests).
  */
 export function resetTimetableYearSchemaCache() {
   timetableYearSchemaReadyCache = false;
+  lastSchemaFalseAt = 0;
 }
 
 /**
  * Detects whether migration `20261224100000_academic_year_timetables` has been applied to the active schema.
- * Caches `true` once confirmed; never caches `false` so applying the migration takes effect immediately.
+ * Caches `true` once confirmed, and caches `false` briefly (5s) so multi-query transactions avoid repeated
+ * remote information_schema round-trips while picking up newly applied migrations within seconds.
  */
 export async function hasTimetableYearSchema(tx = prisma) {
   if (!HAS_PRISMA_TIMETABLE_YEAR) return false;
   if (timetableYearSchemaReadyCache) return true;
+  if (lastSchemaFalseAt && Date.now() - lastSchemaFalseAt < SCHEMA_NEGATIVE_CACHE_TTL_MS) {
+    return false;
+  }
 
-  if (typeof tx?.$queryRaw !== 'function') {
+  // Interactive Prisma $transaction clients (tx) omit $queryRaw; fall back to root prisma.$queryRaw
+  // before treating the call as an unbacked mock client.
+  const rawRunner = typeof tx?.$queryRaw === 'function'
+    ? tx
+    : (typeof prisma?.$queryRaw === 'function' ? prisma : null);
+
+  if (!rawRunner) {
     return typeof tx?.timetableYearSetup?.findFirst === 'function';
   }
 
   try {
-    const rows = await tx.$queryRaw`
+    const rows = await rawRunner.$queryRaw`
       SELECT (
         EXISTS (
           SELECT 1
@@ -68,9 +81,13 @@ export async function hasTimetableYearSchema(tx = prisma) {
     const ready = Boolean(rows[0].ready);
     if (ready) {
       timetableYearSchemaReadyCache = true;
+      lastSchemaFalseAt = 0;
+    } else {
+      lastSchemaFalseAt = Date.now();
     }
     return ready;
   } catch {
+    lastSchemaFalseAt = Date.now();
     return false;
   }
 }

@@ -1,0 +1,54 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const db = vi.hoisted(() => ({
+  academicYear: { findFirst: vi.fn() },
+  academicYearSection: { findMany: vi.fn() },
+  academicYearClass: { findMany: vi.fn() },
+  section: { findMany: vi.fn() },
+  class: { findFirst: vi.fn() },
+  staffProfile: { findMany: vi.fn() }
+}));
+vi.mock('../../database/prisma.client.js', () => ({ prisma: db }));
+
+import { findStudentClassTeachers } from './student-class-teachers.js';
+
+const student = { classId: 'c6', sectionId: 'a' };
+const staff = [
+  { id: 'old', name: 'Old Teacher', status: 'Active' },
+  { id: 'new', name: 'New Teacher', status: 'Active' },
+  { id: 'b', name: 'B Teacher', status: 'Active' },
+  { id: 'gone', name: 'Gone', status: 'Resigned' }
+];
+const row = (sectionId, classTeacherId) => ({ id: sectionId, sectionId, classId: 'c6', classTeacherId, classTeachers: [] });
+const names = async () => (await findStudentClassTeachers('s1', student)).map((t) => t.name);
+
+beforeEach(() => {
+  db.academicYear.findFirst.mockResolvedValue({ id: 'y' });
+  db.academicYearSection.findMany.mockResolvedValue([row('a', 'new')]);
+  db.academicYearClass.findMany.mockResolvedValue([]);
+  db.section.findMany.mockResolvedValue([row('a', 'old')]);
+  db.class.findFirst.mockResolvedValue({ classTeacherId: 'old' });
+  db.staffProfile.findMany.mockImplementation(async ({ where }) => staff.filter((s) => where.id.in.includes(s.id)));
+});
+
+describe('findStudentClassTeachers', () => {
+  it('uses the current year assignment over the older one', async () => {
+    expect(await names()).toEqual(['New Teacher']);
+  });
+
+  it('falls back when the year has no teachers at all', async () => {
+    db.academicYearSection.findMany.mockResolvedValue([row('a', null)]);
+    expect(await names()).toEqual(['Old Teacher']);
+  });
+
+  it('never shows the teacher of another section', async () => {
+    db.academicYearSection.findMany.mockResolvedValue([row('a', null), row('b', 'b')]);
+    db.academicYearClass.findMany.mockResolvedValue([{ classId: 'c6', classTeacherId: 'b', classTeachers: [] }]);
+    expect(await names()).toEqual([]);
+  });
+
+  it('hides exited staff', async () => {
+    db.academicYearSection.findMany.mockResolvedValue([row('a', 'gone')]);
+    expect(await names()).toEqual([]);
+  });
+});

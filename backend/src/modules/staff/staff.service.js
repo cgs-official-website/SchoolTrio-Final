@@ -29,6 +29,7 @@ import {
   listYearScopedStaff,
   loadYearStaffAssignmentsMap
 } from './staff-year.service.js';
+import { syncStaffClassTeacherToCurrentYear } from '../classes/year-teacher-sync.js';
 
 /**
  * Finds the school role with exactly this name/slug. If it is one of the 15 default institutional
@@ -584,6 +585,18 @@ export async function createStaff(schoolId, data, actor = null, explicitYear = n
           }
           await staffRepository.updateClassTeacher(schoolId, resolvedClassId, profile.id, tx);
         }
+
+        // The teacher dashboard reads the current-year tables, so save the assignment there too
+        const newSectionIds = requestedSectionIds?.length
+          ? requestedSectionIds
+          : (assignedIsSection && assignedTeachingUnitId ? [assignedTeachingUnitId] : []);
+        const newWholeClassId = newSectionIds.length === 0 ? resolvedClassId : null;
+        if (newSectionIds.length > 0 || newWholeClassId) {
+          await syncStaffClassTeacherToCurrentYear(tx, schoolId, profile.id, {
+            sectionIds: newSectionIds,
+            wholeClassId: newWholeClassId
+          });
+        }
       }
 
       // Step F: Record academic-year roster membership for the selected year
@@ -1091,6 +1104,14 @@ export async function updateStaff(schoolId, id, data, actor = null, explicitYear
           await staffRepository.updateClassTeacher(schoolId, targetClassId, id, tx);
           await staffRepository.updateStaffProfile(schoolId, id, { assignedClassId: targetClassId }, tx);
         }
+
+        const { unassign, setSectionIds, assignSectionId, assignClassId } = classAssignmentUpdate;
+        await syncStaffClassTeacherToCurrentYear(tx, schoolId, id, {
+          sectionIds: setSectionIds ?? (assignSectionId ? [assignSectionId] : []),
+          wholeClassId: assignSectionId ? null : (assignClassId || null),
+          replaceSections: Boolean(unassign) || setSectionIds !== undefined,
+          removeWholeClasses: Boolean(unassign) || Boolean(assignClassId && !assignSectionId)
+        });
       }
 
       // Step F: Sync academic-year roster record for selected year & exited-staff future safeguards
@@ -1798,6 +1819,7 @@ export async function bulkImportStaff(schoolId, staffPayload = [], actor = null,
 
       if (item.assignedClassId && item.assignedClassId !== item.existing.assignedClassId) {
         await staffRepository.updateClassTeacher(schoolId, item.assignedClassId, item.id, tx);
+        await syncStaffClassTeacherToCurrentYear(tx, schoolId, item.id, { wholeClassId: item.assignedClassId });
       }
 
       affectedIds.push(item.id);
@@ -1839,6 +1861,7 @@ export async function bulkImportStaff(schoolId, staffPayload = [], actor = null,
 
       if (item.assignedClassId) {
         await staffRepository.updateClassTeacher(schoolId, item.assignedClassId, profile.id, tx);
+        await syncStaffClassTeacherToCurrentYear(tx, schoolId, profile.id, { wholeClassId: item.assignedClassId });
       }
 
       affectedIds.push(profile.id);

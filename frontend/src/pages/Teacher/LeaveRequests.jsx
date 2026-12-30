@@ -245,10 +245,24 @@ export default function LeaveRequests() {
     setShowModal(true);
   };
 
+  // Past dates are blocked; an edit may keep its original start date
+  const originalStartDate = String(editingLeave?.startDate || '').slice(0, 10);
+  const minStartDate = originalStartDate && originalStartDate < todayDateStr ? originalStartDate : todayDateStr;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.startDate || !formData.endDate || !formData.reason) {
       toast.error("Please fill in all required fields.");
+      return;
+    }
+
+    if (formData.startDate < minStartDate) {
+      toast.error('Leave cannot be applied for a past date.');
+      return;
+    }
+
+    if (formData.endDate < formData.startDate) {
+      toast.error('Start date cannot be after end date.');
       return;
     }
 
@@ -383,8 +397,8 @@ export default function LeaveRequests() {
     const icon = meta.key === 'approved'
       ? <LuCircleCheck size={14} />
       : meta.key === 'pending'
-      ? <LuClock size={14} />
-      : <LuCircleX size={14} />;
+        ? <LuClock size={14} />
+        : <LuCircleX size={14} />;
     return (
       <span className={`flex items-center gap-1.5 px-3 py-1 ${meta.pillClass} rounded-full text-xs font-bold`}>
         {icon} {meta.label}
@@ -788,6 +802,7 @@ export default function LeaveRequests() {
                   <input
                     type="date"
                     required
+                    min={minStartDate}
                     value={formData.startDate}
                     onChange={(e) => setFormData({ ...formData, startDate: e.target.value })}
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"
@@ -798,6 +813,7 @@ export default function LeaveRequests() {
                   <input
                     type="date"
                     required
+                    min={formData.startDate || minStartDate}
                     value={formData.endDate}
                     onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:outline-none text-sm font-medium"

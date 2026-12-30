@@ -31,18 +31,11 @@ export const login = async ({ identifier, password, ipAddress = null, deviceInfo
   }
 
   const normalizedIdentifier = identifier.trim();
-  const normalizedEmail = normalizedIdentifier.toLowerCase();
 
-  // 1. Locate candidate user records (check direct email first, then phone / admission number)
-  let candidateUsers = [];
-  const userByEmail = await authRepository.findUserByEmail(normalizedEmail, { includePassword: true });
-  if (userByEmail) {
-    candidateUsers.push(userByEmail);
-  } else {
-    candidateUsers = await authRepository.findCandidateUsersByIdentifier(normalizedIdentifier, {
-      includePassword: true
-    });
-  }
+  // 1. Locate all candidate user records across tenants (email, phone, or admission number)
+  const candidateUsers = await authRepository.findCandidateUsersByIdentifier(normalizedIdentifier, {
+    includePassword: true
+  });
 
   // 2. Generic authentication failure if user does not exist (prevents enumeration)
   if (candidateUsers.length === 0) {

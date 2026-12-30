@@ -204,6 +204,14 @@ export async function getStudentLeaves(schoolId, studentId, query = {}, requeste
  * @param {Object} [requester=null] - Authenticated user context
  * @returns {Promise<Object>} Created leave DTO
  */
+async function assertNotPastStartDate(schoolId, startDate) {
+  if (!startDate) return;
+  const timezone = await leaveRepository.findSchoolTimezone(schoolId);
+  if (startDate < getTodayInTimezone(timezone || DEFAULT_SCHOOL_TIMEZONE)) {
+    throw new ValidationError('Leave cannot be applied for a past date');
+  }
+}
+
 export async function createStudentLeave(schoolId, studentId, data, requester = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to create leave application');
@@ -226,10 +234,11 @@ export async function createStudentLeave(schoolId, studentId, data, requester = 
     if (!authorizedStudentIds.includes(studentId)) {
       throw new NotFoundError('Student');
     }
+    await assertNotPastStartDate(schoolId, data.startDate);
   }
 
   // 3. Create leave record with strictly enforced status: 'Pending'
-    const createdLeave = await withLeaveTransaction(async (tx) => {
+  const createdLeave = await withLeaveTransaction(async (tx) => {
     await assertNoOverlappingLeave(schoolId, studentId, data.startDate, data.endDate, null, tx);
 
     return leaveRepository.createLeave(schoolId, studentId, {
@@ -326,7 +335,12 @@ export async function updateStudentLeave(schoolId, studentId, leaveId, data, req
     throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
   }
 
-    const updated = await withLeaveTransaction(async (tx) => {
+  // An edit may keep its original start date, but cannot move it into the past
+  if (isParent && data.startDate !== String(existing.startDate || '').slice(0, 10)) {
+    await assertNotPastStartDate(schoolId, data.startDate);
+  }
+
+  const updated = await withLeaveTransaction(async (tx) => {
     await assertNoOverlappingLeave(schoolId, studentId, data.startDate, data.endDate, leaveId, tx);
 
     return leaveRepository.updateStudentLeave(schoolId, studentId, leaveId, {
@@ -1164,6 +1178,7 @@ export async function createStaffLeave(schoolId, actor, data) {
   if (!staffProfile) {
     throw new ForbiddenError('Staff profile not found for this user in current tenant');
   }
+  await assertNotPastStartDate(schoolId, data.startDate);
   await assertLeaveDateWritable(schoolId, data.startDate);
 
   const createdLeave = await leaveRepository.createStaffLeave(schoolId, staffProfile.id, {
@@ -1241,6 +1256,10 @@ export async function updateStaffLeave(schoolId, leaveId, actor, data) {
     throw new ConflictError(`Only pending leave requests can be edited (current status: ${existing.status})`);
   }
   await assertLeaveDateWritable(schoolId, existing.startDate);
+  // An edit may keep its original start date, but cannot move it into the past
+  if (data.startDate !== String(existing.startDate || '').slice(0, 10)) {
+    await assertNotPastStartDate(schoolId, data.startDate);
+  }
   if (data.startDate) await assertLeaveDateWritable(schoolId, data.startDate);
 
   const updated = await leaveRepository.updateStaffLeave(

@@ -57,7 +57,8 @@ export const listMessagesSchema = {
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).optional(),
     sort: z.enum(['createdAt']).default('createdAt'),
-    order: z.enum(['asc', 'desc']).optional()
+    order: z.enum(['asc', 'desc']).optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional()
   })
 };
 
@@ -141,6 +142,7 @@ export const adminListThreadsSchema = {
     studentId: z.string().regex(REGEX.UUID, 'Invalid student ID format').optional(),
     classId: z.string().regex(REGEX.UUID, 'Invalid class ID format').optional(),
     sectionId: z.string().regex(REGEX.UUID, 'Invalid section ID format').optional(),
+    academicYearId: z.string().regex(REGEX.UUID, 'Invalid academic year ID format').optional(),
     search: z.string().trim().max(100).optional(),
     status: z.string().trim().optional(),
     includeEmpty: z.preprocess(

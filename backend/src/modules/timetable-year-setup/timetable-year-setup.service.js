@@ -13,6 +13,7 @@ import * as timetableRepository from '../timetables/timetable.repository.js';
 const actorName = (actor) => actor?.email || actor?.name || 'Administrator';
 const actorRole = (actor) => actor?.systemRole || actor?.role || null;
 const actorId = (actor) => actor?.id || actor?.userId || actor?.sub || null;
+const TX_OPTIONS = Object.freeze({ maxWait: 15000, timeout: 30000 });
 
 function normName(val) {
   return String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -523,7 +524,7 @@ export async function startSetup(schoolId, yearScope, { mode = 'COPY', sourceYea
         ...(yearScope.isCurrent ? { publishedById: actorId(actor), publishedAt: new Date() } : {})
       }
     });
-  });
+  }, TX_OPTIONS);
 
   createAuditLog({
     schoolId,
@@ -596,7 +597,7 @@ export async function copyTemplate(schoolId, yearScope, { sourceYearId, dryRun =
     );
     await ensureSetupRowTx(tx, schoolId, yearScope.id, actorId(actor), sourceYearId);
     return template;
-  });
+  }, TX_OPTIONS);
 
   createAuditLog({
     schoolId,
@@ -868,7 +869,7 @@ export async function carryForwardTimetable(
         }
       });
     }
-  });
+  }, TX_OPTIONS);
 
   createAuditLog({
     schoolId,
@@ -906,7 +907,7 @@ export async function toggleNoTimetableClass(schoolId, yearScope, classId, noTim
       where: { id: row.id },
       data: { noTimetableClassIds: Array.from(set) }
     });
-  });
+  }, TX_OPTIONS);
 
   return {
     classId,
@@ -992,7 +993,7 @@ export async function publishYearTimetable(schoolId, yearScope, _payload = {}, a
         unpublishReason: null
       }
     });
-  });
+  }, TX_OPTIONS);
 
   createAuditLog({
     schoolId,
@@ -1037,7 +1038,7 @@ export async function unpublishYearTimetable(schoolId, yearScope, { reason = nul
         unpublishReason: reason || 'Unpublished by administrator'
       }
     });
-  });
+  }, TX_OPTIONS);
 
   createAuditLog({
     schoolId,
