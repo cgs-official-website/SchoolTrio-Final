@@ -60,7 +60,8 @@ export const normalizeAuthUser = (backendUser) => {
 
   const isAdminSystemRole = ['SUPER_ADMIN', 'SCHOOL_ADMIN', 'TENANT_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(rawRole);
 
-  let loginPanel = assignedLoginPanel || null;
+  // Parents and students always use their own portal, whatever their role record says
+  let loginPanel = ['PARENT', 'STUDENT'].includes(rawRole) ? role : assignedLoginPanel || null;
 
   // If no explicit loginPanel from assigned schoolRole, default based on role & systemRole
   if (!loginPanel) {

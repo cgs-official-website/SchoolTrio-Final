@@ -44,7 +44,8 @@ export async function getAccessContext(schoolId, userId) {
     const context = {
         hasAnyRole: assignments.length > 0,
         hasAdminPanelRole: assignments.some(
-            (a) => String(a.schoolRole?.loginPanel || '').toLowerCase() === 'admin'
+            (a) => a.schoolRole?.slug !== 'parent' &&
+                String(a.schoolRole?.loginPanel || '').toLowerCase() === 'admin'
         )
     };
 

@@ -10,7 +10,7 @@ import {
 } from '../../utils/app-error.js';
 import { SYSTEM_ROLES, ERROR_CODES } from '../../config/constants.js';
 import { parsePagination, buildPaginationMetadata } from '../../utils/pagination.js';
-import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../classes/class.service.js';
+import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess, getTeacherAssignments } from '../classes/class.service.js';
 import { syncStudentClassFeeInvoices } from '../fees/fee.service.js';
 import { currentYearBillingWhere, resolveCurrentYear } from '../fees/fee-year.helper.js';
 import { hasAdminPanelScope } from '../../utils/access-scope.js';
@@ -665,14 +665,13 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
           throw new ForbiddenError('Staff profile not found for authenticated teacher', ERROR_CODES.FORBIDDEN);
         }
 
-        const headedSectionIds = new Set(
-          Array.isArray(staffProfile.sectionClassTeacherLinks)
-            ? staffProfile.sectionClassTeacherLinks.map(l => l.sectionId).filter(Boolean)
-            : []
-        );
+        // Same class-teacher rule as attendance and the teacher's student list
+        const scope = await getTeacherAssignments(schoolId, userId);
+        const isClassTeacher =
+          scope.classTeacherSectionIds.has(existingStudent.sectionId) ||
+          scope.classTeacherWholeClassIds.has(existingStudent.classId);
 
-        const studentSectionId = existingStudent.sectionId;
-        if (!studentSectionId || !headedSectionIds.has(studentSectionId)) {
+        if (!isClassTeacher) {
           throw new ForbiddenError(
             'Only the class teacher of this student\'s section is authorized to update performance status',
             ERROR_CODES.FORBIDDEN
@@ -908,16 +907,16 @@ export async function bulkImportStudents(schoolId, studentsPayload = [], actor =
     }),
     uniqueClassIds.length > 0 && isCurrentYearTarget
       ? (async () => {
-          const currentYear = targetYear || (await resolveCurrentYear(schoolId));
-          return prisma.feeStructure.findMany({
-            where: {
-              AND: [
-                { schoolId, classId: { in: uniqueClassIds } },
-                currentYearBillingWhere(currentYear?.id)
-              ]
-            }
-          });
-        })()
+        const currentYear = targetYear || (await resolveCurrentYear(schoolId));
+        return prisma.feeStructure.findMany({
+          where: {
+            AND: [
+              { schoolId, classId: { in: uniqueClassIds } },
+              currentYearBillingWhere(currentYear?.id)
+            ]
+          }
+        });
+      })()
       : Promise.resolve([])
   ]);
 

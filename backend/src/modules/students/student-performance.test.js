@@ -11,7 +11,16 @@ import { verifyTeacherClassAccess, verifyTeacherClassTeacherAccess } from '../cl
 vi.mock('./student.repository.js');
 vi.mock('../classes/class.service.js', () => ({
   verifyTeacherClassAccess: vi.fn(),
-  verifyTeacherClassTeacherAccess: vi.fn()
+  verifyTeacherClassTeacherAccess: vi.fn(),
+  // Stand-in for the shared scope: built from the mocked staff profile's section links
+  getTeacherAssignments: vi.fn(async () => {
+    const { prisma } = await import('../../database/prisma.client.js');
+    const profile = await prisma.staffProfile.findFirst();
+    return {
+      classTeacherSectionIds: new Set((profile?.sectionClassTeacherLinks || []).map(l => l.sectionId)),
+      classTeacherWholeClassIds: new Set()
+    };
+  })
 }));
 vi.mock('../../database/prisma.client.js', () => ({
   prisma: {

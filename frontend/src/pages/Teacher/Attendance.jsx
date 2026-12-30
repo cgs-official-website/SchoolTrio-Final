@@ -611,8 +611,10 @@ export default function Attendance() {
     }
 
     const markedStudents = students.filter((s) => !!attendanceRecords[s.id]);
-    if (markedStudents.length === 0) {
-      toast.error('Please mark attendance for at least one student before saving.');
+    const unmarked = students.filter((s) => !attendanceRecords[s.id]);
+    if (unmarked.length > 0) {
+      const names = unmarked.slice(0, 3).map((s) => s.name || [s.firstName, s.lastName].filter(Boolean).join(' ')).filter(Boolean).join(', ');
+      toast.error(`${unmarked.length} student(s) not marked${names ? `: ${names}` : ''}${unmarked.length > 3 ? ' and others' : ''}. Mark everyone before saving.`);
       return;
     }
 

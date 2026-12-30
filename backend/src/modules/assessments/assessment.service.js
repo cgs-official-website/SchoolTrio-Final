@@ -1,4 +1,5 @@
 import * as assessmentRepository from './assessment.repository.js';
+import { getClassTeacherUnits } from '../classes/class.service.js';
 import { findChildrenByParentUserId } from '../parents/parent.repository.js';
 import { createAuditLog } from '../audit/audit.repository.js';
 import {
@@ -162,7 +163,7 @@ export async function listAssessments(schoolId, query = {}, actor = null) {
   if (isTeacherActor(actor)) {
     scope = await getTeacherScope(schoolId, actor.id || actor.userId);
     if (classTeacherOnly) {
-      const headedUnits = scope?.headedUnits || [];
+      const headedUnits = await getClassTeacherUnits(schoolId, actor.id || actor.userId);
       if (headedUnits.length === 0) {
         throw new ForbiddenError('Teachers can only access performance assessments for sections they are class teacher of');
       }
@@ -330,10 +331,10 @@ export async function createAssessment(schoolId, data, actor = null) {
 
   // 1. Authorize class access for teachers
   await authorizeTeacherEdit(
-  schoolId,
-  { classId: data.classId, sectionId: data.sectionId || null, subjectId: data.subjectId || null },
-  actor
-);
+    schoolId,
+    { classId: data.classId, sectionId: data.sectionId || null, subjectId: data.subjectId || null },
+    actor
+  );
   // 2. Verify Class exists and belongs to school
   const classObj = await assessmentRepository.verifyClassExists(schoolId, data.classId);
   if (!classObj) {
@@ -341,25 +342,25 @@ export async function createAssessment(schoolId, data, actor = null) {
   }
 
   if (data.sectionId) {
-  const sectionObj = await assessmentRepository.verifySectionExists(schoolId, data.classId, data.sectionId);
-  if (!sectionObj) {
-    throw new NotFoundError(`Section with ID '${data.sectionId}' not found in this class`);
+    const sectionObj = await assessmentRepository.verifySectionExists(schoolId, data.classId, data.sectionId);
+    if (!sectionObj) {
+      throw new NotFoundError(`Section with ID '${data.sectionId}' not found in this class`);
+    }
   }
-}
 
   // 3. Verify Examination exists if examId is supplied
   if (data.examId) {
-  const examObj = await assessmentRepository.verifyExamExists(schoolId, data.examId);
-  if (!examObj) {
-    throw new NotFoundError(`Examination with ID '${data.examId}' not found`);
+    const examObj = await assessmentRepository.verifyExamExists(schoolId, data.examId);
+    if (!examObj) {
+      throw new NotFoundError(`Examination with ID '${data.examId}' not found`);
+    }
+    if (examObj.classId && examObj.classId !== data.classId) {
+      throw new ConflictError('This exam belongs to a different class');
+    }
+    if (examObj.sectionId && examObj.sectionId !== (data.sectionId || null)) {
+      throw new ConflictError('This exam belongs to a different section');
+    }
   }
-  if (examObj.classId && examObj.classId !== data.classId) {
-    throw new ConflictError('This exam belongs to a different class');
-  }
-  if (examObj.sectionId && examObj.sectionId !== (data.sectionId || null)) {
-    throw new ConflictError('This exam belongs to a different section');
-  }
-}
 
   // 4. Verify Subject exists if subjectId is supplied
   if (data.subjectId) {

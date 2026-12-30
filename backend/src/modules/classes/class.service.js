@@ -2167,3 +2167,17 @@ export async function bulkImportClasses(schoolId, rows = [], actor = null, expli
     errors
   };
 }
+/** Class/section units the user is class teacher of, by the same rule as the teacher's student list. */
+export async function getClassTeacherUnits(schoolId, userId) {
+  const { classTeacherSectionIds, classTeacherWholeClassIds } = await getTeacherAssignments(schoolId, userId);
+  const sections = classTeacherSectionIds.size > 0
+    ? await prisma.section.findMany({
+      where: { schoolId, id: { in: Array.from(classTeacherSectionIds) } },
+      select: { id: true, classId: true }
+    })
+    : [];
+  return [
+    ...sections.map((s) => ({ classId: s.classId, sectionId: s.id })),
+    ...Array.from(classTeacherWholeClassIds, (classId) => ({ classId, sectionId: null }))
+  ];
+}
