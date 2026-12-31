@@ -52,6 +52,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { FitMediaImage, MediaImagePreviewModal } from './ChatMediaViewer';
 import MarqueeText from './MarqueeText';
 import { computeColumns, findLayoutRow, resolveColumns, resolveTotalConfig } from './utils/columnRoles';
+import {
+  ATTENDANCE_LIMIT,
+  PerformanceHistory,
+  SCORE_LIMIT,
+  calculateStudentGrades,
+  canShowSuggestedStatus,
+  fetchAllAttendanceSessions,
+  formatPerformanceMeta,
+  suggestStatus,
+} from './components/PerformanceHistory';
 
 // ============================================================================
 // GRADES & EXAMS - DATE / LOCK HELPERS & COMPONENT PROPS
@@ -1672,6 +1682,12 @@ export default function TeacherPortal({
   const [Yp, Qp] = useState({});
   const [em, tm] = useState(null);
   const [am, im] = useState(false);
+  const [pendingPerfChange, setPendingPerfChange] = useState<{
+    student: any;
+    status: string;
+    remark: string;
+  } | null>(null);
+  const [expandedPerfHistoryIds, setExpandedPerfHistoryIds] = useState<Record<string, boolean>>({});
   const [sm, dm] = useState(false);
   const [um, xm] = useState('Select Date');
   const [gm, ym] = useState(new Date().getFullYear());
@@ -7693,57 +7709,7 @@ export default function TeacherPortal({
     // ==========================================================================
     // PERFORMANCE TRACKING - STUDENT ANALYTICS, STATUS UPDATE & EXCEL EXPORT
     // ==========================================================================
-    dy = (e, t, r) => {
-      var o = 0,
-        a = 0,
-        i = '-',
-        l = -1,
-        n = null;
-      if (!Array.isArray(t) || !r || 'object' != typeof r)
-        return {
-          avgGrade: '-',
-          avgPerc: null,
-          lastExamScore: '-',
-        };
-      t.forEach((t) => {
-        if (t && t.id) {
-          var s = r[t.id];
-          if (s && Object.prototype.hasOwnProperty.call(s, e)) {
-            var d = s[e];
-            if (null != d && '' !== d) {
-              var c = 'object' == typeof d && null !== d,
-                h = c && Boolean(d.isAbsent),
-                u = c && Boolean(d.isExempt);
-              if (!h && !u) {
-                var x = Number(c ? d.marksObtained : d),
-                  p = Number(t.totalMarks || t.maxMarks || 100);
-                if (Number.isFinite(x) && Number.isFinite(p) && !(p <= 0)) {
-                  (o += x), (a += p);
-                  var candDate = t.date || t.exam?.startDate || t.createdAt;
-                  var parsedMs = candDate ? new Date(candDate).getTime() : 0;
-                  var m = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : 0,
-                    g = -1 === l || m > l,
-                    y = m === l && String(t.id).localeCompare(String(n || '')) > 0;
-                  (g || y) && ((l = m), (n = t.id), (i = Math.round((x / p) * 100)));
-                }
-              }
-            }
-          }
-        }
-      });
-      var s = a > 0 ? (o / a) * 100 : null,
-        d = '-';
-      return (
-        null !== s &&
-        (d =
-          s >= 90 ? 'A+' : s >= 80 ? 'A' : s >= 70 ? 'B' : s >= 60 ? 'C' : s >= 50 ? 'D' : 'F'),
-        {
-          avgGrade: d,
-          avgPerc: s,
-          lastExamScore: '-' !== i ? `${i}%` : '-',
-        }
-      );
-    },
+    dy = (e, t, r) => calculateStudentGrades(e, t, r),
     cy = (e) => {
       if (!Array.isArray(e) || 0 === e.length)
         return {
@@ -7772,7 +7738,7 @@ export default function TeacherPortal({
       };
     },
     hy = (e) => {
-      switch ((e || 'stable').toLowerCase()) {
+      switch ((e || '').toLowerCase()) {
         case 'excellent':
           return fl
             ? {
@@ -7860,6 +7826,7 @@ export default function TeacherPortal({
       Ep(true);
       if ('Performance' === q) {
         Op({});
+        setExpandedPerfHistoryIds({});
         Rm(de, xe || null);
       }
       const scopeSuffix = !isTeacherAdminRole ? '&classTeacherOnly=true' : '';
@@ -7907,10 +7874,20 @@ export default function TeacherPortal({
               };
             for (var n of o) await i(n);
             e && Qp(a);
-            var s = await apiFetch(
-              `/api/v1/attendance/sessions?classId=${de}${xe && w(xe) ? `&sectionId=${xe}` : ''}&limit=100${scopeSuffix}`
-            ),
-              rawSess = toArr(s).filter((x) => !xe || !x.sectionId || x.sectionId === xe);
+            var attQuery: Record<string, any> = {
+              classId: de,
+              includeRecords: true,
+              ...(xe && w(xe) ? { sectionId: xe } : {}),
+              ...(!isTeacherAdminRole ? { classTeacherOnly: 'true' } : {}),
+            };
+            var allSessions = await fetchAllAttendanceSessions(attQuery, (params) => {
+              var qs = Object.keys(params)
+                .filter((k) => params[k] !== undefined && params[k] !== null && params[k] !== '')
+                .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(params[k]))}`)
+                .join('&');
+              return apiFetch(`/api/v1/attendance/sessions?${qs}`);
+            }),
+              rawSess = allSessions.filter((x) => !xe || !x.sectionId || x.sectionId === xe);
             var d = [];
             for (var sess of rawSess) {
               let recs = sess.records || [];
@@ -7991,18 +7968,17 @@ export default function TeacherPortal({
               ('present' === st || 'late' === st || 'od' === st || 'on duty' === st) && a++;
             }
           });
-          var l = i > 0 ? Math.round((a / i) * 100) : 0;
+          var l = i > 0 ? Math.round((a / i) * 100) : null;
           // real marks/grade only (from entered grades) - no dummy fallback values
           var n = dy(e.id, Gp, Yp),
             s = n.avgGrade,
             d = n.avgPerc,
             c = n.lastExamScore;
-          var h = 'stable';
-          var u = (
-            Np[e.id] ||
-            e.customData?.performanceStatus ||
-            e.performanceStatus ||
-            h
+          var u = String(
+            Np[e.id] ??
+            e.customData?.performanceStatus ??
+            e.performanceStatus ??
+            ''
           ).toLowerCase();
           return {
             ...e,
@@ -8034,18 +8010,20 @@ export default function TeacherPortal({
           (e) =>
             'warning' === e.status ||
             'critical' === e.status ||
-            (null !== e.avgPerc && e.avgPerc < 50)
+            (null !== e.avgPerc && e.avgPerc < SCORE_LIMIT)
         ).length,
       [xy]
     ),
     by = useMemo(() => {
-      if (0 === xy.length) return 0;
-      var e = xy.reduce((e, t) => e + t.attendancePerc, 0);
-      return Math.round(e / xy.length);
+      var marked = xy.filter((e) => e.attendancePerc !== null);
+      if (0 === marked.length) return null;
+      var e = marked.reduce((e, t) => e + t.attendancePerc, 0);
+      return Math.round(e / marked.length);
     }, [xy]),
     Ty = (function () {
-      var e = async (e, r) => {
-        const nextStatus = r.toLowerCase();
+      var e = async (e, r, remark = '') => {
+        const nextStatus = String(r || '').toLowerCase();
+        const trimmedRemark = String(remark || '').trim();
         const prevOverride = Np[e];
         im(true),
           Op((t) => ({
@@ -8053,19 +8031,24 @@ export default function TeacherPortal({
             [e]: nextStatus,
           }));
         try {
-          await apiFetch(`/api/v1/students/${encodeURIComponent(e)}/performance-status`, {
+          const res: any = await apiFetch(`/api/v1/students/${encodeURIComponent(e)}/performance-status`, {
             method: 'PATCH',
             body: JSON.stringify({
               status: nextStatus,
+              ...(trimmedRemark ? { remark: trimmedRemark } : {}),
             }),
           });
+          const savedCustom = res?.data?.customData || res?.customData || {
+            performanceStatus: nextStatus,
+            performanceRemark: trimmedRemark || null,
+          };
           Re((list: any[]) =>
             list.map((st: any) =>
               st.id === e
                 ? {
                   ...st,
                   performanceStatus: nextStatus,
-                  customData: { ...(st.customData || {}), performanceStatus: nextStatus },
+                  customData: { ...(st.customData || {}), ...savedCustom },
                 }
                 : st
             )
@@ -8084,7 +8067,7 @@ export default function TeacherPortal({
           im(false), tm(null);
         }
       };
-      return function (t, r) {
+      return function (t, r, remark = '') {
         return e.apply(this, arguments);
       };
     })(),
@@ -8103,10 +8086,10 @@ export default function TeacherPortal({
                       ('admissionNo' === t.key &&
                         (r[t.label] = e.admissionNo || e.admissionNumber || ''),
                         'studentName' === t.key && (r[t.label] = e.name),
-                        'attendance' === t.key && (r[t.label] = `${e.attendancePerc}%`),
+                        'attendance' === t.key && (r[t.label] = e.attendancePerc === null ? '-' : `${e.attendancePerc}%`),
                         'lastExam' === t.key && (r[t.label] = e.lastExamScore),
                         'grade' === t.key && (r[t.label] = e.avgGrade),
-                        'status' === t.key && (r[t.label] = e.status.toUpperCase()));
+                        'status' === t.key && (r[t.label] = e.status ? e.status.charAt(0).toUpperCase() + e.status.slice(1) : 'Not set'));
                   }),
                   r
                 );
@@ -14986,7 +14969,7 @@ export default function TeacherPortal({
                                   },
                                 ]}
                               >
-                                {by}%
+                                {by === null ? '-' : `${by}%`}
                               </Text>
                             </View>
                           </View>
@@ -15020,7 +15003,7 @@ export default function TeacherPortal({
                             <View
                               style={{
                                 flex: 1,
-                                minWidth: 320,
+                                minWidth: 420,
                               }}
                             >
                               <View style={Tl.perfTableHeaderRow}>
@@ -15028,7 +15011,7 @@ export default function TeacherPortal({
                                   style={[
                                     Tl.perfTableHeaderCell,
                                     {
-                                      flex: 1.3,
+                                      flex: 1.2,
                                       textAlign: 'left',
                                       paddingLeft: 12,
                                     },
@@ -15073,9 +15056,9 @@ export default function TeacherPortal({
                                   style={[
                                     Tl.perfTableHeaderCell,
                                     {
-                                      width: 84,
-                                      textAlign: 'center',
-                                      paddingRight: 10,
+                                      width: 152,
+                                      textAlign: 'right',
+                                      paddingRight: 12,
                                     },
                                   ]}
                                 >
@@ -15115,12 +15098,20 @@ export default function TeacherPortal({
                                               ? '#94A3B8'
                                               : '#DC2626'
                                       : '#94A3B8',
-                                    i = t === py.length - 1;
+                                    i = t === py.length - 1,
+                                    canEditRow = !xe || !e.sectionId || e.sectionId === xe,
+                                    hint = suggestStatus(e.attendancePerc, e.avgPerc),
+                                    showHint = canEditRow && canShowSuggestedStatus(e.status, hint),
+                                    perfHistory = Array.isArray(e.customData?.performanceHistory)
+                                      ? e.customData.performanceHistory
+                                      : [],
+                                    historyOpen = Boolean(expandedPerfHistoryIds[e.id]);
                                   return (
                                     <View
                                       key={e.id}
                                       style={[
                                         Tl.perfTableRow,
+                                        { alignItems: 'flex-start' },
                                         i && {
                                           borderBottomWidth: 0,
                                         },
@@ -15128,7 +15119,7 @@ export default function TeacherPortal({
                                     >
                                       <View
                                         style={{
-                                          flex: 1.3,
+                                          flex: 1.2,
                                           paddingLeft: 12,
                                           justifyContent: 'center',
                                         }}
@@ -15154,7 +15145,7 @@ export default function TeacherPortal({
                                             Tl.perfTableCellBold,
                                             {
                                               color:
-                                                e.attendancePerc < 75
+                                                e.attendancePerc !== null && e.attendancePerc < ATTENDANCE_LIMIT
                                                   ? fl
                                                     ? '#F87171'
                                                     : '#EF4444'
@@ -15164,7 +15155,7 @@ export default function TeacherPortal({
                                             },
                                           ]}
                                         >
-                                          {e.attendancePerc}%
+                                          {e.attendancePerc === null ? '-' : `${e.attendancePerc}%`}
                                         </Text>
                                       </View>
                                       <View
@@ -15205,18 +15196,21 @@ export default function TeacherPortal({
                                       </View>
                                       <View
                                         style={{
-                                          width: 84,
-                                          alignItems: 'center',
+                                          width: 152,
+                                          alignItems: 'flex-end',
                                           justifyContent: 'center',
-                                          paddingRight: 10,
+                                          paddingRight: 12,
+                                          gap: 4,
                                         }}
                                       >
                                         <TouchableOpacity
+                                          disabled={!canEditRow || am}
                                           style={[
                                             Tl.perfStatusPill,
                                             {
                                               backgroundColor: o.bg,
                                               borderColor: o.border,
+                                              opacity: !canEditRow ? 0.75 : 1,
                                             },
                                           ]}
                                           activeOpacity={0.7}
@@ -15230,9 +15224,91 @@ export default function TeacherPortal({
                                               },
                                             ]}
                                           >
-                                            {(e.status || 'stable').toUpperCase()}
+                                            {e.status ? e.status.toUpperCase() : 'NOT SET'}
                                           </Text>
                                         </TouchableOpacity>
+                                        {showHint && hint && (
+                                          <TouchableOpacity
+                                            activeOpacity={0.7}
+                                            onPress={() =>
+                                              setPendingPerfChange({
+                                                student: e,
+                                                status: hint.status,
+                                                remark: hint.reason,
+                                              })
+                                            }
+                                          >
+                                            <Text
+                                              style={{
+                                                fontSize: 11,
+                                                fontWeight: '700',
+                                                color: fl ? '#D8B4D2' : '#8C5E85',
+                                                textDecorationLine: 'underline',
+                                                textAlign: 'right',
+                                              }}
+                                            >
+                                              Suggested: {hint.status === 'critical' ? 'Critical' : 'Warning'}
+                                            </Text>
+                                          </TouchableOpacity>
+                                        )}
+                                        {e.customData?.performanceRemark ? (
+                                          <Text
+                                            style={{
+                                              fontSize: 11,
+                                              color: fl ? '#94A3B8' : '#64748B',
+                                              textAlign: 'right',
+                                              lineHeight: 15,
+                                            }}
+                                          >
+                                            {e.customData.performanceRemark}
+                                          </Text>
+                                        ) : null}
+                                        {e.customData?.performanceUpdatedAt ? (
+                                          <Text
+                                            style={{
+                                              fontSize: 10,
+                                              color: '#94A3B8',
+                                              textAlign: 'right',
+                                            }}
+                                          >
+                                            {formatPerformanceMeta({
+                                              by: e.customData.performanceUpdatedBy,
+                                              at: e.customData.performanceUpdatedAt,
+                                            })}
+                                          </Text>
+                                        ) : null}
+                                        {perfHistory.length > 0 && (
+                                          <View style={{ width: '100%', alignItems: 'flex-end' }}>
+                                            <TouchableOpacity
+                                              activeOpacity={0.7}
+                                              onPress={() =>
+                                                setExpandedPerfHistoryIds((prev) => ({
+                                                  ...prev,
+                                                  [e.id]: !prev[e.id],
+                                                }))
+                                              }
+                                            >
+                                              <Text
+                                                style={{
+                                                  fontSize: 11,
+                                                  fontWeight: '700',
+                                                  color: fl ? '#D8B4D2' : '#8C5E85',
+                                                }}
+                                              >
+                                                {historyOpen ? 'Hide' : 'History'} ({perfHistory.length})
+                                              </Text>
+                                            </TouchableOpacity>
+                                            {historyOpen && (
+                                              <View style={{ width: '100%', marginTop: 6 }}>
+                                                <PerformanceHistory
+                                                  history={perfHistory}
+                                                  isDarkMode={fl}
+                                                  compact
+                                                />
+                                              </View>
+                                            )}
+                                          </View>
+                                        )}
                                       </View>
                                     </View>
                                   );
@@ -21513,7 +21589,7 @@ export default function TeacherPortal({
                   border: '#FECACA',
                 },
               ].map((e) => {
-                var t = (em?.status || 'stable').toLowerCase() === e.key;
+                var t = (em?.status || '').toLowerCase() === e.key;
                 return (
                   <TouchableOpacity
                     key={e.key}
@@ -21526,7 +21602,15 @@ export default function TeacherPortal({
                       },
                     ]}
                     onPress={() => {
-                      em?.id && Ty(em.id, e.label);
+                      if (em?.id) {
+                        var selectedStudent = em;
+                        tm(null);
+                        setPendingPerfChange({
+                          student: selectedStudent,
+                          status: e.key,
+                          remark: '',
+                        });
+                      }
                     }}
                   >
                     <Text
@@ -21549,6 +21633,127 @@ export default function TeacherPortal({
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
+      </Modal>
+      <Modal
+        visible={null !== pendingPerfChange}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPendingPerfChange(null)}
+      >
+        <KeyboardSafeView excludeSafeBottom={false} style={Tl.modalOverlayDark}>
+          <View style={Tl.perfStatusPickerCard}>
+            <Text style={Tl.perfStatusPickerTitle}>
+              {pendingPerfChange?.student?.name}: mark as{' '}
+              {pendingPerfChange?.status
+                ? pendingPerfChange.status.charAt(0).toUpperCase() + pendingPerfChange.status.slice(1)
+                : ''}
+              ?
+            </Text>
+            <Text style={[Tl.perfStatusPickerSub, { marginTop: 6 }]}>
+              Linked parents will be notified and can see this remark.
+            </Text>
+            {(() => {
+              const needsRemark =
+                pendingPerfChange?.status === 'warning' ||
+                pendingPerfChange?.status === 'critical';
+              const remarkVal = pendingPerfChange?.remark || '';
+              const confirmDisabled = am || (needsRemark && !remarkVal.trim());
+              return (
+                <>
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      marginTop: 14,
+                      marginBottom: 6,
+                      color: fl ? '#E2E8F0' : '#334155',
+                    }}
+                  >
+                    Remark {needsRemark ? '(required)' : '(optional)'}
+                  </Text>
+                  <TextInput
+                    multiline
+                    numberOfLines={3}
+                    maxLength={500}
+                    textAlignVertical="top"
+                    placeholder={
+                      needsRemark
+                        ? 'Enter reason for this status...'
+                        : 'Add an optional remark...'
+                    }
+                    placeholderTextColor="#94A3B8"
+                    value={remarkVal}
+                    onChangeText={(txt) =>
+                      setPendingPerfChange((prev) => (prev ? { ...prev, remark: txt } : null))
+                    }
+                    style={{
+                      minHeight: 84,
+                      borderWidth: 1,
+                      borderColor: fl ? '#334155' : '#CBD5E1',
+                      borderRadius: 12,
+                      paddingHorizontal: 12,
+                      paddingVertical: 10,
+                      fontSize: 13,
+                      color: fl ? '#F8FAFC' : '#0F172A',
+                      backgroundColor: fl ? '#0F172A' : '#FFFFFF',
+                    }}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      color: '#94A3B8',
+                      textAlign: 'right',
+                      marginTop: 4,
+                    }}
+                  >
+                    {remarkVal.length}/500
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'flex-end',
+                      gap: 10,
+                      marginTop: 14,
+                    }}
+                  >
+                    <TouchableOpacity
+                      style={[
+                        Tl.perfStatusPickerCancelBtn,
+                        { marginTop: 0, paddingHorizontal: 16 },
+                      ]}
+                      onPress={() => setPendingPerfChange(null)}
+                    >
+                      <Text style={Tl.perfStatusPickerCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={confirmDisabled}
+                      style={{
+                        paddingVertical: 10,
+                        paddingHorizontal: 18,
+                        borderRadius: 10,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: '#B07FA8',
+                        opacity: confirmDisabled ? 0.5 : 1,
+                      }}
+                      onPress={() => {
+                        if (!pendingPerfChange?.student?.id) return;
+                        const { student, status, remark } = pendingPerfChange;
+                        const label = status.charAt(0).toUpperCase() + status.slice(1);
+                        setPendingPerfChange(null);
+                        Ty(student.id, label, remark.trim());
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>
+                        Confirm
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </>
+              );
+            })()}
+          </View>
+        </KeyboardSafeView>
       </Modal>
       {/* ==================================================================
           MODALS - PTM SCHEDULER (DETAILS, BOOKING & TIME/TYPE PICKERS)

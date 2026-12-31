@@ -705,8 +705,12 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
               const kids = toArr(chRes);
               const matchKid = kids.find((k: any) => String(k.id || k.studentId || '') === String(sid));
               const perfStatus = String(matchKid?.performanceStatus || matchKid?.customData?.performanceStatus || '').trim();
+              const perfRemark = String(matchKid?.customData?.performanceRemark || '').trim();
+              const perfUpdatedAt = String(matchKid?.customData?.performanceUpdatedAt || '').trim();
               if (perfStatus) {
-                const key = `st_perf_${sid}_${perfStatus.toLowerCase()}`;
+                const key = perfUpdatedAt
+                  ? `st_perf_${sid}_${perfUpdatedAt}`
+                  : `st_perf_${sid}_${perfStatus.toLowerCase()}`;
                 const seenPerf = await ZunaNotificationModule.hasSeenKey(uid, key).catch(() => false);
                 if (!seenPerf) {
                   if (!seeded) {
@@ -716,10 +720,10 @@ export function useGlobalNotifications(config: GlobalNotificationConfig) {
                     const sName = matchKid?.firstName || matchKid?.name || 'Your child';
                     await notifyOrSeed(
                       key,
-                      new Date().toISOString(),
+                      perfUpdatedAt || new Date().toISOString(),
                       {
                         title: 'From Teacher • Performance Trend Updated',
-                        body: `${sName}'s performance trend status is now ${prettyPerf}.`,
+                        body: `${sName}'s performance trend status is now ${prettyPerf}.${perfRemark ? ` Remark: ${perfRemark}` : ''}`,
                         senderLabel: 'Performance',
                         route: 'Performance',
                         module: 'Performance',
