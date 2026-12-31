@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
+import {
   ArrowLeft, Search, Calendar, Download, RefreshCw, Loader2
 } from 'lucide-react';
 import { LuClipboardList } from 'react-icons/lu';
@@ -253,7 +253,7 @@ export default function InventoryAuditLogs() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4 shrink-0">
         <div className="flex items-center gap-3">
-          <button 
+          <button
             onClick={() => navigate('/admin/inventory')}
             className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition-colors border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
           >
@@ -268,7 +268,7 @@ export default function InventoryAuditLogs() {
         </div>
 
         <div className="flex gap-2">
-          <button 
+          <button
             onClick={clearAllFilters}
             className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 px-4 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-all font-semibold"
           >
@@ -276,7 +276,7 @@ export default function InventoryAuditLogs() {
           </button>
 
           <div className="relative group">
-            <button 
+            <button
               disabled={exportLoading}
               className="flex items-center gap-2 bg-primary-600 text-white px-5 py-2 rounded-xl hover:bg-primary-700 transition-all font-semibold shadow-sm disabled:opacity-50"
             >
@@ -298,12 +298,12 @@ export default function InventoryAuditLogs() {
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Search Logs</label>
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={16} />
-            <input 
+            <input
               type="text"
               placeholder="Search product, user name, remarks..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-black font-medium"
+              className="w-full pl-9 pr-4 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-medium"
             />
           </div>
         </div>
@@ -313,11 +313,11 @@ export default function InventoryAuditLogs() {
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Start Date</label>
           <div className="relative">
             <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={16} />
-            <input 
+            <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-black font-semibold"
+              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
             />
           </div>
         </div>
@@ -327,11 +327,11 @@ export default function InventoryAuditLogs() {
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">End Date</label>
           <div className="relative">
             <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={16} />
-            <input 
+            <input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-black font-semibold"
+              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-primary-500 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
             />
           </div>
         </div>
@@ -339,7 +339,7 @@ export default function InventoryAuditLogs() {
         {/* Product Filter */}
         <div>
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Product</label>
-          <select 
+          <select
             value={productFilter}
             onChange={(e) => setProductFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -352,7 +352,7 @@ export default function InventoryAuditLogs() {
         {/* Category Filter */}
         <div>
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Category</label>
-          <select 
+          <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -365,7 +365,7 @@ export default function InventoryAuditLogs() {
         {/* User Filter */}
         <div>
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">User</label>
-          <select 
+          <select
             value={userFilter}
             onChange={(e) => setUserFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -378,7 +378,7 @@ export default function InventoryAuditLogs() {
         {/* Action Type Filter */}
         <div>
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Action Type</label>
-          <select 
+          <select
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -391,7 +391,7 @@ export default function InventoryAuditLogs() {
         {/* Transaction Type Filter */}
         <div>
           <label className="block text-xs font-bold text-slate-500 dark:text-slate-400 uppercase mb-1">Transaction Type</label>
-          <select 
+          <select
             value={transactionFilter}
             onChange={(e) => setTransactionFilter(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -424,27 +424,26 @@ export default function InventoryAuditLogs() {
                     <th className="p-4">Remarks</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                   {logs.map((log) => {
                     const actionName = log.type || log.actionType || '—';
                     const actLower = actionName.toLowerCase();
                     const qtyVal = log.quantity !== undefined ? log.quantity : log.quantityChanged;
 
                     return (
-                      <tr key={log.id} className="hover:bg-slate-50/50 transition-colors">
+                      <tr key={log.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors">
                         <td className="p-4 pl-6 font-semibold text-slate-500 dark:text-slate-400">
                           {new Date(log.timestamp).toLocaleString()}
                         </td>
                         <td className="p-4 font-bold text-slate-900 dark:text-white">{log.userName || '—'}</td>
                         <td className="p-4 capitalize text-slate-600 dark:text-slate-300 font-semibold">{log.userRole || 'Staff'}</td>
                         <td className="p-4">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                            actLower.includes('create') ? 'bg-green-100 text-green-700' :
-                            actLower.includes('delete') ? 'bg-red-100 text-red-700' :
-                            actLower.includes('inbound') ? 'bg-emerald-100 text-emerald-700' :
-                            actLower.includes('outbound') ? 'bg-orange-100 text-orange-700' :
-                            'bg-indigo-100 text-indigo-700'
-                          }`}>
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${actLower.includes('create') ? 'bg-green-100 text-green-700' :
+                              actLower.includes('delete') ? 'bg-red-100 text-red-700' :
+                                actLower.includes('inbound') ? 'bg-emerald-100 text-emerald-700' :
+                                  actLower.includes('outbound') ? 'bg-orange-100 text-orange-700' :
+                                    'bg-indigo-100 text-indigo-700'
+                            }`}>
                             {actionName}
                           </span>
                         </td>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useTransition } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
+import {
   Plus, X, Search, Edit, Trash2, Download, Upload, Loader2
 } from 'lucide-react';
 import { LuPackage, LuServer, LuClipboardList } from 'react-icons/lu';
@@ -301,10 +301,10 @@ export default function InventoryManagement() {
   // Filter Items
   const filteredItems = items.filter(i => {
     const sTerm = searchTerm.toLowerCase();
-    const matchesSearch = !searchTerm || 
-                          (i.name && i.name.toLowerCase().includes(sTerm)) || 
-                          (i.productId && i.productId.toLowerCase().includes(sTerm)) ||
-                          (i.category && i.category.toLowerCase().includes(sTerm));
+    const matchesSearch = !searchTerm ||
+      (i.name && i.name.toLowerCase().includes(sTerm)) ||
+      (i.productId && i.productId.toLowerCase().includes(sTerm)) ||
+      (i.category && i.category.toLowerCase().includes(sTerm));
     const matchesCategory = categoryFilter === 'All' || i.category === categoryFilter;
     const matchesStatus = statusFilter === 'All' || i.status === statusFilter;
     return matchesSearch && matchesCategory && matchesStatus;
@@ -358,7 +358,7 @@ export default function InventoryManagement() {
     }));
 
     const rawName = exportFileName.trim() || `inventory_products_${new Date().toISOString().slice(0, 10)}`;
-    
+
     if (format === 'csv') {
       const headers = ['ID Number', 'Product Name', 'Category', 'Current Stock', 'Created Date', 'Last Updated Date'];
       const csvContent = [
@@ -377,7 +377,7 @@ export default function InventoryManagement() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.setAttribute('href', url);
-      
+
       const finalFileName = rawName.toLowerCase().endsWith('.csv') ? rawName : `${rawName}.csv`;
       link.setAttribute('download', finalFileName);
       link.click();
@@ -386,7 +386,7 @@ export default function InventoryManagement() {
       const worksheet = XLSX.utils.json_to_sheet(rows);
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(workbook, worksheet, 'Inventory Products');
-      
+
       const finalFileName = rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`;
       XLSX.writeFile(workbook, finalFileName);
       toast.success('Inventory products exported to Excel');
@@ -527,7 +527,7 @@ export default function InventoryManagement() {
   // Download error logs report
   const downloadErrorReport = () => {
     if (importErrors.length === 0) return;
-    const csvContent = 'Row Number,Validation Error Message\n' + 
+    const csvContent = 'Row Number,Validation Error Message\n' +
       importErrors.map(e => `${e.row || e.index || '—'},"${(e.message || String(e)).replace(/"/g, '""')}"`).join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -547,9 +547,9 @@ export default function InventoryManagement() {
           </h1>
           <p className="text-slate-500 dark:text-slate-400 mt-1">Track school assets, stock, and inventory.</p>
         </div>
-        
+
         <div className="flex flex-wrap gap-2 w-full md:w-auto">
-          <button 
+          <button
             onClick={() => navigate('/admin/inventory/audit-logs')}
             className="w-full sm:w-auto justify-center flex items-center gap-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 px-4 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-all font-semibold"
           >
@@ -557,7 +557,7 @@ export default function InventoryManagement() {
           </button>
 
           {selectedItemIds.length > 0 && canDelete('inventory') && (
-            <button 
+            <button
               onClick={handleBulkDelete}
               disabled={actionLoading}
               className="w-full sm:w-auto justify-center flex items-center gap-2 bg-red-600 text-white px-4 py-2 rounded-xl hover:bg-red-700 transition-all font-semibold shadow-sm disabled:opacity-50"
@@ -565,9 +565,9 @@ export default function InventoryManagement() {
               <Trash2 size={18} /> Delete Selected ({selectedItemIds.length})
             </button>
           )}
-          
+
           {canCreate('inventory') && (
-            <button 
+            <button
               onClick={() => setShowImportModal(true)}
               className="w-full sm:w-auto justify-center flex items-center gap-2 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 px-4 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-all font-semibold"
             >
@@ -575,7 +575,7 @@ export default function InventoryManagement() {
             </button>
           )}
 
-          <button 
+          <button
             onClick={() => {
               if (items.length === 0) {
                 toast.error('No inventory data available to export.');
@@ -591,7 +591,7 @@ export default function InventoryManagement() {
 
           {activeTab === 'items' ? (
             canCreate('inventory') ? (
-              <button 
+              <button
                 onClick={() => {
                   setItemFormData({ id: '', productId: '', name: '', category: '', categoryId: '', quantity: 0, unit: 'pcs', status: 'In Stock', customData: {} });
                   setShowItemModal(true);
@@ -603,7 +603,7 @@ export default function InventoryManagement() {
             ) : null
           ) : (
             canCreate('inventory') ? (
-              <button 
+              <button
                 onClick={() => {
                   setCategoryFormData({ id: '', name: '', description: '' });
                   setShowCategoryModal(true);
@@ -619,19 +619,17 @@ export default function InventoryManagement() {
 
       {/* Tabs Selector */}
       <div className="flex border-b border-slate-200 dark:border-slate-700 mb-6 shrink-0 gap-4 overflow-x-auto w-full custom-scrollbar">
-        <button 
+        <button
           onClick={() => setActiveTab('items')}
-          className={`pb-3 text-sm font-bold border-b-2 whitespace-nowrap transition-all ${
-            activeTab === 'items' ? 'border-primary-600 text-primary-600' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-          }`}
+          className={`pb-3 text-sm font-bold border-b-2 whitespace-nowrap transition-all ${activeTab === 'items' ? 'border-primary-600 text-primary-600' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
         >
           Inventory Items ({items.length})
         </button>
-        <button 
+        <button
           onClick={() => setActiveTab('categories')}
-          className={`pb-3 text-sm font-bold border-b-2 whitespace-nowrap transition-all ${
-            activeTab === 'categories' ? 'border-primary-600 text-primary-600' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-          }`}
+          className={`pb-3 text-sm font-bold border-b-2 whitespace-nowrap transition-all ${activeTab === 'categories' ? 'border-primary-600 text-primary-600' : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+            }`}
         >
           Categories ({categories.length})
         </button>
@@ -682,7 +680,7 @@ export default function InventoryManagement() {
             <div className="p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex flex-col sm:flex-row gap-3 shrink-0">
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-300" size={18} />
-                <input 
+                <input
                   type="text"
                   placeholder="Search by name, product ID or category..."
                   value={searchTerm}
@@ -690,7 +688,7 @@ export default function InventoryManagement() {
                   className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 focus:ring-2 focus:ring-primary-500"
                 />
               </div>
-              <select 
+              <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -698,7 +696,7 @@ export default function InventoryManagement() {
                 <option value="All">All Categories</option>
                 {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
               </select>
-              <select 
+              <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
@@ -716,9 +714,9 @@ export default function InventoryManagement() {
                 <thead className="bg-slate-50 dark:bg-slate-800 sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700">
                   <tr className="text-slate-500 dark:text-slate-400 text-xs font-semibold uppercase">
                     <th className="p-4 pl-6 w-12">
-                      <input 
-                        type="checkbox" 
-                        onChange={handleSelectAll} 
+                      <input
+                        type="checkbox"
+                        onChange={handleSelectAll}
                         checked={filteredItems.length > 0 && selectedItemIds.length === filteredItems.length}
                         className="rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 h-4.5 w-4.5"
                       />
@@ -731,13 +729,13 @@ export default function InventoryManagement() {
                     <th className="p-4 pr-6 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                   {paginatedItems.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
+                    <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors">
                       <td className="p-4 pl-6">
-                        <input 
-                          type="checkbox" 
-                          checked={selectedItemIds.includes(item.id)} 
+                        <input
+                          type="checkbox"
+                          checked={selectedItemIds.includes(item.id)}
                           onChange={() => handleSelectItem(item.id)}
                           className="rounded border-slate-300 dark:border-slate-600 text-primary-600 focus:ring-primary-500 h-4.5 w-4.5"
                         />
@@ -747,17 +745,16 @@ export default function InventoryManagement() {
                       <td className="p-4 text-slate-600 dark:text-slate-300 font-medium">{item.category}</td>
                       <td className="p-4 font-bold text-slate-900 dark:text-white">{item.quantity} {item.unit || 'pcs'}</td>
                       <td className="p-4">
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                          item.status === 'In Stock' ? 'bg-emerald-100 text-emerald-700' : 
-                          item.status === 'Out of Stock' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                        }`}>
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${item.status === 'In Stock' ? 'bg-emerald-100 text-emerald-700' :
+                            item.status === 'Out of Stock' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                          }`}>
                           {item.status}
                         </span>
                       </td>
                       <td className="p-4 pr-6 text-right">
                         <div className="flex items-center justify-end gap-2">
                           {canEdit('inventory') && (
-                            <button 
+                            <button
                               onClick={() => {
                                 setStockAdjustment({
                                   itemId: item.id,
@@ -775,7 +772,7 @@ export default function InventoryManagement() {
                             </button>
                           )}
                           {canEdit('inventory') && (
-                            <button 
+                            <button
                               onClick={() => {
                                 setItemFormData({
                                   id: item.id,
@@ -796,7 +793,7 @@ export default function InventoryManagement() {
                             </button>
                           )}
                           {canDelete('inventory') && (
-                            <button 
+                            <button
                               onClick={() => setConfirmDeleteState({ isOpen: true, type: 'item', id: item.id, name: item.name })}
                               className="p-2 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                             >
@@ -842,11 +839,10 @@ export default function InventoryManagement() {
                       <button
                         key={pageNum}
                         onClick={() => setCurrentPage(pageNum)}
-                        className={`h-9 w-9 flex items-center justify-center rounded-xl text-sm font-bold transition-all ${
-                          currentPage === pageNum
+                        className={`h-9 w-9 flex items-center justify-center rounded-xl text-sm font-bold transition-all ${currentPage === pageNum
                             ? 'bg-primary-600 text-white shadow-sm'
                             : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-                        }`}
+                          }`}
                       >
                         {pageNum}
                       </button>
@@ -876,15 +872,15 @@ export default function InventoryManagement() {
                   <th className="p-4 pr-6 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 {categories.map((cat) => (
-                  <tr key={cat.id} className="hover:bg-slate-50/50 transition-colors">
+                  <tr key={cat.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/50 transition-colors">
                     <td className="p-4 pl-6 font-bold text-slate-900 dark:text-white">{cat.name}</td>
                     <td className="p-4 text-slate-600 dark:text-slate-300">{cat.description || 'No description provided'}</td>
                     <td className="p-4 pr-6 text-right">
                       <div className="flex items-center justify-end gap-2">
                         {canEdit('inventory') && (
-                          <button 
+                          <button
                             onClick={() => {
                               setCategoryFormData(cat);
                               setShowCategoryModal(true);
@@ -895,7 +891,7 @@ export default function InventoryManagement() {
                           </button>
                         )}
                         {canDelete('inventory') && (
-                          <button 
+                          <button
                             onClick={() => setConfirmDeleteState({ isOpen: true, type: 'category', id: cat.id, name: cat.name })}
                             className="p-2 text-slate-400 dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 rounded-lg transition-colors"
                           >
@@ -929,36 +925,36 @@ export default function InventoryManagement() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleSaveItem} className="flex-1 overflow-y-auto custom-scrollbar">
               <div className="p-6 space-y-5">
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Product ID (Unique, Optional)</label>
-                  <input 
-                    type="text" 
-                    value={itemFormData.productId} 
-                    onChange={e => setItemFormData({...itemFormData, productId: e.target.value})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                  <input
+                    type="text"
+                    value={itemFormData.productId}
+                    onChange={e => setItemFormData({ ...itemFormData, productId: e.target.value })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                     placeholder="e.g. PROD-102"
                   />
                 </div>
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Product Name (Mandatory)</label>
-                  <input 
+                  <input
                     type="text" required
-                    value={itemFormData.name} 
-                    onChange={e => setItemFormData({...itemFormData, name: e.target.value})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                    value={itemFormData.name}
+                    onChange={e => setItemFormData({ ...itemFormData, name: e.target.value })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                   />
                 </div>
-                
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                   <div>
                     <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Category</label>
-                    <select 
+                    <select
                       required
-                      value={itemFormData.category} 
+                      value={itemFormData.category}
                       onChange={e => {
                         const selectedCat = categories.find(c => c.name === e.target.value);
                         setItemFormData({
@@ -967,7 +963,7 @@ export default function InventoryManagement() {
                           categoryId: selectedCat ? selectedCat.id : ''
                         });
                       }}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                     >
                       <option value="">-- Choose Category --</option>
                       {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
@@ -975,12 +971,12 @@ export default function InventoryManagement() {
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Unit</label>
-                    <input 
+                    <input
                       type="text" required
-                      value={itemFormData.unit} 
-                      onChange={e => setItemFormData({...itemFormData, unit: e.target.value})}
+                      value={itemFormData.unit}
+                      onChange={e => setItemFormData({ ...itemFormData, unit: e.target.value })}
                       placeholder="e.g. pcs, boxes"
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                     />
                   </div>
                 </div>
@@ -989,17 +985,17 @@ export default function InventoryManagement() {
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
                     Initial Stock Quantity {itemFormData.id ? '(Adjust stock using "Adjust Stock" button)' : ''}
                   </label>
-                  <input 
+                  <input
                     type="number" required min="0"
                     disabled={!!itemFormData.id}
-                    value={itemFormData.quantity} 
-                    onChange={e => setItemFormData({...itemFormData, quantity: parseInt(e.target.value, 10) || 0})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900 disabled:opacity-50"
+                    value={itemFormData.quantity}
+                    onChange={e => setItemFormData({ ...itemFormData, quantity: parseInt(e.target.value, 10) || 0 })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900 disabled:opacity-50"
                   />
                 </div>
-                
+
                 <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <CustomFieldsRenderer 
+                  <CustomFieldsRenderer
                     moduleKey="inventory"
                     customData={itemFormData.customData}
                     onChange={(fieldId, value) => {
@@ -1017,8 +1013,8 @@ export default function InventoryManagement() {
 
               <div className="p-6 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 shrink-0">
                 <button type="button" onClick={() => setShowItemModal(false)} className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors">Cancel</button>
-                <button 
-                  type="submit" 
+                <button
+                  type="submit"
                   disabled={actionLoading}
                   className="w-full sm:w-auto px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl shadow-sm transition-colors disabled:opacity-50"
                 >
@@ -1040,32 +1036,32 @@ export default function InventoryManagement() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleSaveCategory} className="flex-1 overflow-y-auto custom-scrollbar">
               <div className="p-6 space-y-5">
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Category Name</label>
-                  <input 
+                  <input
                     type="text" required
-                    value={categoryFormData.name} 
-                    onChange={e => setCategoryFormData({...categoryFormData, name: e.target.value})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                    value={categoryFormData.name}
+                    onChange={e => setCategoryFormData({ ...categoryFormData, name: e.target.value })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                   />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Description (Optional)</label>
-                  <textarea 
-                    value={categoryFormData.description} 
-                    onChange={e => setCategoryFormData({...categoryFormData, description: e.target.value})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900 h-24"
+                  <textarea
+                    value={categoryFormData.description}
+                    onChange={e => setCategoryFormData({ ...categoryFormData, description: e.target.value })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900 h-24"
                   />
                 </div>
               </div>
 
               <div className="p-6 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 shrink-0">
                 <button type="button" onClick={() => setShowCategoryModal(false)} className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors">Cancel</button>
-                <button 
-                  type="submit" 
+                <button
+                  type="submit"
                   disabled={actionLoading}
                   className="w-full sm:w-auto px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl shadow-sm transition-colors disabled:opacity-50"
                 >
@@ -1087,7 +1083,7 @@ export default function InventoryManagement() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <form onSubmit={handleStockAdjustment} className="flex-1 overflow-y-auto custom-scrollbar">
               <div className="p-6 space-y-5">
                 <div className="flex gap-4 p-4 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -1098,7 +1094,7 @@ export default function InventoryManagement() {
                   <div className="flex-1 text-center">
                     <span className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">New Stock</span>
                     <span className="text-xl font-bold text-primary-600">
-                      {stockAdjustment.type === 'inbound' 
+                      {stockAdjustment.type === 'inbound'
                         ? stockAdjustment.prevStock + (parseInt(stockAdjustment.quantity, 10) || 0)
                         : Math.max(0, stockAdjustment.prevStock - (parseInt(stockAdjustment.quantity, 10) || 0))
                       }
@@ -1109,24 +1105,24 @@ export default function InventoryManagement() {
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Adjustment Type</label>
                   <div className="flex gap-4">
-                    <label className="flex-1 flex items-center justify-center gap-2 p-3 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-black">
-                      <input 
-                        type="radio" 
-                        name="stock-type" 
-                        value="inbound" 
-                        checked={stockAdjustment.type === 'inbound'} 
-                        onChange={() => setStockAdjustment({...stockAdjustment, type: 'inbound'})}
+                    <label className="flex-1 flex items-center justify-center gap-2 p-3 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+                      <input
+                        type="radio"
+                        name="stock-type"
+                        value="inbound"
+                        checked={stockAdjustment.type === 'inbound'}
+                        onChange={() => setStockAdjustment({ ...stockAdjustment, type: 'inbound' })}
                         className="text-primary-600"
                       />
                       Inbound Stock
                     </label>
-                    <label className="flex-1 flex items-center justify-center gap-2 p-3 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-black">
-                      <input 
-                        type="radio" 
-                        name="stock-type" 
-                        value="outbound" 
-                        checked={stockAdjustment.type === 'outbound'} 
-                        onChange={() => setStockAdjustment({...stockAdjustment, type: 'outbound'})}
+                    <label className="flex-1 flex items-center justify-center gap-2 p-3 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+                      <input
+                        type="radio"
+                        name="stock-type"
+                        value="outbound"
+                        checked={stockAdjustment.type === 'outbound'}
+                        onChange={() => setStockAdjustment({ ...stockAdjustment, type: 'outbound' })}
                         className="text-primary-600"
                       />
                       Outbound Stock
@@ -1136,29 +1132,29 @@ export default function InventoryManagement() {
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Adjustment Quantity</label>
-                  <input 
+                  <input
                     type="number" required min="1"
-                    value={stockAdjustment.quantity} 
-                    onChange={e => setStockAdjustment({...stockAdjustment, quantity: parseInt(e.target.value, 10) || 1})}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900"
+                    value={stockAdjustment.quantity}
+                    onChange={e => setStockAdjustment({ ...stockAdjustment, quantity: parseInt(e.target.value, 10) || 1 })}
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900"
                   />
                 </div>
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">Remarks / Reason (Optional)</label>
-                  <textarea 
-                    value={stockAdjustment.remarks} 
-                    onChange={e => setStockAdjustment({...stockAdjustment, remarks: e.target.value})}
+                  <textarea
+                    value={stockAdjustment.remarks}
+                    onChange={e => setStockAdjustment({ ...stockAdjustment, remarks: e.target.value })}
                     placeholder="e.g. Received new shipment, Damaged item audit..."
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-black bg-white dark:bg-slate-900 h-20"
+                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 text-slate-900 dark:text-white bg-white dark:bg-slate-900 h-20"
                   />
                 </div>
               </div>
 
               <div className="p-6 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 shrink-0">
                 <button type="button" onClick={() => setShowStockModal(false)} className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors">Cancel</button>
-                <button 
-                  type="submit" 
+                <button
+                  type="submit"
                   disabled={actionLoading}
                   className="w-full sm:w-auto px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl shadow-sm transition-colors disabled:opacity-50"
                 >
@@ -1180,21 +1176,21 @@ export default function InventoryManagement() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-5">
               {/* Sample template buttons */}
               <div className="p-4 bg-primary-50 border border-primary-100 rounded-2xl flex flex-col gap-2">
                 <span className="text-sm font-bold text-primary-900">Download Template</span>
                 <span className="text-xs text-primary-600">Download the required layout template with mapping columns.</span>
                 <div className="flex gap-2 mt-1">
-                  <button 
-                    onClick={() => handleDownloadTemplate('xlsx')} 
+                  <button
+                    onClick={() => handleDownloadTemplate('xlsx')}
                     className="flex-1 px-3 py-1.5 bg-white dark:bg-slate-900 border border-primary-200 text-primary-700 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-primary-100 dark:hover:bg-slate-700 transition-all"
                   >
                     <Download size={14} /> Excel Template
                   </button>
-                  <button 
-                    onClick={() => handleDownloadTemplate('csv')} 
+                  <button
+                    onClick={() => handleDownloadTemplate('csv')}
                     className="flex-1 px-3 py-1.5 bg-white dark:bg-slate-900 border border-primary-200 text-primary-700 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-primary-100 dark:hover:bg-slate-700 transition-all"
                   >
                     <Download size={14} /> CSV Template
@@ -1205,12 +1201,12 @@ export default function InventoryManagement() {
               {/* Settings / Configs */}
               <div className="space-y-4 border-t border-slate-100 dark:border-slate-800 pt-4">
                 <span className="block text-sm font-bold text-slate-800 dark:text-slate-100">Import Configuration</span>
-                
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase mb-1">If Product Already Exists</label>
-                  <select 
-                    value={importConfig.duplicateAction} 
-                    onChange={e => setImportConfig({...importConfig, duplicateAction: e.target.value})}
+                  <select
+                    value={importConfig.duplicateAction}
+                    onChange={e => setImportConfig({ ...importConfig, duplicateAction: e.target.value })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm font-semibold focus:ring-2 focus:ring-primary-500"
                   >
                     <option value="skip">Skip Existing Products</option>
@@ -1224,10 +1220,10 @@ export default function InventoryManagement() {
                     <span className="block text-sm font-bold text-slate-700 dark:text-slate-200">Auto-create Categories</span>
                     <span className="block text-xs text-slate-400 dark:text-slate-300">If category doesn't exist, create it dynamically instead of rejecting row</span>
                   </div>
-                  <input 
-                    type="checkbox" 
-                    checked={importConfig.autoCreateCategories} 
-                    onChange={e => setImportConfig({...importConfig, autoCreateCategories: e.target.checked})}
+                  <input
+                    type="checkbox"
+                    checked={importConfig.autoCreateCategories}
+                    onChange={e => setImportConfig({ ...importConfig, autoCreateCategories: e.target.checked })}
                     className="rounded text-primary-600 focus:ring-primary-500 h-5 w-5"
                   />
                 </div>
@@ -1236,8 +1232,8 @@ export default function InventoryManagement() {
               {/* Upload Input */}
               <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
                 <label className="block text-sm font-bold text-slate-800 dark:text-slate-100 mb-2">Select Upload File (.xlsx or .csv)</label>
-                <input 
-                  type="file" 
+                <input
+                  type="file"
                   accept=".csv, .xlsx"
                   onChange={handleImportFileChange}
                   className="w-full px-3 py-2.5 border border-dashed border-slate-300 dark:border-slate-600 rounded-xl text-sm"
@@ -1273,7 +1269,7 @@ export default function InventoryManagement() {
                 <div className="border border-red-200 bg-red-50/50 p-4 rounded-2xl space-y-2">
                   <div className="flex justify-between items-center">
                     <span className="text-sm font-bold text-red-900">Validation Error Details</span>
-                    <button 
+                    <button
                       onClick={downloadErrorReport}
                       className="text-xs text-red-700 font-bold underline flex items-center gap-1"
                     >
@@ -1291,8 +1287,8 @@ export default function InventoryManagement() {
 
             <div className="p-6 bg-slate-50 dark:bg-slate-800 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-3 shrink-0">
               <button type="button" onClick={() => setShowImportModal(false)} className="px-5 py-2.5 text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-colors">Close</button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={handleProcessImport}
                 disabled={!importFile || actionLoading}
                 className="w-full sm:w-auto px-4 py-2 bg-primary-600 text-white text-sm font-semibold hover:bg-primary-700 rounded-xl shadow-sm transition-colors disabled:opacity-50"
@@ -1314,7 +1310,7 @@ export default function InventoryManagement() {
                 <X size={20} />
               </button>
             </div>
-            
+
             <div className="p-6 space-y-4">
               {/* File Name Input */}
               <div className="space-y-1.5 pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -1333,8 +1329,8 @@ export default function InventoryManagement() {
               <div className="p-4 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm space-y-1">
                 <span className="block font-bold text-slate-700 dark:text-slate-200">Export Summary Scope</span>
                 <span className="block text-xs text-slate-500 dark:text-slate-400">
-                  {selectedItemIds.length > 0 
-                    ? `Exporting ${selectedItemIds.length} Selected items` 
+                  {selectedItemIds.length > 0
+                    ? `Exporting ${selectedItemIds.length} Selected items`
                     : `Exporting ${filteredItems.length} Filtered items (matching active filters)`
                   }
                 </span>
@@ -1343,14 +1339,14 @@ export default function InventoryManagement() {
               <div>
                 <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-2">Export Data Format</label>
                 <div className="grid grid-cols-2 gap-4">
-                  <button 
+                  <button
                     onClick={() => handleBulkExport('xlsx')}
                     className="p-4 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 flex flex-col items-center justify-center gap-2 font-bold"
                   >
                     <Download size={24} className="text-emerald-600" />
                     Excel (.xlsx)
                   </button>
-                  <button 
+                  <button
                     onClick={() => handleBulkExport('csv')}
                     className="p-4 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 flex flex-col items-center justify-center gap-2 font-bold"
                   >
@@ -1369,7 +1365,7 @@ export default function InventoryManagement() {
       )}
 
       {/* Confirm Deletion Modal */}
-      <ConfirmModal 
+      <ConfirmModal
         isOpen={confirmDeleteState.isOpen}
         onClose={() => setConfirmDeleteState({ isOpen: false, type: '', id: null, name: '' })}
         onConfirm={handleDeleteConfirm}

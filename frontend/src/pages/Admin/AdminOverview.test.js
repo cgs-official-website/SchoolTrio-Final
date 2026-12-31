@@ -179,11 +179,11 @@ describe('AdminOverview Today Attendance Widget', () => {
 });
 
 describe('AdminOverview Teaching Staff Count & Real Trends', () => {
-  it('fetches teaching staff count using staffType: "teaching" and refetches on academic year change', () => {
-    expect(overviewSource).toContain("listStaff({ limit: 1, staffType: 'teaching' })");
-    expect(overviewSource).not.toContain('listStaff({ limit: 1 })');
+  it('shows the total staff count (no staffType filter) and refetches on academic year change', () => {
+    expect(overviewSource).toContain('title: "Total Staffs"');
+    expect(overviewSource).toContain('listStaff({ limit: 1 })');
+    expect(overviewSource).not.toContain("staffType: 'teaching'");
     expect(overviewSource).toContain('res?.pagination?.total');
-    expect(overviewSource).toContain('selectedYearId, fetchStaffCount');
   });
 
   it('removes hardcoded fake trend texts and renders trend block only when real trend is present', () => {

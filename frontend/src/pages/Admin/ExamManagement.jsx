@@ -529,7 +529,7 @@ export default function ExamManagement() {
       }
     }
     if (newExam.attendanceStartDate && newExam.attendanceEndDate &&
-        newExam.attendanceStartDate > newExam.attendanceEndDate) {
+      newExam.attendanceStartDate > newExam.attendanceEndDate) {
       toast.error("Attendance From cannot be after Attendance To");
       return;
     }
@@ -924,11 +924,11 @@ export default function ExamManagement() {
                     id="exam-class-filter"
                     value={examClassFilter}
                     onChange={(e) => setExamClassFilter(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200! bg-white! text-black! focus:ring-2 focus:ring-primary-500"
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500"
                   >
-                    <option value="" className="text-black bg-white dark:bg-slate-900">All Classes</option>
+                    <option value="">All Classes</option>
                     {classOptions.map(opt => (
-                      <option key={opt.value} value={opt.value} className="text-black bg-white dark:bg-slate-900">
+                      <option key={opt.value} value={opt.value}>
                         {opt.label}
                       </option>
                     ))}
@@ -1110,11 +1110,11 @@ export default function ExamManagement() {
                       setSelectedExamId('');
                       setReportData(null);
                     }}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200! bg-white! text-black! focus:ring-2 focus:ring-primary-500"
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500"
                   >
-                    <option value="" className="text-black bg-white dark:bg-slate-900">-- Choose Class --</option>
+                    <option value="">-- Choose Class --</option>
                     {selectableReportClassOptions.map(opt => (
-                      <option key={opt.id} value={opt.id} className="text-black bg-white dark:bg-slate-900">
+                      <option key={opt.id} value={opt.id}>
                         {opt.label}
                       </option>
                     ))}
@@ -1130,13 +1130,13 @@ export default function ExamManagement() {
                       setSelectedExamId(e.target.value);
                       setReportData(null);
                     }}
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200! bg-white! text-black! focus:ring-2 focus:ring-primary-500 disabled:opacity-50"
+                    className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-primary-500 disabled:opacity-50 dark:disabled:bg-slate-800 dark:disabled:text-slate-400"
                   >
-                    <option value="" className="text-black bg-white dark:bg-slate-900">
+                    <option value="">
                       {selectedReportUnitId ? '-- Choose Exam --' : 'Select a class first'}
                     </option>
                     {examsForSelectedUnit.map(e => (
-                      <option key={e.id} value={e.id} className="text-black bg-white dark:bg-slate-900">
+                      <option key={e.id} value={e.id}>
                         {e.name}{e.term ? ` · ${e.term}` : ''}{e.academicYear ? ` (${e.academicYear})` : ''}
                       </option>
                     ))}

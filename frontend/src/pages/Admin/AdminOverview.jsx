@@ -227,7 +227,7 @@ export default function AdminOverview() {
     try {
       const res = await listNotices({ limit: 10 });
       const noticesData = Array.isArray(res?.data) ? res.data : [];
-      setStats(prev => ({ ...prev, notices: noticesData.length }));
+      setStats(prev => ({ ...prev, notices: Number(res?.pagination?.total ?? noticesData.length) }));
       setRecentNotices(noticesData.slice(0, 3));
     } catch (err) {
       console.error('[AdminOverview] Error fetching notices data:', err);
@@ -394,17 +394,15 @@ export default function AdminOverview() {
       title: "Total Students",
       value: stats.students,
       icon: <GraduationCap className="h-6 w-6 text-blue-600" />,
-      bg: "bg-blue-50",
-      trend: "+12% from last month"
+      bg: "bg-blue-50"
     },
     {
       id: 'staff',
       moduleKey: 'staff',
-      title: "Teaching Staff",
+      title: "Total Staffs",
       value: stats.staff,
       icon: <Users className="h-6 w-6 text-purple-600" />,
-      bg: "bg-purple-50",
-      trend: "+2 new this month"
+      bg: "bg-purple-50"
     },
     {
       id: 'classes',
@@ -421,8 +419,7 @@ export default function AdminOverview() {
       title: "School Notices",
       value: stats.notices,
       icon: <Bell className="h-6 w-6 text-amber-600" />,
-      bg: "bg-amber-50",
-      trend: `${recentNotices.length} new this week`
+      bg: "bg-amber-50"
     },
     {
       id: 'fees',
@@ -554,10 +551,12 @@ export default function AdminOverview() {
                     <p className="text-2xl font-bold text-slate-900 dark:text-white">{stat.value}</p>
                   </div>
                 </div>
-                <div className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
-                  <span>{stat.trend}</span>
-                </div>
+                {stat.trend && (
+                  <div className="mt-4 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <TrendingUp className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{stat.trend}</span>
+                  </div>
+                )}
               </div>
             ))}
           </div>
