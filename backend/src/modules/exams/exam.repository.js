@@ -132,7 +132,9 @@ export async function createExam(schoolId, data, tx = prisma) {
       sectionId: data.sectionId || null,
       subjectsConfig: data.subjectsConfig || null,
       startDate: data.startDate || null,
-      endDate: data.endDate || null
+      endDate: data.endDate || null,
+      attendanceStartDate: data.attendanceStartDate || null,
+      attendanceEndDate: data.attendanceEndDate || null,
     }
   });
 }
@@ -163,7 +165,9 @@ export async function updateExam(schoolId, id, data, tx = prisma) {
       ...(data.sectionId !== undefined && { sectionId: data.sectionId }),
       ...(data.subjectsConfig !== undefined && { subjectsConfig: data.subjectsConfig }),
       ...(data.startDate !== undefined && { startDate: data.startDate }),
-      ...(data.endDate !== undefined && { endDate: data.endDate })
+      ...(data.endDate !== undefined && { endDate: data.endDate }),
+      ...(data.attendanceStartDate !== undefined && { attendanceStartDate: data.attendanceStartDate }),
+      ...(data.attendanceEndDate !== undefined && { attendanceEndDate: data.attendanceEndDate }),
     }
   });
 }

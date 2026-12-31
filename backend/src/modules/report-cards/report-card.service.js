@@ -279,8 +279,9 @@ async function aggregateReportCardData(schoolId, classId, examId = null, targetS
   const academicYearStartDate = `${startYear}-04-01`;
   const todayDate = new Date().toISOString().split('T')[0];
 
-  const attendanceStartDate = exam?.startDate || academicYearStartDate;
-  const attendanceEndDate = exam?.endDate || todayDate;
+  const attendanceStartDate = exam?.attendanceStartDate || academicYearStartDate;
+  const attendanceEndDate = exam?.attendanceEndDate
+    || (exam?.endDate && exam.endDate < todayDate ? exam.endDate : todayDate);
 
   // 6. Fetch Enrolled Students (scoped to section if provided)
   const allStudents = await findStudents(schoolId, {

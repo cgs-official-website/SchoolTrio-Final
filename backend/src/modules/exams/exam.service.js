@@ -364,7 +364,9 @@ async function createSingleExam(schoolId, data, userId = null) {
     sectionId: data.sectionId || null,
     subjectsConfig: data.subjectsConfig || null,
     startDate: data.startDate || null,
-    endDate: data.endDate || null
+    endDate: data.endDate || null,
+    attendanceStartDate: data.attendanceStartDate || null,
+    attendanceEndDate: data.attendanceEndDate || null,
   });
 
   // 5. If classId and subjectsConfig are specified, automatically generate/sync Assessment columns
@@ -425,7 +427,7 @@ async function createSingleExam(schoolId, data, userId = null) {
 
 const EXAM_CONTENT_FIELDS = [
   'name', 'term', 'academicYear', 'examType', 'classId', 'sectionId',
-  'subjectsConfig', 'startDate', 'endDate'
+  'subjectsConfig', 'startDate', 'endDate', 'attendanceStartDate', 'attendanceEndDate'
 ];
 
 const assessmentStatusForExam = (status) =>
@@ -539,6 +541,8 @@ export async function updateExam(schoolId, id, data, userId = null) {
   if (data.subjectsConfig !== undefined) updatePayload.subjectsConfig = data.subjectsConfig;
   if (data.startDate !== undefined) updatePayload.startDate = data.startDate;
   if (data.endDate !== undefined) updatePayload.endDate = data.endDate;
+  if (data.attendanceStartDate !== undefined) updatePayload.attendanceStartDate = data.attendanceStartDate;
+  if (data.attendanceEndDate !== undefined) updatePayload.attendanceEndDate = data.attendanceEndDate;
 
   // Editing a published exam sends it back to DRAFT: the admin must press
   // "Publish for Staff Entry" again before teachers see the edited version.
