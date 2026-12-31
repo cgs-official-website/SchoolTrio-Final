@@ -22,6 +22,9 @@ vi.mock('../../database/prisma.client.js', () => {
       academicYear: {
         findFirst: vi.fn()
       },
+      school: {
+        findFirst: vi.fn()
+      },
       schoolSetting: {
         findFirst: vi.fn()
       },

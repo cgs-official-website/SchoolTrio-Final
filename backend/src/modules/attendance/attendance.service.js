@@ -535,6 +535,25 @@ async function notifyParentsOfAttendance({
 /**
  * Creates or upserts an attendance session with atomic batch records and recalculates student stats.
  */
+/** Rejects marking or editing attendance after "today" in the school's own timezone. */
+async function assertNotFutureDate(schoolId, date) {
+  const { timezone } = await getAttendanceSettings(schoolId);
+  const format = (timeZone) => new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date());
+
+  let today;
+  try {
+    today = format(timezone);
+  } catch {
+    today = format('Asia/Kolkata'); // the saved timezone name is not a valid one
+  }
+
+  if (date > today) {
+    throw new ValidationError('Attendance cannot be marked for a future date');
+  }
+}
+
 export async function submitAttendanceSession(schoolId, data, actor = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to submit attendance');
@@ -542,6 +561,7 @@ export async function submitAttendanceSession(schoolId, data, actor = null) {
 
   const { classId, sectionId, date, session = 'STANDARD', records } = data;
 
+  await assertNotFutureDate(schoolId, date);
   await assertDateInOpenYear(schoolId, date);
   if (actor && isTeacherActor(actor)) await assertTeacherDateInCurrentYear(schoolId, date);
 
@@ -675,6 +695,7 @@ export async function updateAttendanceSession(schoolId, id, data, actor = null) 
     throw new NotFoundError('Attendance session');
   }
 
+  await assertNotFutureDate(schoolId, existingSession.date);
   await assertDateInOpenYear(schoolId, existingSession.date);
 
   if (actor && isTeacherActor(actor)) await assertTeacherDateInCurrentYear(schoolId, existingSession.date);

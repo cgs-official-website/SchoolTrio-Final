@@ -34,14 +34,28 @@ import { sortClassesAscending, formatClassSection, flattenClassesWithSections } 
 import { notifyDataChanged } from '../../utils/liveData';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import AttendanceExportModal from './AttendanceExportModal';
+import { getTodayDateString } from '../../utils/validationUtils';
 
 export default function Attendance() {
   const { userProfile } = useAuth();
   const { selected: yearSel } = useAcademicYear();
 
-  const today = new Date().toISOString().split('T')[0];
+  // Local calendar date. toISOString() is UTC, which is still "yesterday" in India until 05:30.
+  const today = getTodayDateString();
   const [selectedDate, setSelectedDate] = useState(today);
-  
+  // Attendance can only be viewed or marked up to today
+  const maxDate = yearSel?.endDate && yearSel.endDate < today ? yearSel.endDate : today;
+  // True only when the selected academic year has not started yet
+  const isFutureDate = selectedDate > today;
+  const handleDateChange = (value) => {
+    if (!value) return;
+    if (value > today) {
+      toast.error('Attendance cannot be opened or marked for a future date.');
+      return;
+    }
+    setSelectedDate(value);
+  };
+
   // Keep the chosen day inside the selected academic year (today when the year contains it)
   useEffect(() => {
     if (!yearSel?.startDate) return;
@@ -698,6 +712,10 @@ export default function Attendance() {
 
   const handleSave = async () => {
     if (!selectedClassId || students.length === 0) return;
+    if (isFutureDate) {
+      toast.error('Attendance cannot be marked for a future date.');
+      return;
+    }
 
     const markedStudents = students.filter((s) => !!attendanceRecords[s.id]);
     if (markedStudents.length === 0) {
@@ -1070,9 +1088,9 @@ export default function Attendance() {
               <input
                 type="date"
                 min={yearSel?.startDate}
-                max={yearSel?.endDate}
+                max={maxDate}
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => handleDateChange(e.target.value)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 outline-none text-slate-700 dark:text-slate-200 font-semibold bg-white dark:bg-slate-900 cursor-pointer shadow-sm text-sm"
               />
               {selectedDate !== today && (
@@ -1271,8 +1289,8 @@ export default function Attendance() {
               <div className="xl:col-span-1">
                 <div className="bg-white dark:bg-slate-900 rounded-3xl border border-red-200 dark:border-red-900/60 overflow-hidden shadow-sm sticky top-6">
                   {(() => {
-                    const pendingClassSections = Array.isArray(scopedStats.pendingSections) ? scopedStats.pendingSections : [];
-                    const pendingCount = pendingClassSections.length > 0 ? pendingClassSections.length : (scopedStats.classesPending ?? 0);
+                    const pendingClassSections = !isFutureDate && Array.isArray(scopedStats.pendingSections) ? scopedStats.pendingSections : [];
+                    const pendingCount = isFutureDate ? 0 : pendingClassSections.length > 0 ? pendingClassSections.length : (scopedStats.classesPending ?? 0);
 
                     return (
                       <>
@@ -1287,8 +1305,8 @@ export default function Attendance() {
                         {pendingCount === 0 ? (
                           <div className="p-8 text-center text-slate-400 dark:text-slate-300">
                             <CheckCircle2 className="mx-auto mb-2 text-green-500" size={28} />
-                            <p className="font-bold text-sm text-slate-700 dark:text-slate-200">All Attendance Logged</p>
-                            <p className="text-xs mt-0.5">All class attendance sessions recorded for {selectedDate}.</p>
+                            <p className="font-bold text-sm text-slate-700 dark:text-slate-200">{isFutureDate ? 'Not Open Yet' : 'All Attendance Logged'}</p>
+                            <p className="text-xs mt-0.5">{isFutureDate ? `${selectedDate} is a future date.` : `All class attendance sessions recorded for ${selectedDate}.`}</p>
                           </div>
                         ) : (
                           <div className="p-6 space-y-4 max-h-[480px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -1342,9 +1360,9 @@ export default function Attendance() {
               <input
                 type="date"
                 min={yearSel?.startDate}
-                max={yearSel?.endDate}
+                max={maxDate}
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => handleDateChange(e.target.value)}
                 className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 focus:ring-2 focus:ring-primary-500 outline-none text-slate-700 dark:text-slate-200 font-semibold bg-white dark:bg-slate-900 cursor-pointer shadow-sm text-sm"
               />
               {selectedDate !== today && (
@@ -1528,9 +1546,9 @@ export default function Attendance() {
                   <input
                     type="date"
                     min={yearSel?.startDate}
-                    max={yearSel?.endDate}
+                    max={maxDate}
                     value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
+                    onChange={(e) => handleDateChange(e.target.value)}
                     className="border-none focus:ring-0 text-slate-700 dark:text-slate-200 font-semibold text-sm py-0 pr-1 bg-transparent cursor-pointer outline-none"
                   />
                 </div>
@@ -1618,7 +1636,7 @@ export default function Attendance() {
               {viewMode === 'daily' && (
                 <button
                   onClick={handleSave}
-                  disabled={saving || loading || students.length === 0}
+                  disabled={saving || loading || students.length === 0 || isFutureDate}
                   className="px-6 py-2 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 disabled:opacity-50 transition-colors flex items-center gap-2 shadow-sm"
                 >
                   {saving ? <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></div> : <Save size={18} />}
@@ -1664,6 +1682,7 @@ export default function Attendance() {
                       <button
                         type="button"
                         onClick={() => handleBulkStatusChange('Present')}
+                        disabled={isFutureDate}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-green-100 hover:bg-green-200 text-green-700 dark:bg-green-950/60 dark:hover:bg-green-900/80 dark:text-green-300 border border-green-200 dark:border-green-800 flex items-center gap-1.5 transition-all shadow-sm"
                       >
                         <CheckCircle2 size={13} />
@@ -1672,6 +1691,7 @@ export default function Attendance() {
                       <button
                         type="button"
                         onClick={() => handleBulkStatusChange('Absent')}
+                        disabled={isFutureDate}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-red-100 hover:bg-red-200 text-red-700 dark:bg-red-950/60 dark:hover:bg-red-900/80 dark:text-red-300 border border-red-200 dark:border-red-800 flex items-center gap-1.5 transition-all shadow-sm"
                       >
                         <XCircle size={13} />
@@ -1680,6 +1700,7 @@ export default function Attendance() {
                       <button
                         type="button"
                         onClick={() => handleBulkStatusChange('Late')}
+                        disabled={isFutureDate}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-700 dark:bg-amber-950/60 dark:hover:bg-amber-900/80 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1.5 transition-all shadow-sm"
                       >
                         <AlertCircle size={13} />
@@ -1764,6 +1785,7 @@ export default function Attendance() {
                                       key={status}
                                       type="button"
                                       onClick={() => handleStatusChange(student.id, status)}
+                                      disabled={isFutureDate}
                                       className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${currentStatus === status
                                         ? `${getStatusColor(status)} font-black shadow-sm`
                                         : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
