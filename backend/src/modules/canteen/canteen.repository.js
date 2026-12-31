@@ -7,11 +7,12 @@ import { prisma } from '../../database/prisma.client.js';
  * @param {Object} [tx=prisma] - Optional Prisma client or transaction
  * @returns {Promise<number>} Count of pending canteen requests
  */
-export const countPendingCanteenRequests = async (schoolId, tx = prisma) => {
+export const countPendingCanteenRequests = async (schoolId, tx = prisma, { createdFrom, createdTo } = {}) => {
   return tx.canteenRequest.count({
     where: {
       schoolId,
-      status: 'Pending'
+      status: 'Pending',
+      ...(createdFrom ? { createdAt: { gte: createdFrom, lt: createdTo } } : {})
     }
   });
 };
@@ -31,7 +32,7 @@ export async function findCanteenRequests(schoolId, filters = {}, tx = prisma) {
     where.status = filters.status;
   }
 
-    if (filters.createdFrom || filters.createdTo) {
+  if (filters.createdFrom || filters.createdTo) {
     where.createdAt = {
       ...(filters.createdFrom && { gte: filters.createdFrom }),
       ...(filters.createdTo && { lt: filters.createdTo })

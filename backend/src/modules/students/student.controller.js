@@ -177,7 +177,8 @@ export async function updateStudentPerformanceStatus(req, res, next) {
       schoolId,
       req.params.id,
       req.body.status,
-      actor
+      actor,
+      req.body.remark
     );
     return ApiResponse.success(res, updatedStudent, 'Student performance status updated successfully');
   } catch (error) {

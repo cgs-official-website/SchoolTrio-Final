@@ -172,10 +172,10 @@ export async function updateStudentHealth(studentId, data) {
  * @param {string} status - Performance status ('excellent' | 'improving' | 'stable' | 'warning' | 'critical')
  * @returns {Promise<{ success: boolean, data: Object, message?: string }>}
  */
-export async function updateStudentPerformanceStatus(studentId, status) {
+export async function updateStudentPerformanceStatus(studentId, status, remark) {
   return apiClient(`/api/v1/students/${encodeURIComponent(studentId)}/performance-status`, {
     method: 'PATCH',
-    body: JSON.stringify({ status })
+    body: JSON.stringify({ status, ...(remark ? { remark } : {}) })
   });
 }
 

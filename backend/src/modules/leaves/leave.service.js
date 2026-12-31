@@ -382,7 +382,7 @@ export async function updateStudentLeave(schoolId, studentId, leaveId, data, req
  * @param {Object} [actor=null] - Authenticated user context
  * @returns {Promise<{ count: number }>}
  */
-export async function getPendingLeavesCount(schoolId, actor = null) {
+export async function getPendingLeavesCount(schoolId, actor = null, yearScope = null) {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to retrieve pending leave count');
   }
@@ -403,7 +403,8 @@ export async function getPendingLeavesCount(schoolId, actor = null) {
     ].includes(role);
 
   if (isAdmin) {
-    const count = await leaveRepository.countPendingLeaves(schoolId);
+    const yearWindow = await getYearWindow(schoolId, yearScope);
+    const count = await leaveRepository.countPendingStaffLeaves(schoolId, yearWindow);
     return { count };
   }
 

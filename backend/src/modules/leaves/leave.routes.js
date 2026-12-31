@@ -233,6 +233,7 @@ leaveRouter.get(
   authenticate,
   tenantContext({ requireTenant: true }),
   requirePermission('leaves', 'read'),
+  academicYearContext,
   leaveController.getPendingLeavesCount
 );
 

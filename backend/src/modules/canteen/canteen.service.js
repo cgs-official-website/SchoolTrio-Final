@@ -105,12 +105,17 @@ export function formatCanteenRequestDto(record) {
  * @param {Object} [_actor] - Authenticated user context
  * @returns {Promise<{ count: number }>}
  */
-export async function getPendingCanteenCount(schoolId, _actor) {
+export async function getPendingCanteenCount(schoolId, _actor, yearScope = null) {
   if (!schoolId) {
     throw new ValidationError('Tenant context required: schoolId is missing');
   }
 
-  const count = await canteenRepository.countPendingCanteenRequests(schoolId);
+  const range = {};
+  if (yearScope) {
+    range.createdFrom = new Date(`${yearScope.startDate}T00:00:00+05:30`);
+    range.createdTo = new Date(new Date(`${yearScope.endDate}T00:00:00+05:30`).getTime() + 24 * 60 * 60 * 1000);
+  }
+  const count = await canteenRepository.countPendingCanteenRequests(schoolId, undefined, range);
   return { count };
 }
 
@@ -128,7 +133,7 @@ export async function listCanteenRequests(schoolId, query = {}, actor = {}, year
   }
 
   const filterOptions = { ...query };
-  
+
   if (yearScope) {
     const dayStart = new Date(`${yearScope.startDate}T00:00:00+05:30`);
     filterOptions.createdFrom = dayStart;
@@ -261,10 +266,10 @@ export async function createCanteenRequest(schoolId, data, actor = {}) {
       date,
       status: 'Pending'
     }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // Invalidate cached pending count
-  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => { });
 
   try {
     const studentName = `${createdRecord.student?.firstName || ''} ${createdRecord.student?.lastName || ''}`.trim() || 'Student';
@@ -371,10 +376,10 @@ export async function updateCanteenRequestStatus(schoolId, id, data, actor = {})
       previousStatus,
       newStatus
     }
-  }).catch(() => {});
+  }).catch(() => { });
 
   // Invalidate cached pending count and sync school-wide pending notifications immediately
-  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => {});
+  await RedisCacheService.del(`canteen:pending-count:${schoolId}`).catch(() => { });
   try {
     const remainingPending = await canteenRepository.countPendingCanteenRequests(schoolId);
     await notificationsRepository.syncSchoolPendingNotifications?.(

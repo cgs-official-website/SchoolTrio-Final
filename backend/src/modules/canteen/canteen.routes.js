@@ -18,6 +18,7 @@ canteenRouter.get(
   '/pending-count',
   authenticate,
   tenantContext({ requireTenant: true }),
+  academicYearContext,
   requireRole(
     SYSTEM_ROLES.SCHOOL_ADMIN,
     SYSTEM_ROLES.PRINCIPAL,

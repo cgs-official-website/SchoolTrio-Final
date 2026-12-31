@@ -134,9 +134,8 @@ describe('TopNavbar Admin Notification Bell & Pending Alerts', () => {
       expect(topNavbarSource).toContain('{totalUnread} new');
       expect(topNavbarSource).toMatch(/setShowNotifications\(false\);\s*navigate\(item\.path\)/);
       expect(topNavbarSource).toContain('No new notifications');
-      expect(topNavbarSource).toContain("clearBadge('leaves')");
-      expect(topNavbarSource).toContain("clearBadge('complaints')");
-      expect(topNavbarSource).toContain("clearBadge('canteen')");
+      // Mark all read hides the pending cards and remembers that across reloads
+      expect(topNavbarSource).toContain('saveDismissedPending({');
       expect(topNavbarSource).toContain('animate-pulse');
     });
 

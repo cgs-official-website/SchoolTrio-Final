@@ -10,7 +10,11 @@ export async function getPendingCanteenCount(req, res, next) {
     const schoolId = req.tenant?.schoolId || req.auth?.schoolId || req.schoolId;
     const actor = req.auth || req.user;
 
-    const result = await canteenService.getPendingCanteenCount(schoolId, actor);
+    const result = await canteenService.getPendingCanteenCount(
+      schoolId,
+      actor,
+      req.academicYearScoped ? req.academicYear : null
+    );
 
     return ApiResponse.success(
       res,

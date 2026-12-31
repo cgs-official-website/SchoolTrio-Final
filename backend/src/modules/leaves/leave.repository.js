@@ -205,6 +205,24 @@ export async function countPendingLeaves(schoolId, tx = prisma) {
 }
 
 /**
+ * Counts pending staff leave applications (the ones an admin approves or rejects),
+ * limited to the academic year window shown on the Leave Management page.
+ */
+export async function countPendingStaffLeaves(schoolId, yearWindow = null, tx = prisma) {
+  const staff = await tx.staffProfile.findMany({ where: { schoolId }, select: { id: true } });
+  if (staff.length === 0) return 0;
+
+  return tx.leaveApplication.count({
+    where: {
+      schoolId,
+      status: 'Pending',
+      applicantId: { in: staff.map((s) => s.id) },
+      ...(yearWindow ? { startDate: { gte: yearWindow.startDate, lte: yearWindow.endDate } } : {})
+    }
+  });
+}
+
+/**
  * Counts pending student leave applications scoped strictly to a class teacher's own sections/classes.
  *
  * @param {string} schoolId - Tenant UUID
@@ -260,7 +278,7 @@ export async function findTenantLeaves(schoolId, options = {}, tx = prisma) {
       { reason: { contains: options.search.trim(), mode: 'insensitive' } }
     ];
   }
-  
+
   if (options.yearWindow) {
     where.startDate = { gte: options.yearWindow.startDate, lte: options.yearWindow.endDate };
   }

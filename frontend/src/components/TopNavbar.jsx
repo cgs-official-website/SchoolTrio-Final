@@ -255,6 +255,36 @@ export default function TopNavbar({
 
   const currentUserId = userProfile?.uid || userProfile?.id || userProfile?.userId;
 
+  // Pending admin cards the user cleared with "Mark all read" ({ leaves: 1, ... }), kept across reloads
+  const dismissedKey = `bellDismissed_${currentUserId}`;
+  const [dismissedPending, setDismissedPending] = useState({});
+  useEffect(() => {
+    try {
+      setDismissedPending(JSON.parse(localStorage.getItem(dismissedKey)) || {});
+    } catch {
+      setDismissedPending({});
+    }
+  }, [dismissedKey]);
+  const saveDismissedPending = useCallback((next) => {
+    setDismissedPending(next);
+    try {
+      localStorage.setItem(dismissedKey, JSON.stringify(next));
+    } catch { }
+  }, [dismissedKey]);
+  // If some dismissed requests get resolved, lower the mark. Zero is skipped: counts are 0 until loaded.
+  useEffect(() => {
+    const lowered = { ...dismissedPending };
+    let changed = false;
+    ['leaves', 'canteen', 'complaints'].forEach((key) => {
+      const count = unreadCounts?.[key] || 0;
+      if (count > 0 && count < (lowered[key] || 0)) {
+        lowered[key] = count;
+        changed = true;
+      }
+    });
+    if (changed) saveDismissedPending(lowered);
+  }, [unreadCounts?.leaves, unreadCounts?.canteen, unreadCounts?.complaints, dismissedPending, saveDismissedPending]);
+
   const handleMarkNoticeAsRead = async (noticeId) => {
     if (!noticeId) return;
     const wasUnread = notices.some((n) => n.id === noticeId && isNoticeUnread(n, currentUserId));
@@ -303,10 +333,13 @@ export default function TopNavbar({
     setDismissedChats(rawChatUnread);
     clearBadge('notifications');
     clearBadge('noticeboard');
+    // Sidebar badges keep showing real pending work; only the bell is cleared
     if (isAdminUser) {
-      clearBadge('leaves');
-      clearBadge('complaints');
-      clearBadge('canteen');
+      saveDismissedPending({
+        leaves: unreadCounts?.leaves || 0,
+        canteen: unreadCounts?.canteen || 0,
+        complaints: unreadCounts?.complaints || 0
+      });
     }
     const unreadNotices = notices.filter(n => !n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId)));
 
@@ -358,7 +391,7 @@ export default function TopNavbar({
     // Fetch authorized notices from REST API
     const fetchNotices = async () => {
       try {
-        const res = await noticesApi.listNotices({ limit: 20 });
+        const res = await noticesApi.listNotices({ limit: 100 });
         if (isMounted) {
           const raw = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
           setNotices(raw);
@@ -371,7 +404,7 @@ export default function TopNavbar({
     // Fetch authorized personal & system notifications from REST API
     const fetchNotifications = async () => {
       try {
-        const res = await notificationsApi.listNotifications({ limit: 20 });
+        const res = await notificationsApi.listNotifications({ unread: true, limit: 100 });
         if (isMounted) {
           const raw = Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []);
           setNotifications(raw);
@@ -393,8 +426,8 @@ export default function TopNavbar({
     if (!userProfile?.schoolId) return;
     try {
       const [nRes, alertRes] = await Promise.allSettled([
-        noticesApi.listNotices({ limit: 20 }),
-        notificationsApi.listNotifications({ limit: 20 })
+        noticesApi.listNotices({ limit: 100 }),
+        notificationsApi.listNotifications({ unread: true, limit: 100 })
       ]);
       if (nRes.status === 'fulfilled') {
         const raw = Array.isArray(nRes.value?.data) ? nRes.value.data : (Array.isArray(nRes.value) ? nRes.value : []);
@@ -460,27 +493,36 @@ export default function TopNavbar({
 
   // Only unread items are listed; read ones disappear (e.g. after "Mark all read")
   const isNoticeViewed = n => n.viewedBy?.some(v => v && (v.uid === currentUserId || v.userId === currentUserId || v.parentUserId === currentUserId || v.id === currentUserId));
+  // For admins these alerts are represented by the pending cards, so they are never listed twice
+  const isAdminWorkflowRow = n => isAdminUser && ['canteen_request', 'leave_request', 'complaint'].includes(n.sourceType);
   for (let i = allNotifications.length - 1; i >= 0; i--) {
     const n = allNotifications[i];
-    const resolvedPendingAdminRow =
-      isAdminUser &&
-      n.type === 'personal' &&
-      ((n.sourceType === 'canteen_request' && (unreadCounts?.canteen || 0) === 0) ||
-        (n.sourceType === 'leave_request' && (unreadCounts?.leaves || 0) === 0) ||
-        (n.sourceType === 'complaint' && (unreadCounts?.complaints || 0) === 0));
-    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead)) || (noticeOnlyBell && n.type === 'personal') || resolvedPendingAdminRow) {
+    if ((n.type === 'notice' && isNoticeViewed(n)) || (n.type === 'personal' && (n.read || n.isRead || noticeOnlyBell || isAdminWorkflowRow(n)))) {
       allNotifications.splice(i, 1);
     }
   }
 
   allNotifications.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const pendingAdminItems = buildPendingAdminItems({ isAdminUser, unreadCounts });
+  // A dismissed card returns when the count grows or a new unread alert of that type arrives
+  const bellCount = (key, type) => {
+    const count = unreadCounts?.[key] || 0;
+    const hasNewAlert = notifications.some(n => n.type === type && isPersonalNotificationUnread(n));
+    return count > (dismissedPending[key] || 0) || hasNewAlert ? count : 0;
+  };
+  const bellPending = {
+    leaves: bellCount('leaves', 'leave_request'),
+    canteen: bellCount('canteen', 'canteen_request'),
+    complaints: bellCount('complaints', 'complaint')
+  };
 
+  const pendingAdminItems = buildPendingAdminItems({ isAdminUser, unreadCounts: bellPending });
+
+  // Count exactly what the panel lists, so the badge can never show a number with nothing behind it
   const { totalUnread, hasUnread } = computeBellUnreadSummary({
-    notifications: noticeOnlyBell ? [] : notifications,
-    notices,
-    unreadCounts: { ...unreadCounts, chats: chatUnread, ...(noticeOnlyBell ? { notifications: 0 } : {}) },
+    notifications: allNotifications.filter(n => n.type === 'personal'),
+    notices: allNotifications.filter(n => n.type === 'notice'),
+    unreadCounts: { ...bellPending, chats: chatUnread },
     currentUserId,
     isAdminUser
   });

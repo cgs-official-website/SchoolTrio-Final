@@ -1040,7 +1040,9 @@ export default function StaffAssignment() {
           : (staffMember.assignedClassId || staffMember.assignments?.assignedClassId
             ? [staffMember.assignedClassId || staffMember.assignments?.assignedClassId]
             : [])));
-    setSelectedSectionIds(Array.from(new Set(initialSectionIds.filter(Boolean))));
+    // Drop stale ids of deleted classes/sections so saving does not fail on them
+    const isKnownUnit = (id) => !classes?.length || classes.some(c => c.id === id || c.sections?.some(sec => sec.id === id));
+    setSelectedSectionIds(Array.from(new Set(initialSectionIds.filter(id => id && isKnownUnit(id)))));
 
     const rawIds = Array.isArray(staffMember.subjectClassIds)
       ? staffMember.subjectClassIds
@@ -1794,6 +1796,8 @@ export default function StaffAssignment() {
       if (!str || typeof str !== 'string') return 'Unassigned';
       const trimmed = str.trim();
       if (!trimmed || trimmed.toLowerCase() === 'unassigned') return 'Unassigned';
+      // An id that matches no class or section is a stale link: never show it to the user
+      if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(trimmed)) return 'Unassigned';
 
       // 1. Matches multi-section string: "NNLP A,B", "NNLP A, B", "NNLP - A, B", "Grade 1 A, B, C"
       const multiSecRegex = /^(.+?)\s*(?:-|\s)\s*([A-Za-z0-9]+\s*(?:,\s*[A-Za-z0-9]+)+)$/;
@@ -2329,6 +2333,7 @@ export default function StaffAssignment() {
                     : (member.assignedClassId ? [member.assignedClassId] : []);
                   const assignedSectionSet = new Set(rawAssignedClassIds);
                   const assignedClassIds = rawAssignedClassIds.filter((cid) => {
+                    if (getClassName(cid, member) === 'Unassigned') return false;
                     const parentCls = (classes || []).find((c) => c.id === cid);
                     if (!parentCls || !Array.isArray(parentCls.sections) || parentCls.sections.length === 0) {
                       return true;
@@ -2393,7 +2398,7 @@ export default function StaffAssignment() {
                               </span>
                             ))
                           ) : (
-                            normalizeSubjectUnitIds(member.subjectClassIds, classes).map(id => (
+                            normalizeSubjectUnitIds(member.subjectClassIds, classes).filter(id => getClassName(id, member) !== 'Unassigned').map(id => (
                               <span key={id} className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200/60 bg-indigo-50/50 text-indigo-700 text-[11px] font-semibold uppercase tracking-wide">
                                 {getClassName(id, member)} (Subj)
                               </span>

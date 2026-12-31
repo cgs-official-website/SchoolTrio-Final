@@ -7,6 +7,7 @@ import { getStudentAllAssessmentGrades } from '../../api/assessments';
 import { useLiveDataRefresh } from '../../hooks/useLiveDataRefresh';
 import { LuTrendingUp, LuAward, LuBookOpen } from 'react-icons/lu';
 import toast from 'react-hot-toast';
+import PerformanceHistory from '../../components/PerformanceHistory';
 
 export default function Performance() {
   const { userProfile } = useAuth();
@@ -334,6 +335,12 @@ export default function Performance() {
           )}
         </div>
       </div>
+      {student?.customData?.performanceHistory?.length > 0 && (
+        <div className="mt-8 bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-sm">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Status History</h2>
+          <PerformanceHistory history={student.customData.performanceHistory} />
+        </div>
+      )}
     </div>
   );
 }

@@ -526,7 +526,11 @@ export async function updateStudent(schoolId, studentId, data, actor = null, exp
     if (oldJson !== newJson) {
       modifiedFields.customData = { old: existingStudent.customData, new: data.customData };
     }
-    updatePayload.customData = data.customData;
+    // A general student edit must not erase the performance history
+    const history = existingStudent.customData?.performanceHistory;
+    updatePayload.customData = history && data.customData
+      ? { ...data.customData, performanceHistory: history }
+      : data.customData;
   }
 
   // 5. No-op check: if no actual field values modified, return current record without DB write or audit log
@@ -618,7 +622,7 @@ export async function updateStudent(schoolId, studentId, data, actor = null, exp
  * @param {Object} [actor] - Context of requesting user
  * @returns {Promise<Object>}
  */
-export async function updateStudentPerformanceStatus(schoolId, studentId, status, actor = null) {
+export async function updateStudentPerformanceStatus(schoolId, studentId, status, actor = null, remark = '') {
   if (!schoolId) {
     throw new TenantAccessError('Tenant context required to update performance status');
   }
@@ -686,7 +690,42 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
     ? { ...existingStudent.customData }
     : {};
 
+  // Keep every change. A status saved before history existed becomes the first entry.
+  let history = Array.isArray(currentCustomData.performanceHistory) ? currentCustomData.performanceHistory : [];
+  if (history.length === 0 && currentCustomData.performanceStatus) {
+    history = [{
+      status: currentCustomData.performanceStatus,
+      remark: currentCustomData.performanceRemark || null,
+      by: currentCustomData.performanceUpdatedBy || null,
+      at: currentCustomData.performanceUpdatedAt || null
+    }];
+  }
+
+  // Parents see this, so use the staff member's name rather than a login email
+  let updatedBy = actor?.name || null;
+  if (!updatedBy && actor) {
+    try {
+      const staff = await prisma.staffProfile.findFirst({
+        where: { schoolId, userId: actor.id || actor.userId },
+        select: { name: true }
+      });
+      updatedBy = staff?.name || null;
+    } catch {
+      // The name is optional
+    }
+  }
+
   currentCustomData.performanceStatus = status;
+  // Always replaced, so an old remark never stays beside a new status
+  currentCustomData.performanceRemark = remark || null;
+  currentCustomData.performanceUpdatedBy = updatedBy || 'School staff';
+  currentCustomData.performanceUpdatedAt = new Date().toISOString();
+  currentCustomData.performanceHistory = [...history, {
+    status,
+    remark: currentCustomData.performanceRemark,
+    by: currentCustomData.performanceUpdatedBy,
+    at: currentCustomData.performanceUpdatedAt
+  }].slice(-50);
 
   const updated = await studentRepository.updateStudent(schoolId, studentId, {
     customData: currentCustomData
@@ -702,9 +741,10 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
     userRole: actor?.systemRole || actor?.role || 'TEACHER',
     modifiedFields: {
       performanceStatus: {
-        old: existingStudent.customData?.performanceStatus || 'stable',
+        old: existingStudent.customData?.performanceStatus || 'not set',
         new: status
-      }
+      },
+      ...(remark ? { performanceRemark: remark } : {})
     }
   }).catch(() => { });
 
@@ -717,7 +757,7 @@ export async function updateStudentPerformanceStatus(schoolId, studentId, status
       actorUserId: actor?.id || actor?.userId || null,
       type: 'performance',
       classId: updated.classId || existingStudent.classId || null,
-      message: `Performance status updated to '${status}' for ${studentName}`
+      message: `Performance status updated to '${status}' for ${studentName}${remark ? `. Remark: ${remark}` : ''}`
     });
   }
 

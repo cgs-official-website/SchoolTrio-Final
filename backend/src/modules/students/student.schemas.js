@@ -359,7 +359,8 @@ export const updateStudentPerformanceStatusSchema = {
     .object({
       status: z.enum(PERFORMANCE_STATUSES, {
         errorMap: () => ({ message: `Status must be one of: ${PERFORMANCE_STATUSES.join(', ')}` })
-      })
+      }),
+      remark: z.string().trim().max(500, 'Remark must be 500 characters or fewer').optional()
     })
     .strict()
 };

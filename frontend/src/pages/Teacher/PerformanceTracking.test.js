@@ -182,7 +182,7 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
     });
 
     it('verifies updateStudentPerformanceStatus is called with (studentId, newStatus) without customData', () => {
-      expect(fileContent).toContain('await updateStudentPerformanceStatus(studentId, newStatus);');
+      expect(fileContent).toContain('await updateStudentPerformanceStatus(studentId, newStatus, remark);');
       expect(fileContent).not.toContain('updateStudentPerformanceStatus(studentId, newStatus, student?.customData)');
     });
   });
@@ -258,7 +258,7 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
       expect(res.lastExamScore).toBe('95%'); // ass-2 is latest
     });
 
-    it('uses a stable assessment ID tie-breaker when two assessments have identical timestamps', () => {
+    it('averages all assessments of the latest day, whatever their order', () => {
       const timestamp = '2026-03-15';
       const assessments = [
         { id: 'assessment-alpha', totalMarks: 100, date: timestamp },
@@ -269,12 +269,12 @@ describe('BUG-PERF-004: Frontend Performance Trend Status Update Tests', () => {
         'assessment-zeta': { [studentA]: 90 }
       };
 
-      // Regardless of array order, assessment-zeta wins tie-breaker
+      // Regardless of array order, both same-day assessments count
       const resForward = calculateStudentGrades(studentA, assessments, gradesMap);
       const resReverse = calculateStudentGrades(studentA, [...assessments].reverse(), gradesMap);
 
-      expect(resForward.lastExamScore).toBe('90%');
-      expect(resReverse.lastExamScore).toBe('90%');
+      expect(resForward.lastExamScore).toBe('80%');
+      expect(resReverse.lastExamScore).toBe('80%');
     });
 
     // 4. A legitimate score of 0

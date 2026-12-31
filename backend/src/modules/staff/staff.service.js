@@ -806,6 +806,7 @@ export async function updateStaff(schoolId, id, data, actor = null, explicitYear
           existingStaff.assignedClassId ||
           existingStaff.sectionClassTeacherLinks?.length > 0 ||
           existingStaff.headedClasses?.length > 0 ||
+          existingStaff.customData?.assignments?.assignedClassId ||
           existingStaff.customData?.assignments?.assignedSectionIds?.length > 0
         ) {
           classAssignmentUpdate = { unassign: true };
@@ -1071,7 +1072,14 @@ export async function updateStaff(schoolId, id, data, actor = null, explicitYear
               await staffRepository.updateClassTeacher(schoolId, existingStaff.assignedClassId, null, tx);
             }
           }
-          await staffRepository.updateStaffProfile(schoolId, id, { assignedClassId: null }, tx);
+          // Also clear the copy kept in customData, or the old class id comes back on reactivation
+          await staffRepository.updateStaffProfile(schoolId, id, {
+            assignedClassId: null,
+            customData: {
+              ...newCustom,
+              assignments: { ...(newCustom.assignments || {}), assignedClassId: null, assignedSectionIds: [] }
+            }
+          }, tx);
         } else if (classAssignmentUpdate.setSectionIds !== undefined) {
           await setStaffClassTeacherSections(tx, schoolId, id, classAssignmentUpdate.setSectionIds);
         } else if (classAssignmentUpdate.assignSectionId) {
